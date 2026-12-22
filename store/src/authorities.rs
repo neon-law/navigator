@@ -79,8 +79,8 @@ impl From<sqlx::Error> for AuthorityError {
 // authority — global reference data
 // ---------------------------------------------------------------------
 
-/// One globally-shared piece of authority: a case, a statute, a
-/// regulation, an administrative order, or a secondary source.
+/// One globally-shared piece of authority: a case, a statute, a court
+/// rule, a regulation, an administrative order, or a secondary source.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Authority {
     pub id: Uuid,

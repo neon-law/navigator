@@ -39,7 +39,7 @@ pub struct AuthorityCard {
     pub key: String,
     pub citation: String,
     pub title: String,
-    /// `Case`, `Statute`, `Regulation`, `Administrative`, or
+    /// `Case`, `Statute`, `Court rule`, `Regulation`, `Administrative`, or
     /// `Secondary source`.
     pub class: String,
     /// The court or publisher, and the date issued, as one line.
@@ -178,6 +178,7 @@ pub mod derive {
         match AuthorityClass::parse(raw) {
             Some(AuthorityClass::CaseLaw) => "Case",
             Some(AuthorityClass::Statute) => "Statute",
+            Some(AuthorityClass::CourtRule) => "Court rule",
             Some(AuthorityClass::Regulation) => "Regulation",
             Some(AuthorityClass::Administrative) => "Administrative",
             Some(AuthorityClass::Secondary) => "Secondary source",
@@ -453,6 +454,17 @@ pub mod derive {
             );
             assert_eq!(out[0].link.as_deref(), Some("https://example.com/alpha"));
             assert_eq!(out[0].class, "Case");
+            let mut court_rule = record(
+                "Synth. R. Civ. P. 6",
+                "ours",
+                "relied-on",
+                Some("https://example.com/rule"),
+            );
+            court_rule.authority.class = "court_rule".into();
+            assert_eq!(
+                cards(&[court_rule], PageLens::Lawyer)[0].class,
+                "Court rule"
+            );
             assert_eq!(out[0].position, "We rely on it");
             assert_eq!(out[0].disposition, "Relied on");
             assert_eq!(out[0].quotes[0].verification, "Verified");

@@ -151,7 +151,7 @@ pub enum AuthoritiesAction {
     Create {
         #[command(flatten)]
         host: crate::commands::HostOpt,
-        /// One of `case_law`, `statute`, `regulation`, `administrative`, `secondary`.
+        /// One of `case_law`, `statute`, `court_rule`, `regulation`, `administrative`, `secondary`.
         #[arg(long)]
         class: String,
         /// The citation — this is the Authority's identity: a second

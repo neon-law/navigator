@@ -291,7 +291,7 @@ async fn source_asset(
                 .ok_or(ApiError::NotFound)?;
         if !matches!(
             authority.class.as_str(),
-            "statute" | "regulation" | "case_law"
+            "statute" | "court_rule" | "regulation" | "case_law"
         ) || draft
             .calculation
             .as_ref()
