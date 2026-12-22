@@ -1,6 +1,7 @@
 form_code = "ca__name_change_decree"
 
-# NC-130 (Rev. 7/1/2018) — Decree Changing Name.
+# NC-130 (Rev. July 1, 2026) — Decree Changing Name. Same field layer as
+# the 7/1/2018 revision; the new Safe at Home note asks for form NC-400.
 #
 # Mapped: the petitioner's caption name, the filing county, and the item-3a
 # slot (legal name when the petition was filed, and the new legal name).

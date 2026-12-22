@@ -144,6 +144,14 @@ individually.
 the ground truth for authoring a `.fields.toml` or re-authoring the field layer (`/T` name = question code, the
 sequenced follow-on below). No guessing: these are the names on the exact bytes the workflows fill.
 
+`hudson forms fields <code> --positions` prints a Markdown table of where each answer lands on that blank: its page and
+the lower-left corner of its box, in points from the page's lower-left corner. Paste it into the notation's body, and
+refresh it whenever the blank is re-vendored.
+
+`hudson forms sync --sources <dir>` stamps each selected notation's `last_downloaded_at:` frontmatter with when its
+`<code>-official.pdf` was downloaded. A notation that records `last_downloaded_at` links "View the form" to the vendored
+blank at `/assets/<object_path>`; any other form links to its `origin_url`.
+
 `hudson forms re-author <code>` (#256 item 1) retires a form's `.fields.toml`: it pulls the blank, verifies its pin,
 strips any static XFA packet, and transforms the AcroForm layer so the `/T` names *are* questionnaire state paths. The
 map's recorded judgment drives every rename (several hostile names collapsing onto one state merge into one multi-widget

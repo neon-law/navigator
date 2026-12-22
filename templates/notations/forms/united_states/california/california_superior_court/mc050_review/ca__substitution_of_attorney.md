@@ -4,6 +4,7 @@ title: Substitution of Attorney—Civil (Without Court Order)
 respondent_type: person
 jurisdiction: CA
 origin_url: https://www.courts.ca.gov/documents/mc050.pdf
+last_downloaded_at: 2026-12-21T22:35:19Z
 confidential: true
 output: form
 form: ca__substitution_of_attorney

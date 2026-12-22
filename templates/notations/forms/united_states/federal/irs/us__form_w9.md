@@ -4,6 +4,7 @@ title: Request for Taxpayer Identification Number and Certification (Form W-9)
 respondent_type: person_and_entity
 jurisdiction: US
 origin_url: https://www.irs.gov/pub/irs-pdf/fw9.pdf
+last_downloaded_at: 2026-12-21T22:35:18Z
 confidential: true
 public_preview: false
 output: form

@@ -80,9 +80,10 @@ pub fn demo_workflow(frontmatter: &str) -> Vec<WorkflowStateView> {
 ///
 /// `slug` is the `{slug}` path segment the router matches, and `source_href`
 /// is where "View source" points — a GitHub blob URL for a bundled notation,
-/// the local path for a file being previewed. `origin_url` comes from the
-/// template's own frontmatter, so a government form links to the government's
-/// blank and a letter, which declares none, links nowhere.
+/// the local path for a file being previewed. A form that records
+/// `last_downloaded_at` links to the Firm's vendored copy of its blank under
+/// `/assets/`, the exact bytes its answers fill; any other form links to the
+/// government's `origin_url`, and a letter, which declares none, links nowhere.
 #[must_use]
 pub fn from_markdown(slug: &str, source_href: &str, src: &str) -> PreviewDoc {
     let (composed, composition_error) = match rules::clauses::compile(src) {
@@ -104,7 +105,12 @@ pub fn from_markdown(slug: &str, source_href: &str, src: &str) -> PreviewDoc {
     };
     let doc = views::harvard_outline::parse(&composed);
     let frontmatter = doc.frontmatter.clone().unwrap_or_default();
-    let origin_url = views::harvard_outline::frontmatter_field(&frontmatter, "origin_url");
+    let field = |key| views::harvard_outline::frontmatter_field(&frontmatter, key);
+    let vendored_blank = field("last_downloaded_at")
+        .and(field("form"))
+        .and_then(|code| forms::get(&code).ok().flatten())
+        .map(|form| format!("/assets/{}", form.object_path));
+    let origin_url = vendored_blank.or_else(|| field("origin_url"));
     let (demo_questions, questionnaire_error) = match demo_questions(&frontmatter) {
         Ok(questions) => (questions, None),
         Err(failure) => {
@@ -337,5 +343,23 @@ mod tests {
         assert_eq!(doc.origin_url.as_deref(), Some("https://example.gov/f.pdf"));
         assert!(doc.demo_questions.is_empty());
         assert!(doc.demo_workflow.is_empty());
+    }
+
+    /// A form whose blank the Firm has downloaded links to the vendored copy.
+    #[test]
+    fn a_downloaded_form_links_its_vendored_blank_under_assets() {
+        let form = forms::registry().unwrap().remove(0);
+        let src = format!(
+            "---\ntitle: Some Form\nform: {}\norigin_url: https://example.gov/f.pdf\n\
+             last_downloaded_at: 2026-12-21T22:00:00Z\n---\n\nCover prose.\n",
+            form.code
+        );
+
+        let doc = from_markdown("some-form", "blob://x", &src);
+
+        assert_eq!(
+            doc.origin_url,
+            Some(format!("/assets/{}", form.object_path))
+        );
     }
 }

@@ -4,6 +4,7 @@ title: Civil Case Cover Sheet
 respondent_type: person
 jurisdiction: CA
 origin_url: https://www.courts.ca.gov/documents/CM010.pdf
+last_downloaded_at: 2026-12-21T21:52:26Z
 confidential: true
 output: form
 form: ca__civil_case_cover_sheet
