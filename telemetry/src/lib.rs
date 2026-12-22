@@ -57,7 +57,7 @@ pub mod vertex;
 /// The instrumentation scope name for durable-execution metrics.
 const TRIGGER_METER: &str = "navigator.workflow.trigger";
 
-/// Counter: how many times a workflow trigger POSTed to the Restate ingress,
+/// Counter: how many times a workflow trigger POSTed to the DBOS ingress,
 /// dimensioned by `service` and `outcome`. A flat line for a `service` that
 /// should fire on a schedule is the signal that a trigger has silently stopped
 /// — the exact failure that hid for days before this existed.
@@ -694,7 +694,7 @@ where
 
 /// Record one workflow-trigger fire. Safe to call unconditionally: when OTLP is
 /// not configured the global meter is a no-op, so this costs nothing in dev.
-/// `service` is the Restate service name (e.g. `Archives`); `outcome` is one of
+/// `service` is the workflow service name (e.g. `Archives`); `outcome` is one of
 /// the [`outcome`] constants. Identifiers and counts only — never content.
 pub fn record_trigger_fired(service: &str, outcome: &str) {
     let counter = opentelemetry::global::meter(TRIGGER_METER)
@@ -1571,11 +1571,11 @@ fn record_auth_sign_in_with_meter(meter: &Meter, provider: AuthProvider, outcome
 //
 // The one place the inject/extract pair lives, so every boundary crossing
 // speaks the same wire format: `workflows::trigger` injects on the outbound
-// POST to the Restate ingress; the `Archives` / `Notation` handlers extract
+// POST to the DBOS ingress; the `Archives` / `Notation` handlers extract
 // from `ctx.headers()` and parent their spans on the result, so a trace begun
 // in `web` continues through the durable workflow. The helpers take a plain
 // `opentelemetry::Context` and `&str` header values — never reqwest's
-// `HeaderMap<HeaderValue>` nor the Restate SDK's `HeaderMap<String>` — so both
+// `HeaderMap<HeaderValue>` nor a `HeaderMap<String>` — so both
 // sides reuse them without type coupling.
 //
 // LEGAL (#2): only trace context crosses here — `traceparent` is
@@ -1659,7 +1659,7 @@ pub fn parent_context_from(
 
 /// Parent `span` on the trace context carried by a handler's incoming
 /// `traceparent` / `tracestate` headers, so the span and its children join the
-/// caller's trace across the Restate boundary. The receiving-side convenience
+/// caller's trace across the workflow boundary. The receiving-side convenience
 /// over [`parent_context_from`] — it keeps the `tracing-opentelemetry`
 /// dependency in this one crate instead of every workflow handler. A no-op
 /// (fresh root) when no `traceparent` is present.
@@ -2590,7 +2590,7 @@ mod tests {
     /// context injects to a well-formed W3C `traceparent`, and extracting that
     /// header back yields a parent context with the SAME trace id. This is the
     /// invariant `workflows::trigger` (inject) and the `Archives` / `Notation`
-    /// handlers (extract) depend on across the Restate boundary.
+    /// handlers (extract) depend on across the workflow boundary.
     #[test]
     fn trace_context_round_trips_through_w3c_headers() {
         use opentelemetry::trace::{

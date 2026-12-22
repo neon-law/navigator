@@ -69,8 +69,8 @@ The `workflow:` block is a state machine whose state-name **prefix** selects the
 Entering `lawyer_review` sends the lawyer DRI, or every firm-side lawyer participant when no DRI is set, a durable email
 with a link to the notation review page. An approval transition sends the client participant a durable email with a link
 to the Project page; a `reask__*` or refused transition sends neither client notice. Recipient selection and each send
-are separate Restate-journaled steps, so replay cannot duplicate mail, and audit records carry only opaque ids plus
-bounded role, hop, and outcome fields.
+are separate DBOS-journaled steps, so replay cannot duplicate mail, and audit records carry only opaque ids plus bounded
+role, hop, and outcome fields.
 
 The suffix after `__` identifies this template's instance. Prefer a suffixed existing prefix; a new prefix means a new
 engine capability, not a legal product.
@@ -145,10 +145,10 @@ latest-per-code wins at render. The walker emails this URL.
 back through `lawyer_review` before signature. `drive_post_questionnaire_workflow` parks at `lawyer_review` instead of
 auto-approving; the attorney's approval is now two deliberate steps. `approve_send_post` renders the document **once**
 and persists it, then parks the workflow at `generate_pdf__*` — it does not send. A separate command, `send_post`
-(`navigator retainer send`), confirms that persisted PDF is present and then sends *that exact PDF*, so a real Restate
-worker's render never races the send. The bytes the attorney approved are the bytes that get signed. The invariant is
-locked structurally by `workflows::guardrail::lawyer_review_precedes_signature` (every engagement template is tested),
-and behaviourally by the `mutable_intake_docusign` journey.
+(`navigator retainer send`), confirms that persisted PDF is present and then sends *that exact PDF*, so a worker's
+render never races the send. The bytes the attorney approved are the bytes that get signed. The invariant is locked
+structurally by `workflows::guardrail::lawyer_review_precedes_signature` (every engagement template is tested), and
+behaviourally by the `mutable_intake_docusign` journey.
 
 `features/tests/mutable_intake_docusign.rs` proves lawyer/client intake, clauses, attorney review, and client-then-firm
 DocuSign delivery of the approved bytes.

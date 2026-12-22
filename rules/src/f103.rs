@@ -18,7 +18,7 @@
 //!
 //! Note: this convention is for `.md` content files. It is the
 //! mirror image of the `PascalCase` convention that still governs
-//! Restate *workflow* service names (see `is_pascal_case` below,
+//! DBOS *workflow* service names (see `is_pascal_case` below,
 //! which the `workflows-service` registry test reuses) — the two are
 //! deliberately separate conventions for separate things.
 //!
@@ -114,7 +114,7 @@ fn to_snake_case(name: &str) -> String {
 ///
 /// Public not for `N103` — which enforces snake_case on notation
 /// template filenames — but for the `workflows-service` registry test, which
-/// reuses this exact predicate to assert every registered Restate
+/// reuses this exact predicate to assert every registered DBOS
 /// *workflow* name is PascalCase. Template filenames and workflow
 /// service names are intentionally separate conventions.
 #[must_use]
@@ -253,7 +253,7 @@ mod tests {
     }
 
     /// `is_pascal_case` stays public for the `workflows-service`
-    /// registry test (Restate workflow names remain PascalCase even
+    /// registry test (DBOS workflow names remain PascalCase even
     /// though template filenames are now snake_case).
     #[test]
     fn is_pascal_case_predicate_still_matches_expected_inputs() {

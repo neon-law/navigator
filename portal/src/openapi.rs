@@ -6204,7 +6204,7 @@ fn canonical_document(base: &str) -> Value {
               "403": { "description": "Authenticated caller is not lawyer tier", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "404": { "description": "No such Project, or out of scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "500": { "description": "The run could not be queued", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
-              "503": { "description": "No Restate ingress is configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+              "503": { "description": "No DBOS ingress is configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
             }
           }
         },
@@ -6242,7 +6242,7 @@ fn canonical_document(base: &str) -> Value {
               "404": { "description": "No such Project", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "409": { "description": "The Project's Firm has not connected Slack, or this deployment cannot unseal Firm credentials; `outcome` carries the integration slug and nothing was queued", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "500": { "description": "The notice could not be queued", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
-              "503": { "description": "No Restate ingress is configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+              "503": { "description": "No DBOS ingress is configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
             }
           }
         },

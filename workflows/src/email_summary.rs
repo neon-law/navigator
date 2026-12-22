@@ -33,7 +33,7 @@ pub struct EmailSummaryRunConfig {
 ///
 /// The receipt ID and immutable run configuration are enough for the worker to
 /// reload the archived bytes; the webhook never places email content in the
-/// Restate key or request body.
+/// workflow id or request body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailSummaryRequest {
     pub receipt_id: uuid::Uuid,

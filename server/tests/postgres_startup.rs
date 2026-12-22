@@ -178,14 +178,6 @@ fn child_command(
             "WORKFLOWS_SERVICE_HEALTH_LISTEN",
             format!("127.0.0.1:{worker_port}"),
         );
-    for key in [
-        "RESTATE_BROKER_URL",
-        "RESTATE_AUTH_TOKEN",
-        "RESTATE_ADMIN_URL",
-        "RESTATE_IDENTITY_KEY",
-    ] {
-        command.env_remove(key);
-    }
     for prefix in ["NAVIGATOR_POSTGRES", "NAVIGATOR_DBOS"] {
         command
             .env(format!("{prefix}_HOST"), "127.0.0.1")

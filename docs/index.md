@@ -42,7 +42,7 @@ cannot decay the way the old seven-line stub did.
   sequencing, and the frozen-Surreal rollback hazard for the AGE-authoritative graph.
 - [Project recovery archives](project-recovery-archives.md) — the archived-projects lane, verified generations,
   and restore.
-- [DBOS durability](dbos-durability.md) — DBOS system schema, the effect-key rule, and the Restate port order.
+- [DBOS durability](dbos-durability.md) — DBOS system schema, and the effect-key rule.
 - [DBOS workflow entry points](dbos-cutover-matrix.md) — DBOS workflow inventory and entry points.
 - [Durable object handover](durable-object-handover.md) — PostgreSQL ownership for Notation and Project Slack workflows.
 - [Project Slack reconciliation](project-slack-reconciliation.md) — attributed decisions for unresolved delivery
@@ -99,7 +99,7 @@ cannot decay the way the old seven-line stub did.
 - [`pleading-caption-latex-proposal.md`](pleading-caption-latex-proposal.md) — structured court captions shared by the
   PDF and Word projections of a Template.
 - [`editing-workflows.md`](editing-workflows.md) — editing a legal workflow's state machine.
-- [`durable-workflows.md`](durable-workflows.md) — Restate-backed durable execution for legal workflows.
+- [`durable-workflows.md`](durable-workflows.md) — DBOS-backed durable execution for legal workflows.
 - [`finance-aggregate.md`](finance-aggregate.md) — the FinanceAggregate workflow, its finance read, and how to run it.
 - [`agent-decision-councils.md`](agent-decision-councils.md) — the review-council patterns and when to use them.
 - [`gov-forms.md`](gov-forms.md) — government forms: vendor, map, fill, file.

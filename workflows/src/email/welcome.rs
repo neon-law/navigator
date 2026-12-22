@@ -74,9 +74,8 @@ pub fn render_welcome_html(name: &str, email: &str, base_url: &str) -> String {
 /// off `person_id`, then `signal_ephemeral("signup_recorded", …)`
 /// to advance into `email_send__welcome` (the worker dispatches
 /// the email there), then `signal_ephemeral("email_sent", None)`
-/// to close out to `END`. The `person_id` doubles as the Restate
-/// invocation key so repeated triggers idempotently no-op on the
-/// broker side. Errors surface as [`WorkflowRuntimeError`]; the
+/// to close out to `END`. The `person_id` doubles as the
+/// workflow key so repeated triggers idempotently no-op. Errors surface as [`WorkflowRuntimeError`]; the
 /// caller (`portal/src/oauth.rs`) wraps the whole call in
 /// fire-and-forget so a flaky broker doesn't block the OAuth
 /// redirect.
@@ -127,7 +126,7 @@ pub async fn trigger_welcome(
 /// production caller in the tree, that decorator, and the
 /// `workflows-service` worker deliberately runs a *bare* backend without
 /// it (see `workflows_service::email_config`). So a send that goes
-/// through the Restate worker leaves no `sent_emails` row, and one that
+/// through the worker leaves no `sent_emails` row, and one that
 /// goes through this command does.
 ///
 /// It also reports the truth: the send either happened or it did not, so

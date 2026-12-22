@@ -37,9 +37,9 @@ pub struct QuestionnaireBackBody {
 /// carries a JSON-serialized payload for step dispatch: `email_send__*`
 /// reads it as a [`workflows::EmailPayload`] and `generate_pdf__*`
 /// reads it as a [`workflows::DocumentPayload`]; other step kinds
-/// ignore it. Restate callers propagate the start-time `ephemeral` flag on each
-/// signal so runs without a Notation skip its journal. DBOS retains that flag
-/// in keyed state.
+/// ignore it. Callers propagate the start-time `ephemeral` flag on each
+/// signal so runs without a Notation skip its journal. The workflow retains
+/// that flag in keyed state.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct WorkflowSignalBody {
     pub condition: String,

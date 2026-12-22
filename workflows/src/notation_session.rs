@@ -11,7 +11,7 @@
 //! The runtime — not the application — is the source of truth for
 //! questionnaire state. That mirrors `retainer_walk` exactly: in
 //! production, the `workflows-service` worker journals each
-//! transition inside `ctx.run("append-…", …)`; in tests, the
+//! transition inside an `append-…` DBOS step; in tests, the
 //! in-memory runtime records the transition in its own `Vec`.
 //! Callers do not write `notation_events` themselves.
 
@@ -1402,7 +1402,7 @@ pub async fn answer_step_with_reference(
 
     // `start` is idempotent; subsequent calls are no-ops. `signal`
     // advances state and (in production) triggers the worker's
-    // `ctx.run` journal write — including stamping the answer
+    // journal write — including stamping the answer
     // value as `payload`.
     runtime
         .start(

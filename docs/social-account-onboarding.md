@@ -291,11 +291,11 @@ upload](https://developers.google.com/youtube/v3/docs/videos/insert).
 
 ## X production connection
 
-X publishing uses the same Brand Social Accounts, Post destinations, Social Publications, and Restate service as Meta.
-It supports text only, with a conservative 280-weight budget: each Unicode scalar counts twice and each possible URL
-adds 23. Domain separators and protocol prefixes conservatively count as candidates. Video selection is refused before
-sending. The general Post description supplies X text. Replies, threads, media upload, and Premium long posts are not
-implemented.
+X publishing uses the same Brand Social Accounts, Post destinations, Social Publications, and DBOS workflow as Meta. It
+supports text only, with a conservative 280-weight budget: each Unicode scalar counts twice and each possible URL adds a
+weight of 23. Domain separators and protocol prefixes conservatively count as candidates. Video selection is refused
+before sending. The general Post description supplies X text. Replies, threads, media upload, and Premium long posts are
+not implemented.
 
 Open the [X developer console](https://developer.x.com/) and configure an OAuth 2.0 confidential Web App or Automated
 App with the exact production `/social/oauth/callback` URI and the scopes above. Save `NAVIGATOR_X_CLIENT_ID` and

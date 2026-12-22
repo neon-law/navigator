@@ -6,7 +6,7 @@
 //! `filings` moved with wave five of #1093 (ENG-121), in the satellite-ring
 //! slice.
 //!
-//! Written by the workflow worker inside a submission step's `ctx.run`
+//! Written by the workflow worker inside a durable submission step
 //! (`mailroom_send`, `certified_mail`, `e_filing`, `filing__*`), so the row
 //! is the replay-idempotent proof of what was filed. A row exists only
 //! after the matter passed `lawyer_review` — the workflow spec guarantees no

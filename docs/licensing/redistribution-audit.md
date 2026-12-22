@@ -1077,9 +1077,6 @@ and native or embedded subcomponents cannot be discharged by changing the worksp
 | reqwest 0.12.28 | L; N heading | Unverified | D | Release/counsel |
 | reqwest 0.13.5 | L; N heading | Unverified | D | Release/counsel |
 | reqwest-middleware 0.4.2 | L; N heading | Unverified | D | Release/counsel |
-| restate-sdk 0.12.1 | L; N heading | Unverified | D | Release/counsel |
-| restate-sdk-macros 0.12.0 | L; N gap | Unverified | D | Release/counsel |
-| restate-sdk-shared-core 7.0.3 | L; N heading | Unverified | D | Release/counsel |
 | resvg 0.47.0 | L; N heading | Unverified | D | Release/counsel |
 | revision 0.30.0 | L; N heading | Unverified | D | Release/counsel |
 | revision-derive 0.30.0 | L; N heading | Unverified | D | Release/counsel |

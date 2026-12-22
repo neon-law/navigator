@@ -28,7 +28,7 @@
 //!
 //! # Storage
 //!
-//! One row per run, keyed on the run id so a Restate replay of the store step
+//! One row per run, keyed on the run id so a DBOS replay of the store step
 //! rewrites the same row rather than adding a second. The report is stored as
 //! JSON text (the `notation_event.payload` convention): the table never needs
 //! to query inside it, and opaque text survives a contract field being added.

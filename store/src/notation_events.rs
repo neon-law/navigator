@@ -78,9 +78,9 @@ pub struct TransitionRecord<'a> {
     /// logged or traced because questionnaire events can include
     /// client-provided answer content.
     pub payload_json: Option<String>,
-    /// RFC 3339 / ISO 8601. Callers from the Restate worker pass
+    /// RFC 3339 / ISO 8601. Callers from the DBOS worker pass
     /// `chrono::Utc::now().to_rfc3339()` so a replay reuses the captured
-    /// timestamp via Restate's journal cache.
+    /// timestamp from the journaled step.
     pub recorded_at: &'a str,
 }
 

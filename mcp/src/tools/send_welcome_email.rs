@@ -11,7 +11,7 @@
 //! behaviour that lands on the command — a suppression rule, a bounce
 //! record, an audit line — must reach the agent door too. Until ENG-317
 //! this tool called `trigger_welcome` and did its own person lookup, and
-//! the concrete cost was the audit row: the Restate worker runs a bare
+//! the concrete cost was the audit row: the workflow worker runs a bare
 //! backend with no `LoggingEmail`, so an agent-initiated welcome left no
 //! `sent_emails` row while the other two doors wrote one.
 //!
@@ -257,7 +257,7 @@ mod tests {
     }
 
     /// The guard ENG-317 exists to hold: this tool reaches the mailer
-    /// through the shared command, not through the Restate trigger. If a
+    /// through the shared command, not through the workflow trigger. If a
     /// future edit reintroduces `trigger_welcome` here, no message lands
     /// in the injected service and this fails.
     #[tokio::test]

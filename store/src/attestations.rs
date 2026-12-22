@@ -6,7 +6,7 @@
 //! [storage models](../../docs/storage-models.md#matter-records).
 //!
 //! Written by the workflow worker inside the `onchain__record_attestation`
-//! step's `ctx.run`. The row is the **system of record**: written
+//! durable step. The row is the **system of record**: written
 //! unconditionally, even when no chain backend is configured (`status`
 //! stays `pending`, `chain` is `null`). A real Solana write later fills
 //! `pda` / `tx_signature` and flips `status` to `recorded`.
@@ -18,7 +18,7 @@
 //! comment on `attestation_notation` says so) — [`record`] reads the
 //! existing row back before writing, the same shape
 //! `crate::entities::create`'s firm-anchor guard uses. This is safe here
-//! specifically because the only writer is a journaled `ctx.run` step keyed
+//! specifically because the only writer is a journaled DBOS step keyed
 //! on one notation at a time; it is not a general concurrency guarantee.
 
 use crate::postgres::matter;

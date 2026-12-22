@@ -10,7 +10,7 @@ Feature: Welcome email on first identity creation
   The synchronous send is a stopgap. The durable version drives the
   same email via the `onboarding__welcome` workflow spec
   (`workflows/specs/onboarding__welcome.yaml`), `email_send__welcome`
-  step, executed on the Restate worker. The spec is bundled today;
+  step, executed on the DBOS worker. The spec is bundled today;
   the worker handler for `email_send__*` is a follow-up.
 
   Background:

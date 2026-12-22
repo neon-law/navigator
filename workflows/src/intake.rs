@@ -139,15 +139,15 @@ pub fn is_document_intake(state: &StateName) -> bool {
 }
 
 /// File the provided artifact into the matter. The single side effect of
-/// a document-intake step; callers wrap it in `ctx.run` (worker) or call
+/// a document-intake step; callers wrap it in a durable step (worker) or call
 /// it inline ([`crate::DispatchingRuntime`]). Rejects a `payload.kind`
 /// [`rules::kind::Kind::parse`] does not recognize before touching the
 /// database or storage — the free-text classification never reaches
 /// `assets.kind`. Resolves the notation's project, turns the artifact
 /// into bytes, and writes the content-addressed blob + `documents` row
 /// through [`store::documents::ingest_bytes`]. Idempotent by
-/// construction: the same bytes dedup to the same blob, so a Restate
-/// replay is safe.
+/// construction: the same bytes dedup to the same blob, so a replay
+/// is safe.
 pub async fn dispatch_document_intake(
     application_store: &store::application_store::ApplicationStore,
     storage: &Arc<dyn cloud::StorageService>,

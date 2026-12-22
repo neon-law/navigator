@@ -1,4 +1,4 @@
-//! Restate adapter for the shared `BillingDigest` core.
+//! Adapter for the shared `BillingDigest` core.
 
 use serde::{Deserialize, Serialize};
 

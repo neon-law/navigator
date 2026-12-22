@@ -50,7 +50,7 @@ impl From<sqlx::Error> for DeliveryError {
 
 /// Initialize only a Project created by the native owning command in this transaction.
 /// An absent complete workflow-ownership epoch leaves it unenrolled. PostgreSQL
-/// application authority alone cannot attest that a Restate writer never posted.
+/// application authority alone cannot attest that a retired writer never posted.
 /// Never use this to enroll an existing or imported Project.
 pub(crate) async fn initialize_fresh(
     transaction: &mut Transaction<'_, Postgres>,

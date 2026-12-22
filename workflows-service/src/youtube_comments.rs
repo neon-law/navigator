@@ -140,7 +140,7 @@ pub struct PollReport {
     pub failed: usize,
 }
 
-/// The polling core. The Restate workflow wraps its methods in journaled
+/// The polling core. The workflow wraps its methods in journaled
 /// steps; tests call them directly against a local store and mock server.
 #[derive(Clone)]
 pub struct YoutubeCommentsPollerService {

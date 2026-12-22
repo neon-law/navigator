@@ -20,7 +20,7 @@ use store::inbox_triage::{NewInboxTriage, PrivilegeLabel, RULES_ONLY_PROMPT};
 
 /// Opaque durable-workflow input: one persisted inbound Message to triage.
 /// The message ID alone is enough for the worker to reload the row's context;
-/// message text never enters the Restate key or request body.
+/// message text never enters the workflow id or request body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundTriageRequest {
     pub message_id: Uuid,

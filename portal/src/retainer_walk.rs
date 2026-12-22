@@ -963,8 +963,8 @@ pub(crate) async fn resolve_walker_step(
     format: Option<&str>,
 ) -> Result<webapp::walker_step::WalkerStepData, Response> {
     // The runtime — not the journal — is the source of truth for
-    // state; the worker writes `notation_events` rows via `ctx.run` as a
-    // projection (see `docs/glossary/` → `ctx.run`).
+    // state; the worker writes `notation_events` rows in a durable DBOS
+    // step as a projection (see `docs/glossary/durable-execution.md`).
     // `notation_session::current_step` reads from the runtime and resolves the
     // question row in one call.
     let step = notation_session::current_step(
@@ -1167,9 +1167,9 @@ async fn step_json(
 /// advance the questionnaire.
 ///
 /// The runtime is the sole writer of `notation_events`: in
-/// production, the `workflows-service` worker handler journals each
-/// transition inside `ctx.run("append-…", …)` (see
-/// `workflows-service::notation_service::questionnaire_signal`); in
+/// production, the `workflows-service` DBOS notation workflow journals
+/// each transition in an `append-…` step (see
+/// `workflows-service::dbos_notation`); in
 /// tests, the in-memory runtime records the transition in its own
 /// `Vec<WorkflowEvent>`. The shared `notation_session` service
 /// does *not* write the journal itself, so a production deploy
@@ -2024,7 +2024,7 @@ pub(crate) async fn park_counsel_preview(
 /// explicit [`crate::signature_flow::send_notation_for_signature`].
 ///
 /// Splitting render-and-park from the send is what makes the pipeline
-/// durable against real Restate Cloud, where the worker's render+persist
+/// durable against the real worker, whose render+persist
 /// is a separate invocation from the `web` request that fired `approved`
 /// — synchronously reading the PDF back in the same request (the old
 /// `assemble_and_send`) raced that invocation and 500'd. The bytes are
@@ -2459,7 +2459,7 @@ pub async fn confirm_delivery_post(
 /// worker durably renders + persists the reviewed bytes and the workflow
 /// waits at `generate_pdf__retainer_pdf`. The binding send is a separate,
 /// deliberate command ([`send_post`] / `navigator site notation send`) that
-/// first confirms the PDF landed — so a real Restate Cloud worker's
+/// first confirms the PDF landed — so the worker's
 /// render never races the send.
 pub async fn approve_send_post(
     State(state): State<AdminState>,
@@ -3634,7 +3634,7 @@ async fn notation_template_code(
 ///   signed          → END
 ///
 /// **The two `__closing_letter` step names are deliberately frozen at the
-/// old spelling — do not rename them to `__offboarding_letter`.** A Restate
+/// old spelling — do not rename them to `__offboarding_letter`.** A DBOS
 /// step name is part of a durable journal: an invocation already in flight
 /// replays against the names recorded when it started, so renaming one does
 /// not rename history, it strands the invocation mid-workflow. The template

@@ -6,8 +6,8 @@
 #   billing-workflows → starts the `BillingCanary` workflow
 #   cli               → runs the operational SurrealDB archive
 #
-# Workflow triggers POST to the Restate ingress to start one workflow
-# invocation; the SurrealDB archive instead runs in its own CronJob pod.
+# Workflow triggers start one DBOS workflow through the
+# web process; the SurrealDB archive instead runs in its own CronJob pod.
 # Built as a static musl
 # binary; runs on `gcr.io/distroless/cc` because reqwest's TLS needs the
 # dynamic loader. The whole workspace is copied (the build context is the

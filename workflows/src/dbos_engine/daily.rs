@@ -1,10 +1,8 @@
-//! The daily slot loop shared by DBOS ports of once-a-day Restate CronJobs.
+//! The daily slot loop shared by once-a-day DBOS workflows.
 //!
 //! A port names its UTC time of day and a [`LateStart`] policy. The policy
 //! decides what an executor that starts *after* today's slot does: run today's
-//! slot now, or wait for tomorrow's. Waiting matters for a port whose Restate
-//! CronJob may already have run today's slot before the deployment switched
-//! engines, and for a port whose effect is wrong late in the day (a reset that
+//! slot now, or wait for tomorrow's. Waiting matters for a workflow whose effect is wrong late in the day (a reset that
 //! would delete drafts made since the slot). Slot-keyed workflow ids make
 //! duplicate starts of the *same* slot join one run; the policy decides
 //! whether a late executor starts that slot at all.

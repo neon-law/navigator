@@ -12,8 +12,8 @@
 //!
 //! The fn is pure relative to the injected service — i.e. it does
 //! one `send` call and returns the outcome, leaving journaling to
-//! the caller (`workflows-service` wraps it inside `ctx.run` so the
-//! Restate journal stamps each side effect).
+//! the caller (`workflows-service` wraps it inside a DBOS step so the
+//! journal stamps each side effect).
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -22,7 +22,7 @@ use super::service::{EmailError, EmailService, OutboundEmail};
 use super::{certificate, welcome};
 
 /// Recipient payload for an `email_send__*` step. Carried as the
-/// workflow's input through Restate state so the dispatch handler
+/// workflow's input through workflow state so the dispatch handler
 /// can render the template at signal time.
 ///
 /// `workshop_title` and `issued_date` are only set for the workshop
@@ -60,7 +60,7 @@ impl EmailPayload {
     /// Payload for the workshop completion certificate: carries the
     /// workshop title and pre-formatted issue date the certificate PDF
     /// and email body need. The date is computed by the trigger (so it is
-    /// journaled in the Restate signal value and a replay stays
+    /// journaled in the signal value and a replay stays
     /// deterministic), never read from the clock in the worker.
     #[must_use]
     pub fn certificate(
@@ -111,7 +111,7 @@ pub enum DispatchError {
 /// [`OutboundEmail`] that was handed to the service so the caller
 /// can journal it.
 ///
-/// Errors deterministically (not retried by Restate) on
+/// Errors deterministically (not retried) on
 /// [`DispatchError::NotAnEmailSendState`] and
 /// [`DispatchError::UnknownTemplate`]; only [`DispatchError::Send`]
 /// reflects a transient-or-not transport result whose retry

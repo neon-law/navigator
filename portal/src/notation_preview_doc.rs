@@ -63,7 +63,7 @@ pub fn demo_questions(frontmatter: &str) -> Result<Vec<DemoQuestion>, ParseFailu
 }
 
 /// The template's declared `workflow:` state machine, ready for the sample
-/// "Workflow" runs — parsed with no live Restate invocation and no
+/// "Workflow" runs — parsed with no live workflow invocation and no
 /// domain-crate dependency (see `views::workflow_preview`).
 #[must_use]
 pub fn demo_workflow(frontmatter: &str) -> Vec<WorkflowStateView> {

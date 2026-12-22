@@ -11,13 +11,12 @@ use serde::{Deserialize, Serialize};
 
 use workflows::{project_channel_name, SlackBot, SlackBotError, SlackChannel};
 
-/// Why a lane step failed, shared by the Restate and DBOS paths.
+/// Why a lane step failed, shared by the workflow's lanes.
 ///
 /// The variant is the classification: [`LaneError::terminal`] answers whether
-/// retrying the same work can ever succeed, and each engine renders the
-/// outcome from that answer — Restate stops retrying the invocation, the DBOS
-/// step declines its remaining attempts. The classification follows the rules
-/// this module has always used: a database that is merely unavailable is
+/// retrying the same work can ever succeed, and the DBOS
+/// step renders the outcome from that answer and declines its remaining
+/// attempts. The classification follows the rules this module uses: a database that is merely unavailable is
 /// retriable; every refusal (`CodeTaken`, an invalid update, a vanished
 /// Project) is terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -250,7 +249,7 @@ impl ChannelOutcome {
 }
 
 /// Find or create the Project's private Slack channel. Extracted from the
-/// Restate handler so the store/Slack work is unit-testable without a broker.
+/// workflow so the store/Slack work is unit-testable without an engine.
 #[cfg(test)]
 pub(crate) async fn ensure_internal_channel(
     application_store: &store::application_store::ApplicationStore,
@@ -698,9 +697,8 @@ mod tests {
             "the store is down".to_string(),
         ));
         assert!(!command_err.terminal(), "{command_err:?}");
-        // The Restate path renders the same LaneError the DBOS path
-        // classifies: a retriable failure surfaces as an ordinary error the
-        // engine may retry; a terminal one renders its verdict as text.
+        // A retriable failure surfaces as an ordinary error the engine may
+        // retry; a terminal one renders its verdict as text.
     }
 
     #[test]

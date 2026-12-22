@@ -1630,7 +1630,7 @@ pub fn bootstrap_with_forgejo_oidc(
     // The same mailer the JSON API routes hold — `LoggingEmail`-wrapped,
     // so `send_welcome_email` writes the `sent_emails` audit row the
     // API door writes. Injecting it here is what lets the agent door go
-    // through the shared command instead of the Restate trigger (ENG-317).
+    // through the shared command instead of the workflow trigger (ENG-317).
     mcp_state.email = Some(state.email.clone());
     // A questionnaire the agent door completes begins its workflow, the same
     // way one the lawyer's form walk or the REST door completes does. The
@@ -4441,7 +4441,7 @@ async fn catalog_certificate_submit(
             .into_response();
     }
 
-    // The issue date is stamped here (web), so it rides the Restate signal
+    // The issue date is stamped here (web), so it rides the DBOS signal
     // value and a replay reuses it deterministically — the worker never
     // reads the clock.
     let issued = chrono::Utc::now().format("%B %-d, %Y").to_string();

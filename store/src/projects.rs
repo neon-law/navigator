@@ -823,7 +823,7 @@ pub(crate) async fn dri_names_by_project(
 /// `DriDigest` Slack notice renders one line per project from.
 ///
 /// `Deserialize` too (unlike [`MatterDirectoryEntry`]): this is the journaled
-/// output of the workflow's `query` step, and Restate must be able to replay
+/// output of the workflow's `query` step, and DBOS must be able to replay
 /// it back out of the journal.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectDriSummary {

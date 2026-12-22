@@ -19,7 +19,6 @@ fn billing_triggers_are_inert_even_with_stale_engine_settings() {
                 .current_dir(&directory)
                 .env_clear()
                 .env("NAVIGATOR_DBOS_BILLING_CANARY_ENABLED", flag)
-                .env("RESTATE_INGRESS_URL", "http://127.0.0.1:1")
                 .env("NAVIGATOR_DBOS_INGRESS_URL", "http://127.0.0.1:1");
             if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
                 command.env("LLVM_PROFILE_FILE", profile);

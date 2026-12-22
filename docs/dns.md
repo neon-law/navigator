@@ -47,17 +47,16 @@ hudson ops dns setup \
 Review the listed `CREATE`, `UPDATE`, and `UNCHANGED` entries. The exact plan is printed before any mutation. Then add
 `--apply` to run that plan. Previews read records and certificate state, but make no record or certificate changes.
 
-The staging deployment serves `www.neonlaw.com`, the one staging host (`views::brand::STAGING_HOST`), with
-`workflows-staging.neonlaw.com` on its gateway address. It holds only sample matters and shows the sample-matters banner
-on every page. The production deployment serves `www.guiebshook.com` — the Firm — as its public host, every other
-Brand's `www` host, and `workflows.neonlaw.com`, on its own gateway address. No Brand has a `staging.` host. The
-separate `neonlaw.org` zone is served by the redirect service, which sends both its apex and `www` host to the
-corresponding path on `https://www.neonlaw.com` with a 301.
+The staging deployment serves `www.neonlaw.com`, the one staging host (`views::brand::STAGING_HOST`), on its gateway
+address. It holds only sample matters and shows the sample-matters banner on every page. The production deployment
+serves `www.guiebshook.com` — the Firm — as its public host, every other Brand's `www` host on its own gateway address.
+No Brand has a `staging.` host. The separate `neonlaw.org` zone is served by the redirect service, which sends both its
+apex and `www` host to the corresponding path on `https://www.neonlaw.com` with a 301.
 
 | Hostnames | Deployment | DNS target |
 | --- | --- | --- |
-| `www.neonlaw.com` / `workflows-staging.neonlaw.com` | the staging deployment | its `<prefix>-gateway-ip` |
-| `www.guiebshook.com` / `workflows.neonlaw.com` | the production deployment | its `<prefix>-gateway-ip` |
+| `www.neonlaw.com` | the staging deployment | its `<prefix>-gateway-ip` |
+| `www.guiebshook.com` | the production deployment | its `<prefix>-gateway-ip` |
 | every other Brand's `www` host | the production deployment | its `<prefix>-gateway-ip` |
 | `neonlaw.org` / `www.neonlaw.org` | the redirect service | `https://www.neonlaw.com` (path-preserving 301) |
 
@@ -383,7 +382,7 @@ release:
    annotation beside the new one, so the apply never detaches a serving certificate. The step refuses past the target
    proxy's 15-certificate limit.
 2. Roll the release while Google issues the new certificate.
-3. After the rollouts, Restate registration, and the asset check, wait until the new certificate reports `Active` for
+3. After the rollouts and the asset check, wait until the new certificate reports `Active` for
    exactly its set and every host answers a trusted TLS handshake (`curl` with the ordinary trust store, never `-k`).
 4. Detach the certificates kept in step 1, and delete every other Firm certificate, including a legacy `navigator-firm`
    or `navigator-firm-next`.

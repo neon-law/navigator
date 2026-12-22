@@ -77,7 +77,7 @@ remain blocked, and this setup does not authorize a live test post.
 ## Confirm the result
 
 The response’s `share_id` is a task receipt. Navigator records it as `provider_task_id`, then polls [publishing
-status](https://business-api.tiktok.com/portal/docs?id=1816387106635778) through journaled Restate steps. Processing,
+status](https://business-api.tiktok.com/portal/docs?id=1816387106635778) through journaled DBOS steps. Processing,
 missing public ids, a draft, and an unknown outcome never count as a public post. An interrupted worker resumes polling
 the retained task without another publish request. An ambiguous request without a receipt requires manual reconciliation
 before another send.

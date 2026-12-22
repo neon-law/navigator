@@ -343,13 +343,13 @@ Template has a questionnaire and the lawyer starts a Live Inquiry Session from a
 
 ## Post-session handoff
 
-Live capture itself stays outside Restate: a WebSocket stream is synchronous, stateful, and replay-unsafe, so it is a
-plain `web` concern, not a durable workflow. The **durable** boundary is at session end. Once the final transcript is
-filed through `document_intake__transcript`, a Restate-durable step routes it to the matter's **DRI** — the responsible
-attorney / person on the intake — so a human owns the transcript for review and confirmation. Modeling this as a durable
-step (rather than a fire-and-forget notification) means the handoff survives a crash, is journaled, and is auditable —
-the same diligence story as retainer dispatch ([`docs/durable-workflows.md`](durable-workflows.md)). The notification
-carries identifiers only (session id, notation id, DRI person id) — never transcript text
+Live capture itself stays outside durable execution: a WebSocket stream is synchronous, stateful, and replay-unsafe, so
+it is a plain `web` concern, not a durable workflow. The **durable** boundary is at session end. Once the final
+transcript is filed through `document_intake__transcript`, a DBOS step routes it to the matter's **DRI** — the
+responsible attorney / person on the intake — so a human owns the transcript for review and confirmation. Modeling this
+as a durable step (rather than a fire-and-forget notification) means the handoff survives a crash, is journaled, and is
+auditable — the same diligence story as retainer dispatch ([`docs/durable-workflows.md`](durable-workflows.md)). The
+notification carries identifiers only (session id, notation id, DRI person id) — never transcript text
 ([`docs/observability.md`](observability.md)).
 
 ## Route sketch
@@ -390,6 +390,6 @@ surfaces.
 - Findings cite transcript segment ids as evidence.
 - Speaker labels can be mapped to Persons/roles after the provider emits them.
 - Ending the session files the final transcript through `document_intake__transcript`.
-- Ending the session routes the filed transcript to the matter DRI through a Restate-durable handoff step.
+- Ending the session routes the filed transcript to the matter DRI through a DBOS-durable handoff step.
 - No Coverage Finding becomes a confirmed Answer without lawyer action.
 - Logs and traces include identifiers, counts, statuses, and latency only; never transcript text or answer bodies.

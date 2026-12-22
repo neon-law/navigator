@@ -35,7 +35,7 @@ beneath it.
    question-and-answer walk. See [`notation-authoring.md`](notation-authoring.md).
 
 3. **Workflow** — the `workflow:` block: composable `<prefix>__<discriminator>` step states that `workflows-service`
-   executes against Restate. See [`durable-workflows.md`](durable-workflows.md) and the Workflow Runtime entry in
+   executes on DBOS. See [`durable-workflows.md`](durable-workflows.md) and the Workflow Runtime entry in
    [`glossary/`](glossary/README.md).
 
 4. **Body** — the Markdown prose below the frontmatter fence, carrying `{{question_code}}` and `{{type__role.field}}`
@@ -166,8 +166,8 @@ to. **The Template declares the questionnaire; the Notation asks it.**
   [`portal::retainer_walk`](../portal/src/retainer_walk.rs): one question per request, one [Answer](#answer) per
   advance, one [Notation Event](glossary/notation-event.md) per transition. The walker shares its runtime surface with
   the [Workflow Runtime](glossary/workflow-runtime.md) — both implement `workflows::StateMachineRuntime`, keyed by
-  `MachineKind` and `notation_id` — so a single Restate virtual object per Notation hosts both timelines on one logical
-  journal. See [`docs/retainer_intake.md`](retainer_intake.md) for the end-to-end walkthrough.
+  `MachineKind` and `notation_id` — so one DBOS execution per Notation hosts both timelines on one logical journal. See
+  [`docs/retainer_intake.md`](retainer_intake.md) for the end-to-end walkthrough.
 
 ### Reaching END begins the workflow
 

@@ -139,7 +139,7 @@ pub struct GeneratedPdfRef {
 /// Produce the document, persist it, and — except for an onboarding
 /// review render — file it into the matter as a content-addressed
 /// document `assets` row. The single side effect of a `generate_pdf`
-/// step; callers wrap it in `ctx.run` (worker) or call it inline
+/// step; callers wrap it in a durable step (worker) or call it inline
 /// (`DispatchingRuntime`) so it is journaled / idempotent on replay.
 /// Idempotent by construction: the same payload writes the same bytes
 /// to the same object key, and `ingest_bytes` dedups storage by SHA-256.

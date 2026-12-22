@@ -7,16 +7,16 @@
 //! document *inline* — no separate `workflows-service` worker process
 //! required. Used by:
 //!
-//! - Local `cargo run -p neon` (no Restate broker → falls back to
+//! - Local `cargo run -p neon` (no DBOS worker → falls back to
 //!   `InMemoryRuntime`; without this wrapper the welcome email
 //!   never fires locally because there's no worker to consume the
 //!   step).
 //! - The BDD suite (`features/`), which runs the same in-process
 //!   path the local dev binary uses.
 //!
-//! Production keeps the trigger → broker → worker shape: `web` POSTs
-//! to Restate Cloud, and `workflows-service` (the actual worker pod)
-//! does the dispatch. Wrapping the prod `RestateRuntime` in
+//! Production keeps the trigger → worker shape: `web` POSTs to the
+//! worker's DBOS ingress, and `workflows-service` (the actual worker pod)
+//! does the dispatch. Wrapping the production runtime in
 //! `DispatchingRuntime` would double-send.
 
 use async_trait::async_trait;
@@ -76,7 +76,7 @@ impl DispatchingRuntime {
 
     /// Run the matching step side effect inline through the shared
     /// [`dispatch_step`] registry — the same arm the `workflows-service`
-    /// worker runs inside `ctx.run`. `email_send__*` POSTs through the
+    /// worker runs inside its `dispatch-step` step. `email_send__*` POSTs through the
     /// wrapped `EmailService`, `generate_pdf__*` renders + persists via
     /// the wrapped `StorageService`, and the submission steps
     /// (`mailroom_send`, `certified_mail`, `e_filing`, `filing__*`)
@@ -355,7 +355,7 @@ END: {}
         // A transition landing on `generate_pdf__*` decodes the
         // DocumentPayload from the signal value and renders + persists
         // the PDF through the wrapped StorageService — mirroring the
-        // worker's ctx.run dispatch.
+        // worker's dispatch step.
         let spec_yaml = r"
 BEGIN:
   approved: generate_pdf__retainer_pdf

@@ -144,7 +144,7 @@ impl ClassifierAttempt {
     }
 }
 
-/// The run's classifier step, outside `ctx.run`'s journaling — pub so a
+/// The run's classifier step, outside the DBOS step journal — pub so a
 /// synthetic-provider test can call the exact logic the real workflow runs,
 /// as the summary lane's `summarize_provider` does. Exhausted retries,
 /// truncated output, and unparseable output all decay to `output: None`

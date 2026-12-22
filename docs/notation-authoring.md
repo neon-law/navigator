@@ -17,8 +17,8 @@ A **Template** is a static blueprint: one markdown file with YAML frontmatter, c
 is that Template come to life — one running instance bound to a [Person](glossary/person.md) (the respondent), exactly
 one [Project](glossary/project.md), and optionally an [Entity](glossary/entity.md) — advancing through two state
 machines the Template declares. In client English a Notation-in-a-Project is the **Engagement** (or **Retainer**). The
-Template *declares*; Restate *runs*. Everything below is about writing good Templates and growing what their workflows
-can do.
+Template *declares*; DBOS *runs*. Everything below is about writing good Templates and growing what their workflows can
+do.
 
 ## Where templates live
 
@@ -99,10 +99,10 @@ only a unique path directly to `lawyer_review`, or through one `intake_persisted
 driver fires the declared transition signals. A path requiring another action must complete that action through its own
 command. The notation stays at review until the lawyer acts.
 
-Two machines, one journal: questionnaire and workflow are hosted on a single Restate virtual object keyed by the
-notation's id, so their signals serialize and can never interleave. State is **append-only** — every transition writes a
-`notation_events` row, and the current state is the latest row's `to_state`. Nothing is ever updated in place, so the
-full history of a matter is replayable for audit.
+Two machines, one journal: questionnaire and workflow are checkpointed under the notation's id, so their transitions
+serialize and can never interleave. State is **append-only** — every transition writes a `notation_events` row, and the
+current state is the latest row's `to_state`. Nothing is ever updated in place, so the full history of a matter is
+replayable for audit.
 
 ## The typed question grammar
 
@@ -317,12 +317,12 @@ today:
 | `extract__*` | Seam | Estate inputs mined from transcript; advanced on completion. | The firm is working on it |
 | `analysis__*` | Seam | Contract review flags playbook deviations; wait state. | The firm is working on it |
 | `document_drafts__*` | Implemented | Web renders drafts into review rows. | Preparing your document |
-| `generate_pdf__retainer_pdf` | Implemented | Worker renders and stores it in `ctx.run`. | Preparing your document |
+| `generate_pdf__retainer_pdf` | Implemented | Worker renders and stores it durably. | Preparing your document |
 | `sent_for_signature__pending` | Implemented | Waits for signature_received. | Awaiting your signature |
 | `notarization` | State-only | Trust/will signing state; human act. | Signing before a notary |
 | `_signature` | State-only | Trust/will signing state; a human act, no worker side effect. | Signatures needed |
 | `firm_signature` | State-only | Firm signs closing letter; human act. | Awaiting the firm's signature |
-| `mailroom_send` | Implemented | Worker records a `filings` row in `ctx.run`. | The firm is mailing it |
+| `mailroom_send` | Implemented | Worker records a `filings` row in a checkpointed step. | The firm is mailing it |
 | `certified_mail` | Implemented | Worker submission step; records `filings` post-review. | The firm is mailing it |
 | `e_filing` | Implemented | Worker submission step; records `filings` post-review. | Being filed |
 | `filing__*` | Implemented | Worker submission step; records `filings` post-review. | Being filed |
@@ -330,11 +330,10 @@ today:
 | `mailroom_receive` | State-only | Inbound notice logged by webhook. | Waiting on a notice from the government office |
 | `witnesses` | State-only | Respondent witnesses sign; resolves to Signature. | Signatures needed |
 
-Durability is Restate's: each side effect is wrapped in `ctx.run`, so a replay reuses the cached result instead of
-re-emailing or double-inserting. In prod the worker dials Restate Cloud; in KIND it dials the in-cluster Operator. The
-"State-only" rows are the contract for steps with no worker side effect yet. The drift-guard test
-`workflows::step::tests::drift_guard_every_step_prefix_is_documented` fails if `step_kind_for` gains a prefix
-(`STEP_PREFIXES`) this table never mentions, so the status here cannot silently rot.
+Durability is DBOS's: each side effect is a checkpointed step, so a replay reuses the recorded result instead of
+re-emailing or double-inserting. The "State-only" rows are the contract for steps with no worker side effect yet. The
+drift-guard test `workflows::step::tests::drift_guard_every_step_prefix_is_documented` fails if `step_kind_for` gains a
+prefix (`STEP_PREFIXES`) this table never mentions, so the status here cannot silently rot.
 
 The `onchain__*` row is "Scaffolded": the step kind, the dispatch arm, and the durable `attestations` table are
 implemented and tested, but the on-chain write itself is deferred. The chain is isolated behind the
@@ -364,16 +363,16 @@ entry, not a second dispatch match.
   so it is a plain dispatch fn behind one `StepKind`, not a trait.
 
 The step layer routes through one registry, `workflows::dispatch_step`, keyed by `StepKind`. Both callers — the
-`workflows-service` worker (`notation_service::workflow_signal`, which wraps the call in `ctx.run`) and the in-process
-dev/BDD runtime (`DispatchingRuntime::maybe_dispatch`, which calls it inline) — share that one arm, so a new step is
-added once, not twice. To add a step kind with a worker side effect:
+`workflows-service` worker (`dbos_notation`, which wraps the call in a checkpointed step) and the in-process dev/BDD
+runtime (`DispatchingRuntime::maybe_dispatch`, which calls it inline) — share that one arm, so a new step is added once,
+not twice. To add a step kind with a worker side effect:
 
 1. **Name the prefix + kind.** Add a `StepKind` variant and its `(prefix, StepKind)` row to `STEP_PREFIXES` in
    `workflows/src/step.rs`, plus the actor class in `StepKind::actor`. Document it in the status table above (the
    drift-guard test enforces this).
 2. **Write the dispatch fn + payload.** Add `<kind>.rs` with a serde payload (internally tagged on `kind`, like
    `DocumentPayload` / `IntakeArtifact`) and an `async fn dispatch_<kind>(deps…, payload) -> Result<_, _>` that performs
-   the *one* side effect and returns — no `ctx.run`, no journaling; durability is the caller's.
+   the *one* side effect and returns — no checkpointing; durability is the caller's.
 3. **Register one arm.** Add the `StepKind` to `dispatches_side_effect` and one match arm to `dispatch_step` in
    `workflows/src/dispatch.rs`, decoding the payload from the signal `value` and calling your dispatch fn with the
    `StepDeps` providers (`email`, `storage`, optional `db`). The worker and the in-process runtime pick it up for free.
@@ -381,7 +380,7 @@ added once, not twice. To add a step kind with a worker side effect:
    the payload, JSON-serializes it, and passes it as the signal `value`. The artifact for an intake step is
    phone-friendly: a text paste, a file, or a link — never "scan a PDF".
 
-Keep the `ctx.run` boundary in the worker, never inside `dispatch_step`: a registry that journaled its own side effect
+Keep the checkpoint boundary in the worker, never inside `dispatch_step`: a registry that journaled its own side effect
 would reintroduce the duplicate-effect bug on replay.
 
 ## Documents, PDFs, and Word
@@ -392,7 +391,7 @@ one notation evaluator for bare placeholders, dotted fields, and aggregate loops
 placeholders first, then expand signature anchors into Typst blocks and the e-signature manifest. The retainer flow
 threads the evaluated Typst source to the **worker** as a `DocumentPayload` on the `approved` signal; the
 `generate_pdf__retainer_pdf` step calls `pdf::render` and persists the bytes through the `cloud::StorageService` seam
-(`FsStorage` in dev, GCS in prod) at `notations/<id>/retainer.pdf`, wrapped in `ctx.run` for replay-idempotent
+(`FsStorage` in dev, GCS in prod) at `notations/<id>/retainer.pdf`, wrapped in a checkpointed step for replay-idempotent
 durability. `web` reads the PDF back from storage to hand to the signature provider. This is one-directional: template →
 fresh PDF.
 
@@ -818,9 +817,9 @@ route advance a signed retainer to END (see External integrations above).
    loudly rather than emitting a silent blank.
 3. ~~**Promote the planned filing/mail steps to real handlers.**~~ **Shipped.** `mailroom_send`, `certified_mail`,
    `e_filing`, and `filing__*` are worker-dispatched steps that record a durable `filings` row (the firm's proof of what
-   was filed) in `ctx.run`; compliance flows (e.g. the Nevada annual report) run end-to-end to END instead of parking.
-   `lawyer_review_precedes_submission` proves — on every bundled spec — that no submission side effect fires before the
-   review gate. (`notarization` stays a human act; `mailroom_receive` is inbound.)
+   was filed) in a checkpointed step; compliance flows (e.g. the Nevada annual report) run end-to-end to END instead of
+   parking. `lawyer_review_precedes_submission` proves — on every bundled spec — that no submission side effect fires
+   before the review gate. (`notarization` stays a human act; `mailroom_receive` is inbound.)
 4. ~~**Make language access explicit in intake.**~~ **Dropped.** Navigator is English-only, so intake records no
    language preference and `notation_session` renders the base question prompt directly. See
    [`AGENTS.md`](../AGENTS.md).

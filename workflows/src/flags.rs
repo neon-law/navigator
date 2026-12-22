@@ -1,9 +1,9 @@
 //! The per-workflow DBOS switches, readable without the `dbos` feature.
 //!
 //! Every caller of a ported service — `web`, the thin trigger binaries, the
-//! worker's own Restate handlers — reads the same strict `true` / `false`
-//! switch to choose between the worker's DBOS ingress and the Restate
-//! ingress. Those callers do not host the executor, and several crates
+//! worker's own handlers — reads the same strict `true` / `false`
+//! switch to choose between the worker's DBOS ingress and the fallback
+//! path. Those callers do not host the executor, and several crates
 //! depend on `workflows` without its `dbos` feature, so the parser lives
 //! outside the feature gate. `dbos_engine` re-exports both items so the
 //! established `workflows::dbos_engine::flag_enabled` path keeps resolving.

@@ -908,7 +908,7 @@ pub async fn ingest_bytes(
 }
 
 /// Ingest one artifact exactly once for a `(Project, filename, content)`
-/// identity. Restate replay may run the caller again after the asset row was
+/// identity. A DBOS replay may run the caller again after the asset row was
 /// committed; returning that row prevents a second internal document record
 /// while retaining the ordinary content-addressed storage semantics.
 pub async fn ingest_bytes_exactly_once(

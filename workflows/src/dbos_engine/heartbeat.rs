@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::heartbeat::{heartbeat_message, HeartbeatReport};
 
-/// The registered workflow name, shared with the Restate service.
+/// The registered workflow name.
 pub const WORKFLOW: &str = "Heartbeat";
 
 /// The schedule's period: 00:00, 06:00, 12:00, and 18:00 UTC.

@@ -113,7 +113,7 @@ set -a; source .devx/env; set +a
 cargo run -p hudson -- dev worker-reload
 ```
 
-The command rebuilds, loads, and waits for the RestateDeployment. Then retry the site intake page.
+The command rebuilds, loads, and waits for the worker. Then retry the site intake page.
 
 ## Cleaning up
 

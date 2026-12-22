@@ -76,7 +76,7 @@ pub(super) fn verified_native_database(root: &Path, cfg: &KindConfig) -> Result<
 }
 
 /// Provision only a genuinely fresh native database, or verify the exact
-/// resource recorded by this worktree. No Source client or Restate CLI is used.
+/// resource recorded by this worktree. No Source client is used.
 pub(super) fn up_native_in(root: &Path, cfg: &KindConfig, no_deps: bool) -> Result<()> {
     use super::native_profile::{self, Intent};
     use store::postgres::native_origin;

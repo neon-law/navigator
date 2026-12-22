@@ -80,14 +80,14 @@ set -a; source .devx/env; set +a
 Use the application-role connection in `.devx/env`; it verifies the loopback server against the task-owned CA. A fresh
 KIND tier creates a unique PostgreSQL database and records its [Database
 Origin](../../../docs/glossary/database-origin.md) before seeding through admitted accessors. It cohosts DBOS in `web`
-without creating Source or Restate services. Repeated startup verifies the same origin; unknown or partial authority
-requires explicit recovery, never synthetic captured receipts or a replacement database.
+without creating Source services. Repeated startup verifies the same origin; unknown or partial authority requires
+explicit recovery, never synthetic captured receipts or a replacement database.
 
 Existing legacy KIND descriptors and the explicit host-process `--runtime native` topology retain their compatibility
 contracts. Captured bootstrap holds writers, verifies a real export, and enrolls scopes before seeding. The native
 deploy browser gate provisions through the ordinary quickstart CLI, then requires exact-image nonroot, admission,
-persisted DBOS workflow replay across host/image restart and hydrated-browser acceptance without Source or Restate.
-Focused unit fixtures are separate from either application topology and do not certify those complete gates.
+persisted DBOS workflow replay across host/image restart and hydrated-browser acceptance without Source. Focused unit
+fixtures are separate from either application topology and do not certify those complete gates.
 
 See [kind-local-dev](../kind-local-dev/SKILL.md) for profile and retry boundaries. Tear down only your own tier with
 `cargo run -p hudson -- dev worktree-env down --path "$PWD"`. Initialization or passing fixture checks do not certify

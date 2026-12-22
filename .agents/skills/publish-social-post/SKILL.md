@@ -40,12 +40,11 @@ approved wording. Use `body_markdown` for the website article.
 
 Verify the deployment accepts caption fields before claiming they are saved.
 
-Scheduling runs on Restate: `portal/src/blog_api.rs::queue_publication` starts `SocialPublisher`, whose durable sleep
-waits for the publication time in `workflows-service/src/social_publisher.rs`; its reconciler recovers scheduled Posts
-through the same engine. DBOS runs neither social workflow (see
-[`dbos-cutover-matrix.md`](../../../docs/dbos-cutover-matrix.md)); do not claim that enabling DBOS migrates this path. A
-cutover must preserve authorization, stable publication identity, receipt reconciliation, and the production-only egress
-gate, and prove restart/replay without duplicate provider sends.
+Scheduling runs on DBOS: `portal/src/blog_api.rs::queue_publication` starts `SocialPublisher`, whose durable sleep waits
+for the publication time in `workflows-service/src/dbos_social_publisher.rs`; its reconciler recovers scheduled Posts
+through the same engine (see [`dbos-cutover-matrix.md`](../../../docs/dbos-cutover-matrix.md)). Changes must preserve
+authorization, stable publication identity, receipt reconciliation, and the production-only egress gate, and prove
+restart/replay without duplicate provider sends.
 
 Sources: `portal/src/blog_api.rs` (`record`, `prepare`, `queue_publication`),
 `webapp/src/brand_blog_posts.rs::schedule_post_form`, `store/src/posts.rs::validate_copy`, and

@@ -4,8 +4,7 @@
 //! The draft predicate and the deletes are [`store::notation_reset`]'s. This
 //! module owns what one run discovers, the counts it reports, and the one
 //! message it posts to the deployment's internal messages channel. The
-//! Restate workflow (`workflows-service`) and the DBOS workflow
-//! ([`crate::dbos_engine::notation_reset`]) both run this core.
+//! DBOS workflow ([`crate::dbos_engine::notation_reset`]) runs this core.
 //!
 //! Every message names the environment, counts, a duration, and the ids that
 //! failed to delete; never a client, a matter, or a Project code.

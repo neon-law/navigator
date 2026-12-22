@@ -44,8 +44,8 @@ impl Context {
     }
 }
 
-/// DBOS ids are global across workflow names, unlike Restate's service/key
-/// pair. Preserve the Restate run key as the suffix of the namespaced id.
+/// DBOS ids are global across workflow names, so the run key is the suffix of the
+/// namespaced id.
 #[must_use]
 pub fn workflow_id(run_id: &str) -> String {
     format!("{WORKFLOW}:{run_id}")

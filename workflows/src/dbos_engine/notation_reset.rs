@@ -1,8 +1,8 @@
 //! The daily `NotationReset` deletes Notation drafts older than 24 hours
 //! and stored preview drafts, then posts to the internal messages channel.
 //!
-//! The workflow id is `NotationReset-<UTC date>`, the same day key the Restate
-//! trigger uses. Steps are `discover`, one `delete-notation-<id>` or
+//! The workflow id is `NotationReset-<UTC date>`, the day key that makes a
+//! same-day re-fire a no-op. Steps are `discover`, one `delete-notation-<id>` or
 //! `delete-preview-<id>` per draft, then `post`. A delete repeated by recovery
 //! is safe without an effect key: it re-reads the row and reports
 //! `AlreadyGone` or deletes nothing. Slack's `chat.postMessage` takes no
@@ -12,7 +12,7 @@
 //! The schedule starts today's 04:20 UTC slot only within
 //! [`LATE_START_WINDOW`] of it ([`daily::LateStart::Within`]). An executor
 //! started later waits for tomorrow, so switching engines mid-day never
-//! repeats the Restate run and never deletes drafts made since 04:20.
+//! repeats that day's run and never deletes drafts made since 04:20.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,8 +33,7 @@ use crate::notation_reset::{
 use crate::SlackBot;
 
 pub const WORKFLOW: &str = "NotationReset";
-/// Independent opt-in keeps the Restate CronJob as the active schedule until
-/// the deployment explicitly switches engines.
+/// Independent opt-in: the schedule runs only when the deployment sets it.
 pub const ENABLED_ENV: &str = "NAVIGATOR_DBOS_NOTATION_RESET_ENABLED";
 /// How late after 04:20 UTC an executor may still start today's reset.
 pub const LATE_START_WINDOW: Duration = Duration::from_mins(15);
@@ -111,7 +110,7 @@ pub fn system_clock() -> Clock {
     Arc::new(Utc::now)
 }
 
-/// 04:20 UTC, the Restate CronJob's time.
+/// 04:20 UTC.
 #[must_use]
 pub fn slot_time() -> NaiveTime {
     NaiveTime::from_hms_opt(4, 20, 0).unwrap_or(NaiveTime::MIN)

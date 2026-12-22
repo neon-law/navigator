@@ -45,7 +45,6 @@ async fn twilio_sms_joins_the_summary_lane_and_dedupes_redelivery() {
             )
             .env("NAVIGATOR_POSTGRES_SSLMODE", "disable")
             .env(workflows::trigger::DBOS_INGRESS_TOKEN_ENV, TOKEN)
-            .env_remove("RESTATE_BROKER_URL")
             .kill_on_drop(true);
         let mut child = child.spawn().unwrap();
         if let Ok(status) = tokio::time::timeout(Duration::from_secs(90), child.wait()).await {

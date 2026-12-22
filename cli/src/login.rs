@@ -2,7 +2,7 @@
 //! that lands a short-lived (1h) bearer token on disk, after which the
 //! CLI drives the firm's matter flow against the live site.
 //!
-//! Mirrors `gcloud` / `restate`: `login` opens a one-shot loopback
+//! Mirrors `gcloud`: `login` opens a one-shot loopback
 //! listener, sends the browser to `/auth/cli/start`, and receives the
 //! minted token back on the loopback. The token is the SAME signed
 //! `SessionData` blob the browser cookie carries — the server resolves it

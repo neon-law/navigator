@@ -111,7 +111,7 @@ explicit recovery. It never resets retained history or replaces receipts.
 The `.github/workflows/deploy.yml` browser gate provisions its native tier through the ordinary quickstart CLI, then
 requires exact-image nonroot, native admission, persisted DBOS workflow replay across host/image restart, and all three
 hydrated browser suites. Independent practice previews use owned PostgreSQL fixtures. Explicit compatibility suites
-retain their own Source/Restate fixtures; a focused local pass does not certify the full gate.
+retain their own Source fixtures; a focused local pass does not certify the full gate.
 
 Forgejo is opt-in: `cargo run -p hudson -- dev forgejo up` reuses the retained PostgreSQL server and adds Forgejo and an
 Actions runner to the sourced tier, signing in through Rauthy; `dev forgejo smoke` proves it. See

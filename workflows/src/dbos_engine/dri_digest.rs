@@ -19,8 +19,7 @@ use crate::firm_slack::{DeploymentSlackFirm, SLACK_FIRM_ENV};
 use crate::Notifier;
 
 pub const WORKFLOW: &str = "DriDigest";
-/// Independent opt-in keeps the Restate CronJob as the active schedule until
-/// the deployment explicitly switches engines.
+/// Independent opt-in: the schedule runs only when the deployment sets it.
 pub const ENABLED_ENV: &str = "NAVIGATOR_DBOS_DRI_DIGEST_ENABLED";
 const RETRY_START: Duration = Duration::from_mins(1);
 const NOTIFY_ATTEMPTS: u32 = 5;

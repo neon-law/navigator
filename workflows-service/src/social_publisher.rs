@@ -175,8 +175,8 @@ impl SocialPublisherService {
 
 /// The destination set and copy of a still-scheduled Post, read back from the
 /// store at run time. `None` when the Post is gone, no longer scheduled, or
-/// rescheduled since the request was made. Shared by the Restate handler and
-/// the DBOS twin's `load-scheduled-post` step.
+/// rescheduled since the request was made. Shared with the DBOS
+/// workflow's `load-scheduled-post` step.
 pub(crate) async fn scheduled_post_snapshot(
     application_store: &ApplicationStore,
     post_id: Uuid,
@@ -259,9 +259,8 @@ pub struct Publisher {
 
 impl Publisher {
     /// Assembles a publisher from its live dependencies with the default
-    /// provider endpoints. The Restate services and the DBOS twin drive the
-    /// same instance of this type; tests override the endpoints afterwards
-    /// with `set_endpoints`.
+    /// provider endpoints. The DBOS workflow drives an instance of this type; tests override
+    /// the endpoints afterwards with `set_endpoints`.
     #[must_use]
     pub fn with_parts(
         application_store: ApplicationStore,
@@ -286,8 +285,7 @@ impl Publisher {
 
     /// Override the social egress gate. The DBOS twin's integration tests run
     /// without the deployment's egress environment (which denies by default),
-    /// so they supply the same permissive gate the Restate tests construct
-    /// directly.
+    /// so they supply a permissive gate.
     #[must_use]
     pub fn with_egress(mut self, egress: SocialEgressGate) -> Self {
         self.egress = egress;
@@ -295,9 +293,9 @@ impl Publisher {
     }
 
     /// Override the public address a provider fetches a video Asset from.
-    /// The Restate in-file tests build their publisher directly with a
-    /// synthetic origin; the DBOS twin's integration tests reach the same
-    /// override through this builder.
+    /// The in-file tests build their publisher directly with a
+    /// synthetic origin; the integration tests reach the same override
+    /// through this builder.
     #[must_use]
     pub fn with_video_url(mut self, video_url: fn(&str) -> String) -> Self {
         self.video_url = video_url;

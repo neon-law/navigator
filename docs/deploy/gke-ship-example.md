@@ -7,9 +7,8 @@ the cluster** onto an already-published image.
 
 The reconcile/render mechanics (the CLI-embedded manifest tree, the unconditional `kubectl apply -k`, the
 placeholder→coordinate table) are owned by [`gke-prod.md`](../gke-prod.md#manifest-delivery); the operational roll
-recipe (tag resolution, the Secret-invariant check, the concurrent rollout, the Restate re-registration, and the
-secret-rotation "no-rebuild push") is owned by [`cloud-operations.md`](../cloud-operations.md). This page is only a
-short worked example.
+recipe (tag resolution, the Secret-invariant check, the concurrent rollout, and the secret-rotation "no-rebuild push")
+is owned by [`cloud-operations.md`](../cloud-operations.md). This page is only a short worked example.
 
 ## The new model in one breath
 

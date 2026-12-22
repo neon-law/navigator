@@ -50,8 +50,8 @@ brand:
   firm_address: "123 Main St Ste 100, Springfield, IL 62701"
 
   # Public origin + DNS apex. `base_url` is where email logos and
-  # absolute links resolve; `primary_domain` hardens the Restate
-  # re-register URL and canonical-host checks.
+  # absolute links resolve; `primary_domain` hardens
+  # canonical-host checks.
   base_url: "https://app.acme.example"
   primary_domain: "acme.example"
 

@@ -2,7 +2,7 @@
 
 Every cloud deployment is an independent trust boundary. A deployment may share a vendor tenant or GCP project only when
 the provider requires that shape, but it never shares an application credential, webhook secret, signing key, sender
-identity, Drive root, Restate journal, or GitHub organization with another deployment.
+identity, Drive root, or GitHub organization with another deployment.
 
 The rows below are the attachment records — one per deployment directory:
 
@@ -134,13 +134,6 @@ service account, delegated user, JSON key, and domain-wide-delegation grant serv
 Admin must authorize that service account's OAuth client ID. Staging uses a root of its own in that Workspace, and firm
 production uses its separate production root. The Drive key blocks live in each deployment's `deployments/<name>/` tree;
 see [`environments.md`](environments.md#matter-storage-and-workspace-attachment).
-
-## Restate: three journals
-
-Create a Restate Cloud account and one environment per deployment. Arrange a plan that supports three environments and
-the production availability requirements. Create a separate full-permission API key for each environment and store only
-its broker URL, ingress URL, admin URL, and token in the matching deployment's `secrets.enc.yaml`. Register and verify
-`workflows-service` independently in every environment.
 
 ## Completion record
 

@@ -68,7 +68,7 @@ pub fn is_dispatched_submission(state: &StateName) -> bool {
 }
 
 /// Record the submission in `filings`. The single side effect of a
-/// submission step; callers wrap it in `ctx.run` (worker) or call it
+/// submission step; callers wrap it in a durable step (worker) or call it
 /// inline (`DispatchingRuntime`). The `filings` row's `kind` is the
 /// state-name prefix (`mailroom_send`, `filing`, …).
 pub async fn dispatch_compliance(
