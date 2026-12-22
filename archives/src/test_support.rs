@@ -120,3 +120,31 @@ impl StorageService for CollisionStorage {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::CollisionStorage;
+    use cloud::{StorageError, StorageService};
+
+    #[tokio::test]
+    async fn the_locked_double_is_create_only_reports_sizes_and_signs_nothing() {
+        let storage = CollisionStorage::locked();
+        storage
+            .put_immutable("a/key", b"abc", "text/plain")
+            .await
+            .unwrap();
+        assert!(storage
+            .put_immutable("a/key", b"abcd", "text/plain")
+            .await
+            .is_err());
+        assert_eq!(storage.head("a/key").await.unwrap().unwrap().size_bytes, 3);
+        assert!(storage.head("a/other").await.unwrap().is_none());
+        let unsigned = storage
+            .signed_url("a/key", std::time::Duration::from_secs(1))
+            .await;
+        assert!(matches!(
+            unsigned,
+            Err(StorageError::Unsupported("signed URLs"))
+        ));
+    }
+}

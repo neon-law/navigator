@@ -2013,4 +2013,22 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+
+    #[tokio::test]
+    async fn a_reader_pool_holds_one_connection_to_its_source() {
+        store::test_support::with_postgres(async {
+            let db = store::postgres::PostgresDb::application().await.unwrap();
+            let pool = reader_pool(db.pool().connect_options().as_ref().clone())
+                .await
+                .unwrap();
+            assert_eq!(pool.options().get_max_connections(), 1);
+            let one: i32 = sqlx::query_scalar("SELECT 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(one, 1);
+            pool.close().await;
+        })
+        .await;
+    }
 }

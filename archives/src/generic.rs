@@ -170,4 +170,13 @@ mod tests {
             .unwrap();
         assert_eq!(column.value(0), r#"["lawyer","admin"]"#);
     }
+
+    #[test]
+    fn rows_that_are_not_objects_are_refused() {
+        let refused = super::first_object_keys(&[serde_json::json!(7)]).unwrap_err();
+        assert!(
+            refused.to_string().ends_with("JSON objects, got 7"),
+            "{refused}"
+        );
+    }
 }

@@ -184,4 +184,13 @@ mod tests {
         })
         .await;
     }
+
+    #[test]
+    fn a_write_past_the_byte_bound_is_refused() {
+        use std::io::Write as _;
+        let mut buffer = Buffer::new(2);
+        buffer.write_all(b"ab").unwrap();
+        assert!(buffer.write_all(b"c").is_err());
+        assert_eq!(buffer.into_bytes(), b"ab");
+    }
 }
