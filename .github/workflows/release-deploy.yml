@@ -330,7 +330,7 @@ jobs:
           fi
 
       - name: authenticate to the staging project
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ secrets.STAGING_SHIP_WIF_PROVIDER }}
           service_account: ${{ secrets.STAGING_SHIP_SERVICE_ACCOUNT }}
@@ -536,7 +536,7 @@ jobs:
           fi
 
       - name: authenticate to the production project
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ secrets.PRODUCTION_SHIP_WIF_PROVIDER }}
           service_account: ${{ secrets.PRODUCTION_SHIP_SERVICE_ACCOUNT }}
