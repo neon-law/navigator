@@ -4504,7 +4504,12 @@ fn version_body(get: impl Fn(&str) -> Option<String>) -> serde_json::Value {
     // `NAVIGATOR_STAGING` decides staging, never the host; `null` when the
     // flag is malformed. The fleet bump refuses a canary that is not `true`.
     let staging = store::config::staging_from(&get).ok();
+    // The one host that serves this deployment's workspace (`/app`), the API
+    // and CLI sign-in. The CLI reads it to send a Brand host's API calls
+    // there; `null` when the deployment names none.
+    let canonical_host = get("CANONICAL_HOST").filter(|host| !host.is_empty());
     serde_json::json!({
+        "canonical_host": canonical_host,
         "release": release,
         "commit": commit,
         "commit_full": commit_full,
@@ -4636,6 +4641,27 @@ mod version_tests {
                     .flatten()
             });
             assert_eq!(body["staging"], staging, "{flag:?}");
+        }
+    }
+
+    /// `/version` names the deployment's canonical host, or `null` when it
+    /// configures none.
+    #[test]
+    fn version_reports_the_canonical_host() {
+        for (configured, reported) in [
+            (
+                Some("www.example.test"),
+                serde_json::json!("www.example.test"),
+            ),
+            (Some(""), serde_json::Value::Null),
+            (None, serde_json::Value::Null),
+        ] {
+            let body = super::version_body(|key| {
+                (key == "CANONICAL_HOST")
+                    .then(|| configured.map(str::to_owned))
+                    .flatten()
+            });
+            assert_eq!(body["canonical_host"], reported, "{configured:?}");
         }
     }
 

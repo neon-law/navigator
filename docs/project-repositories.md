@@ -109,12 +109,17 @@ live Project has no private Notion page, `--from-live` records `not provisioned`
 `--private-notion-page` must agree with the live Project. A Firm administrator can pass `none` to either private
 collaboration flag to clear that live coordinate and write `not provisioned` to the manifest. The gate rejects missing
 or malformed coordinates. Shared Slack and Notion handles are optional. `host` is a hostname; `name` is a Project code.
-An Owner or Admin with authority over the target Firm may also change live ownership with `navigator project set <code>
---firm <firm-name> --brand <brand-key>`. Supply the pair together; the server checks the Firm wears that brand. This
-updates the live row and the manifest ownership coordinates. A practice Brand host determines the Brand and its owning
-Firm. The live gate checks declared ownership fields against those coordinates, and `project set --from-live` removes
-redundant fields once the host and live Brand agree. On a general software host, use the explicit `project.firm` UUID
-and `project.brand` pair to preserve the Project's Brand. Use `--dry-run` to preview manifest and live-row changes. `GET
+`host` may name the deployment's canonical host or a Brand's `www` host on it. The CLI asks that host's `/version` which
+`canonical_host` serves the deployment, confirms the canonical host reports itself and the same `staging` flag, and
+records the answer in `~/.navigator.json` for a day. API calls, sign-in, and the stored session then use the canonical
+host, and a host check treats the two as one deployment. Staging and production never resolve to each other. Links a
+client opens, such as portal invitations and `{{project.matter_page_url}}`, still use the Project's Brand. An Owner or
+Admin with authority over the target Firm may also change live ownership with `navigator project set <code> --firm
+<firm-name> --brand <brand-key>`. Supply the pair together; the server checks the Firm wears that brand. This updates
+the live row and the manifest ownership coordinates. A practice Brand host determines the Brand and its owning Firm. The
+live gate checks declared ownership fields against those coordinates, and `project set --from-live` removes redundant
+fields once the host and live Brand agree. On a general software host, use the explicit `project.firm` UUID and
+`project.brand` pair to preserve the Project's Brand. Use `--dry-run` to preview manifest and live-row changes. `GET
 /app/api/firms` lists each authorized Firm's `id`, `name`, `slug`, and `brands` (the keys it wears). `project create`
 and `project scaffold` accept paired `--firm <firm-name> --brand <key>` flags, validating the selection before creating
 contacts or opening the matter. Omit both to use the deployment's default brand. Scaffold records the opened Project's
@@ -888,10 +893,9 @@ Forgejo rejects the Firm's token, rotate it in the Firm's Integration secrets an
 From the workspace root, run `navigator sync --bump <tag>` with the matching Navigator release. The command selects the
 sole staging checkout in the workspace, or the one supplied via `--staging-project <checkout>`. The staging checkout's
 `project.host` must be `www.neonlaw.com`, and before any change that deployment's `/version` must report `"staging":
-true`, read from its `NAVIGATOR_STAGING` flag; a canary whose deployment reports production is refused. A production
-Brand host in `project.host` resolves to the Firm host `www.guiebshook.com`, which serves `/app` and CLI sign-in. It
-checks the stored session for every selected host before making changes. `--dry-run` lists the selected Projects,
-session expirations and any required login commands. Repeat `--exclude <checkout-name>` to omit a checkout from session
+true`, read from its `NAVIGATOR_STAGING` flag; a canary whose deployment reports production is refused. It checks the
+stored session for every selected host before making changes. `--dry-run` lists the selected Projects, session
+expirations and any required login commands. Repeat `--exclude <checkout-name>` to omit a checkout from session
 discovery, workspace sync, release preparation, review and deployment. Repeat the same command to resume.
 
 Before any review opens, the command reads each Project's live status. A closed or archived Project whose

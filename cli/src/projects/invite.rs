@@ -108,6 +108,39 @@ mod tests {
         }
     }
 
+    /// A Brand host's invitation is read through its canonical host, and the
+    /// link it carries is still the Brand's own portal page.
+    #[tokio::test]
+    async fn a_brand_hosts_invitation_keeps_the_brand_link() {
+        use crate::projects::test_login::{answer, site};
+        use serde_json::json;
+        let id = uuid::Uuid::new_v4();
+        let (firm, _login) = site(json!([{"id": id, "code": "sample-project"}])).await;
+        let firm_host = firm.uri().trim_start_matches("http://").to_owned();
+        let version = json!({"canonical_host": firm_host, "staging": false});
+        answer(&firm, "GET", "/version", 200, version.clone()).await;
+        let brand = wiremock::MockServer::start().await;
+        answer(&brand, "GET", "/version", 200, version).await;
+        let portal_url = "https://www.brand.example.test/app/projects/sample-project";
+        let door = format!("/app/api/projects/{id}/portal-invitation");
+        let invitation = json!({"recipient": "member@example.test", "portal_url": portal_url});
+        answer(&firm, "GET", &door, 200, invitation).await;
+
+        crate::serving_host::learn([brand.uri()]).await;
+        let (base, token) = remote::resolve(Some(&brand.uri())).unwrap();
+        assert_eq!(base, firm.uri());
+        let read = read(&base, &token, id).await.unwrap();
+        assert!(draft_body(&read.portal_url, "sample-project")
+            .unwrap()
+            .contains(portal_url));
+        assert!(brand
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.url.path() == "/version"));
+    }
+
     #[tokio::test]
     async fn an_invitation_is_read_before_any_draft_is_prepared() {
         use crate::projects::test_login::{answer, site};

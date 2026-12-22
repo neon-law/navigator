@@ -562,9 +562,9 @@ mod tests {
         }
     }
 
-    /// Production: the workspace and CLI sign-in answer on
-    /// [`views::brand::PRODUCTION_HOST`] alone, and every admitted Brand `www`
-    /// host keeps its `/portal` pages.
+    /// Production: the workspace and CLI sign-in answer on the canonical
+    /// host alone, and every admitted Brand `www` host keeps its `/portal`
+    /// pages.
     #[tokio::test]
     async fn production_serves_the_workspace_on_the_firm_host_and_portals_on_every_brand() {
         use axum::body::Body;
@@ -572,7 +572,7 @@ mod tests {
         use axum::{middleware, Router};
         use tower::ServiceExt as _;
 
-        let firm = views::brand::PRODUCTION_HOST;
+        let firm = "www.guiebshook.com";
         let config = CanonicalHost::new(Some(firm.into()))
             .with_sign_in_origin(Some(&format!("https://{firm}/auth/callback")));
         let app = Router::new()

@@ -1389,24 +1389,6 @@ pub fn is_staging_host(host: &str) -> bool {
     host.eq_ignore_ascii_case(STAGING_HOST)
 }
 
-/// The production Firm host: the one production host that serves the
-/// workspace (`/app`) and CLI sign-in. Every other Brand's `www` host serves
-/// only its client pages.
-pub const PRODUCTION_HOST: &str = "www.guiebshook.com";
-
-/// The host that serves `/app` and CLI sign-in for a Project whose manifest
-/// names `host` (already port-stripped): a registered production Brand host
-/// resolves to [`PRODUCTION_HOST`]; [`STAGING_HOST`] and every unregistered
-/// host are their own.
-#[must_use]
-pub fn firm_host(host: &str) -> &str {
-    if registered_brand_key(host).is_some() && !is_staging_host(host) {
-        PRODUCTION_HOST
-    } else {
-        host
-    }
-}
-
 /// Look up which key, if any, is registered to serve `host` (already
 /// port-stripped). `None` means the host answers to no brand in the
 /// registry.
@@ -3186,29 +3168,6 @@ mod tests {
                 "{key:?} lists another firm's brand"
             );
         }
-    }
-
-    /// Every production Brand host reaches the workspace on the production
-    /// Firm host; the staging host and an unregistered host keep their own.
-    #[test]
-    fn a_production_brand_host_reaches_the_workspace_on_the_firm_host() {
-        for (_, host) in super::release_brand_hosts() {
-            let expected = if super::is_staging_host(host) {
-                host
-            } else {
-                super::PRODUCTION_HOST
-            };
-            assert_eq!(super::firm_host(host), expected, "{host}");
-        }
-        assert_eq!(
-            super::firm_host("WWW.DAYBRIDGEDIVORCE.COM"),
-            super::PRODUCTION_HOST
-        );
-        assert_eq!(super::firm_host("firm.example.test"), "firm.example.test");
-        assert_eq!(
-            registered_brand_key(super::PRODUCTION_HOST),
-            Some(BrandKey::GuiebShook)
-        );
     }
 
     /// Staging serves every key on its one host; production serves each key's

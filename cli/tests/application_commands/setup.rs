@@ -233,6 +233,43 @@ async fn filing_review_prints_each_carriers_unfiled_claims() {
         .refused(1, "the site did not return complete filing-review totals");
 }
 
+/// A Brand host serves only client pages; its deployment's `/version` names
+/// the canonical host. A command given the Brand host works on the canonical
+/// host with the session stored there, and asks the Brand host nothing else.
+#[tokio::test]
+async fn a_brand_host_works_on_its_deployments_canonical_host() {
+    let site = Site::start().await;
+    let canonical = site.server.uri().trim_start_matches("http://").to_owned();
+    let version = json!({ "canonical_host": canonical, "staging": false });
+    site.answer("GET", "/version", 200, version.clone()).await;
+    let collections = format!("/app/api/firms/{FIRM}/legal-plan-collections");
+    let review = json!({ "filing_review": {
+        "ARAG": { "eligible_unsubmitted_count": 1, "eligible_unsubmitted_cents": 15_000 },
+        "LegalEASE": { "eligible_unsubmitted_count": 0, "eligible_unsubmitted_cents": 0 },
+    } });
+    site.answer("GET", &collections, 200, review).await;
+    let brand = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/version"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(version))
+        .mount(&brand)
+        .await;
+
+    let args = [
+        "legal-plans",
+        "--host",
+        &brand.uri(),
+        "--firm",
+        FIRM,
+        "collections",
+        "--filing-review",
+    ];
+    assert!(site.navigator(&args).await.succeeded().contains("$150.00"));
+
+    let brand_asked = brand.received_requests().await.unwrap();
+    assert!(brand_asked.iter().all(|r| r.url.path() == "/version"));
+    assert_eq!(asked(&site.server, &collections).await, 1);
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // one table of verbs; splitting it scatters the cases
 async fn claim_verbs_post_one_lawyer_confirmed_event_each() {
@@ -1063,8 +1100,7 @@ async fn a_letter_falls_back_to_the_compiled_letterhead_and_ci_refuses_to() {
         "{}",
         ran.stderr
     );
-    // A production Brand's session is stored under the Firm host.
-    let host = views::brand::firm_host(views::brand::BrandKey::Vesta.canonical_host());
+    let host = views::brand::BrandKey::Vesta.canonical_host();
     let expired = json!({ "hosts": { format!("https://{host}"): {
         "token": "navigator-session", "role": "lawyer", "expires_at": 1,
     } } });
@@ -1348,7 +1384,14 @@ async fn failed_project_provisioning_resumes_without_creating_a_second_project()
     let duplicate = site.navigator(&create).await;
     assert_ne!(duplicate.code, Some(0));
     assert!(duplicate.stderr.contains("already exists"));
-    let requests = site.server.received_requests().await.unwrap();
+    let requests: Vec<_> = site
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() != "/version")
+        .collect();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].url.path(), projects);
 }

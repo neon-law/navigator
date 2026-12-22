@@ -453,7 +453,9 @@ async fn bump_approved(
         model::archive_receipts::valid_rollout_id(rollout_id),
         "rollout IDs are 3 to 96 lowercase letters, digits, '.', '_' or '-'"
     );
-    let mut fleet = Fleet::read(&workspace_root::selected(dir)?, excluded, staging_project)?;
+    let root = workspace_root::selected(dir)?;
+    crate::serving_host::learn(crate::projects::repoint::checkout_hosts(&root)).await;
+    let mut fleet = Fleet::read(&root, excluded, staging_project)?;
     if let Some(head) = approved_head {
         let object = format!("{head}^{{commit}}");
         let matching = std::iter::once(&fleet.staging)
@@ -1494,13 +1496,17 @@ mod tests {
             );
         }
         let rows = sessions(&fleet.site_sessions, &credentials, now);
-        // A production Brand's workspace answers on the Firm host, so its
-        // Projects need only that one session.
-        assert_eq!(
-            rows.keys().copied().collect::<Vec<_>>(),
-            [shared_host, "https://www.neonlaw.com"]
-        );
-        assert_eq!(fleet.site_sessions[shared_host].len(), 2);
+        assert_eq!(rows.len(), 4);
+        for host in [
+            "https://www.vestaestateplanning.com",
+            "https://www.daybridgedivorce.com",
+        ] {
+            assert_eq!(
+                rows[host]["login"],
+                format!("navigator site login --host {host}")
+            );
+            assert!(!fleet.hosts.contains_key(host));
+        }
         assert!(rows[shared_host].get("login").is_none());
         assert_eq!(fleet.forgejo_sessions.len(), 1);
         assert_eq!(
