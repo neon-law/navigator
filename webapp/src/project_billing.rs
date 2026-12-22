@@ -3434,7 +3434,10 @@ mod tests {
             html.contains("collected into the trust account below"),
             "missing the trust explanation"
         );
-        assert!(html.contains("Trust destination: CA"), "{html}");
+        assert!(
+            html.contains("Trust destination: CA"),
+            "missing the trust destination"
+        );
         assert!(
             html.contains("name=\"operating_reason\"") && !html.contains("required"),
             "the Operating exception is missing or required"
