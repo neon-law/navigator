@@ -231,9 +231,15 @@ async fn attempts(
             entry.insert(code);
         }
         if codes[&sibling.template_id].as_deref() == Some(template_code) {
+            let envelope = store::signatures::latest_for_notation(application_store, sibling.id)
+                .await
+                .ok()
+                .flatten()
+                .map(|signature| signature.state);
             attempts.push((
                 sibling.inserted_at,
                 RunAttempt {
+                    end_state: sibling.end_state(envelope).map(str::to_owned),
                     notation_id: sibling.id.to_string(),
                     state: sibling.state,
                     opened_at: sibling.inserted_at.to_rfc3339(),

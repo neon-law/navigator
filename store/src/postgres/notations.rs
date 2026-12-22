@@ -27,9 +27,36 @@ pub(crate) async fn lock_parent(
     Ok(())
 }
 
-/// Copy the Template pins in the insert that opens the Notation.
+/// Copy the Template pins in the insert that opens the Notation, and end the
+/// versions it replaces in the same transaction.
 pub(crate) async fn create(pg: &PostgresDb, new: &NewNotation) -> Result<Notation, NotationError> {
-    insert(pg.pool(), new).await
+    let mut tx = pg.pool().begin().await?;
+    let opened = insert(&mut *tx, new).await?;
+    supersede_replaced(&mut *tx, new.project_id).await?;
+    tx.commit().await?;
+    Ok(opened)
+}
+
+/// End every replaced version on a Project. A version that finished, was
+/// signed, or is out for signature stays: a signed document binds, and only a
+/// lawyer voids an envelope.
+pub(crate) async fn supersede_replaced<'a>(
+    executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    project: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE notation prior SET superseded_at = now()
+         WHERE prior.project_id = $1 AND prior.superseded_at IS NULL
+           AND prior.state NOT IN ('END', $2)
+           AND NOT EXISTS (SELECT 1 FROM signature s
+                           WHERE s.notation_id = prior.id AND s.state IN ('requested', 'completed'))
+           AND notation_replacement(prior.id) IS NOT NULL",
+    )
+    .bind(project)
+    .bind(crate::notations::RETIRED)
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn insert<'a>(

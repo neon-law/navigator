@@ -261,10 +261,9 @@ pub async fn load(
     project_id: Uuid,
     lawyer: bool,
 ) -> Result<Vec<Instrument>, String> {
-    let mut notations = store::notations::list_by_project(application_store, project_id)
+    let notations = store::notations::current_by_projects(application_store, &[project_id])
         .await
         .map_err(|e| e.to_string())?;
-    notations.reverse();
     let template_ids: Vec<Uuid> = notations.iter().map(|n| n.template_id).collect();
     let templates = store::templates::find_by_ids(application_store, &template_ids)
         .await

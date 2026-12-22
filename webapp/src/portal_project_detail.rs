@@ -772,17 +772,16 @@ async fn project_detail_data() -> Result<ProjectDetailView, ServerFnError> {
         can_configure: false,
         project_code: project.code.clone(),
     };
+    let zone = store::projects::calendar_timezone(&application_store, &project)
+        .await
+        .map_err(server_error)?;
     let deadline_groups = crate::project_deadlines::deadline_groups(
         &store::project_deadlines::list(&application_store, id)
             .await
             .map_err(server_error)?,
         chrono::Utc::now(),
         true,
-        Some(
-            store::projects::calendar_timezone(&application_store, &project)
-                .await
-                .map_err(server_error)?,
-        ),
+        Some(zone),
     );
     let viewer = preview.map_or_else(
         || {
@@ -807,14 +806,12 @@ async fn project_detail_data() -> Result<ProjectDetailView, ServerFnError> {
         Vec::new()
     };
     let answers = match client_person {
-        Some(person) if selected_tab == MatterTab::Fields => {
+        Some(person) if selected_tab == MatterTab::Fields => crate::intake_review::answer_rows(
             store::answers::current_for_respondent(&application_store, id, person)
                 .await
-                .map_err(server_error)?
-                .into_iter()
-                .map(crate::intake_review::NotationAnswerRow::from)
-                .collect()
-        }
+                .map_err(server_error)?,
+            zone,
+        ),
         _ => Vec::new(),
     };
     let lawyers = store::projects::lawyer_dri_people(&application_store, project.id)
@@ -930,7 +927,7 @@ async fn notation_rows_for_lens(
     contact_email: &str,
     lawyer_lens: bool,
 ) -> Result<Vec<NotationRow>, ServerFnError> {
-    let notations = store::notations::list_by_project(application_store, project_id)
+    let notations = store::notations::current_by_projects(application_store, &[project_id])
         .await
         .map_err(server_error)?;
     let template_ids: Vec<_> = notations
@@ -941,7 +938,8 @@ async fn notation_rows_for_lens(
         .await
         .map_err(server_error)?;
     let mut rows = Vec::with_capacity(notations.len());
-    for n in &notations {
+    // Oldest first, so the engagement leads.
+    for n in notations.iter().rev() {
         let template = templates
             .iter()
             .find(|template| template.id == n.template_id);
@@ -1216,7 +1214,7 @@ fn portal_head(view: &ProjectDetailView) -> Element {
     }
 }
 
-/// The viewer's own answers, by Notation, with the intake still to finish.
+/// The viewer's own answers in one table, with the intake still to finish.
 /// Machine-extracted answers never show here until a person confirms them
 /// (`store::answers::current_for_respondent`).
 fn client_answers(view: &ProjectDetailView) -> Element {
@@ -1236,10 +1234,8 @@ fn client_answers(view: &ProjectDetailView) -> Element {
             }
             if view.answers.is_empty() {
                 p { "No answers recorded yet." }
-            }
-            for group in view.answers.chunk_by(|a, b| a.notation_id == b.notation_id) {
-                h3 { "{group[0].notation}" }
-                {crate::intake_review::answer_table(group, &[])}
+            } else {
+                {crate::intake_review::answer_table(&view.answers, true, &[])}
             }
         }
     }
@@ -1853,7 +1849,11 @@ mod render_tests {
             html.contains(r#"href="/portal/projects/acme/intake/n2""#),
             "{html}"
         );
-        assert_eq!(html.matches("<h3>").count(), 2, "one table per Notation");
+        assert_eq!(html.matches("<table").count(), 1, "one table: {html}");
+        assert!(html.contains(">Notation</th>"), "{html}");
+        for notation in ["n1 questionnaire", "n2 questionnaire"] {
+            assert!(html.contains(&format!("<td>{notation}</td>")), "{html}");
+        }
         assert!(html.contains("first-answer") && html.contains("second-answer"));
         assert!(!html.contains("Shared with you"), "{html}");
 

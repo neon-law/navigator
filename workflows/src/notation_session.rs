@@ -2466,23 +2466,7 @@ fn answered_client_states(
     answered
 }
 
-/// Substitute a question prompt's `{{for_label}}` / `{{label}}` / `{label}`
-/// placeholders with the state's role discriminator (`person__client` →
-/// `client`), the same way the walker renders a step. Public so a review
-/// surface listing the questionnaire's questions (the "Request changes" and
-/// re-ask surfaces) renders the same clean label the client saw, rather than
-/// the raw templated prompt.
-#[must_use]
-pub fn localize_prompt_for_state(prompt: &str, state: &str) -> String {
-    let label = state
-        .split_once("__")
-        .map_or(state, |(_, label)| label)
-        .replace('_', " ");
-    prompt
-        .replace("{{for_label}}", &label)
-        .replace("{{label}}", &label)
-        .replace("{label}", &label)
-}
+pub use rules::questionnaire_hover::localize_prompt_for_state;
 
 #[cfg(test)]
 mod tests {

@@ -20,11 +20,14 @@ pub struct ProjectNotationRow {
     pub signature_request_id: Option<String>,
     #[serde(default)]
     pub signature_state: Option<String>,
-    /// The onboarding run was superseded: its envelope voided, or completed
-    /// without the client's signature. It no longer holds the matter's
-    /// onboarding (LAW-559).
+    /// The run was superseded: a newer version replaced it, its envelope was
+    /// voided, or its onboarding completed without the client's signature.
+    /// It no longer holds the matter's onboarding (LAW-559).
     #[serde(default)]
     pub superseded: bool,
+    /// How a superseded run ended: `voided` or `cancelled`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_state: Option<String>,
     pub last_transition_at: Option<String>,
     /// Whether the run's render no longer matches what the Project publishes:
     /// its pinned Draft digest differs from the Draft's current definition,
@@ -117,7 +120,11 @@ pub async fn project_notation_board(
             render_staleness(&notation, &template, current_sha.as_deref(), &project_brand)
                 .is_some();
         started.insert(notation.template_id);
+        let end_state = notation
+            .end_state(signature.as_ref().map(|row| row.state))
+            .map(str::to_owned);
         rows.push(ProjectNotationRow {
+            end_state,
             template_code: template.code,
             notation_id: Some(notation.id.to_string()),
             current_state: Some(notation.state),
@@ -266,6 +273,8 @@ pub enum RenderStaleness {
     /// The document was rendered on `rendered`'s letterhead, and a render
     /// now uses `current`'s.
     Brand { rendered: String, current: String },
+    /// A newer version of the same document replaced this ended run.
+    Replaced(String),
 }
 
 impl std::fmt::Display for RenderStaleness {
@@ -278,6 +287,9 @@ impl std::fmt::Display for RenderStaleness {
                 f,
                 "the document was rendered on the {rendered} letterhead, and the Project's letters now use {current}; re-render it"
             ),
+            Self::Replaced(newer) => {
+                write!(f, "Notation {newer} replaced this version; work on that one")
+            }
         }
     }
 }
@@ -344,8 +356,8 @@ async fn project_brand(
         .unwrap_or_default())
 }
 
-/// Whether `notation`'s render is stale against what its Project publishes
-/// now: the repository's main when readable, else the store's current
+/// Whether `notation`'s render is stale: a newer version replaced it, or it
+/// no longer matches what its Project publishes now: the repository's main when readable, else the store's current
 /// version, and the Project's Brand.
 ///
 /// # Errors
@@ -355,6 +367,12 @@ pub async fn notation_render_staleness(
     application_store: &store::application_store::ApplicationStore,
     notation: &store::notations::Notation,
 ) -> Result<Option<RenderStaleness>, String> {
+    if let Some(newer) = store::notations::replacement(application_store, notation.id)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(Some(RenderStaleness::Replaced(newer.to_string())));
+    }
     let Some(template) = store::templates::find_by_id(application_store, notation.template_id)
         .await
         .map_err(|error| error.to_string())?
@@ -651,6 +669,7 @@ pub fn ProjectNotationBoard(rows: Vec<ProjectNotationRow>) -> Element {
                                         } else {
                                             "{row.unopened_label()}"
                                         }
+                                        if let Some(end) = row.end_state.as_deref() { small { " ({end})" } }
                                     }
                                     td { "{row.respondent_email.as_deref().unwrap_or(\"—\")}" }
                                     td {
@@ -730,6 +749,19 @@ mod tests {
         assert!(html.contains(r#"title="signature-uuid""#), "{html}");
         assert!(html.contains("never started"), "{html}");
         assert!(html.contains("Sep 25, 2026"), "{html}");
+    }
+
+    #[test]
+    fn an_ended_run_says_how_it_ended() {
+        let row = ProjectNotationRow {
+            template_code: "engagement".into(),
+            notation_id: Some("n1".into()),
+            superseded: true,
+            end_state: Some("voided".into()),
+            ..ProjectNotationRow::default()
+        };
+        let html = dioxus_ssr::render_element(rsx! { ProjectNotationBoard { rows: vec![row] } });
+        assert!(html.contains("(voided)"), "{html}");
     }
 
     /// The board reads as words: states and templates are named, times are dates, and a run opens by a

@@ -136,6 +136,21 @@ pub struct ClientDriSnapshot {
 }
 
 impl Notation {
+    /// How a superseded Notation ended: `voided` when its latest envelope
+    /// was voided, else `cancelled`. `None` while it stands. The workflow
+    /// `state` keeps where the run stopped, so [`reinstate`] can resume it.
+    #[must_use]
+    pub fn end_state(
+        &self,
+        envelope: Option<crate::signatures::SignatureState>,
+    ) -> Option<&'static str> {
+        self.superseded_at?;
+        Some(match envelope {
+            Some(crate::signatures::SignatureState::Voided) => "voided",
+            _ => "cancelled",
+        })
+    }
+
     /// The exact working-tree Draft digest, present only on a counsel preview.
     #[must_use]
     pub fn counsel_preview_digest(&self) -> Option<&str> {
@@ -307,7 +322,8 @@ pub async fn restore_archived(
 }
 
 /// Open a Notation. No unique index guards this insert — see the module
-/// header for why no retry wraps it.
+/// header for why no retry wraps it. The versions of the same document it
+/// replaces are superseded in the same transaction.
 ///
 /// The same statement copies the pinned template version's
 /// `source_commit_sha` and `body_sha256` onto the row, so the Notation
@@ -516,6 +532,37 @@ pub async fn list_by_project(
     .iter()
     .map(postgres_notation)
     .collect()
+}
+
+/// The Notations a Project shows, newest first: every one except counsel
+/// previews and the ended versions a newer Notation replaced. An ended
+/// Notation nothing replaced still shows, so its outcome stays visible.
+///
+/// # Errors
+///
+/// [`NotationError::Db`] if the lookup fails.
+pub async fn current_by_projects(
+    _db: &ApplicationStore,
+    project_ids: &[Uuid],
+) -> Result<Vec<Notation>, NotationError> {
+    let pg = matter::authority_for(TABLE).await?;
+    sqlx::query("SELECT to_jsonb(n) - CASE WHEN n.questionnaire_snapshot IS NULL THEN ARRAY['questionnaire_snapshot'] ELSE ARRAY[]::text[] END AS row FROM notation n WHERE project_id=ANY($1) AND NOT starts_with(COALESCE(template_source_commit_sha, ''), $2) AND NOT notation_is_prior_version(id) ORDER BY inserted_at DESC,id DESC")
+        .bind(project_ids).bind(crate::templates::COUNSEL_PREVIEW_PREFIX).fetch_all(pg.pool()).await?.iter().map(postgres_notation).collect()
+}
+
+/// The newest Notation that replaced this ended one, when one did.
+///
+/// # Errors
+///
+/// [`NotationError::Db`] if the lookup fails.
+pub async fn replacement(_db: &ApplicationStore, id: Uuid) -> Result<Option<Uuid>, NotationError> {
+    let pg = matter::authority_for(TABLE).await?;
+    Ok(sqlx::query_scalar(
+        "SELECT CASE WHEN notation_is_prior_version($1) THEN notation_replacement($1) END",
+    )
+    .bind(id)
+    .fetch_one(pg.pool())
+    .await?)
 }
 
 /// Every notation across several Projects, newest first — the batched

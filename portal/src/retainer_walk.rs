@@ -2711,6 +2711,27 @@ pub(crate) async fn review_notation(
     Ok(notation_row)
 }
 
+/// One Notation's current answers, each time on its matter's clock.
+async fn review_answers(
+    state: &AdminState,
+    notation: &store::notations::Notation,
+) -> Result<Vec<webapp::intake_review::NotationAnswerRow>, String> {
+    let db = &state.application_store;
+    let zone = match store::projects::find_by_id(db, notation.project_id)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        Some(project) => store::projects::calendar_timezone(db, &project)
+            .await
+            .map_err(|error| error.to_string())?,
+        None => store::projects::FIRM_CLOCK,
+    };
+    let answers = store::answers::current_for_notation(db, notation.project_id, notation.id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(webapp::intake_review::answer_rows(answers, zone))
+}
+
 /// Resolve the notation review screen for `GET /app/lawyer/notations/:id/review`, in
 /// the wasm-safe shape the Dioxus page renders (#956 Phase 4).
 ///
@@ -2789,16 +2810,12 @@ pub(crate) async fn resolve_intake_review(
         offboarding_review_for(state, &notation_row).await
     };
 
-    let answers = store::answers::current_for_notation(
-        &state.application_store,
-        notation_row.project_id,
-        notation_id,
-    )
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
-    .into_iter()
-    .map(webapp::intake_review::NotationAnswerRow::from)
-    .collect();
+    let answers = review_answers(state, &notation_row)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, %notation_id, "review: answers unreadable");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        })?;
 
     Ok(webapp::intake_review::IntakeReviewData {
         answers,
