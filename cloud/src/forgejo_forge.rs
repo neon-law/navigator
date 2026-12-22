@@ -674,11 +674,15 @@ impl ForgejoForge {
                 .await?
                 .send()
                 .await;
-            let rows = Self::checked(response, action)?
+            let response = Self::checked(response, action)?;
+            let total = response
+                .headers()
+                .get("x-total-count")
+                .and_then(|total| total.to_str().ok()?.parse::<usize>().ok());
+            let rows = response
                 .json::<Vec<RepositoryBody>>()
                 .await
                 .map_err(|source| ForgeError::Response { action, source })?;
-            let last = rows.len() < PAGE_SIZE;
             for row in rows {
                 let name = row.name.clone().ok_or(ForgeError::Unsupported(
                     "Forgejo backup inventory lacks repository names",
@@ -690,7 +694,12 @@ impl ForgejoForge {
                     ));
                 }
             }
-            if last {
+            // Forgejo drops repositories the credential cannot see after it cuts
+            // each page, so a short or empty page is not the last one.
+            let total = total.ok_or(ForgeError::Unsupported(
+                "Forgejo backup inventory lacks a repository total",
+            ))?;
+            if page * PAGE_SIZE >= total {
                 return Ok(inventory);
             }
         }
@@ -2162,28 +2171,46 @@ mod tests {
                 "private": true, "empty": id.is_multiple_of(2)
             })
         };
-        let first: Vec<_> = (1..=50)
+        // Two repositories on the first page and all of the second are hidden
+        // from the credential.
+        let first: Vec<_> = (1..=48)
             .map(|id| row(id, &format!("project-{id}")))
             .collect();
-        Mock::given(method("GET"))
-            .and(path("/api/v1/orgs/firm-a/repos"))
-            .and(query_param("page", "1"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(first))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/api/v1/orgs/firm-a/repos"))
-            .and(query_param("page", "2"))
-            .respond_with(ResponseTemplate::new(200).set_body_json([row(51, "project-51")]))
-            .mount(&server)
-            .await;
+        for (page, rows) in [
+            ("1", first),
+            ("2", Vec::new()),
+            ("3", vec![row(101, "project-101")]),
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/api/v1/orgs/firm-a/repos"))
+                .and(query_param("page", page))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("x-total-count", "101")
+                        .set_body_json(rows),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
         let inventory = forge(&server, "firm-a").backup_inventory().await.unwrap();
-        assert_eq!(inventory.len(), 51);
+        assert_eq!(inventory.len(), 49);
         assert_eq!(
             inventory["project-2"],
             super::BackupRepository { id: 2, empty: true }
         );
-        assert!(!inventory["project-51"].empty);
+        assert!(!inventory["project-101"].empty);
+
+        let uncounted = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/orgs/firm-a/repos"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&uncounted)
+            .await;
+        assert!(matches!(
+            forge(&uncounted, "firm-a").backup_inventory().await,
+            Err(ForgeError::Unsupported(_))
+        ));
 
         let mut public = row(7, "public-project");
         public["private"] = json!(false);

@@ -204,15 +204,16 @@ where
             Ok(Err(error)) => {
                 let reason = inventory_failure(&error);
                 tracing::warn!(%firm, reason, "Forgejo backup Firm inventory unavailable");
-                inventory.unavailable += 1;
                 None
             }
             Err(_) => {
                 tracing::warn!(%firm, "Forgejo backup Firm inventory timed out");
-                inventory.unavailable += 1;
                 None
             }
         };
+        // A Firm without Projects has nothing to back up, so only a Firm with
+        // Projects makes an unreadable inventory a coverage gap.
+        let mut unreadable = repositories.is_none();
         let mut after = None;
         loop {
             let page = projects_for(firm, after, 100).await?;
@@ -220,6 +221,7 @@ where
                 break;
             }
             after = page.last().map(|project| project.id);
+            inventory.unavailable += usize::from(std::mem::take(&mut unreadable));
             for project in page {
                 inventory.record_project(
                     firm,
@@ -250,6 +252,12 @@ fn inventory_failure(error: &anyhow::Error) -> &'static str {
             "a repository in the organization does not match its listed identity"
         }
         Some(ForgeError::Authentication) => "Forgejo refused the Firm's credential",
+        Some(ForgeError::Api { status: 403, .. }) => {
+            "the Firm's credential may not list the organization's repositories"
+        }
+        Some(ForgeError::InvalidConfig(_)) => {
+            "the Firm's Forgejo identity is not mounted or is not valid"
+        }
         Some(_) => "the Forgejo inventory request failed",
         None => "the Firm's Forgejo identity could not be loaded",
     }
@@ -1056,6 +1064,17 @@ mod tests {
                 },
                 "the Forgejo inventory request failed",
             ),
+            (
+                cloud::ForgeError::Api {
+                    action: "listing client-code",
+                    status: 403,
+                },
+                "the Firm's credential may not list the organization's repositories",
+            ),
+            (
+                cloud::ForgeError::InvalidConfig("client-code"),
+                "the Firm's Forgejo identity is not mounted or is not valid",
+            ),
         ] {
             assert_eq!(inventory_failure(&anyhow::Error::from(error)), reason);
         }
@@ -1065,6 +1084,7 @@ mod tests {
     async fn inventory_sorts_each_project_and_counts_unreadable_firms_and_stray_repositories() {
         let readable = Uuid::from_u128(1);
         let unreadable = Uuid::from_u128(2);
+        let without_projects = Uuid::from_u128(3);
         let project = |id: u128, code: &str, remote: Option<&str>| projects::FirmProjectSource {
             id: Uuid::from_u128(id),
             code: code.into(),
@@ -1073,9 +1093,9 @@ mod tests {
         };
         let repository = |id, empty| cloud::forgejo_forge::BackupRepository { id, empty };
         let inventory = reconcile_inventory(
-            [readable, unreadable],
+            [readable, unreadable, without_projects],
             |firm| async move {
-                if firm == unreadable {
+                if firm != readable {
                     return Err(anyhow::Error::from(cloud::ForgeError::Authentication));
                 }
                 Ok(Repositories::from([
@@ -1105,8 +1125,8 @@ mod tests {
                         "elsewhere",
                         Some("https://forgejo.example.com/y/elsewhere.git"),
                     )],
-                    (false, None) => vec![project(16, "eligible", None)],
-                    (false, Some(_)) => vec![],
+                    (false, None) if firm == unreadable => vec![project(16, "eligible", None)],
+                    (false, _) => vec![],
                 }
                 .into_iter()
                 .filter(|project| after.is_none_or(|after| project.id > after))
