@@ -4165,3 +4165,48 @@ test_call_preview_admits_a_lawyer_but_refuses_other_callers if {
     not authz.allow with input as {"path": route, "method": "POST", "session": client_session}
     not authz.allow with input as {"path": route, "method": "POST", "session": clerk_session}
 }
+
+# ---------- /app/api/projects/{id}/document-index ----------
+
+test_client_read_document_index if {
+	authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index"], "method": "GET", "session": client_session}
+}
+
+test_client_search_document_index if {
+	authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "search"], "method": "POST", "session": client_session}
+}
+
+test_client_refresh_document_index if {
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "refresh"], "method": "POST", "session": client_session}
+}
+
+test_lawyer_read_document_index if {
+	authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index"], "method": "GET", "session": lawyer_session}
+}
+
+test_lawyer_search_document_index if {
+	authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "search"], "method": "POST", "session": lawyer_session}
+}
+
+test_lawyer_refresh_document_index if {
+	authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "refresh"], "method": "POST", "session": lawyer_session}
+}
+
+test_anonymous_read_document_index if {
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index"], "method": "GET", "session": null}
+}
+
+test_anonymous_search_document_index if {
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "search"], "method": "POST", "session": null}
+}
+
+test_anonymous_refresh_document_index if {
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "refresh"], "method": "POST", "session": null}
+}
+
+test_ci_never_reaches_document_index if {
+	session := object.union(admin_session, {"source": "ci", "scope": {"project_id": "p1"}})
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index"], "method": "GET", "session": session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "search"], "method": "POST", "session": session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "refresh"], "method": "POST", "session": session}
+}

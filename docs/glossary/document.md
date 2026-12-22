@@ -17,6 +17,8 @@ Code: `store::assets::Asset`, `store::assets::for_project`, `cloud::StorageServi
 - An OCR transcript is a `transcript` revision whose `derived_from` records the source's asset id, revision number, and
   SHA-256, so a check can tell when the source has moved on. `transcript_quality` is `machine` until a lawyer uploads a
   proofread revision on the same slug. OCR text belongs in object storage and an ignored local body, never Project Git.
+- Each live revision has a row in the [Document Index](document-index.md), and its text is searchable by meaning as
+  [Document Passages](document-passage.md) when the Firm has chosen an embedding model.
 - The lawyer sees **Internal** or **Shared with client** on each revision; the client sees only folders containing
   shared files.
 
