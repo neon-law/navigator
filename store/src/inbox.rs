@@ -3121,6 +3121,39 @@ mod tests {
     use crate::test_support::seed_entity;
 
     #[test]
+    fn an_already_filed_message_logs_its_project_and_reasons_keep_their_wire_spelling() {
+        use assign_match::{LeftReason, MatchOutcome, StepLog, StepOutcome, TriageStep};
+        let project_id = Uuid::new_v4();
+        let outcome = MatchOutcome::AlreadyFiled { project_id };
+        let log = outcome.decision_log(Uuid::new_v4());
+        assert_eq!(log.method, "already-filed");
+        assert_eq!(
+            (log.project_id, log.left_in_inbox),
+            (Some(project_id), true)
+        );
+        let step = StepLog::concluding(TriageStep::AlreadyFiled, &outcome);
+        assert_eq!(step.outcome, StepOutcome::AlreadyFiled);
+        assert_eq!((step.project_id, step.reason), (Some(project_id), None));
+        assert_eq!(step.step.method(), "already-filed");
+        assert_eq!(serde_json::json!(step.step), step.step.as_str());
+        assert_eq!(serde_json::json!(step.outcome), step.outcome.as_str());
+        for reason in [
+            LeftReason::NoProjectInJurisdiction,
+            LeftReason::NoAdministrativeProject,
+        ] {
+            assert_eq!(serde_json::json!(reason), reason.as_str());
+        }
+        assert_eq!(
+            spine_channel(channel::FACEBOOK, direction::INBOUND),
+            communications::channel::FACEBOOK_INBOUND
+        );
+        assert_eq!(
+            spine_channel(channel::YOUTUBE, direction::INBOUND),
+            communications::channel::YOUTUBE_INBOUND
+        );
+    }
+
+    #[test]
     fn channel_classifiers_separate_social_phone_and_email_conversations() {
         use crate::external_identities::ExternalSystem;
         let social = [

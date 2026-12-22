@@ -778,3 +778,70 @@ async fn a_sign_in_subject_already_held_is_refused_by_provider() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn writes_to_a_missing_person_return_nothing_and_the_directory_searches_former_members() {
+    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
+        return;
+    };
+    let pg = crate::postgres::fixtures::connect(&options, &database).await;
+    crate::postgres::fixtures::activate_application(&pg).await;
+    PostgresDb::with_test_db(pg.clone(), async {
+        let store = crate::application_store::ApplicationStore::uninitialized();
+        let missing = Uuid::now_v7();
+        let phone = super::set_text(&pg, &store, missing, "phone", Some("+1 555 0100")).await;
+        assert!(phone.unwrap().is_none());
+        let flag = super::set_flag(&pg, &store, missing, "is_admitted", true).await;
+        assert!(flag.unwrap().is_none());
+        let role = super::set_role(&pg, &store, missing, Role::Lawyer).await;
+        assert!(role.unwrap().is_none());
+        let subject =
+            super::link_subject(&pg, &store, missing, "oidc_subject", "synthetic", false).await;
+        assert!(subject.unwrap().is_none());
+        let edited = super::edit(&pg, &store, missing, &PersonEdit::default()).await;
+        assert!(edited.unwrap().is_none());
+        let contact = crate::persons::ContactUpdate {
+            name: "Nobody".into(),
+            title: None,
+            phone: None,
+        };
+        let updated = super::update_contact(&pg, &store, missing, &contact).await;
+        assert!(updated.unwrap().is_none());
+
+        let current = NewPerson::new("Searchable Current", "searchable-current@example.test");
+        let current = super::create(&pg, &store, &current).await.unwrap();
+        let former = NewPerson::new("Searchable Former", "searchable-former@example.test");
+        let former = super::create(&pg, &store, &former).await.unwrap();
+        sqlx::query("UPDATE person SET deactivated_at = now(), deactivated_by = $2 WHERE id = $1")
+            .bind(former.id)
+            .bind(current.id)
+            .execute(&pg.0)
+            .await
+            .unwrap();
+        let middle = PersonEdit {
+            middle_name: Some(Some("Quill".into())),
+            ..PersonEdit::default()
+        };
+        let named = super::edit(&pg, &store, current.id, &middle).await.unwrap();
+        assert_eq!(named.unwrap().middle_name.as_deref(), Some("Quill"));
+
+        // Another Person's address is refused as an alias, never taken.
+        let taken = super::add_alias(&pg, &store, current.id, &former.email).await;
+        assert!(matches!(taken, Err(PersonError::EmailTaken)));
+
+        let parse = |query: &str| {
+            crate::listing::ListParams::parse(query, &crate::firms::PEOPLE_DIRECTORY).unwrap()
+        };
+        let found = super::directory_page(&pg, &parse("filter[search]=searchable"), None)
+            .await
+            .unwrap();
+        assert_eq!(found.items.len(), 1);
+        assert_eq!(found.items[0].0.id, current.id);
+        let query = parse("filter[search]=SEARCHABLE-FORMER&filter[status]=former");
+        let departed = super::directory_page(&pg, &query, None).await.unwrap();
+        assert_eq!(departed.items.len(), 1);
+        assert_eq!(departed.items[0].0.id, former.id);
+        pg.0.close().await;
+    })
+    .await;
+}

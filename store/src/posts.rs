@@ -1593,6 +1593,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_due_scheduled_post_lists_as_published_and_an_unknown_status_is_refused() {
+        test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            test_support::seed_compiled_brands_postgres(&db).await;
+
+            let (_, admin, brand) = practice(&db, "due-scheduled").await;
+            let due = Utc::now() - chrono::Duration::minutes(1);
+            let imported = due - chrono::Duration::hours(1);
+            insert_test_post(&db, &brand, "due", "scheduled", due, imported).await;
+            let catalog = for_actor(&db, Role::Admin, admin).await.unwrap();
+            assert_eq!(catalog.len(), 1);
+            assert_eq!(catalog[0].status, "published");
+
+            let mut held = source(&brand, "held", "Held");
+            held.status = "cancelled";
+            let refused = import_source(&db, &held, due).await;
+            assert!(matches!(refused, Err(PostError::InvalidStatus)));
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn cancel_is_firm_scoped_and_holds_until_the_source_reschedules() {
         test_support::with_required_postgres(async {
             let db = crate::application_store::ApplicationStore::uninitialized();

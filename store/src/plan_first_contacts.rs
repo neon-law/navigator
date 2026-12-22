@@ -535,6 +535,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn direct_contact_with_a_match_never_reserves_a_draft_and_a_retry_reuses_the_receipt() {
         let (options, _) = crate::postgres::fixtures::test_postgres();
         let fixture = crate::test_support::PostgresFixture::create(options)
@@ -545,6 +546,34 @@ mod tests {
         let (actor, other_party, row) = seed_first_contact(pg).await;
         PostgresDb::with_application_db(pg.clone(), async {
             let url = "https://example.test/consultation";
+            // Only a first email naming one plan case reaches the Firm's reviewer.
+            let mut text = row.clone();
+            text.channel = "sms".into();
+            let skipped = prepare(&db, Role::Owner, actor, &text, url).await.unwrap();
+            assert!(skipped.is_none());
+            let mut unmarked = row.clone();
+            unmarked.subject = None;
+            let skipped = prepare(&db, Role::Owner, actor, &unmarked, url).await.unwrap();
+            assert!(skipped.is_none());
+            let client = prepare(&db, Role::Client, actor, &row, url).await;
+            assert!(matches!(client, Err(Error::Forbidden)));
+            let outsider = prepare(&db, Role::Lawyer, actor, &row, url).await;
+            assert!(matches!(outsider, Err(Error::Forbidden)));
+            let mut later = row.clone();
+            later.id = Uuid::new_v4();
+            let held_message = prepare(&db, Role::Owner, actor, &later, url).await.unwrap();
+            assert!(matches!(
+                held_message,
+                Some(Outcome::NeedsReview { reason: "Confirm the member and the first inbound message.", .. })
+            ));
+            let mut another = row.clone();
+            another.subject = Some("Re: ARAG CaseAssist #4900000-002".into());
+            let held_referral = prepare(&db, Role::Owner, actor, &another, url).await.unwrap();
+            assert!(matches!(
+                held_referral,
+                Some(Outcome::NeedsReview { reason: "Confirm which referral and member this message belongs to.", .. })
+            ));
+
             let blocked = prepare(&db, Role::Owner, actor, &row, url).await.unwrap();
             assert!(matches!(
                 blocked,
@@ -574,10 +603,23 @@ mod tests {
                 prepare(&db, Role::Owner, actor, &row, url).await.unwrap(),
                 Some(Outcome::Draft { id: retried, .. }) if retried == id
             ));
+            let colleague: Uuid = sqlx::query_scalar(
+                "INSERT INTO person (name, email, role) VALUES ('Colleague', 'colleague@example.test', 'owner') RETURNING id",
+            )
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let taken = prepare(&db, Role::Owner, colleague, &row, url).await.unwrap();
+            assert!(matches!(
+                taken,
+                Some(Outcome::NeedsReview { reason: "This referral already has a first-contact review.", .. })
+            ));
             let attempt = reserve_draft(&db, Role::Owner, actor, id)
                 .await
                 .unwrap()
                 .unwrap();
+            let stale = record_draft(&db, Role::Owner, actor, id, Uuid::new_v4(), "synthetic-draft").await;
+            assert!(matches!(stale, Err(Error::Forbidden)));
             assert_eq!(
                 reserve_draft(&db, Role::Owner, actor, id).await.unwrap(),
                 None

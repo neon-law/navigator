@@ -4819,9 +4819,7 @@ mod tests {
     #[tokio::test]
     async fn reference_seeds_are_idempotent_under_the_postgres_catalog_authority() {
         crate::test_support::with_postgres(async {
-            let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-                return;
-            };
+            let (options, database) = crate::postgres::fixtures::fresh_schema().await.unwrap();
             let pg = crate::postgres::fixtures::connect(&options, &database).await;
             let db = crate::application_store::ApplicationStore::uninitialized();
             let seed = || async {
@@ -8818,7 +8816,7 @@ records:
             let tmpl = crate::templates::resolve(&application_store, None, "onboarding__letter")
                 .await
                 .unwrap()
-                .unwrap_or_else(|| panic!("onboarding__letter seeded"));
+                .expect("onboarding__letter seeded");
             let raw_body = crate::templates::body(&application_store, &storage, &tmpl)
                 .await
                 .expect("retainer body");

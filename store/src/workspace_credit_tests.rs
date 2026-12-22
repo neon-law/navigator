@@ -476,3 +476,86 @@ async fn negative_and_uncovered_amounts_are_refused_and_a_replayed_reservation_r
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_transfer_waits_for_an_eligible_pair_settled_charges_and_a_single_reviewed_balance() {
+    use crate::participation::{AddParticipantCommand, DriActor, DriRequest};
+    use crate::projects::DriSide;
+
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, source) = matter(&db).await;
+        let brand = project_brand_for_firm(&db, firm).await;
+        let owner = crate::persons::create(
+            &db,
+            &crate::persons::NewPerson::with_role(
+                "Synthetic balance owner",
+                "pending-balance-owner@example.test",
+                crate::persons::Role::Client,
+            ),
+        )
+        .await
+        .unwrap();
+        let lead = AddParticipantCommand {
+            project_id: source,
+            person_id: owner.id,
+            dri: DriRequest::Designate(DriSide::Client),
+            actor: DriActor::System,
+        };
+        crate::participation::add_participant(&db, &lead)
+            .await
+            .unwrap();
+        crate::entity_types::find_or_create(&db, "Human")
+            .await
+            .unwrap();
+        for (name, code, kind) in [
+            ("United States", "US", "country"),
+            ("Nevada", "NV", "state"),
+        ] {
+            let jurisdiction = crate::jurisdictions::NewJurisdiction::new(name, code, kind);
+            crate::jurisdictions::create(&db, &jurisdiction)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE project SET jurisdiction_id=(SELECT id FROM jurisdiction WHERE code='NV') WHERE id=$1")
+            .bind(source)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let destination =
+            crate::personal_projects::ensure_credit_project(&pg, owner.id, firm, &brand)
+                .await
+                .unwrap();
+        let transfer = |firm, to| transfer_to_personal_project(&pg, firm, source, to);
+
+        let elsewhere = transfer(Uuid::now_v7(), destination).await;
+        assert!(matches!(elsewhere, Err(CreditError::NotFound)));
+        let sibling = seed_project_on_firm(&db, Some(firm), "Workspace credit sibling").await;
+        let ineligible = transfer(firm, sibling.id).await;
+        assert!(matches!(ineligible, Err(CreditError::Invalid(_))));
+        assert_eq!(transfer(firm, destination).await.unwrap(), 0);
+
+        top_up(&db, &pg, firm, source, 10 * DOLLAR, "fixture-pending-funds")
+            .await
+            .unwrap();
+        let hold = reserve(&pg, firm, source, DOLLAR, "fixture-pending-charge")
+            .await
+            .unwrap();
+        let pending = transfer(firm, destination).await;
+        assert!(matches!(
+            pending,
+            Err(CreditError::Invalid("wait for pending charges and top-ups to settle"))
+        ));
+        release(&pg, firm, &hold).await.unwrap();
+        assert_eq!(transfer(firm, destination).await.unwrap(), 10 * DOLLAR);
+
+        top_up(&db, &pg, firm, source, DOLLAR, "fixture-later-funds")
+            .await
+            .unwrap();
+        let later = transfer(firm, destination).await;
+        assert!(matches!(
+            later,
+            Err(CreditError::Invalid("a new balance requires separate reconciliation"))
+        ));
+    })
+    .await;
+}

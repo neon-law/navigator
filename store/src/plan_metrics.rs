@@ -807,7 +807,7 @@ mod database {
     use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 
     fn day(month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, month, day).unwrap_or_else(|| panic!("valid date"))
+        NaiveDate::from_ymd_opt(2026, month, day).expect("valid date")
     }
 
     fn stamp(hour: u32) -> DateTime<Utc> {
@@ -815,7 +815,7 @@ mod database {
         // order rows arbitrarily far apart without leaving the day.
         Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0)
             .single()
-            .unwrap_or_else(|| panic!("valid stamp"))
+            .expect("valid stamp")
             + Duration::hours(i64::from(hour))
     }
 
@@ -835,7 +835,7 @@ mod database {
             .bind(slug)
             .execute(&pg.0)
             .await
-            .unwrap_or_else(|error| panic!("firm row: {error}"));
+            .expect("firm row");
         id
     }
 
@@ -850,7 +850,7 @@ mod database {
             ))
             .execute(&pg.0)
             .await
-            .unwrap_or_else(|error| panic!("person row: {error}"));
+            .expect("person row");
         id
     }
 
@@ -865,18 +865,18 @@ mod database {
         .bind(format!("Synthetic Metrics Jurisdiction {unique}"))
         .fetch_one(&pg.0)
         .await
-        .unwrap_or_else(|error| panic!("jurisdiction row: {error}"))
+        .expect("jurisdiction row")
         .try_get(0)
-        .unwrap_or_else(|error| panic!("jurisdiction id: {error}"));
+        .expect("jurisdiction id");
         let entity_type: Uuid =
             sqlx::query("INSERT INTO entity_type (id, name) VALUES ($1, $2) RETURNING id")
                 .bind(Uuid::new_v4())
                 .bind(format!("Synthetic Metrics Entity Type {unique}"))
                 .fetch_one(&pg.0)
                 .await
-                .unwrap_or_else(|error| panic!("entity_type row: {error}"))
+                .expect("entity_type row")
                 .try_get(0)
-                .unwrap_or_else(|error| panic!("entity_type id: {error}"));
+                .expect("entity_type id");
         let id: Uuid = sqlx::query(
             "INSERT INTO entity (id, name, entity_type_id, jurisdiction_id) \
              VALUES ($1, 'Synthetic Metrics Entity', $2, $3) RETURNING id",
@@ -886,9 +886,9 @@ mod database {
         .bind(jurisdiction)
         .fetch_one(&pg.0)
         .await
-        .unwrap_or_else(|error| panic!("entity row: {error}"))
+        .expect("entity row")
         .try_get(0)
-        .unwrap_or_else(|error| panic!("entity id: {error}"));
+        .expect("entity id");
         id
     }
 
@@ -926,7 +926,7 @@ mod database {
             },
         )
         .await
-        .unwrap_or_else(|error| panic!("legal plan: {error}"))
+        .expect("legal plan")
         .id
     }
 
@@ -953,7 +953,7 @@ mod database {
             },
         )
         .await
-        .unwrap_or_else(|error| panic!("fee schedule: {error}"))
+        .expect("fee schedule")
         .id
     }
 
@@ -987,7 +987,7 @@ mod database {
         .bind(closed_on)
         .execute(&pg.0)
         .await
-        .unwrap_or_else(|error| panic!("matter row: {error}"));
+        .expect("matter row");
         id
     }
 
@@ -1002,9 +1002,9 @@ mod database {
         .bind(position)
         .fetch_one(&pg.0)
         .await
-        .unwrap_or_else(|error| panic!("stage row: {error}"))
+        .expect("stage row")
         .try_get(0)
-        .unwrap_or_else(|error| panic!("stage id: {error}"))
+        .expect("stage id")
     }
 
     /// A time entry on the matter, attributed to the attorney. The
@@ -1025,7 +1025,7 @@ mod database {
         .bind(project_id)
         .execute(&pg.0)
         .await
-        .unwrap_or_else(|error| panic!("participation row: {error}"));
+        .expect("participation row");
         let created = time_entries::create(
             pg,
             project_id,
@@ -1042,11 +1042,11 @@ mod database {
             },
         )
         .await
-        .unwrap_or_else(|error| panic!("time entry: {error}"));
+        .expect("time entry");
         if let Some(stage_id) = stage_id {
             time_entries::set_stage(pg, created.id, attorney, Some(stage_id))
                 .await
-                .unwrap_or_else(|error| panic!("stage assignment: {error}"));
+                .expect("stage assignment");
         }
         created.id
     }
@@ -1072,7 +1072,7 @@ mod database {
         .bind(inserted_at)
         .execute(&pg.0)
         .await
-        .unwrap_or_else(|error| panic!("template row: {error}"));
+        .expect("template row");
         id
     }
 
@@ -1094,14 +1094,12 @@ mod database {
         .bind(inserted_at)
         .execute(&pg.0)
         .await
-        .unwrap_or_else(|error| panic!("notation row: {error}"));
+        .expect("notation row");
     }
 
     #[tokio::test]
     async fn matter_counts_are_firm_keyed_and_count_events_in_the_window() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await.unwrap();
         let pg = connect(&options, &database).await;
         let a = seed_firm(&pg).await;
         let b = seed_firm(&pg).await;
@@ -1174,12 +1172,12 @@ mod database {
 
         let counts = matter_counts(&pg, a.firm_id, day(11, 1), day(11, 30))
             .await
-            .unwrap_or_else(|error| panic!("counts: {error}"));
+            .expect("counts");
         assert_eq!(counts.len(), 3, "two ARAG state buckets plus LegalShield");
         let new_york = counts
             .iter()
             .find(|row| row.plan_name == "ARAG" && row.state.as_deref() == Some("ny"))
-            .unwrap_or_else(|| panic!("ARAG New York bucket"));
+            .expect("ARAG New York bucket");
         assert_eq!(
             (new_york.assigned, new_york.accepted, new_york.closed),
             (2, 1, 1),
@@ -1188,12 +1186,12 @@ mod database {
         let legal_shield = counts
             .iter()
             .find(|row| row.plan_name == "LegalShield")
-            .unwrap_or_else(|| panic!("LegalShield bucket"));
+            .expect("LegalShield bucket");
         assert_eq!(legal_shield.state, None);
 
         let other = matter_counts(&pg, b.firm_id, day(11, 1), day(11, 30))
             .await
-            .unwrap_or_else(|error| panic!("firm b counts: {error}"));
+            .expect("firm b counts");
         assert!(other.is_empty(), "firm B has no plan matters in the window");
         assert_ne!(
             other.iter().map(|row| row.legal_plan_id).next(),
@@ -1203,9 +1201,7 @@ mod database {
 
     #[tokio::test]
     async fn sla_misses_come_from_the_firm_s_own_budgets() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await.unwrap();
         let pg = connect(&options, &database).await;
         let a = seed_firm(&pg).await;
         let b = seed_firm(&pg).await;
@@ -1254,7 +1250,7 @@ mod database {
 
         let acceptance = acceptance_sla_misses(&pg, a.firm_id, day(11, 1), day(11, 30))
             .await
-            .unwrap_or_else(|error| panic!("acceptance misses: {error}"));
+            .expect("acceptance misses");
         assert_eq!(acceptance.len(), 1, "same-day acceptance never misses");
         assert_eq!(acceptance[0].project_id, late);
         assert_eq!(acceptance[0].elapsed_hours, 48);
@@ -1262,7 +1258,7 @@ mod database {
 
         let turnaround = turnaround_sla_misses(&pg, a.firm_id, day(11, 1), day(11, 30))
             .await
-            .unwrap_or_else(|error| panic!("turnaround misses: {error}"));
+            .expect("turnaround misses");
         assert_eq!(turnaround.len(), 1);
         assert_eq!(turnaround[0].project_id, slow);
         assert_eq!(turnaround[0].elapsed_days, 28);
@@ -1310,9 +1306,7 @@ mod database {
 
     #[tokio::test]
     async fn minutes_by_stage_follow_the_firm_s_stage_positions() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await.unwrap();
         let pg = connect(&options, &database).await;
         let a = seed_firm(&pg).await;
         let b = seed_firm(&pg).await;
@@ -1340,7 +1334,7 @@ mod database {
 
         let by_stage = minutes_by_stage_for_project(&pg, a.firm_id, matter_a)
             .await
-            .unwrap_or_else(|error| panic!("minutes by stage: {error}"));
+            .expect("minutes by stage");
         assert_eq!(by_stage.len(), 3, "draft, hearing, and the unstaged bucket");
         assert_eq!(by_stage[0].stage_id, Some(draft));
         assert_eq!(by_stage[0].stage_label.as_deref(), Some("draft"));
@@ -1352,7 +1346,7 @@ mod database {
 
         let by_plan = minutes_by_stage_for_plan(&pg, a.firm_id, arag_a)
             .await
-            .unwrap_or_else(|error| panic!("plan minutes: {error}"));
+            .expect("plan minutes");
         assert_eq!(by_plan, by_stage, "one matter is the whole plan so far");
 
         // A second Firm's matter of the same shape answers nothing here.
@@ -1482,9 +1476,7 @@ mod database {
     #[tokio::test]
     #[allow(clippy::too_many_lines)] // One pricing-to-margin scenario, fixtures and assertions together.
     async fn economics_resolve_the_effective_fee_and_the_entry_pieces() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await.unwrap();
         let pg = connect(&options, &database).await;
         let a = seed_firm(&pg).await;
         let b = seed_firm(&pg).await;
@@ -1554,12 +1546,12 @@ mod database {
 
         let economics = matter_economics(&pg, a.firm_id, day(11, 1), day(11, 30))
             .await
-            .unwrap_or_else(|error| panic!("economics: {error}"));
+            .expect("economics");
         assert_eq!(economics.len(), 2);
         let priced_row = economics
             .iter()
             .find(|row| row.project_id == priced)
-            .unwrap_or_else(|| panic!("priced matter"));
+            .expect("priced matter");
         assert_eq!(
             priced_row.plan_fee_cents,
             Some(17_500),
@@ -1576,26 +1568,26 @@ mod database {
         let unpriced_row = economics
             .iter()
             .find(|row| row.project_id == unpriced)
-            .unwrap_or_else(|| panic!("unpriced matter"));
+            .expect("unpriced matter");
         assert_eq!(unpriced_row.plan_fee_cents, None);
         assert_eq!(unpriced_row.margin_cents, None);
         assert_eq!(unpriced_row.time_cost_cents, 25_000);
 
         let rollup = margin_by_matter_type(&pg, a.firm_id, day(11, 1), day(11, 30))
             .await
-            .unwrap_or_else(|error| panic!("rollup: {error}"));
+            .expect("rollup");
         assert_eq!(rollup.len(), 2);
         let letters = rollup
             .iter()
             .find(|row| row.matter_type == PlanMatterType::Letter)
-            .unwrap_or_else(|| panic!("letter rollup"));
+            .expect("letter rollup");
         assert_eq!((letters.matter_count, letters.unpriced_matters), (1, 1));
         assert_eq!(letters.plan_fee_cents, 0);
         assert_eq!(letters.time_cost_cents, 25_000);
         let reviews = rollup
             .iter()
             .find(|row| row.matter_type == PlanMatterType::DocumentReview)
-            .unwrap_or_else(|| panic!("document review rollup"));
+            .expect("document review rollup");
         assert_eq!((reviews.matter_count, reviews.unpriced_matters), (1, 0));
         assert_eq!(reviews.margin_cents, -32_500);
         assert_eq!(reviews.margin_cents_per_hour, -16_250);
@@ -1629,9 +1621,7 @@ mod database {
     #[tokio::test]
     #[allow(clippy::too_many_lines)] // One cohort-classification scenario, fixtures and assertions together.
     async fn template_effect_splits_the_cohorts_by_first_use() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await.unwrap();
         let pg = connect(&options, &database).await;
         let a = seed_firm(&pg).await;
         let b = seed_firm(&pg).await;
@@ -1732,11 +1722,11 @@ mod database {
             .await;
         let effects = template_effect(&pg, a.firm_id, &["demand-letter".to_owned()])
             .await
-            .unwrap_or_else(|error| panic!("template effect: {error}"));
+            .expect("template effect");
         let letter_draft = effects
             .iter()
             .find(|row| row.matter_type == PlanMatterType::Letter && row.stage_id == Some(draft))
-            .unwrap_or_else(|| panic!("letter draft row"));
+            .expect("letter draft row");
         assert_eq!(letter_draft.with_matters, 2);
         assert_eq!(letter_draft.with_minutes, 100);
         assert_eq!(letter_draft.before_matters, 2);
@@ -1747,7 +1737,7 @@ mod database {
         let letter_review = effects
             .iter()
             .find(|row| row.stage_id == Some(review))
-            .unwrap_or_else(|| panic!("letter review row"));
+            .expect("letter review row");
         assert_eq!(
             (letter_review.with_matters, letter_review.with_minutes),
             (1, 20)
@@ -1762,7 +1752,7 @@ mod database {
             .find(|row| {
                 row.matter_type == PlanMatterType::DocumentReview && row.stage_id == Some(draft)
             })
-            .unwrap_or_else(|| panic!("document review draft row"));
+            .expect("document review draft row");
         assert_eq!(
             (review_draft.with_matters, review_draft.before_matters),
             (1, 0)

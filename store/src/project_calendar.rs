@@ -1349,6 +1349,149 @@ mod tests {
         }
     }
 
+    async fn participant_access_json(
+        firm_id: uuid::Uuid,
+        person_id: uuid::Uuid,
+        calendar: Option<&FakeCalendar>,
+        apply: bool,
+    ) -> serde_json::Value {
+        use super::{participant_calendar_access, participant_calendar_assignments};
+
+        let assignment = participant_calendar_assignments(firm_id, person_id, None)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let calendar = calendar.map(|calendar| calendar as &dyn CalendarService);
+        let access = participant_calendar_access(firm_id, person_id, assignment, calendar, apply)
+            .await
+            .unwrap();
+        serde_json::to_value(access).unwrap()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn participant_access_names_each_gap_before_it_trusts_the_provider() {
+        use crate::firms::{self, FirmMembership};
+
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let (project_id, firm_id) = seed_calendar_project().await;
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let calendar = FakeCalendar::default();
+            let email = "gap-lawyer@calendar.test";
+            let lawyer = create_calendar_participant(
+                &db,
+                firm_id,
+                "lawyer",
+                email,
+                Role::Lawyer,
+                FirmMembership::Lawyer,
+            )
+            .await;
+            projects::add_participation(&db, project_id, lawyer.id, "lawyer")
+                .await
+                .unwrap();
+
+            let unconfigured = participant_access_json(firm_id, lawyer.id, None, false).await;
+            assert_eq!(unconfigured["eligibility"], "firm_calendar_unconfigured");
+            assert_eq!(unconfigured["provider_access"], "not_checked");
+            assert!(super::sync_membership(&db, project_id, &calendar)
+                .await
+                .unwrap()
+                .is_empty());
+
+            firms::set_calendar_owner(&db, Role::Owner, None, firm_id, FAKE_CALENDAR_OWNER)
+                .await
+                .unwrap();
+            let unrecorded = participant_access_json(firm_id, lawyer.id, None, false).await;
+            assert_eq!(unrecorded["eligibility"], "eligible");
+            assert_eq!(unrecorded["provider_access"], "calendar_unrecorded");
+
+            // A client-tier Person left on a firm-side assignment is never eligible.
+            let client = persons::create(
+                &db,
+                &NewPerson::with_role("client", "gap-client@calendar.test", Role::Client),
+            )
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO person_project_role (person_id, project_id, participation) VALUES ($1, $2, 'lawyer')",
+            )
+            .bind(client.id)
+            .bind(project_id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let ineligible = participant_access_json(firm_id, client.id, None, false).await;
+            assert_eq!(ineligible["eligibility"], "assignment_not_eligible");
+
+            let clerk = create_calendar_participant(
+                &db,
+                firm_id,
+                "clerk",
+                "gap-clerk@calendar.test",
+                Role::Clerk,
+                FirmMembership::Clerk,
+            )
+            .await;
+            projects::add_participation(&db, project_id, clerk.id, "clerk")
+                .await
+                .unwrap();
+            let unsupervised = participant_access_json(firm_id, clerk.id, None, false).await;
+            assert_eq!(unsupervised["eligibility"], "no_supervising_lawyer");
+
+            ensure(&db, project_id, &calendar).await.unwrap();
+            let calendar_id = calendar.calendars().pop().unwrap().id;
+            projects::set_calendar_id(&db, project_id, "not-this-projects-calendar")
+                .await
+                .unwrap();
+            let unverified =
+                participant_access_json(firm_id, lawyer.id, Some(&calendar), false).await;
+            assert_eq!(unverified["provider_access"], "calendar_unverified");
+            projects::set_calendar_id(&db, project_id, &calendar_id)
+                .await
+                .unwrap();
+
+            for (role, label) in [
+                (CalendarRole::Writer, "writer"),
+                (CalendarRole::Owner, "owner"),
+                (CalendarRole::FreeBusyReader, "free_busy_reader"),
+            ] {
+                calendar
+                    .set_member_role(&calendar_id, email, role)
+                    .await
+                    .unwrap();
+                let present =
+                    participant_access_json(firm_id, lawyer.id, Some(&calendar), false).await;
+                assert_eq!(present["provider_role"], label);
+                assert_eq!(present["provider_access"], "acl_present");
+            }
+
+            // Free/busy access is not read access, so an apply stays blocked.
+            let blocked = participant_access_json(firm_id, lawyer.id, Some(&calendar), true).await;
+            assert_eq!(blocked["provider_access"], "reader_unverified");
+            assert_eq!(blocked["apply_outcome"], "blocked");
+            let refused = super::sync_membership(&db, project_id, &calendar)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(refused, super::ProjectCalendarError::Participant { person_id, .. } if person_id == lawyer.id)
+            );
+
+            sqlx::query("UPDATE project SET status = 'closed', calendar_id = NULL WHERE id = $1")
+                .bind(project_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(super::sync_membership(&db, project_id, &calendar)
+                .await
+                .unwrap()
+                .is_empty());
+        })
+        .await;
+    }
+
     #[test]
     fn only_confirmed_addresses_inside_the_firm_workspace_are_eligible() {
         let firm = Some("firm.test");

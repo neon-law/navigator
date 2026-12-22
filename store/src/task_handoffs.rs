@@ -311,6 +311,7 @@ mod tests {
         assert_eq!(release_date("26.11.17.1"), None);
         assert_eq!(release_date("26.11.17-rc.1"), None);
         assert_eq!(release_date("ab.1.1"), None);
+        assert_eq!(release_date("26.13.40"), None);
         assert_eq!(release_date(""), None);
     }
 
@@ -389,9 +390,7 @@ mod tests {
 
         #[tokio::test]
         async fn create_persists_a_reviewed_handoff_the_workbench_can_list() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await.unwrap();
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let store = ApplicationStore::uninitialized();
@@ -450,9 +449,7 @@ mod tests {
 
         #[tokio::test]
         async fn create_refuses_a_missing_communication_or_deadline_source() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await.unwrap();
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let store = ApplicationStore::uninitialized();
@@ -486,6 +483,103 @@ mod tests {
                 .await,
                 Err(ProjectTaskError::Invalid("Deadline source"))
             ));
+        }
+
+        #[tokio::test]
+        async fn a_handoff_links_its_internal_note_and_deadline_sources() {
+            crate::test_support::with_postgres(async {
+                let store = ApplicationStore::uninitialized();
+                let pg = PostgresDb::application().await.unwrap();
+                let (project_id, _) = crate::test_support::seed_calendar_project().await;
+                let actor = Uuid::now_v7();
+                sqlx::query("INSERT INTO person (id,name,email,role) VALUES ($1,'Synthetic Handoff Actor',$2,'lawyer')")
+                    .bind(actor)
+                    .bind(format!("{actor}@example.com"))
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                let (note, email) = (Uuid::now_v7(), Uuid::now_v7());
+                for (id, channel, direction) in [
+                    (note, "note", "internal"),
+                    (email, "email_inbound", "inbound"),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO communication (id,project_id,channel,direction,body,occurred_at,inserted_at,updated_at)
+                         VALUES ($1,$2,$3,$4,'Synthetic body',now(),now(),now())",
+                    )
+                    .bind(id)
+                    .bind(project_id)
+                    .bind(channel)
+                    .bind(direction)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                }
+                let deadline = crate::project_deadlines::create(
+                    &store,
+                    &crate::project_deadlines::NewDeadline {
+                        project_id,
+                        title: Some("Synthetic handoff deadline".into()),
+                        description: None,
+                        due_at: "2099-11-02T17:00:00-08:00".into(),
+                        due_on: None,
+                        hearing: None,
+                        effort_minutes: None,
+                        filing: None,
+                        authority_kind: "internal".into(),
+                        authority: "Synthetic checklist".into(),
+                        source: "lawyer".into(),
+                        source_document_id: None,
+                        owner_person_id: None,
+                        calendar_role: "firm".into(),
+                        category: Some("internal".into()),
+                        internal_lead_days: None,
+                        client_lead_days: None,
+                        replay_key: None,
+                    },
+                )
+                .await
+                .unwrap();
+
+                let mut from_email = handoff();
+                from_email.communication_id = Some(email);
+                let refused = create(&store, &pg, project_id, actor, &task(), &from_email).await;
+                assert!(matches!(
+                    refused,
+                    Err(ProjectTaskError::Invalid("internal Communication source"))
+                ));
+
+                let mut sourced = handoff();
+                sourced.communication_id = Some(note);
+                sourced.deadline_id = Some(deadline.id);
+                create(&store, &pg, project_id, actor, &task(), &sourced)
+                    .await
+                    .unwrap();
+                let pending = for_project(
+                    Some(&pg),
+                    MatterViewer::Lawyer,
+                    project_id,
+                    "calendar-test",
+                    false,
+                )
+                .await
+                .unwrap();
+                assert_eq!(pending.len(), 1);
+                let hrefs: Vec<&str> = pending[0]
+                    .sources
+                    .iter()
+                    .map(|source| source.href.as_str())
+                    .collect();
+                assert!(hrefs.contains(
+                    &format!("/app/projects/calendar-test/communications#communication-{note}")
+                        .as_str()
+                ));
+                assert!(hrefs.contains(
+                    &format!("/app/projects/calendar-test/deadlines#deadline-{}", deadline.id)
+                        .as_str()
+                ));
+            })
+            .await;
         }
     }
 }

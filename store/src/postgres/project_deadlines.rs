@@ -734,6 +734,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_automated_appearance_respects_the_owners_other_projects_and_the_daily_cap() {
+        crate::test_support::with_required_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (project_id, firm) = project(&pg).await;
+            let owner = Uuid::now_v7();
+            sqlx::query("INSERT INTO person (id,name,email,role) VALUES ($1,'Synthetic Attorney',$2,'lawyer')")
+                .bind(owner).bind(format!("{owner}@example.test")).execute(pg.pool()).await.unwrap();
+            let policy = model::project_deadlines::HearingPolicy {
+                daily_cap: 1,
+                ..Default::default()
+            };
+            sqlx::query("UPDATE firm_calendar_settings SET hearing_policy=$2 WHERE firm_id=$1")
+                .bind(firm)
+                .bind(sqlx::types::Json(policy))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let other: Uuid = sqlx::query_scalar(
+                "INSERT INTO project (code, name, status, entity_id, firm_id)
+                 SELECT $2, 'Other Deadline Matter', 'open', entity_id, firm_id FROM project WHERE id=$1 RETURNING id",
+            )
+            .bind(project_id)
+            .bind(format!("deadline-other-{}", Uuid::now_v7().simple()))
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let hearing = |time, title: &str| {
+                let details = Hearing {
+                    duration_minutes: std::num::NonZeroU32::new(15),
+                    ..Default::default()
+                };
+                let mut row = normalized(time, Some("hearing"), None, Some(details));
+                row.title = Some(title.into());
+                row
+            };
+            let publish = async |project: Uuid, value: &Normalized, lawyer: bool| {
+                let mut tx = pg.pool().begin().await.unwrap();
+                let row = super::persist_on(
+                    &mut tx, Uuid::now_v7(), project, &stored(value, Some(owner)), lawyer,
+                ).await?;
+                tx.commit().await.unwrap();
+                Ok::<_, DeadlineError>(row)
+            };
+            let elsewhere = hearing("2026-12-03T10:00:00-05:00", "Synthetic hearing elsewhere");
+            publish(other, &elsewhere, true).await.unwrap();
+
+            // The other Project's title stays private to that Project.
+            let mut consult = hearing("2026-12-03T10:05:00-05:00", "Synthetic consult");
+            consult.category = Some("consult".into());
+            consult.hearing = None;
+            let overlap = publish(project_id, &consult, false).await.unwrap_err();
+            assert!(overlap.to_string().contains("overlaps another Project appointment"), "{overlap}");
+
+            // A proposed hearing later that day is checked against the owner's cap before review.
+            let slot = super::AppearanceSlot {
+                start: DateTime::parse_from_rfc3339("2026-12-03T15:00:00-05:00").unwrap(),
+                court_hearing: true,
+                details: None,
+            };
+            let mut conn = pg.pool().acquire().await.unwrap();
+            let capped = super::check_appearance_slot(&mut conn, project_id, Uuid::now_v7(), Some(owner), slot)
+                .await
+                .unwrap_err();
+            assert!(capped.to_string().contains("daily hearing cap of 1 already reached on 2026-12-03"), "{capped}");
+        }).await;
+    }
+
+    #[tokio::test]
     async fn a_lawyer_cancels_and_reopens_a_trial_day() {
         crate::test_support::with_required_postgres(async {
             let pg = crate::postgres::PostgresDb::application().await.unwrap();
@@ -785,9 +853,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn preparation_effort_defaults_and_revision_edges_follow_the_stored_row() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await.unwrap();
         let pg = connect(&options, &database).await;
         let (project_id, _) = project(&pg).await;
         let start = "2026-11-02T17:00:00+00:00";

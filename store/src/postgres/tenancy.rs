@@ -1428,6 +1428,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn firm_guards_keep_a_firm_with_projects_and_refuse_an_admin_demoting_themselves() {
+        crate::test_support::with_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (person, notation, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;
+            let (firm, _) = crate::postgres::fixtures::firm_for_notation(&pg, notation).await;
+            let owner = crate::persons::Role::Owner;
+
+            let kept = delete_firm(owner, None, firm).await;
+            assert!(matches!(kept, Err(firms::FirmError::FirmOwnsProjects(id)) if id == firm));
+
+            let missing = Uuid::new_v4();
+            let lawyer = firms::FirmMembership::Lawyer;
+            let nowhere = update_membership(owner, None, person, missing, lawyer).await;
+            assert!(matches!(nowhere, Err(firms::FirmError::NoSuchFirm(id)) if id == missing));
+
+            sqlx::query(
+                "INSERT INTO person_firm_role (person_id, firm_id, membership) VALUES ($1, $2, 'admin')",
+            )
+            .bind(person)
+            .bind(firm)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let own = demote_admin(owner, Some(person), person, firm).await;
+            assert!(matches!(own, Err(firms::FirmError::NotAuthorized)));
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_brand_without_a_seat_gains_one_when_moved() {
         crate::test_support::with_postgres(async {
             let pg = crate::postgres::PostgresDb::application().await.unwrap();
