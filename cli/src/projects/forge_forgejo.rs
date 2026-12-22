@@ -572,14 +572,16 @@ impl super::release_review::ReleaseForge for ForgejoForge {
             .repository
             .split_once('/')
             .context("Forgejo repository needs an owner")?;
-        let queue: Vec<serde_json::Value> = self
-            .request(
+        // Forgejo writes `null`, not `[]`, when no job waits.
+        let queue = self
+            .request::<Option<Vec<Value>>>(
                 Method::GET,
                 &format!("orgs/{owner}/actions/runners/jobs?labels=self-hosted"),
                 None,
             )
             .await
-            .with_context(|| format!("the standing runner queue is unreadable for {owner}"))?;
+            .with_context(|| format!("the standing runner queue is unreadable for {owner}"))?
+            .unwrap_or_default();
         let waiting = queue
             .iter()
             .filter(|job| matches!(job["status"].as_str(), None | Some("waiting")))
@@ -1016,20 +1018,35 @@ mod tests {
         assert_eq!(queue["status"], "ready");
         assert_eq!(queue["waiting_jobs"], 2);
 
-        let refusing = MockServer::start().await;
+        // Forgejo answers an idle queue with `null`.
+        for idle in [json!(null), json!([])] {
+            let queue = queue_answering(ResponseTemplate::new(200).set_body_json(idle))
+                .await
+                .unwrap();
+            assert_eq!(queue["status"], "ready");
+            assert_eq!(queue["waiting_jobs"], 0);
+        }
+
+        for refusal in [
+            ResponseTemplate::new(403),
+            ResponseTemplate::new(500),
+            ResponseTemplate::new(200).set_body_json(json!({"jobs": 1})),
+        ] {
+            let error = queue_answering(refusal).await.unwrap_err().to_string();
+            assert!(error.contains("standing runner queue"), "{error}");
+        }
+    }
+
+    async fn queue_answering(answer: ResponseTemplate) -> Result<Value> {
+        let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/v1/orgs/example/actions/runners/jobs"))
-            .respond_with(ResponseTemplate::new(403))
-            .mount(&refusing)
+            .respond_with(answer)
+            .mount(&server)
             .await;
-        let forge = ForgejoForge::new(
-            &refusing.uri(),
-            "example/sample-litigation",
-            "fixture".into(),
-        )
-        .unwrap();
-        let error = forge.standing_runner_queue().await.unwrap_err().to_string();
-        assert!(error.contains("standing runner queue"), "{error}");
+        ForgejoForge::new(&server.uri(), "example/sample-litigation", "fixture".into())?
+            .standing_runner_queue()
+            .await
     }
 
     #[test]
