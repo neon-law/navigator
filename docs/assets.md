@@ -491,12 +491,14 @@ refuses to roll without it, so both resolve to the `/assets/{key}` route there. 
 loop, KIND, `cargo test` — `asset_url` falls back to `/public`, the crate-bundled static mount, which holds tracked
 files only and so answers `404` for an object that exists in the bucket alone. `bucket_asset_url` falls back to the
 same-origin `/assets/{key}` route instead, which reads the bucket the uploader just wrote. The profile form says this
-before submission and limits uploads to 5 MB and 1024 × 1024 pixels. Client avatars retain their private
-documents-bucket keys (`people/{id}/avatars/…`), as do Entity avatars (`entities/{id}/avatars/…`). Dynamic avatars have
-no manifest entry to pull; application avatar routes retain their authorization checks, but a public firm-tier
-Person-avatar URL is intentionally world-readable. Clearing a firm-tier Person avatar unlinks the row and removes both
-canonical public variants; clearing a Client avatar leaves its private object untouched. Until `fetch-referenced` learns
-the manifest, fetch a manifest photo's variants directly; the widths and formats are the ones `views::assets` generates:
+before submission and accepts photos up to 25 MB. A Person PNG or JPEG over 1024 × 1024 pixels or 5 MB is shrunk to fit
+before it is stored, which also drops its embedded camera details; a smaller one is stored as sent. Client avatars
+retain their private documents-bucket keys (`people/{id}/avatars/…`), as do Entity avatars (`entities/{id}/avatars/…`).
+Dynamic avatars have no manifest entry to pull; application avatar routes retain their authorization checks, but a
+public firm-tier Person-avatar URL is intentionally world-readable. Clearing a firm-tier Person avatar unlinks the row
+and removes both canonical public variants; clearing a Client avatar leaves its private object untouched. Until
+`fetch-referenced` learns the manifest, fetch a manifest photo's variants directly; the widths and formats are the ones
+`views::assets` generates:
 
 ```bash
 mkdir -p server/public/img/lake-tahoe

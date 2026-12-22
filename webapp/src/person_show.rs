@@ -615,9 +615,9 @@ fn avatar_upload_card(view: &PersonShowView, fields: &PersonFields) -> Element {
     let action = format!("{DETAIL_PATH}/{}/avatar", view.id);
     let avatar_is_public = fields.role != "client";
     let help = if avatar_is_public {
-        "PNG or JPEG, up to 5 MB and 1024 × 1024 pixels. The avatar will be publicly available."
+        "PNG or JPEG, up to 25 MB. A large photo is shrunk to fit. The avatar will be publicly available."
     } else {
-        "PNG, JPEG, or WebP, up to 5 MB. This avatar stays private."
+        "PNG or JPEG, up to 25 MB, or WebP, up to 5 MB. A large photo is shrunk to fit. This avatar stays private."
     };
     rsx! {
         section { id: "person-avatar", class: "person-avatar",
