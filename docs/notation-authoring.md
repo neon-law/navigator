@@ -227,8 +227,8 @@ A template is not legally usable until an attorney has reviewed the body copy. T
 
 Question codes should stay minimal and reusable. A Question is the stable prompt/fact type (`citizenship_status`,
 `passport_expiration_date`, `registered_agent`); an Answer is the respondent's time-bound value for that question. Pick
-role names on purpose so two questionnaires that mean the same fact share a `state_name`: a
-[Project Answer](glossary/project-answer.md) is the latest still-valid value for that state on the Project, shown for
+role names on purpose so two questionnaires that mean the same fact share a `state_name`: a [Project
+Answer](glossary/project-answer.md) is the latest still-valid value for that state on the Project, shown for
 confirmation on a later Notation. Attach an optional expiry when the fact goes stale (a passport date, a wage tied to a
 rule date). An expired answer is asked again. Do not mint a one-off question code for freshness.
 
@@ -423,9 +423,9 @@ the Project's Brand. `{{firm.office.address}}` , `{{firm.office.phone}}` , and `
 office for `jurisdiction: WA` when the Project names none. A jurisdiction with no office takes the Firm's one default
 office (`default: true` on a published office; Nevada for this Firm), and the render says on stderr which office it
 used, so a fallback is never silent. A pleading's `matter.counsel` takes the same office's firm, address, telephone, and
-email for any of them it leaves out. Declare `name` and `appears_for` . When `bar_number` is absent, render and gate look
-up the signed-in lawyer's [Credential](glossary/credential.md) for the pleading's state on the Project's host. The name
-must match the manifest, and the Credential must be usable in that jurisdiction. Keep an explicit bar number for
+email for any of them it leaves out. Declare `name` and `appears_for` . When `bar_number` is absent, render and gate
+look up the signed-in lawyer's [Credential](glossary/credential.md) for the pleading's state on the Project's host. The
+name must match the manifest, and the Credential must be usable in that jurisdiction. Keep an explicit bar number for
 offline or unattended renders. An unresolved admission or a declared address in another state than the letterhead office
 produces a `Y019` warning. Rendering requires a complete counsel block.
 
