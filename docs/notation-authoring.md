@@ -419,14 +419,15 @@ binding requires a verified origin.
 
 **The Firm's legal name and office fill from the Brand.** `{{firm.legal_name}}` prints the legal name of the Firm behind
 the Project's Brand. `{{firm.office.address}}` , `{{firm.office.phone}}` , and `{{firm.office.email}}` print the office
-that Brand publishes in the template's `jurisdiction:` — the Washington office for `jurisdiction: WA` . A jurisdiction
-with no office takes the Firm's one default office (`default: true` on a published office; Nevada for this Firm), and
-the render says on stderr which office it used, so a fallback is never silent. A pleading's `matter.counsel` takes the
-same office's firm, address, telephone, and email for any of them it leaves out. Declare `name` and `appears_for` . When
-`bar_number` is absent, render and gate look up the signed-in lawyer's [Credential](glossary/credential.md) for the
-pleading's state on the Project's host. The name must match the manifest, and the Credential must be usable in that
-jurisdiction. Keep an explicit bar number for offline or unattended renders. An unresolved admission or a declared
-address in another state produces a `Y019` warning. Rendering requires a complete counsel block.
+`project.firm_office` names, else the office that Brand publishes in the template's `jurisdiction:` — the Washington
+office for `jurisdiction: WA` when the Project names none. A jurisdiction with no office takes the Firm's one default
+office (`default: true` on a published office; Nevada for this Firm), and the render says on stderr which office it
+used, so a fallback is never silent. A pleading's `matter.counsel` takes the same office's firm, address, telephone, and
+email for any of them it leaves out. Declare `name` and `appears_for` . When `bar_number` is absent, render and gate look
+up the signed-in lawyer's [Credential](glossary/credential.md) for the pleading's state on the Project's host. The name
+must match the manifest, and the Credential must be usable in that jurisdiction. Keep an explicit bar number for
+offline or unattended renders. An unresolved admission or a declared address in another state than the letterhead office
+produces a `Y019` warning. Rendering requires a complete counsel block.
 
 Outside a Project, run `navigator counsel block --state <code> --host <host>` to print the signed-in lawyer's counsel
 block. The command reports which office it chose and flags an admission whose status is unknown.

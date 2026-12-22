@@ -124,9 +124,16 @@ pub fn office_for_brand(key: BrandKey, jurisdiction: &str) -> Option<FirmOffice>
     })
 }
 
+/// Print the Firm's office serving `jurisdiction` on any Brand's letterhead.
+pub fn address_office(letterhead: &mut pdf::Letterhead, key: BrandKey, jurisdiction: &str) {
+    if let Some(office) = office_for_brand(key, jurisdiction) {
+        letterhead.postal_address = office.address.join("\n");
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{resolve_brand, LetterheadError};
+    use super::{address_office, resolve_brand, LetterheadError};
     use views::brand::BrandKey;
 
     #[test]
@@ -163,6 +170,25 @@ mod tests {
             assert_eq!(
                 resolve_brand(Some(key.as_str()), Some(key.hosts()[0])),
                 Ok(key)
+            );
+        }
+    }
+
+    #[test]
+    fn a_firm_office_selector_prints_that_office_on_any_brand() {
+        for key in BrandKey::ALL.iter().copied() {
+            let mut letterhead = pdf::Letterhead::default();
+            address_office(&mut letterhead, key, "NV");
+            assert!(
+                letterhead.postal_address.contains("NV"),
+                "{key:?}: {}",
+                letterhead.postal_address
+            );
+            address_office(&mut letterhead, key, "WA");
+            assert!(
+                letterhead.postal_address.contains("WA"),
+                "{key:?}: {}",
+                letterhead.postal_address
             );
         }
     }
