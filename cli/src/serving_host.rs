@@ -23,6 +23,40 @@ const FRESH_FOR_SECS: i64 = 24 * 60 * 60;
 /// Each `/version` read waits this long; an unreachable host keeps its own base.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Learn which host serves `host` before a request to it goes out, once per
+/// process. Only a host with no session under its own name, while sessions
+/// are stored, can resolve to one, so any other caller asks the deployment
+/// nothing. Callers may be synchronous code inside a runtime, so the read runs
+/// on its own thread and runtime.
+pub(crate) fn learn_before_request(host: &str, creds: &credentials::Credentials) {
+    let origin = credentials::origin(host);
+    if !creds.hosts.is_empty() && creds.get(&origin).is_none() {
+        learn_once(&origin);
+    }
+}
+
+fn learn_once(origin: &str) {
+    static ASKED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if !ASKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(origin.to_owned())
+    {
+        return;
+    }
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                runtime.block_on(learn([origin]));
+            }
+        });
+    });
+}
+
 /// Record the serving host of each host not read within a day. Best effort:
 /// a host that cannot be read, or that names no canonical host, keeps its own
 /// base, and the command that follows reports any failure itself.

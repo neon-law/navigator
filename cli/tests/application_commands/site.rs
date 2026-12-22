@@ -512,7 +512,14 @@ async fn notation_envelope_commands_select_the_host_and_status_guides_adoption()
             )
         );
     }
-    let requests = site.server.received_requests().await.unwrap();
+    let requests: Vec<_> = site
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() != "/version")
+        .collect();
     assert_eq!(requests.len(), 3);
     assert!(requests.iter().all(|request| {
         request

@@ -158,7 +158,14 @@ async fn site_authorities_create_files_a_synthetic_authority() {
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    let api_requests = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() != "/version")
+        .count();
+    assert_eq!(api_requests, 1);
 }
 
 #[test]

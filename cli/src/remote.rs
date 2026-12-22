@@ -44,7 +44,11 @@ struct UploadSessionExpired(String);
 /// Resolve `(base_url, bearer_token)` for `host`, erroring clearly when
 /// there's no login or the stored token has expired.
 pub fn resolve(host: Option<&str>) -> Result<(String, String)> {
-    let creds = credentials::load(&default_credentials_path())?;
+    let mut creds = credentials::load(&default_credentials_path())?;
+    if let Some(host) = host {
+        crate::serving_host::learn_before_request(host, &creds);
+        creds = credentials::load(&default_credentials_path())?;
+    }
     let base = resolve_base(host, &creds)?;
     let cred: &HostCredential = creds
         .get(&base)

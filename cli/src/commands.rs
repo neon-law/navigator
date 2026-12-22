@@ -792,44 +792,7 @@ fn run() -> ExitCode {
     let _ = dotenvy::dotenv();
     let cli = Cli::from_arg_matches(&concise_help(Cli::command()).get_matches())
         .expect("Clap matches come from Cli's command tree");
-    let hosts = named_hosts(
-        std::env::args().skip(1),
-        crate::projects::manifest::read(Path::new(".")).and_then(|manifest| manifest.host),
-    );
-    if !hosts.is_empty() {
-        tokio::runtime::Runtime::new()
-            .expect("tokio runtime")
-            .block_on(crate::serving_host::learn(hosts));
-    }
     dispatch(cli)
-}
-
-/// Commands that never reach a deployment, so they ask none which host serves it.
-const OFFLINE_COMMANDS: &[&str] = &["validate", "glossary", "format", "help", "version"];
-
-/// The hosts one invocation can reach: every `--host` it names and the
-/// checkout's `project.host`, unless the command is offline.
-fn named_hosts(args: impl Iterator<Item = String>, manifest_host: Option<String>) -> Vec<String> {
-    let args: Vec<String> = args.collect();
-    if args
-        .iter()
-        .find(|arg| !arg.starts_with('-'))
-        .is_some_and(|command| OFFLINE_COMMANDS.contains(&command.as_str()))
-    {
-        return Vec::new();
-    }
-    let mut hosts: Vec<String> = manifest_host.into_iter().collect();
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if arg == "--host" {
-            hosts.extend(args.next());
-        } else if let Some(host) = arg.strip_prefix("--host=") {
-            hosts.push(host.to_owned());
-        }
-    }
-    hosts.retain(|host| !host.is_empty());
-    hosts.dedup();
-    hosts
 }
 
 /// Run one parsed `navigator` invocation.
@@ -7922,33 +7885,6 @@ pub fn print_error_recap(errors: &[GateError]) {
 #[cfg(test)]
 mod gate_helpers_tests {
     use super::*;
-
-    /// An invocation asks about the checkout's host and every `--host` it
-    /// names; an offline command asks about none.
-    #[test]
-    fn an_invocation_names_its_checkout_host_and_every_host_flag() {
-        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        assert_eq!(
-            named_hosts(
-                args(&["project", "status", "x", "--host", "www.b.example.test"]).into_iter(),
-                Some("www.a.example.test".into()),
-            ),
-            ["www.a.example.test", "www.b.example.test"]
-        );
-        assert_eq!(
-            named_hosts(
-                args(&["site", "whoami", "--host=www.b.example.test"]).into_iter(),
-                None
-            ),
-            ["www.b.example.test"]
-        );
-        assert!(named_hosts(
-            args(&["validate"]).into_iter(),
-            Some("www.a.example.test".into())
-        )
-        .is_empty());
-        assert!(named_hosts(args(&["mail", "--host"]).into_iter(), None).is_empty());
-    }
 
     /// A Forgejo workflow's seeds step is one line: `--ci` takes its host
     /// from `navigator.yaml` when `--host` is absent.
