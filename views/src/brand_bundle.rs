@@ -638,4 +638,16 @@ mod tests {
         let error = BrandBundle::load(dir.path()).unwrap_err().to_string();
         assert!(error.contains("resolves outside the bundle root"));
     }
+
+    #[test]
+    fn a_blank_office_note_is_rejected() {
+        let dir = write_bundle(
+            "version: 1\nbrand:\n  firm_offices:\n    - state: Idaho\n      address: 1 Main St, Boise, ID 83702\n      note: '  '\n",
+        );
+        let error = BrandBundle::load(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains("brand.firm_offices[0].note must be non-empty when set"),
+            "{error}"
+        );
+    }
 }

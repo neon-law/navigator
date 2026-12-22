@@ -188,4 +188,16 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn a_body_without_frontmatter_previews_and_links_keep_their_anchor() {
+        assert!(allows_public_preview("# Body only\n"));
+        assert_eq!(
+            rewrite_link("mailto:support@example.com").as_deref(),
+            Some("mailto:support@example.com")
+        );
+        let anchored = rewrite_link("onboarding.md#scope").unwrap();
+        assert!(anchored.starts_with("/app/api/templates/"), "{anchored}");
+        assert!(anchored.ends_with("#scope"), "{anchored}");
+    }
 }

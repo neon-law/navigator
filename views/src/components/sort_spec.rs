@@ -259,4 +259,10 @@ mod tests {
         assert_eq!(SortDirection::Ascending.arrow(), "\u{2191}");
         assert_eq!(SortDirection::Descending.arrow(), "\u{2193}");
     }
+
+    #[test]
+    fn an_unsupported_field_error_names_the_field() {
+        let error = SortError::UnsupportedField("colour".to_string());
+        assert_eq!(error.to_string(), "unsupported sort field: colour");
+    }
 }

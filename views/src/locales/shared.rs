@@ -445,4 +445,16 @@ mod tests {
             "{err}"
         );
     }
+
+    #[test]
+    fn a_multi_line_value_is_refused_and_an_unclosed_brace_is_left_alone() {
+        let refused = check_value("footer.note", "one\ntwo").unwrap_err();
+        assert!(refused.contains("spans more than one line"), "{refused}");
+        assert!(placeholders("open {brace").is_empty());
+        let catalog = SharedCatalog::parse(&fixture()).unwrap();
+        assert_eq!(
+            resolve_references("text {unclosed", &catalog, "neon").unwrap(),
+            "text {unclosed"
+        );
+    }
 }

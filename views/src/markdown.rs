@@ -572,4 +572,16 @@ mod tests {
         assert!(document.contains("href=\"#\""), "{document}");
         assert!(document.contains("mailto:a@example.com"), "{document}");
     }
+
+    #[test]
+    fn attribute_text_is_escaped_and_slugs_keep_hyphens_and_underscores() {
+        assert_eq!(
+            super::escape_attribute("<a & \"b\">'c'"),
+            "&lt;a &amp; &quot;b&quot;&gt;&#39;c&#39;"
+        );
+        assert_eq!(
+            super::slugify("How OPA_decides — step-2!"),
+            "how-opa_decides--step-2"
+        );
+    }
 }
