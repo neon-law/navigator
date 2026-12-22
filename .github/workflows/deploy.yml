@@ -1069,7 +1069,7 @@ jobs:
       - name: mint app token
         id: app-token
         if: env.AUTOMERGE_APP_ID != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         timeout-minutes: 5
         with:
           app-id: ${{ secrets.AUTOMERGE_APP_ID }}
@@ -1227,7 +1227,7 @@ jobs:
       - name: authenticate to Artifact Registry
         timeout-minutes: 90
         id: gcp
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with: &publish_service_auth_inputs
           workload_identity_provider: ${{ secrets.NAVIGATOR_PUBLISHER_WIF_PROVIDER }}
           service_account: ${{ secrets.NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT }}
@@ -1306,7 +1306,7 @@ jobs:
       - name: refresh the registry token for retry
         if: ${{ steps.build-push.outcome == 'failure' }}
         id: gcp-retry
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with: *publish_service_auth_inputs
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
@@ -1536,7 +1536,7 @@ jobs:
       - name: authenticate to Artifact Registry
         timeout-minutes: 90
         id: gcp
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ secrets.NAVIGATOR_PUBLISHER_WIF_PROVIDER }}
           service_account: ${{ secrets.NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT }}
@@ -1628,7 +1628,7 @@ jobs:
       - name: refresh the registry token
         timeout-minutes: 90
         id: gcp-refresh
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with: &publish_triggers_refresh_inputs
           workload_identity_provider: ${{ secrets.NAVIGATOR_PUBLISHER_WIF_PROVIDER }}
           service_account: ${{ secrets.NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT }}
@@ -1685,7 +1685,7 @@ jobs:
       - name: refresh the registry token for retry
         if: ${{ steps.build-push.outcome == 'failure' }}
         id: gcp-retry
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with: *publish_triggers_refresh_inputs
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
@@ -2832,7 +2832,7 @@ jobs:
         with:
           toolchain: 1.98.0
       - name: install cargo-cyclonedx
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-cyclonedx@0.5.7
       - name: generate the SBOMs
@@ -3777,7 +3777,7 @@ jobs:
             --output type=cacheonly image
       - name: authenticate to Artifact Registry
         id: auth
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ secrets.NAVIGATOR_PUBLISHER_WIF_PROVIDER }}
           service_account: ${{ secrets.NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT }}
