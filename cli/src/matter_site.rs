@@ -1523,6 +1523,7 @@ mod tests {
                 file: missing.clone(),
                 out: missing.clone(),
                 letterhead: missing.clone(),
+                regions: None,
                 record: false,
             },
             DocumentAction::TranscribeMedia {
