@@ -2320,6 +2320,10 @@ pub(crate) async fn intake_detail_on(
     let can_sms_reply = conversation.channel == channel::SMS
         && !crate::fi_import::is_account(&conversation.provider_account)
         && inbox::social_reply_actor_still_authorized(db, actor_id, &conversation).await?;
+    let can_matter_reply = conversation.channel == channel::EMAIL
+        && participates
+        && matches!(actor.role, Role::Lawyer | Role::Clerk)
+        && inbox::allows_external_reply(&conversation);
     let bodies_visible = conversation.mailbox_id.is_some()
         || conversation.project_id.is_none()
         || participates
@@ -2343,7 +2347,7 @@ pub(crate) async fn intake_detail_on(
     Ok(IntakeDetail {
         contact,
         projects: inbox::projects_in_firm(db, conversation.firm_id).await?,
-        next_action: if can_social_reply || can_sms_reply {
+        next_action: if can_social_reply || can_sms_reply || can_matter_reply {
             inbox::next_action(actor.role, true, &delivery_state, true).to_string()
         } else {
             inbox::next_action(
@@ -2359,6 +2363,7 @@ pub(crate) async fn intake_detail_on(
         bodies_visible,
         can_social_reply,
         can_sms_reply,
+        can_matter_reply,
     })
 }
 
@@ -2566,6 +2571,54 @@ pub(crate) async fn for_person_on_projects_on(
         .map(conversation)
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_error)
+}
+
+/// One of `person`'s own conversations on the already scoped `projects`, as
+/// the client reads it: the [`for_person_on_projects_on`] predicate, the
+/// client's inbound messages, and the firm's outbound messages a provider
+/// accepted. Internal notes, unsent drafts, and failed or uncertain sends stay
+/// out. Reading leaves the firm's unread marker alone.
+pub(crate) async fn client_thread_on(
+    pg: &PostgresDb,
+    person: Uuid,
+    projects: &[Uuid],
+    conversation_id: Uuid,
+) -> Result<Option<crate::inbox::ClientThread>, InboxError> {
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {CONVERSATION_COLUMNS} FROM inbox_conversation \
+         WHERE id = $3 AND person_id = $1 AND project_id = ANY($2) \
+         AND inbox_mailbox_visible(inbox_conversation, NULL) AND trashed_at IS NULL"
+    )))
+    .bind(person)
+    .bind(projects)
+    .bind(conversation_id)
+    .fetch_optional(&pg.0)
+    .await
+    .map_err(db_error)?
+    else {
+        return Ok(None);
+    };
+    let conversation = conversation(&row).map_err(db_error)?;
+    let messages = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {MESSAGE_COLUMNS} FROM message WHERE conversation_id = $1 \
+         AND (direction = $2 OR (direction = $3 AND delivery_state = ANY($4))) \
+         ORDER BY occurred_at, id"
+    )))
+    .bind(conversation.id)
+    .bind(direction::INBOUND)
+    .bind(direction::OUTBOUND)
+    .bind([delivery::SUBMITTED, delivery::DELIVERED].as_slice())
+    .fetch_all(&pg.0)
+    .await
+    .map_err(db_error)?
+    .iter()
+    .map(message)
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(db_error)?;
+    Ok(Some(crate::inbox::ClientThread {
+        conversation,
+        messages,
+    }))
 }
 
 pub(crate) async fn project_thread_on(

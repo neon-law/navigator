@@ -19,7 +19,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 #[tokio::test]
-async fn firm_chat_page_shares_the_connectors_and_client_preview_keeps_chats_private() {
+async fn a_lawyers_chat_is_the_inbox_and_client_preview_keeps_chats_private() {
     use store::participation::{AddParticipantCommand, DriActor, DriRequest};
     use store::projects::DriSide;
 
@@ -50,15 +50,24 @@ async fn firm_chat_page_shares_the_connectors_and_client_preview_keeps_chats_pri
             .await
             .unwrap();
         }
-        let lawyers_chat = new_chat(&router, &sessions, &lawyer_session).await;
+        for retired in [
+            "/app/chat",
+            "/app/chat/0193c3f2-0000-7000-8000-000000000000",
+        ] {
+            let moved = send(&router, &sessions, &lawyer_session, retired, None).await;
+            assert_eq!(moved.status(), StatusCode::PERMANENT_REDIRECT, "{retired}");
+            assert_eq!(location(&moved), "/app/inbox");
+        }
+        let refused = send(
+            &router,
+            &sessions,
+            &lawyer_session,
+            "/portal/chat",
+            Some(format!("_csrf={}", lawyer_session.csrf_token)),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
         let clients_chat = new_chat(&router, &sessions, &client_session).await;
-        let law_page =
-            html(send(&router, &sessions, &lawyer_session, "/app/chat", None).await).await;
-        assert!(law_page.contains("Use Navigator in Claude"));
-        assert!(law_page.contains("Use Navigator in ChatGPT"));
-        assert!(law_page.contains("Start a chat"));
-        assert!(law_page.contains(&lawyers_chat));
-        assert!(!law_page.contains(&clients_chat));
         let client_page = html(
             send(
                 &router,
@@ -72,6 +81,8 @@ async fn firm_chat_page_shares_the_connectors_and_client_preview_keeps_chats_pri
         .await;
         assert!(client_page.contains(&clients_chat));
         assert!(client_page.contains("Workspace Credit"));
+        assert!(client_page.contains("Use Navigator in Claude"));
+        assert!(client_page.contains("Use Navigator in ChatGPT"));
         let preview = format!("/app/client/chat?as=client-dri&of={}", project.code);
         let response = send(&router, &sessions, &lawyer_session, &preview, None).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -80,7 +91,6 @@ async fn firm_chat_page_shares_the_connectors_and_client_preview_keeps_chats_pri
         assert!(page.contains("so a preview does not show them."));
         assert!(!page.contains("Start a chat"));
         assert!(!page.contains(&clients_chat));
-        assert!(!page.contains(&lawyers_chat));
     })
     .await;
 }
@@ -89,10 +99,11 @@ async fn firm_chat_page_shares_the_connectors_and_client_preview_keeps_chats_pri
 async fn matter_workspace_redirects_to_a_private_narrowed_chat_with_the_daybridge_skill() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
-        let lawyer = person(&pg, Role::Lawyer).await;
-        let owner = session(lawyer, Role::Lawyer);
-        let outsider = session(person(&pg, Role::Lawyer).await, Role::Lawyer);
+        let client = person(&pg, Role::Client).await;
+        let owner = session(client, Role::Client);
+        let outsider = session(person(&pg, Role::Client).await, Role::Client);
         let (router, sessions) = router(Arc::new(DaybridgeSkill)).await;
+        fund_client(&pg, client).await;
         let db = ApplicationStore::uninitialized();
         let firm = store::firms::firm_id_for_brand_key(&db, "neon")
             .await
@@ -105,36 +116,47 @@ async fn matter_workspace_redirects_to_a_private_narrowed_chat_with_the_daybridg
             .execute(pg.pool())
             .await
             .unwrap();
-        store::projects::add_participation(&db, project.id, lawyer, "lawyer")
-            .await
-            .unwrap();
-        let path = format!("/app/projects/{}/workspace", project.code);
-        let denied = send(&router, &sessions, &outsider, &path, None).await;
+        store::participation::add_participant(
+            &db,
+            &store::participation::AddParticipantCommand {
+                project_id: project.id,
+                person_id: client,
+                dri: store::participation::DriRequest::Unchanged,
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        let path = format!("/portal/projects/{}/workspace", project.code);
+        let denied = send_on(&router, &sessions, &outsider, DAYBRIDGE, &path, None).await;
         assert_eq!(denied.status(), StatusCode::NOT_FOUND);
-        let response = send(&router, &sessions, &owner, &path, None).await;
+        let response = send_on(&router, &sessions, &owner, DAYBRIDGE, &path, None).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         let href = location(&response).to_owned();
-        let opened = store::assistant_chat::get_for(&pg, lawyer, chat_id(&href))
+        let opened = store::assistant_chat::get_for(&pg, client, chat_id(&href))
             .await
             .unwrap()
             .unwrap();
         assert_eq!(opened.project_id, Some(project.id));
-        let replay = send(&router, &sessions, &owner, &path, None).await;
+        let replay = send_on(&router, &sessions, &owner, DAYBRIDGE, &path, None).await;
         assert_eq!(location(&replay), href);
-        let response = send(
+        let response = send_on(
             &router,
             &sessions,
             &owner,
+            DAYBRIDGE,
             &format!("{href}/turns"),
             Some(prompt_form(&owner, "Synthetic")),
         )
         .await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        let page = html(send(&router, &sessions, &owner, &href, None).await).await;
+        let page = html(send_on(&router, &sessions, &owner, DAYBRIDGE, &href, None).await).await;
         assert!(page.contains("Applied the Daybridge skill."));
     })
     .await;
 }
+
+const DAYBRIDGE: Option<&str> = Some("www.daybridgedivorce.com");
 
 struct DaybridgeSkill;
 
@@ -273,64 +295,130 @@ async fn workspace_credit_stays_on_the_portal_before_and_during_checkout() {
 }
 
 #[tokio::test]
-async fn a_lawyer_with_one_cent_remaining_cannot_invoke_the_router() {
+async fn the_inbox_drafts_a_reply_only_for_a_lawyer_who_may_send_it_and_meters_the_allowance() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
-        let person = person(&pg, Role::Lawyer).await;
-        let owner = session(person, Role::Lawyer);
-        let (router, sessions) = router(Arc::new(NoCompletion)).await;
+        let owner_id = person(&pg, Role::Owner).await;
+        let owner = session(owner_id, Role::Owner);
+        let (router, sessions) = router(Arc::new(ReplyDraft)).await;
         let db = ApplicationStore::uninitialized();
         let firm = store::firms::firm_id_for_brand_key(&db, "neon")
             .await
             .unwrap()
             .unwrap();
-        let href = new_chat(&router, &sessions, &owner).await;
-        let request = format!("{href}/turns");
-        let refused = send(
-            &router,
-            &sessions,
-            &owner,
-            &request,
-            Some(prompt_form(&owner, "Synthetic+question")),
-        )
-        .await;
-        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
-        let project =
-            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic allowance scope")
-                .await;
-        store::participation::add_participant(
+        let text = store::inbox::ingest_inbound(
             &db,
-            &store::participation::AddParticipantCommand {
-                project_id: project.id,
-                person_id: person,
-                dri: store::participation::DriRequest::Unchanged,
-                actor: store::participation::DriActor::System,
+            &store::inbox::IngestInbound {
+                firm_id: firm,
+                brand_key: None,
+                interaction_type: None,
+                provider_post_id: None,
+                parent_provider_message_id: None,
+                visibility: None,
+                channel: store::inbox::channel::SMS,
+                provider_account: "synthetic-number",
+                provider_message_id: "synthetic-draft-1",
+                provider_thread_ref: None,
+                external_address: "sms:synthetic-sender",
+                external_name: None,
+                subject: None,
+                body: "Is Friday's hearing still on?",
+                raw_storage_key: None,
+                source_page: None,
+                source_channel: None,
+                matter_consent: false,
+                promotional_opt_in: false,
+                email_conversation_id: None,
+                attachments: Vec::new(),
+                project_id: None,
+                occurred_at: "2026-12-01T10:00:00Z",
             },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .conversation_id;
+        let path = format!("/app/inbox/{text}/assistant-reply");
+        let ask = json!({ "instructions": "Say it moved to Monday." });
+
+        let no_token = post_json(&router, &sessions, &owner, &path, &ask, false).await;
+        assert_eq!(no_token.status(), StatusCode::FORBIDDEN);
+        // The policy keeps a client out of the Firm Inbox; the handler keeps a Clerk from drafting.
+        for (role, status) in [
+            (Role::Clerk, StatusCode::NOT_FOUND),
+            (Role::Client, StatusCode::FORBIDDEN),
+        ] {
+            let viewer = session(person(&pg, role).await, role);
+            let refused = post_json(&router, &sessions, &viewer, &path, &ask, true).await;
+            assert_eq!(refused.status(), status, "{role:?}");
+        }
+        let stranger = format!("/app/inbox/{}/assistant-reply", Uuid::now_v7());
+        let missing = post_json(&router, &sessions, &owner, &stranger, &ask, true).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        let before = store::daily_chat_allowance::remaining(&pg, owner_id, chrono::Utc::now())
+            .await
+            .unwrap();
+        let drafted = post_json(&router, &sessions, &owner, &path, &ask, true).await;
+        assert_eq!(drafted.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&html(drafted).await).unwrap();
+        assert_eq!(body["body"], "Friday's hearing moved to Monday.");
+        assert!(
+            store::daily_chat_allowance::remaining(&pg, owner_id, chrono::Utc::now())
+                .await
+                .unwrap()
+                < before
+        );
+        // A draft is only proposed text: the conversation holds the client's message alone.
+        let thread = store::inbox::intake_detail(&db, owner_id, text)
+            .await
+            .unwrap();
+        assert_eq!(thread.messages.len(), 1);
+
+        let spent = before - 10_000;
         let hold =
-            store::daily_chat_allowance::reserve(&pg, person, firm, 19_990_000, chrono::Utc::now())
+            store::daily_chat_allowance::reserve(&pg, owner_id, firm, spent, chrono::Utc::now())
                 .await
                 .unwrap()
                 .unwrap();
-        store::daily_chat_allowance::settle(&pg, &hold, 19_990_000)
+        store::daily_chat_allowance::settle(&pg, &hold, spent)
             .await
             .unwrap();
-        let response = send(
-            &router,
-            &sessions,
-            &owner,
-            &format!("{href}/turns"),
-            Some(prompt_form(&owner, "Synthetic+question")),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        let page = html(send(&router, &sessions, &owner, &href, None).await).await;
-        assert!(page.contains("Daily Chat Allowance remaining: $0.01"));
-        assert!(page.contains("It resets at midnight Pacific time."));
+        let broke = post_json(&router, &sessions, &owner, &path, &ask, true).await;
+        assert_eq!(broke.status(), StatusCode::PAYMENT_REQUIRED);
+        assert!(html(broke)
+            .await
+            .contains("It resets at midnight Pacific time."));
     })
     .await;
+}
+
+struct ReplyDraft;
+
+#[async_trait::async_trait]
+impl AgentRouter for ReplyDraft {
+    async fn next_step(&self, _: &[Turn], _: &[Value]) -> Result<Step, RouterError> {
+        panic!("a reply draft runs one metered step")
+    }
+
+    async fn measured_chat_step(
+        &self,
+        history: &[Turn],
+        tools: &[Value],
+        system: &str,
+    ) -> Result<(Step, TokenUsage), RouterError> {
+        assert!(tools.is_empty());
+        assert!(system.contains("You draft one reply a lawyer will review"));
+        let [Turn::User(prompt)] = history else {
+            panic!("one prompt")
+        };
+        assert!(prompt.contains("Channel: text message"));
+        assert!(prompt.contains("Is Friday's hearing still on?"));
+        assert!(prompt.contains("Say it moved to Monday."));
+        Ok((
+            Step::Done("Friday's hearing moved to Monday.".into()),
+            TokenUsage::default(),
+        ))
+    }
 }
 
 struct NoCompletion;
@@ -414,7 +502,6 @@ async fn chat_project_list_stays_at_the_serving_firm_and_respects_participation(
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
         let client = session(person(&pg, Role::Client).await, Role::Client);
-        let clerk = session(person(&pg, Role::Clerk).await, Role::Clerk);
         let lawyer = person(&pg, Role::Lawyer).await;
         let (router, sessions) = router(Arc::new(ProjectList)).await;
         fund_client(&pg, client.person_id.unwrap()).await;
@@ -440,7 +527,6 @@ async fn chat_project_list_stays_at_the_serving_firm_and_respects_participation(
             (client.person_id.unwrap(), local, DriRequest::Unchanged),
             (client.person_id.unwrap(), second, DriRequest::Unchanged),
             (client.person_id.unwrap(), foreign, DriRequest::Unchanged),
-            (clerk.person_id.unwrap(), local, DriRequest::Unchanged),
             (lawyer, local, DriRequest::Designate(DriSide::Lawyer)),
         ] {
             store::participation::add_participant(
@@ -458,13 +544,12 @@ async fn chat_project_list_stays_at_the_serving_firm_and_respects_participation(
         for (owner, scope, question) in [
             (&client, None, "List+both"),
             (&client, Some(local), "List+one"),
-            (&clerk, None, "List+one"),
         ] {
             let mut body = format!("_csrf={}", owner.csrf_token);
             if let Some(project) = scope {
                 write!(body, "&project_id={project}").unwrap();
             }
-            let created = send(&router, &sessions, owner, "/app/chat", Some(body)).await;
+            let created = send(&router, &sessions, owner, "/portal/chat", Some(body)).await;
             assert_eq!(created.status(), StatusCode::SEE_OTHER);
             let response = send(
                 &router,
@@ -481,7 +566,7 @@ async fn chat_project_list_stays_at_the_serving_firm_and_respects_participation(
                 &router,
                 &sessions,
                 &client,
-                "/app/chat",
+                "/portal/chat",
                 Some(format!("_csrf={}&project_id={project}", client.csrf_token)),
             )
             .await;
@@ -561,44 +646,36 @@ impl AgentRouter for RefusedTool {
 }
 
 #[tokio::test]
-async fn assistant_chat_routes_require_an_interactive_session() {
+async fn assistant_chat_routes_require_an_interactive_client_session() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
         let (router, sessions) = router(Arc::new(NullRouter)).await;
         let anonymous = router
             .clone()
-            .oneshot(Request::get("/app/chat").body(Body::empty()).unwrap())
+            .oneshot(Request::get("/portal/chat").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(anonymous.status(), StatusCode::SEE_OTHER);
         assert!(location(&anonymous).starts_with("/auth/login"));
 
-        for role in [
-            Role::Client,
-            Role::Clerk,
-            Role::Lawyer,
-            Role::Admin,
-            Role::Owner,
-        ] {
-            let mut session = session(person(&pg, role).await, role);
-            let response = send(&router, &sessions, &session, "/app/chat", None).await;
-            assert_eq!(response.status(), StatusCode::OK, "{role:?}");
-            assert!(html(response)
-                .await
-                .contains("Chats expire 30 days after they start. Restricted disaster recovery backups may retain copies temporarily."));
-            session.source = SessionSource::Ci;
-            session.scope = Some(portal::session::SessionScope::Document(
-                portal::session::DocumentScope {
-                    project_id: Uuid::now_v7(),
-                    project_code: "synthetic-project".into(),
-                },
-            ));
-            let response = send(&router, &sessions, &session, "/app/chat", None).await;
-            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{role:?}");
-        }
+        let mut client = session(person(&pg, Role::Client).await, Role::Client);
+        let response = send(&router, &sessions, &client, "/portal/chat", None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(html(response)
+            .await
+            .contains("Chats expire 30 days after they start. Restricted disaster recovery backups may retain copies temporarily."));
+        client.source = SessionSource::Ci;
+        client.scope = Some(portal::session::SessionScope::Document(
+            portal::session::DocumentScope {
+                project_id: Uuid::now_v7(),
+                project_code: "synthetic-project".into(),
+            },
+        ));
+        let response = send(&router, &sessions, &client, "/portal/chat", None).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
         let unknown = router
-            .oneshot(Request::get("/app/chat/x/y").body(Body::empty()).unwrap())
+            .oneshot(Request::get("/portal/chat/x/y").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
@@ -874,7 +951,7 @@ async fn new_chat(router: &Router, sessions: &SessionStore, session: &SessionDat
         router,
         sessions,
         session,
-        "/app/chat",
+        "/portal/chat",
         Some(format!("_csrf={}", session.csrf_token)),
     )
     .await;
@@ -885,7 +962,6 @@ async fn new_chat(router: &Router, sessions: &SessionStore, session: &SessionDat
 fn chat_id(href: &str) -> Uuid {
     let encoded = href
         .strip_prefix("/portal/chat/")
-        .or_else(|| href.strip_prefix("/app/chat/"))
         .expect("chat detail route");
     Uuid::parse_str(encoded).unwrap()
 }
@@ -905,10 +981,25 @@ async fn send(
     path: &str,
     form: Option<String>,
 ) -> Response {
-    let request = Request::builder().uri(path).header(
+    send_on(router, sessions, session, None, path, form).await
+}
+
+/// Sends on a Brand's own host, which decides the matters a client may open.
+async fn send_on(
+    router: &Router,
+    sessions: &SessionStore,
+    session: &SessionData,
+    host: Option<&str>,
+    path: &str,
+    form: Option<String>,
+) -> Response {
+    let mut request = Request::builder().uri(path).header(
         header::COOKIE,
         format!("navigator_session={}", sessions.encode(session)),
     );
+    if let Some(host) = host {
+        request = request.header(header::HOST, host);
+    }
     let request = if let Some(form) = form {
         request
             .method("POST")
@@ -918,6 +1009,30 @@ async fn send(
         request.body(Body::empty())
     };
     router.clone().oneshot(request.unwrap()).await.unwrap()
+}
+
+async fn post_json(
+    router: &Router,
+    sessions: &SessionStore,
+    session: &SessionData,
+    path: &str,
+    body: &Value,
+    with_token: bool,
+) -> Response {
+    let mut request = Request::post(path)
+        .header(
+            header::COOKIE,
+            format!("navigator_session={}", sessions.encode(session)),
+        )
+        .header(header::CONTENT_TYPE, "application/json");
+    if with_token {
+        request = request.header("x-csrf-token", &session.csrf_token);
+    }
+    router
+        .clone()
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap()
 }
 
 async fn html(response: Response) -> String {

@@ -905,7 +905,7 @@ async fn private_assistant_chat_submits_native_forms_and_displays_retention() {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap()
-        .get(format!("{}/app/chat", base_url()))
+        .get(format!("{}/portal/chat", base_url()))
         .send()
         .await
         .unwrap();
@@ -914,8 +914,27 @@ async fn private_assistant_chat_submits_native_forms_and_displays_retention() {
         .to_str()
         .unwrap()
         .starts_with("/auth/login"));
-    login_as_lawyer(&c).await;
-    c.goto(&format!("{}/app/chat", base_url())).await.unwrap();
+    let db = postgres_browser_store().await.unwrap();
+    let pg = db.postgres().await.unwrap();
+    let client = store::persons::find_by_email_ci(&db, "client@neonlaw.com")
+        .await
+        .unwrap()
+        .unwrap();
+    let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+        .await
+        .unwrap()
+        .unwrap();
+    let personal = store::personal_projects::ensure_credit_project(&pg, client.id, firm, "neon")
+        .await
+        .unwrap();
+    let key = format!("browser-retention-top-up:{}", Uuid::now_v7());
+    store::workspace_credit::top_up(&db, &pg, firm, personal, 1_000_000, &key)
+        .await
+        .unwrap();
+    login_as_client(&c).await;
+    c.goto(&format!("{}/portal/chat", base_url()))
+        .await
+        .unwrap();
     let retention = "Chats expire 30 days after they start. Restricted disaster recovery backups may retain copies temporarily.";
     let empty = c
         .find(Locator::Css("#assistant-chat .assistant-chat__retention"))
@@ -923,14 +942,14 @@ async fn private_assistant_chat_submits_native_forms_and_displays_retention() {
         .unwrap();
     assert!(empty.is_displayed().await.unwrap());
     assert_eq!(empty.text().await.unwrap(), retention);
-    scroll_and_js_click(&c, "form[action='/app/chat'] button").await;
+    scroll_and_js_click(&c, "form[action='/portal/chat'] button").await;
     c.wait()
         .at_most(Duration::from_secs(10))
         .for_element(Locator::Css("#assistant-chat-prompt"))
         .await
         .unwrap();
     let chat_path = c.current_url().await.unwrap().path().to_owned();
-    assert!(chat_path.starts_with("/app/chat/"));
+    assert!(chat_path.starts_with("/portal/chat/"));
     let info = c
         .find(Locator::Css(
             ".assistant-chat__composer .assistant-chat__retention",
@@ -1481,7 +1500,7 @@ async fn project_show_opens_each_client_preview_at_the_brand_portal() {
         Duration::from_secs(10),
     )
     .await;
-    let private_link = format!("a[href='/app/chat/{}']", private.id);
+    let private_link = format!("a[href='/portal/chat/{}']", private.id);
     assert!(browser
         .find_all(Locator::Css(&private_link))
         .await
@@ -5024,41 +5043,31 @@ async fn lawyer_workbench_card_opens_the_unified_inbox() {
         Some("channel=sms&brand=neon&unread=true")
     );
     capture_inbox_frames(&c, capture_dir, 16..24).await;
-    // In-page selection: activating the row's link renders the thread in the
-    // reading pane — the URL stays on the list route, the workspace keeps its
-    // three panes, and the full-width thread stays one navigation away for
-    // deep links and mobile.
-    activate_inbox_link(&c, &format!("#inbox-row-{} a", saved.conversation_id)).await;
+    // Opening a row shows its conversation beside the list at the conversation's own address, which keeps the
+    // list's filters.
+    activate_inbox_link(&c, &format!("#inbox-row-{}", saved.conversation_id)).await;
+    wait_for_path(
+        &c,
+        &format!("/app/inbox/{}", saved.conversation_id),
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(
+        c.current_url().await.unwrap().query(),
+        Some("channel=sms&brand=neon&unread=true")
+    );
     c.wait()
         .at_most(Duration::from_secs(10))
-        .for_element(Locator::Css("#inbox-pane .inbox-pane__thread"))
+        .for_element(Locator::Css("#inbox-thread .inbox-chat__transcript"))
         .await
-        .unwrap_or_else(|error| panic!("the reading pane never filled: {error}"));
-    assert!(
-        c.current_url()
-            .await
-            .unwrap()
-            .path()
-            .ends_with("/app/inbox"),
-        "row selection must not navigate away from the list"
-    );
-    c.find(Locator::Css("#inbox"))
-        .await
-        .expect("#inbox stays mounted");
+        .unwrap_or_else(|error| panic!("the conversation never opened: {error}"));
     c.find(Locator::Css(&format!(
-        "#inbox-row-{}",
+        "#inbox-row-{}[aria-current='page']",
         saved.conversation_id
     )))
     .await
-    .expect("the selected row stays in the list");
-    wait_for_text(&c, "synthetic-receiving-account", Duration::from_secs(10)).await;
+    .expect("the open conversation stays marked in the list");
     wait_for_text(&c, "synthetic-sender", Duration::from_secs(10)).await;
-    c.find(Locator::Css(&format!(
-        "#inbox-pane a[href='/app/inbox/{}']",
-        saved.conversation_id
-    )))
-    .await
-    .expect("the reading pane links to the full-width thread");
     capture_inbox_frames(&c, capture_dir, 24..32).await;
     c.close().await.unwrap();
 }
@@ -5107,15 +5116,16 @@ async fn firm_inbox_displays_the_email_date_and_links_a_text_to_a_contact() {
     );
     assert_eq!(date.text().await.unwrap(), "Oct 10");
 
-    let row_link = format!("#inbox-row-{} a[data-dioxus-id]", text.conversation_id);
-    c.wait()
-        .at_most(Duration::from_secs(15))
-        .for_element(Locator::Css(&row_link))
-        .await
-        .expect("the SMS inbox row is interactive");
-    activate_inbox_link(&c, &row_link).await;
+    activate_inbox_link(&c, &format!("#inbox-row-{}", text.conversation_id)).await;
+    wait_for_path(
+        &c,
+        &format!("/app/inbox/{}", text.conversation_id),
+        Duration::from_secs(10),
+    )
+    .await;
+    scroll_and_js_click(&c, "#inbox-thread .inbox-chat__details summary").await;
     let form = format!(
-        "#inbox-pane form[action='/app/inbox/{}/contact']",
+        "#inbox-thread form[action='/app/inbox/{}/contact']",
         text.conversation_id
     );
     let field = format!("{form} input[name=email]");
@@ -5240,7 +5250,7 @@ async fn firm_inbox_triage_keys_select_rows_and_mark_done() {
     c.goto(&inbox).await.unwrap();
     c.wait()
         .at_most(Duration::from_secs(15))
-        .for_element(Locator::Css("#inbox .inbox-table__subject a"))
+        .for_element(Locator::Css("#inbox .inbox-chat__row"))
         .await
         .expect("the Inbox lists a conversation");
     c.execute("document.activeElement.blur(); return true;", vec![])
@@ -5249,7 +5259,7 @@ async fn firm_inbox_triage_keys_select_rows_and_mark_done() {
     press_char(&c, 'j').await;
     let focused = c
         .execute(
-            "return document.activeElement.matches('#inbox .inbox-table__subject a');",
+            "return document.activeElement.matches('#inbox .inbox-chat__row');",
             vec![],
         )
         .await
@@ -8327,81 +8337,94 @@ async fn a_lawyer_changes_the_sample_project_calendar_invitation_setting() {
     browser.close().await.unwrap();
 }
 
+/// A lawyer's chat is the Inbox: `/app/chat` lands there, and a conversation's composer cannot send. Its text opens
+/// in the Reply Review, which names the recipient and channel and alone posts the reply; Back to editing keeps the
+/// words.
 #[tokio::test]
-async fn matter_workspace_opens_a_chat_with_the_lawyers_allowance() {
+async fn the_inbox_composer_opens_a_reply_review_before_anything_is_sent() {
     let Some(browser) = new_client_or_skip().await else {
         return;
     };
     let db = postgres_browser_store().await.unwrap();
-    let lawyer = store::persons::find_by_email_ci(&db, "lawyer@neonlaw.com")
-        .await
-        .unwrap()
-        .unwrap();
-    let firm = store::firms::firm_id_for_brand_key(&db, "neon")
-        .await
-        .unwrap()
-        .unwrap();
-    let project =
-        store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic chat scope").await;
-    store::projects::add_participation(&db, project.id, lawyer.id, "lawyer")
-        .await
-        .unwrap();
-
-    login_as_lawyer(&browser).await;
-    browser
-        .goto(&format!(
-            "{}/app/projects/{}/workspace",
-            base_url(),
-            project.code
-        ))
-        .await
-        .unwrap();
-    assert!(browser
-        .current_url()
-        .await
-        .unwrap()
-        .path()
-        .starts_with("/app/chat/"));
-    let allowance = browser
-        .wait()
-        .for_element(Locator::Id("daily-chat-allowance"))
-        .await
-        .unwrap();
-    assert!(allowance
-        .text()
-        .await
-        .unwrap()
-        .contains("Daily Chat Allowance remaining"));
-    assert!(browser
-        .find(Locator::Css("a[href='/app/profile#workspace-credit']"))
-        .await
-        .is_err());
-    let pg = db.postgres().await.unwrap();
-    let now = chrono::Utc::now();
-    let remaining = store::daily_chat_allowance::remaining(&pg, lawyer.id, now)
-        .await
-        .unwrap();
-    let hold = store::daily_chat_allowance::reserve(&pg, lawyer.id, firm, remaining - 10_000, now)
-        .await
-        .unwrap()
-        .unwrap();
-    fill_text_field(
-        &browser,
-        "#assistant-chat-prompt",
-        "Synthetic allowance test",
+    let text = seed_inbox_walkthrough(
+        &db,
+        "synthetic-composer-account",
+        store::inbox::channel::SMS,
+        None,
+        "synthetic-composer-sender",
     )
     .await;
-    scroll_and_js_click(&browser, ".assistant-chat__composer button").await;
-    let refusal = browser
-        .wait()
-        .at_most(Duration::from_secs(10))
-        .for_element(Locator::XPath(
-            "//li[contains(., 'It resets at midnight Pacific time.')]",
-        ))
-        .await;
-    store::daily_chat_allowance::settle(&pg, &hold, 0)
+    login_as_owner(&browser).await;
+    browser
+        .goto(&format!("{}/app/chat", base_url()))
         .await
         .unwrap();
-    assert!(refusal.is_ok(), "the pass is refused when one cent remains");
+    wait_for_path(&browser, "/app/inbox", Duration::from_secs(10)).await;
+    browser
+        .goto(&format!(
+            "{}/app/inbox/{}",
+            base_url(),
+            text.conversation_id
+        ))
+        .await
+        .unwrap();
+    let switch = "#inbox-composer button[role=switch][data-dioxus-id]";
+    browser
+        .wait()
+        .at_most(Duration::from_secs(15))
+        .for_element(Locator::Css(switch))
+        .await
+        .expect("the composer hydrates with its Draft with AI switch");
+    scroll_and_js_click(&browser, switch).await;
+    browser
+        .wait()
+        .at_most(Duration::from_secs(5))
+        .for_element(Locator::Css(
+            "#inbox-composer button[role=switch][aria-checked=true]",
+        ))
+        .await
+        .expect("the switch turns on");
+    scroll_and_js_click(&browser, switch).await;
+    fill_text_field(&browser, "#inbox-composer-text", "See you Monday.").await;
+    scroll_and_js_click(&browser, "#inbox-composer .nav-btn--primary").await;
+    let review = browser
+        .wait()
+        .at_most(Duration::from_secs(5))
+        .for_element(Locator::Css("#inbox-review"))
+        .await
+        .expect("Review message opens the Reply Review");
+    assert_eq!(
+        review.attr("action").await.unwrap().as_deref(),
+        Some(format!("/app/inbox/{}/replies", text.conversation_id).as_str())
+    );
+    let banner = review.text().await.unwrap();
+    assert!(banner.contains("Nothing has been sent."), "{banner}");
+    assert!(
+        banner.contains("by text message only when you press Send."),
+        "{banner}"
+    );
+    scroll_and_js_click(&browser, "#inbox-review button[type=button]").await;
+    let kept = browser
+        .wait()
+        .at_most(Duration::from_secs(5))
+        .for_element(Locator::Css("#inbox-composer-text"))
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.prop("value").await.unwrap().as_deref(),
+        Some("See you Monday.")
+    );
+    let thread = store::inbox::intake_detail(
+        &db,
+        store::persons::find_by_email_ci(&db, "owner@neonlaw.com")
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        text.conversation_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(thread.messages.len(), 1, "nothing was sent");
     browser.close().await.unwrap();
 }

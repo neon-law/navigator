@@ -1020,8 +1020,9 @@ pub async fn reply_post(
 
 /// `POST /app/inbox/{conversation_id}/replies`
 ///
-/// Firm inbox replies are used for social engagement, whose Owner/Admin
-/// authorization is separate from Project matter email/SMS dispatch.
+/// A text or an assigned email thread queues a matter reply; the store
+/// authorizes a participating Lawyer or Clerk. A social reply keeps its
+/// separate Owner/Admin authorization and needs an audience.
 pub async fn intake_reply_post(
     State(state): State<AdminState>,
     session: Option<Extension<SessionData>>,
@@ -1032,38 +1033,41 @@ pub async fn intake_reply_post(
     let Some(actor_id) = actor_id(session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let is_sms = matches!(
-        store::inbox::conversation_by_id(&state.application_store, conversation_id).await,
-        Ok(Some(conversation)) if conversation.channel == store::inbox::channel::SMS
-    );
-    if is_sms {
-        if let Err(error) = store::inbox::queue_sms_reply(
+    let channel =
+        match store::inbox::conversation_by_id(&state.application_store, conversation_id).await {
+            Ok(Some(conversation)) => conversation.channel,
+            _ => String::new(),
+        };
+    let queued = if channel == store::inbox::channel::SMS {
+        store::inbox::queue_sms_reply(
             &state.application_store,
             actor_id,
             conversation_id,
             &form.body,
         )
         .await
-        {
-            return redirect_error(&back, &error.to_string());
-        }
-        if let Err(error) = dispatch_now(&state, None).await {
-            return redirect_error(&back, &error.to_string());
-        }
-        return Redirect::to(&back).into_response();
-    }
-    let Some(visibility) = form.visibility.as_deref() else {
+    } else if channel == store::inbox::channel::EMAIL {
+        store::inbox::queue_reply(
+            &state.application_store,
+            actor_id,
+            conversation_id,
+            &form.body,
+            store::inbox::purpose::MATTER,
+        )
+        .await
+    } else if let Some(visibility) = form.visibility.as_deref() {
+        store::inbox::queue_social_reply(
+            &state.application_store,
+            actor_id,
+            conversation_id,
+            &form.body,
+            visibility,
+        )
+        .await
+    } else {
         return redirect_error(&back, "A social reply audience is required");
     };
-    if let Err(error) = store::inbox::queue_social_reply(
-        &state.application_store,
-        actor_id,
-        conversation_id,
-        &form.body,
-        visibility,
-    )
-    .await
-    {
+    if let Err(error) = queued {
         return redirect_error(&back, &error.to_string());
     }
     if let Err(error) = dispatch_now(&state, None).await {
@@ -2329,6 +2333,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One walk: the Project thread reply, then the Firm Inbox reply.
     async fn participating_lawyer_sends_a_matter_reply() {
         #[rustfmt::skip]
         with_native_inbox_test!(db, {
@@ -2377,7 +2382,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let app = crate::test_support::app_state(db).await;
+        let app = crate::test_support::app_state(db.clone()).await;
         let state = crate::admin::AdminState {
             application_store: app.application_store,
             workflow_runtime: app.workflow_runtime,
@@ -2400,7 +2405,7 @@ mod tests {
             twilio_registry: None,
         };
         let response = reply_post(
-            State(state),
+            State(state.clone()),
             Some(axum::Extension(session(
                 &lawyer.email,
                 store::persons::Role::Lawyer,
@@ -2415,6 +2420,31 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let firm_inbox = intake_reply_post(
+            State(state),
+            Some(axum::Extension(session(
+                &lawyer.email,
+                store::persons::Role::Lawyer,
+                lawyer.id,
+            ))),
+            Path(ingested.conversation_id),
+            axum::Form(ReplyForm {
+                _csrf: None,
+                body: "We will call you tomorrow.".into(),
+                visibility: None,
+            }),
+        )
+        .await;
+        assert_eq!(
+            firm_inbox.headers()[axum::http::header::LOCATION],
+            format!("/app/inbox/{}", ingested.conversation_id)
+        );
+        let sent = store::inbox::project_thread(&db, lawyer.id, project.id, ingested.conversation_id)
+            .await
+            .unwrap()
+            .messages;
+        assert!(sent.iter().any(|message| message.body == "We will call you tomorrow."
+            && message.author_person_id == Some(lawyer.id)));
         });
     }
 

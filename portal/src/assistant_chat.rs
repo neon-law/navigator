@@ -1,4 +1,4 @@
-//! Interactive entry points for a Person's own Assistant Chats.
+//! Interactive entry points for a client's own Assistant Chats, and the Inbox composer's Draft with AI switch.
 use std::sync::Arc;
 
 use axum::extract::{Extension, Form, Path, State};
@@ -14,7 +14,6 @@ use store::persons::Role;
 use store::postgres::PostgresDb;
 use tracing::Instrument;
 use uuid::Uuid;
-use webapp::assistant_chat::PATH;
 
 use crate::agent_router::{
     run_tool_loop, AgentRouter, NullRouter, RouterError, TokenUsage, ToolLoopError, Turn,
@@ -22,6 +21,7 @@ use crate::agent_router::{
 use crate::{AppState, SessionData};
 
 mod billing;
+mod inbox_reply;
 mod scripted;
 use billing::{MeteredRouter, Payer};
 
@@ -51,12 +51,15 @@ pub(crate) fn routes(state: &AppState, mcp: mcp::McpState) -> Router {
             "/app/projects/{code}/workspace",
             get(matter_workspace),
         )
-        .route(PATH, post(create))
         .route("/portal/chat", post(create))
         .route("/portal/chat/{id}/turns", post(prompt))
-        .route("/app/chat/{id}/turns", post(prompt))
+        .route(
+            webapp::inbox::ASSISTANT_REPLY_PATH,
+            post(inbox_reply::draft),
+        )
+        // Strict: the JSON draft request carries its token in a header.
         .route_layer(axum::middleware::from_fn_with_state(
-            (state.sessions.clone(), crate::csrf::CsrfMode::Form),
+            (state.sessions.clone(), crate::csrf::CsrfMode::Strict),
             crate::csrf::require_csrf,
         ))
         .with_state(ChatState { router, mcp }),
@@ -118,10 +121,11 @@ impl IntoResponse for ChatError {
     }
 }
 
+/// The chat's owner: a signed-in client. Lawyers draft with the assistant from the Inbox composer instead.
 fn owner(session: &SessionData) -> Result<Uuid, ChatError> {
     session
         .person_id
-        .filter(|_| session.source != crate::SessionSource::Ci)
+        .filter(|_| session.source != crate::SessionSource::Ci && session.role == Role::Client)
         .ok_or(ChatError::NotFound)
 }
 
@@ -156,7 +160,7 @@ async fn create(
     )
     .await
     .map_err(AssistantTurnError::from)?;
-    Ok(Redirect::to(&chat_url(chat.id, session.role)))
+    Ok(Redirect::to(&chat_url(chat.id)))
 }
 
 async fn matter_workspace(
@@ -180,7 +184,7 @@ async fn matter_workspace(
     let chat = assistant_chat::open_narrowed(&pg, person, firm, project.id)
         .await
         .map_err(AssistantTurnError::from)?;
-    Ok(Redirect::to(&chat_url(chat.id, session.role)))
+    Ok(Redirect::to(&chat_url(chat.id)))
 }
 
 async fn check_project(
@@ -217,9 +221,7 @@ async fn prompt(
     let text = input.prompt.trim();
     if text.is_empty() || text.chars().count() > MAX_PROMPT {
         // The page answers `422` with the message's error when it sees the flash.
-        return Ok(
-            Redirect::to(&format!("{}?invalid=1", chat_url(id, session.role))).into_response(),
-        );
+        return Ok(Redirect::to(&format!("{}?invalid=1", chat_url(id))).into_response());
     }
 
     let db = &state.mcp.application_store;
@@ -240,20 +242,6 @@ async fn prompt(
     } else {
         String::new()
     };
-    if chat_owner.role != Role::Client
-        && chat_owner.role != Role::Owner
-        && chat.project_id.is_none()
-        && store::firms::membership_for_person(db, person, firm)
-            .await?
-            .is_none()
-        && !store::access::visible_projects(db, Some(person), chat_owner.role)
-            .await
-            .map_err(|_| ChatError::ProjectAccess)?
-            .iter()
-            .any(|project| project.firm_id == Some(firm))
-    {
-        return Err(ChatError::NotFound);
-    }
     let mut principal = mcp::Principal::new(chat_owner.email);
     principal.person_id = Some(chat_owner.id);
     principal.firm_id = Some(firm);
@@ -290,20 +278,17 @@ async fn prompt(
             _ => None,
         })
         .collect();
-    let payer = if chat_owner.role == Role::Client {
-        let project = store::personal_projects::credit_project(&pg, person, firm)
+    let payer = Payer::Client(
+        store::personal_projects::credit_project(&pg, person, firm)
             .await
-            .map_err(|_| ChatError::Billing)?;
-        Payer::Client(project)
-    } else {
-        Payer::Firm(person)
-    };
+            .map_err(|_| ChatError::Billing)?,
+    );
     let meter = MeteredRouter::new(state.router.as_ref(), db, &pg, payer, firm, &system);
     let answer = answer(&state, &principal, person, chat_owner.role, history, &meter).await;
     if !assistant_chat::finish_exchange(&pg, person, id, submitted.id, &answer).await? {
         return Err(ChatError::NotFound);
     }
-    Ok(Redirect::to(&chat_url(id, session.role)).into_response())
+    Ok(Redirect::to(&chat_url(id)).into_response())
 }
 
 fn project_system(project: &store::projects::Project) -> Result<String, ChatError> {
@@ -332,19 +317,7 @@ async fn answer(
     let history_len = history.len();
     let tools = mcp::tools::assistant_catalog_for(role);
     let started = std::time::Instant::now();
-    let span = tracing::info_span!(
-        "assistant_chat.turn",
-        assistant_chat.payer = meter.payer.kind(),
-        assistant_chat.model = tracing::field::Empty,
-        assistant_chat.location = tracing::field::Empty,
-        assistant_chat.latency_ms = tracing::field::Empty,
-        assistant_chat.input_tokens = tracing::field::Empty,
-        assistant_chat.output_tokens = tracing::field::Empty,
-        assistant_chat.cache_write_tokens = tracing::field::Empty,
-        assistant_chat.cache_read_tokens = tracing::field::Empty,
-        assistant_chat.cost_micros = tracing::field::Empty,
-        assistant_chat.tool_names = tracing::field::Empty,
-    );
+    let span = turn_span(meter.payer);
     let outcome = run_tool_loop(
         meter,
         history,
@@ -405,6 +378,23 @@ async fn answer(
     turns
 }
 
+/// One provider exchange's span; [`MeteredRouter::record_totals`] fills the measured fields.
+fn turn_span(payer: Payer) -> tracing::Span {
+    tracing::info_span!(
+        "assistant_chat.turn",
+        assistant_chat.payer = payer.kind(),
+        assistant_chat.model = tracing::field::Empty,
+        assistant_chat.location = tracing::field::Empty,
+        assistant_chat.latency_ms = tracing::field::Empty,
+        assistant_chat.input_tokens = tracing::field::Empty,
+        assistant_chat.output_tokens = tracing::field::Empty,
+        assistant_chat.cache_write_tokens = tracing::field::Empty,
+        assistant_chat.cache_read_tokens = tracing::field::Empty,
+        assistant_chat.cost_micros = tracing::field::Empty,
+        assistant_chat.tool_names = tracing::field::Empty,
+    )
+}
+
 async fn dispatch_tool(
     state: &mcp::McpState,
     principal: &mcp::Principal,
@@ -450,13 +440,8 @@ fn turn(
     }
 }
 
-fn chat_url(id: Uuid, role: Role) -> String {
-    let base = if role == Role::Client {
-        "/portal/chat"
-    } else {
-        PATH
-    };
-    format!("{base}/{id}")
+fn chat_url(id: Uuid) -> String {
+    format!("/portal/chat/{id}")
 }
 
 #[cfg(test)]

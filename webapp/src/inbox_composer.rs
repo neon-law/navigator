@@ -1,0 +1,303 @@
+//! A conversation's composer and its [Reply Review](../../docs/glossary/reply-review.md).
+//!
+//! The lawyer writes a message, or turns on Draft with AI and says what the reply should cover. Either way the text
+//! opens in the Reply Review, which names who receives it and by which channel, and lets the lawyer edit it. Only the
+//! review's Send button posts to the reply route; the composer itself has no way to send.
+use dioxus::prelude::*;
+
+const UNAVAILABLE: &str =
+    "The assistant could not draft a reply. Write the message yourself, or try again.";
+
+/// What the composer needs from the thread it answers.
+#[derive(Clone, PartialEq)]
+pub(crate) struct ReplyTarget {
+    /// The reply route the review form posts to.
+    pub action: String,
+    pub csrf: String,
+    /// Who receives the reply, as the thread names them.
+    pub recipient: String,
+    /// The channel in words: "email", "text message", "Facebook".
+    pub channel: String,
+    /// A social reply's audiences as (value, label); empty for email and text.
+    pub audiences: Vec<(String, String)>,
+    /// The Draft with AI endpoint; absent unless this person may use the assistant here.
+    pub assistant: Option<String>,
+}
+
+/// The text under review and whether the assistant wrote it.
+#[derive(Clone, PartialEq)]
+struct Pending {
+    body: String,
+    drafted: bool,
+}
+
+#[component]
+pub(crate) fn Composer(target: ReplyTarget) -> Element {
+    let mut assisted = use_signal(|| false);
+    let mut text = use_signal(String::new);
+    let mut pending = use_signal(|| None::<Pending>);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    if let Some(Pending { body, drafted }) = pending() {
+        return rsx! {
+            ReplyReview {
+                target: target.clone(),
+                body,
+                drafted,
+                on_back: move |body: String| {
+                    text.set(body);
+                    assisted.set(false);
+                    pending.set(None);
+                },
+            }
+        };
+    }
+    let assistant = target.assistant.clone();
+    let offers_assistant = assistant.is_some();
+    let csrf = target.csrf.clone();
+    let label = if assisted() {
+        "What should the reply say?".to_string()
+    } else {
+        format!("Message to {}", target.recipient)
+    };
+    let placeholder = if assisted() {
+        "For example: confirm Monday's call and ask for the signed lease. Leave blank to answer the latest message."
+    } else {
+        ""
+    };
+    let submit = if !assisted() {
+        "Review message"
+    } else if busy() {
+        "Drafting…"
+    } else {
+        "Draft with AI"
+    };
+    rsx! {
+        section { id: "inbox-composer", class: "inbox-composer", aria_label: "Reply",
+            div { class: "inbox-composer__top",
+                label { r#for: "inbox-composer-text", "{label}" }
+                if offers_assistant {
+                    button {
+                        class: "inbox-switch",
+                        r#type: "button",
+                        role: "switch",
+                        aria_checked: "{assisted()}",
+                        onclick: move |_| {
+                            assisted.set(!assisted());
+                            error.set(None);
+                        },
+                        span { class: "inbox-switch__track", aria_hidden: "true", span { class: "inbox-switch__thumb" } }
+                        "Draft with AI"
+                    }
+                }
+            }
+            textarea {
+                id: "inbox-composer-text",
+                class: "nav-input",
+                rows: 4,
+                placeholder,
+                value: "{text}",
+                oninput: move |event| text.set(event.value()),
+            }
+            div { class: "inbox-composer__foot",
+                p { class: "small muted", "Nothing is sent from this box. You review every message before it goes out." }
+                button {
+                    class: "nav-btn nav-btn--primary",
+                    r#type: "button",
+                    disabled: busy(),
+                    onclick: move |_| {
+                        error.set(None);
+                        let words = text.peek().trim().to_string();
+                        if !*assisted.peek() {
+                            if words.is_empty() {
+                                error.set(Some("Write a message first.".into()));
+                            } else {
+                                pending.set(Some(Pending { body: words, drafted: false }));
+                            }
+                            return;
+                        }
+                        let (Some(endpoint), csrf) = (assistant.clone(), csrf.clone()) else {
+                            return;
+                        };
+                        busy.set(true);
+                        spawn(async move {
+                            match request_draft(endpoint, csrf, words).await {
+                                Ok(body) => pending.set(Some(Pending { body, drafted: true })),
+                                Err(message) => error.set(Some(message)),
+                            }
+                            busy.set(false);
+                        });
+                    },
+                    "{submit}"
+                }
+            }
+            if let Some(message) = error() {
+                p { class: "inbox-composer__error", role: "alert", "{message}" }
+            }
+        }
+    }
+}
+
+/// The exact message, editable, with who receives it and how. Its form is the only one that posts the reply.
+#[component]
+fn ReplyReview(
+    target: ReplyTarget,
+    body: String,
+    drafted: bool,
+    on_back: EventHandler<String>,
+) -> Element {
+    let mut text = use_signal(|| body);
+    let recipient = target.recipient.clone();
+    rsx! {
+        form {
+            id: "inbox-review",
+            class: "inbox-review",
+            method: "post",
+            action: "{target.action}",
+            aria_labelledby: "inbox-review-title",
+            input { r#type: "hidden", name: "_csrf", value: "{target.csrf}" }
+            div { class: "inbox-review__banner", role: "note",
+                h2 { id: "inbox-review-title", "Review before sending" }
+                p {
+                    "Nothing has been sent. Read and edit the message below. It goes to "
+                    b { "{recipient}" }
+                    " by {target.channel} only when you press Send."
+                }
+            }
+            if drafted {
+                p { class: "callout warn",
+                    "The assistant wrote this draft from the conversation. Check every name, date, amount, and promise before you send it."
+                }
+            }
+            label { r#for: "inbox-review-body", "Message to {recipient}" }
+            textarea {
+                id: "inbox-review-body",
+                class: "nav-input",
+                name: "body",
+                required: true,
+                rows: 8,
+                value: "{text}",
+                oninput: move |event| text.set(event.value()),
+            }
+            if !target.audiences.is_empty() {
+                label { r#for: "inbox-review-visibility", "Reply audience" }
+                select { id: "inbox-review-visibility", class: "nav-input", name: "visibility", required: true,
+                    for (value, label) in target.audiences.iter() {
+                        option { value: "{value}", "{label}" }
+                    }
+                }
+            }
+            div { class: "inbox-review__actions",
+                button {
+                    class: "nav-btn",
+                    r#type: "button",
+                    onclick: move |_| on_back.call(text.peek().clone()),
+                    "Back to editing"
+                }
+                button { class: "nav-btn nav-btn--primary", r#type: "submit", "Send to {recipient}" }
+            }
+        }
+    }
+}
+
+/// Ask the portal's Draft with AI endpoint for reply text. The portal stores nothing and sends nothing.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+async fn request_draft(
+    endpoint: String,
+    csrf: String,
+    instructions: String,
+) -> Result<String, String> {
+    let request = gloo_net::http::Request::post(&endpoint)
+        .header("x-csrf-token", &csrf)
+        .credentials(web_sys::RequestCredentials::SameOrigin)
+        .mode(web_sys::RequestMode::SameOrigin)
+        .cache(web_sys::RequestCache::NoStore)
+        .redirect(web_sys::RequestRedirect::Error)
+        .json(&serde_json::json!({ "instructions": instructions }))
+        .map_err(|_| UNAVAILABLE.to_string())?;
+    let response = request.send().await.map_err(|_| UNAVAILABLE.to_string())?;
+    let ok = response.ok();
+    let reply: serde_json::Value = response.json().await.map_err(|_| UNAVAILABLE.to_string())?;
+    let field = if ok { "body" } else { "error" };
+    match (ok, reply[field].as_str()) {
+        (true, Some(body)) => Ok(body.to_owned()),
+        (false, Some(message)) => Err(message.to_owned()),
+        _ => Err(UNAVAILABLE.to_string()),
+    }
+}
+
+/// Server rendering never runs the click handler that calls this.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[allow(clippy::unused_async)] // Matches the browser build's signature.
+async fn request_draft(
+    _endpoint: String,
+    _csrf: String,
+    _instructions: String,
+) -> Result<String, String> {
+    Err(UNAVAILABLE.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(assistant: Option<&str>) -> ReplyTarget {
+        ReplyTarget {
+            action: "/app/inbox/c1/replies".into(),
+            csrf: "synthetic-csrf".into(),
+            recipient: "Avery Client".into(),
+            channel: "email".into(),
+            audiences: Vec::new(),
+            assistant: assistant.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_composer_cannot_send_and_offers_the_switch_only_with_an_assistant() {
+        let html = dioxus_ssr::render_element(
+            rsx! { Composer { target: target(Some("/app/inbox/c1/assistant-reply")) } },
+        );
+        assert!(html.contains(r#"role="switch""#), "{html}");
+        assert!(html.contains(r#"aria-checked="false""#));
+        assert!(html.contains("Message to Avery Client"));
+        assert!(html.contains("Review message"));
+        assert!(html.contains("Nothing is sent from this box."));
+        assert!(
+            !html.contains("<form"),
+            "the composer must not post: {html}"
+        );
+        assert!(!html.contains(r#"name="body""#));
+        let plain = dioxus_ssr::render_element(rsx! { Composer { target: target(None) } });
+        assert!(!plain.contains(r#"role="switch""#), "{plain}");
+    }
+
+    /// The review rendered inside a component, where its Back handler can exist.
+    fn review(target: ReplyTarget, body: &str, drafted: bool) -> String {
+        #[component]
+        fn Harness(target: ReplyTarget, body: String, drafted: bool) -> Element {
+            rsx! { ReplyReview { target, body, drafted, on_back: |_| {} } }
+        }
+        dioxus_ssr::render_element(rsx! { Harness { target, body: body.to_owned(), drafted } })
+    }
+
+    #[test]
+    fn the_review_names_the_recipient_and_channel_and_is_the_only_form_that_sends() {
+        let mut social = target(None);
+        social.channel = "Facebook".into();
+        social.audiences = vec![("public".into(), "Public reply".into())];
+        let html = review(social, "See you Monday.", true);
+        assert!(html.contains(r#"action="/app/inbox/c1/replies""#), "{html}");
+        assert!(html.contains(r#"name="_csrf" value="synthetic-csrf""#));
+        assert!(html.contains("Review before sending"));
+        assert!(html.contains("Nothing has been sent."));
+        assert!(html.contains("<b>Avery Client</b> by Facebook only when you press Send."));
+        assert!(html.contains("The assistant wrote this draft"));
+        assert!(html.contains(r#"name="body""#) && html.contains("See you Monday."));
+        assert!(html.contains(r#"name="visibility""#));
+        assert!(html.contains("Back to editing"));
+        assert!(html.contains("Send to Avery Client"));
+        let own = review(target(None), "Hi", false);
+        assert!(!own.contains("The assistant wrote this draft"));
+        assert!(!own.contains(r#"name="visibility""#));
+    }
+}

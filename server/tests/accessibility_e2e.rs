@@ -82,7 +82,7 @@
 //! routed and so cannot be reached by a browser at all — lives in
 //! `webapp/src/error_pages.rs`.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use fantoccini::{Client, Locator};
 use features::webdriver::{
@@ -1046,101 +1046,27 @@ async fn portal_and_lawyer_surfaces_pass_axe_wcag_a_and_aa() {
     }
 }
 
-/// Select a row from a fresh `/app/inbox` load and wait for the reading pane.
-/// In-page selection is the hydrated client's click handler. A fresh load
-/// renders the row before the wasm hydrates, and a click in that window
-/// follows the anchor to the full-width thread instead. Stay on the list
-/// until the client bundle has loaded, then retry the click until the pane
-/// fills — reloading mid-compile aborts the 17 MiB wasm instantiate.
-async fn select_inbox_row_in_pane(c: &Client, row_link: &str) {
-    let inbox = format!("{}/app/inbox", base_url());
-    if !c
-        .current_url()
-        .await
-        .unwrap()
-        .path()
-        .ends_with("/app/inbox")
-    {
-        c.goto(&inbox).await.unwrap();
-    }
-    c.wait()
-        .at_most(Duration::from_secs(10))
-        .for_element(Locator::Css(row_link))
-        .await
-        .unwrap_or_else(|error| panic!("the seeded inbox row never rendered: {error}"));
-    wait_for_inbox_client(c).await;
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if !c
-            .current_url()
-            .await
-            .unwrap()
-            .path()
-            .ends_with("/app/inbox")
-        {
-            c.goto(&inbox).await.unwrap();
-            wait_for_inbox_client(c).await;
-        }
-        // The local macOS driver can drop native input; activate the
-        // anchor through its DOM click, as the browser suite's harness does.
-        c.execute(
-            "document.querySelector(arguments[0]).click(); return true;",
-            vec![row_link.into()],
-        )
+/// Open one conversation at its own address and wait for the transcript and the composer beside the list.
+async fn open_inbox_conversation(c: &Client, conversation: uuid::Uuid) {
+    c.goto(&format!("{}/app/inbox/{conversation}", base_url()))
         .await
         .unwrap();
-        let filled = c
-            .wait()
-            .at_most(Duration::from_secs(10))
-            .for_element(Locator::Css("#inbox-pane .inbox-pane__thread"))
-            .await;
-        match filled {
-            Ok(_) => break,
-            Err(error) => assert!(
-                Instant::now() < deadline,
-                "the reading pane never filled: {error}"
-            ),
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+    c.wait()
+        .at_most(Duration::from_secs(15))
+        .for_element(Locator::Css("#inbox-thread .inbox-chat__transcript"))
+        .await
+        .unwrap_or_else(|error| panic!("the open conversation never rendered: {error}"));
+    c.find(Locator::Css(&format!(
+        "#inbox-row-{conversation}[aria-current='page']"
+    )))
+    .await
+    .expect("the list marks the open conversation");
 }
 
-/// Wait until the Dioxus client wasm has downloaded on this document so a
-/// row click can `preventDefault` instead of following the SSR anchor. A
-/// release `dx build` content-hashes the bundle (`webapp_bg-dxh<hash>.wasm`),
-/// so match the stem and extension rather than the debug build's bare name.
-async fn wait_for_inbox_client(c: &Client) {
-    let deadline = Instant::now() + Duration::from_secs(45);
-    loop {
-        let loaded = c
-            .execute(
-                "return performance.getEntriesByType('resource').some((r) => \
-                 typeof r.name === 'string' && /\\/webapp_bg[^/]*\\.wasm(\\?|$)/.test(r.name) \
-                 && r.responseEnd > 0);",
-                vec![],
-            )
-            .await
-            .ok()
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        if loaded {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "inbox wasm never loaded on /app/inbox"
-        );
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-}
-
-/// The inbox's reading pane: a selected row and a populated transcript are a
-/// different composition from the archetype audit's load state — aria-current
-/// on a table row, a second heading level inside the pane, and transcript
-/// links — so the selection interaction itself is audited, in both schemes.
+/// The open inbox conversation: the list with its current row, the transcript, and the composer with its AI switch
+/// are a different composition from the archetype audit's load state, so it is audited in both schemes.
 #[tokio::test]
-async fn the_inbox_reading_pane_passes_axe_wcag_a_and_aa() {
+async fn the_open_inbox_conversation_passes_axe_wcag_a_and_aa() {
     // The file's skip policy: probe the harness before touching the
     // database, so an absent KIND cluster skips cleanly.
     if new_client_or_skip_in_scheme(ColorScheme::Light)
@@ -1188,17 +1114,16 @@ async fn the_inbox_reading_pane_passes_axe_wcag_a_and_aa() {
     .await
     .unwrap();
 
-    let row_link = format!("#inbox-row-{} a", saved.conversation_id);
     for scheme in ColorScheme::both() {
         let Some(c) = session_in_scheme(scheme, &base_url()).await else {
             return;
         };
         login_as_lawyer(&c).await;
-        select_inbox_row_in_pane(&c, &row_link).await;
+        open_inbox_conversation(&c, saved.conversation_id).await;
         let report = axe_report(&c, PUBLIC_AXE_SCOPE).await;
         if !report.incomplete.is_empty() {
             println!(
-                "axe could not decide {} check(s) within the inbox reading pane [{}]:\n  {}",
+                "axe could not decide {} check(s) within the open inbox conversation [{}]:\n  {}",
                 report.incomplete.len(),
                 scheme.label(),
                 report.incomplete.join("\n  "),
@@ -1206,14 +1131,14 @@ async fn the_inbox_reading_pane_passes_axe_wcag_a_and_aa() {
         }
         assert!(
             report.violations.is_empty(),
-            "axe found {} WCAG A/AA violation(s) within the inbox reading pane [{}]:\n  {}",
+            "axe found {} WCAG A/AA violation(s) within the open inbox conversation [{}]:\n  {}",
             report.violations.len(),
             scheme.label(),
             report.violations.join("\n  "),
         );
         assert!(
             report.undecidable_contrast.is_empty(),
-            "in the inbox reading pane [{}], {} element(s) carry text over no \
+            "in the open inbox conversation [{}], {} element(s) carry text over no \
              declared background at all — axe found no opaque ancestor to measure \
              against:\n  {}\n\
              Give the element (or an ancestor) an opaque background in the theme's \

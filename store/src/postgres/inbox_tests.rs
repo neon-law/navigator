@@ -5371,3 +5371,138 @@ async fn assert_application_inbox_entries(fixture: Fixture) {
     .await
     .unwrap());
 }
+
+/// A client reads only their own conversation on a Project they are on, out of
+/// the trash, and only what they sent and what the firm sent them.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_client_reads_only_their_own_thread_without_notes_or_unsent_drafts() {
+    let Some(f) = fixture().await else { return };
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let client = persons::create(
+            &f.db,
+            &NewPerson::with_role("Synthetic Client", "client@example.com", Role::Client),
+        )
+        .await
+        .unwrap()
+        .id;
+        let other = persons::create(
+            &f.db,
+            &NewPerson::with_role("Other Client", "other@example.com", Role::Client),
+        )
+        .await
+        .unwrap()
+        .id;
+        let elsewhere = seed_project(&f.pg, &f.db, f.entity, f.firm, "beta-matter", "Beta").await;
+        let thread = |provider: &'static str, address: &'static str, project, person| {
+            let f = &f;
+            async move {
+                let ingested = pg_inbox::ingest_inbound_on(
+                    &f.pg,
+                    &f.db,
+                    &inbound(
+                        f.firm,
+                        channel::EMAIL,
+                        "inbox@example.com",
+                        provider,
+                        address,
+                    ),
+                )
+                .await
+                .unwrap();
+                pg_inbox::assign_on(&f.pg, &f.db, f.owner, ingested.conversation_id, project)
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE inbox_conversation SET person_id = $2 WHERE id = $1")
+                    .bind(ingested.conversation_id)
+                    .bind(person)
+                    .execute(f.pg.pool())
+                    .await
+                    .unwrap();
+                ingested
+            }
+        };
+        let own = thread("own", "client@example.com", f.project, client).await;
+        let theirs = thread("theirs", "other@example.com", f.project, other).await;
+        let moved = thread("moved", "client+b@example.com", elsewhere, client).await;
+        let trashed = thread("trashed", "client+t@example.com", f.project, client).await;
+        pg_inbox::set_trashed_on(&f.pg, trashed.conversation_id, true)
+            .await
+            .unwrap();
+
+        let note = pg_inbox::post_note_on(&f.pg, &f.db, f.lawyer, own.conversation_id, "note")
+            .await
+            .unwrap();
+        let sent = pg_inbox::queue_reply_on(
+            &f.pg,
+            &f.db,
+            f.lawyer,
+            own.conversation_id,
+            "Sent reply.",
+            purpose::MATTER,
+        )
+        .await
+        .unwrap();
+        pg_inbox::set_delivery_on(&f.pg, sent, delivery::SUBMITTED, Some("provider-1"))
+            .await
+            .unwrap();
+        let mut held = Vec::new();
+        for state in [delivery::QUEUED, delivery::FAILED, delivery::UNKNOWN] {
+            let draft = pg_inbox::queue_reply_on(
+                &f.pg,
+                &f.db,
+                f.lawyer,
+                own.conversation_id,
+                "Not sent.",
+                purpose::MATTER,
+            )
+            .await
+            .unwrap();
+            pg_inbox::set_delivery_on(&f.pg, draft, state, None)
+                .await
+                .unwrap();
+            held.push(draft);
+        }
+
+        let read = pg_inbox::client_thread_on(&f.pg, client, &[f.project], own.conversation_id)
+            .await
+            .unwrap()
+            .expect("own conversation");
+        let ids: Vec<Uuid> = read.messages.iter().map(|m| m.id).collect();
+        assert_eq!(ids, [own.message_id, sent]);
+        assert!(!ids.contains(&note) && held.iter().all(|id| !ids.contains(id)));
+        assert!(
+            pg_inbox::conversation_by_id_on(&f.pg, own.conversation_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .unread,
+            "a client's read leaves the firm's unread marker"
+        );
+
+        for (person, projects, conversation) in [
+            (client, vec![f.project], theirs.conversation_id),
+            (other, vec![f.project], own.conversation_id),
+            (client, vec![f.project], moved.conversation_id),
+            (client, vec![f.project], trashed.conversation_id),
+            (client, vec![f.project], Uuid::now_v7()),
+        ] {
+            assert!(
+                pg_inbox::client_thread_on(&f.pg, person, &projects, conversation)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{conversation}"
+            );
+        }
+        let found = PostgresDb::with_application_db(
+            f.pg.clone(),
+            crate::inbox::client_thread(client, &[elsewhere], moved.conversation_id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(found.is_some());
+    })
+    .await;
+}

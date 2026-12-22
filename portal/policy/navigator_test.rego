@@ -3049,6 +3049,12 @@ test_client_workspace_admits_no_post if {
 
 test_client_workspace_admits_nothing_deeper if {
 	not authz.allow with input as {"path": ["app", "client", "home", "x"], "method": "GET", "session": client_session}
+	not authz.allow with input as {"path": ["app", "client", "inbox", "c1"], "method": "POST", "session": lawyer_session}
+}
+
+test_lawyer_previews_one_client_inbox_conversation if {
+	authz.allow with input as {"path": ["app", "client", "inbox", "c1"], "method": "GET", "session": lawyer_session}
+	not authz.allow with input as {"path": ["app", "client", "inbox", "c1"], "method": "GET", "session": null}
 }
 
 # ---------- /app/api/ssh-keys ----------
@@ -4142,12 +4148,11 @@ test_clerks_and_clients_do_not_reach_billing_pages if {
 	}
 }
 
-test_assistant_chat_allows_signed_in_people_and_denies_ci if {
+test_the_retired_chat_redirect_admits_signed_in_people_and_denies_ci if {
+    not authz.allow with input as {"method": "POST", "path": ["app", "chat"], "session": lawyer_session}
     routes := [
         {"method": "GET", "path": ["app", "chat"]},
         {"method": "GET", "path": ["app", "chat", "id"]},
-        {"method": "POST", "path": ["app", "chat"]},
-        {"method": "POST", "path": ["app", "chat", "id", "turns"]},
     ]
     every route in routes {
         not authz.allow with input as object.union(route, {"session": null})

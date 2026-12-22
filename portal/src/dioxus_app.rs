@@ -5254,10 +5254,9 @@ pub fn owner_inbox_router(
         auth.clone(),
     ))
     .merge(
-        csrf_page_router_with_endpoints(
+        csrf_page_router(
             webapp::inbox::INBOX_PATH,
             webapp::inbox::OwnerInbox,
-            &[webapp::inbox::INBOX_PANE_ENDPOINT],
             application_store.clone(),
             sessions.clone(),
             policy.clone(),

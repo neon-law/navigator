@@ -107,7 +107,34 @@ impl ClientPage {
         Self::ALL
             .into_iter()
             .find(|page| page.path() == path || page.preview_path() == path)
+            .or_else(|| thread_of(path).map(|_| Self::Inbox))
     }
+}
+
+/// The client's and the preview's thread addresses, as the router mounts them.
+pub const THREAD_ROUTES: [&str; 2] = ["/portal/client/inbox/{id}", "/app/client/inbox/{id}"];
+
+/// The conversation segment of a thread address: what follows the Inbox
+/// page's address, unparsed.
+#[must_use]
+pub fn thread_of(path: &str) -> Option<&str> {
+    [
+        ClientPage::Inbox.path().to_string(),
+        ClientPage::Inbox.preview_path(),
+    ]
+    .iter()
+    .find_map(|inbox| path.strip_prefix(inbox.as_str())?.strip_prefix('/'))
+    .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// A conversation's thread address under the same lens.
+#[must_use]
+pub fn thread_href(id: &str, preview: Option<ClientPreview>, of: &str) -> String {
+    let path = format!("{}/{id}", ClientPage::Inbox.path());
+    preview.map_or_else(
+        || path.clone(),
+        |preview| preview.href_of(&path.replacen("/portal/", "/app/", 1), of),
+    )
 }
 
 /// `page`'s address under `preview` of matter `of`, or its plain address for
@@ -228,11 +255,37 @@ pub struct DatedLine {
 /// One of the client's conversations with the firm.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationLine {
+    pub id: String,
     pub subject: String,
     pub channel: String,
     pub matter: String,
     pub updated: String,
     pub unread: bool,
+}
+
+/// One message in a client's thread: what the client sent, or what the firm
+/// sent them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadMessage {
+    /// `You` for the client's own message; the firm sender's name otherwise.
+    pub from: String,
+    pub mine: bool,
+    /// `Email` or `Text`.
+    pub channel: String,
+    /// RFC 3339, for `datetime`.
+    pub at: String,
+    /// The time as shown.
+    pub when: String,
+    pub body: String,
+}
+
+/// The conversation a client opened from their Inbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadLine {
+    pub id: String,
+    pub subject: String,
+    pub matter: String,
+    pub messages: Vec<ThreadMessage>,
 }
 
 /// A person on the firm side of the client's matters.
@@ -290,6 +343,9 @@ pub struct ClientWorkspace {
     /// Each matter's booking page, its lawyer DRI's first.
     pub bookings: Vec<Booking>,
     pub conversations: Vec<ConversationLine>,
+    /// The open conversation, on a thread address.
+    #[serde(default)]
+    pub thread: Option<ThreadLine>,
     pub contacts: Vec<ContactLine>,
     pub documents: Vec<DocumentLine>,
     pub(crate) chat: crate::assistant_chat::ChatPanelData,
@@ -427,14 +483,24 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use dioxus_fullstack_core::FullstackContext;
     let db = consume_context::<store::application_store::ApplicationStore>();
-    let page = FullstackContext::extract::<axum::http::Uri, _>()
-        .await
-        .ok()
-        .and_then(|uri| ClientPage::from_path(uri.path()))
-        .unwrap_or_default();
-    let Some(scope) = scope(&db).await? else {
+    let not_found = || {
         FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
-        return Err(ServerFnError::new("not found"));
+        Err(ServerFnError::new("not found"))
+    };
+    let path = FullstackContext::extract::<axum::http::Uri, _>()
+        .await
+        .map(|uri| uri.path().to_owned())
+        .unwrap_or_default();
+    let page = ClientPage::from_path(&path).unwrap_or_default();
+    // A thread address names a conversation; a malformed one is as missing as
+    // any other conversation the client may not read.
+    let thread_id = match thread_of(&path).map(uuid::Uuid::parse_str) {
+        Some(Ok(id)) => Some(id),
+        Some(Err(_)) => return not_found(),
+        None => None,
+    };
+    let Some(scope) = scope(&db).await? else {
+        return not_found();
     };
     let (logo, firm_name) =
         crate::portal_project_detail::project_brand_chrome(&db, &scope.brand).await;
@@ -457,7 +523,11 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
         ..ClientWorkspace::default()
     };
     let Some(person) = scope.person else {
-        return Ok(view);
+        return if thread_id.is_some() {
+            not_found()
+        } else {
+            Ok(view)
+        };
     };
     if let Some(found) = store::persons::find_by_id(&db, person)
         .await
@@ -479,6 +549,12 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
         .map_err(server_error)?;
     fill_dated_and_inbox(&mut view, &db, &pg, &projects, person).await?;
     fill_people_and_files(&mut view, &db, &projects).await?;
+    if let Some(id) = thread_id {
+        let Some(thread) = client_thread(&db, &projects, person, id, &view.firm_name).await? else {
+            return not_found();
+        };
+        view.thread = Some(thread);
+    }
 
     if page == ClientPage::Chat && view.preview.is_none() {
         let firm = store::firms::firm_id_for_brand_key(&db, &scope.brand)
@@ -487,9 +563,7 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
         let chats = store::assistant_chat::list_for(&pg, person, firm)
             .await
             .map_err(server_error)?;
-        view.chat
-            .load(&pg, person, firm, store::persons::Role::Client, &chats)
-            .await?;
+        view.chat.load(&pg, person, firm, &chats).await?;
     }
     Ok(view)
 }
@@ -573,6 +647,7 @@ async fn fill_dated_and_inbox(
         .map_err(server_error)?
         .into_iter()
         .map(|c| ConversationLine {
+            id: c.id.to_string(),
             subject: c
                 .subject
                 .filter(|s| !s.trim().is_empty())
@@ -584,6 +659,89 @@ async fn fill_dated_and_inbox(
         })
         .collect();
     Ok(())
+}
+
+/// `person`'s own conversation `id` on `projects`, as the client reads it:
+/// their own messages as `You`, the firm's sent replies under their sender's
+/// name (the firm's when none is recorded). `None` when it is not theirs.
+#[cfg(feature = "server")]
+async fn client_thread(
+    db: &store::application_store::ApplicationStore,
+    projects: &[store::projects::Project],
+    person: uuid::Uuid,
+    id: uuid::Uuid,
+    firm_name: &str,
+) -> Result<Option<ThreadLine>, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let ids: Vec<uuid::Uuid> = projects.iter().map(|p| p.id).collect();
+    let Some(found) = store::inbox::client_thread(person, &ids, id)
+        .await
+        .map_err(server_error)?
+    else {
+        return Ok(None);
+    };
+    let mut names = std::collections::HashMap::<uuid::Uuid, String>::new();
+    let mut messages = Vec::with_capacity(found.messages.len());
+    for message in found.messages {
+        let mine = message.direction == store::inbox::direction::INBOUND;
+        let from = match message.author_person_id {
+            _ if mine => "You".to_owned(),
+            Some(author) => {
+                if let Some(name) = names.get(&author) {
+                    name.clone()
+                } else {
+                    let name = store::persons::find_by_id(db, author)
+                        .await
+                        .map_err(server_error)?
+                        .map(|p| p.name)
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| firm_name.to_owned());
+                    names.insert(author, name.clone());
+                    name
+                }
+            }
+            None => firm_name.to_owned(),
+        };
+        let when = chrono::DateTime::parse_from_rfc3339(&message.occurred_at).map_or_else(
+            |_| message.occurred_at.clone(),
+            |at| {
+                at.with_timezone(&chrono::Utc)
+                    .format("%Y-%m-%d %H:%M UTC")
+                    .to_string()
+            },
+        );
+        messages.push(ThreadMessage {
+            from,
+            mine,
+            channel: channel_label(&found.conversation.channel),
+            at: message.occurred_at,
+            when,
+            body: message.body,
+        });
+    }
+    Ok(Some(ThreadLine {
+        id: id.to_string(),
+        subject: found
+            .conversation
+            .subject
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "(no subject)".into()),
+        matter: projects
+            .iter()
+            .find(|p| Some(p.id) == found.conversation.project_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_default(),
+        messages,
+    }))
+}
+
+/// `email` → `Email`, `sms` → `Text`.
+#[cfg(feature = "server")]
+fn channel_label(channel: &str) -> String {
+    match channel {
+        store::inbox::channel::SMS => "Text".to_owned(),
+        other => sentence(other),
+    }
 }
 
 /// The firm side of each matter, each matter's booking page, and the
@@ -723,17 +881,29 @@ pub fn workspace(view: &ClientWorkspace) -> Element {
             ClientPage::Tasks => dated_rows(view.tasks.iter(), "Nothing is assigned to you."),
             ClientPage::Matters => matters(view),
             ClientPage::Chat => chat(view),
-            ClientPage::Inbox => inbox(view),
+            ClientPage::Inbox => view
+                .thread
+                .as_ref()
+                .map_or_else(|| inbox(view), |t| thread(view, t)),
             ClientPage::Contacts => contacts(view),
             ClientPage::Documents => documents(view),
         }
+    };
+    let here = match &view.thread {
+        Some(thread) => format!("{}/{}", ClientPage::Inbox.path(), thread.id),
+        None => view.page.path().to_string(),
+    };
+    let here = if view.preview.is_some() {
+        here.replacen("/portal/", "/app/", 1)
+    } else {
+        here
     };
     rsx! {
         document::Title { "{view.page.label()} · {view.firm_name}" }
         ClientShell {
             preview: view.preview,
             of: view.of.clone(),
-            here: if view.preview.is_some() { view.page.preview_path() } else { view.page.path().to_string() },
+            here,
             active: view.page,
             logo: view.logo.clone(),
             firm_name: view.firm_name.clone(),
@@ -884,8 +1054,35 @@ fn inbox(view: &ClientWorkspace) -> Element {
             ul { class: "client-rows",
                 for c in &view.conversations {
                     li { class: if c.unread { "unread" } else { "" },
-                        b { "{c.subject}" }
+                        a { href: "{thread_href(&c.id, view.preview, &view.of)}", b { "{c.subject}" } }
                         span { class: "meta", " {c.matter} · {c.channel} · {c.updated}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One conversation as a chat: the client's own messages and the firm's
+/// replies, oldest first.
+fn thread(view: &ClientWorkspace, thread: &ThreadLine) -> Element {
+    rsx! {
+        p { a { href: "{page_href(ClientPage::Inbox, view.preview, &view.of)}", "All messages" } }
+        section { class: "card client-thread",
+            h2 { "{thread.subject}" }
+            if !thread.matter.is_empty() { p { class: "meta", "{thread.matter}" } }
+            if thread.messages.is_empty() {
+                p { class: "empty", "No messages in this conversation yet." }
+            }
+            ol { class: "client-messages",
+                for message in &thread.messages {
+                    li { class: if message.mine { "mine" } else { "firm" },
+                        p { class: "meta",
+                            b { "{message.from}" }
+                            " · {message.channel} · "
+                            time { datetime: "{message.at}", "{message.when}" }
+                        }
+                        p { class: "body", "{message.body}" }
                     }
                 }
             }
@@ -972,7 +1169,7 @@ mod tests {
             chat: {
                 let mut chat = crate::assistant_chat::ChatPanelData::default();
                 chat.chats.push(crate::assistant_chat::ChatLabel {
-                    href: "/app/chat/c1".into(),
+                    href: "/portal/chat/c1".into(),
                     title: "My questions".into(),
                     expires_at: String::new(),
                     deletion_label: String::new(),
@@ -1086,6 +1283,7 @@ mod tests {
             ..DatedLine::default()
         }];
         view.conversations = vec![ConversationLine {
+            id: "c1".into(),
             subject: "Your lease".into(),
             channel: "email".into(),
             matter: "Sample Matter".into(),
@@ -1105,7 +1303,10 @@ mod tests {
                 r#"<li class="overdue"><b>Upload the lease</b>"#,
             ),
             (ClientPage::Tasks, "No date"),
-            (ClientPage::Inbox, r#"<li class="unread"><b>Your lease</b>"#),
+            (
+                ClientPage::Inbox,
+                r#"<li class="unread"><a href="/portal/client/inbox/c1"><b>Your lease</b></a>"#,
+            ),
             (ClientPage::Contacts, r#"href="mailto:lawyer@example.com""#),
         ] {
             view.page = page;
@@ -1137,9 +1338,80 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_address_opens_the_inbox_on_one_conversation() {
+        for path in ["/portal/client/inbox/c1", "/app/client/inbox/c1"] {
+            assert_eq!(thread_of(path), Some("c1"));
+            assert_eq!(ClientPage::from_path(path), Some(ClientPage::Inbox));
+        }
+        for path in [
+            "/portal/client/inbox",
+            "/portal/client/inbox/",
+            "/portal/client/inbox/c1/more",
+            "/portal/client/inboxc1",
+        ] {
+            assert_eq!(thread_of(path), None, "{path}");
+        }
+        assert_eq!(
+            thread_href("c1", Some(ClientPreview::Client), "m"),
+            "/app/client/inbox/c1?as=client&of=m"
+        );
+    }
+
+    /// A thread reads as a chat: the client's own messages as `You`, the
+    /// firm's replies under their sender, each with its channel and time.
+    #[test]
+    fn a_thread_shows_both_sides_with_channel_and_time() {
+        let mut view = sample(ClientPage::Inbox, None);
+        view.thread = Some(ThreadLine {
+            id: "c1".into(),
+            subject: "Your lease".into(),
+            matter: "Sample Matter".into(),
+            messages: vec![
+                ThreadMessage {
+                    from: "You".into(),
+                    mine: true,
+                    channel: "Email".into(),
+                    at: "2026-12-01T09:00:00Z".into(),
+                    when: "2026-12-01 09:00 UTC".into(),
+                    body: "Is the lease signed?".into(),
+                },
+                ThreadMessage {
+                    from: "Sample Lawyer".into(),
+                    mine: false,
+                    channel: "Text".into(),
+                    at: "2026-12-01T10:00:00Z".into(),
+                    when: "2026-12-01 10:00 UTC".into(),
+                    body: "Yes, filed today.".into(),
+                },
+            ],
+        });
+        let html = render(&view);
+        for shown in [
+            r#"<a class="active" href="/portal/client/inbox" aria-current="page">"#,
+            r#"<a href="/portal/client/inbox">All messages</a>"#,
+            "<h2>Your lease</h2>",
+            r#"<li class="mine"><p class="meta"><b>You</b> · Email · <time datetime="2026-12-01T09:00:00Z">2026-12-01 09:00 UTC</time>"#,
+            r#"<p class="body">Is the lease signed?</p>"#,
+            r#"<li class="firm"><p class="meta"><b>Sample Lawyer</b> · Text · "#,
+            r#"<p class="body">Yes, filed today.</p>"#,
+        ] {
+            assert!(html.contains(shown), "{shown}: {html}");
+        }
+        view.preview = Some(ClientPreview::Client);
+        view.of = "m".into();
+        let preview = render(&view);
+        assert!(
+            preview.contains(r#"href="/app/client/inbox/c1?as=client-dri&#38;of=m""#),
+            "{preview}"
+        );
+        view.thread.as_mut().unwrap().messages.clear();
+        assert!(render(&view).contains("No messages in this conversation yet."));
+    }
+
+    #[test]
     fn the_clients_own_chat_page_lists_their_chats_and_the_install_steps() {
         let html = render(&sample(ClientPage::Chat, None));
-        assert!(html.contains(r#"href="/app/chat/c1""#), "{html}");
+        assert!(html.contains(r#"href="/portal/chat/c1""#), "{html}");
         assert!(html.contains("Add custom connector"), "{html}");
         assert!(html.contains(CLAUDE_GUIDE_HREF), "{html}");
         assert!(html.contains("<code>navigator-claude</code>"), "{html}");
