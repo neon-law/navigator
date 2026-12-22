@@ -13,7 +13,8 @@
 //! - **Iterator** — `{{#for x in people__members}} … {{x.name}} … {{/for}}`
 //!   walks an aggregate answer (a JSON array stored under the state key) and
 //!   renders the inner block once per row, resolving `{{x.part}}` against
-//!   that row.
+//!   that row. A missing or empty aggregate leaves the loop in the filled
+//!   text so a preview can highlight it and a final render can refuse it.
 //! - **Dotted `row.part`** — inside a loop, `{{x.part}}` reads a field off
 //!   the current row (the same `row`/`part` access `forms::resolve_reauthored`
 //!   does).
@@ -74,7 +75,7 @@ pub fn display_answers<'a>(
             let display = model::question_registry::choice_label(&choices, code, value)
                 .or_else(|| forms::notation::usd_display(code, value))
                 .unwrap_or_else(|| value.clone());
-            let rendered = if display.contains('\n') {
+            let rendered = if display.contains('\n') || is_aggregate_rows(&display) {
                 display
             } else {
                 pdf::markdown::bold_answer(&display)
@@ -119,6 +120,14 @@ pub fn render_filled_in_with_signers(
         "<article class=\"notation\">{}</article>",
         crate::markdown::render_document_with_signers(&filled, signer_names)
     )
+}
+
+/// A schedule or people-list answer is a JSON array of rows. The fill reads
+/// that array to expand `{{#for …}}`; wrapping it as a bold Markdown fact
+/// would make the loop miss every row.
+fn is_aggregate_rows(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.starts_with('[') && serde_json::from_str::<Vec<serde_json::Value>>(trimmed).is_ok()
 }
 
 fn markdown_answer(value: &str) -> String {
@@ -333,12 +342,30 @@ The retainer covers the project {{project_name}}.";
     }
 
     #[test]
-    fn for_loop_over_a_missing_aggregate_renders_nothing() {
+    fn for_loop_over_a_missing_aggregate_keeps_the_empty_loop() {
         let filled = super::fill(
             "[{{#for m in people__members}}{{m.name}}{{/for}}]",
             &ctx(&[]),
         );
-        assert_eq!(filled, "[]");
+        assert_eq!(filled, "[{{#for m in people__members}}{{m.name}}{{/for}}]");
+    }
+
+    #[test]
+    fn display_answers_keeps_schedule_rows_as_json_the_loop_can_read() {
+        let answers = ctx(&[("schedule__items", r#"[{"label":"Alpha"},{"label":"Beta"}]"#)]);
+        let display = super::display_answers(
+            "{{#for row in schedule__items}}{{row.label}}{{/for}}",
+            &answers,
+        );
+        assert_eq!(
+            display["schedule__items"],
+            r#"[{"label":"Alpha"},{"label":"Beta"}]"#
+        );
+        let filled = super::fill(
+            "{{#for row in schedule__items}}- {{row.label}}.{{/for}}",
+            &display,
+        );
+        assert_eq!(filled, "- Alpha.- Beta.");
     }
 
     #[test]

@@ -56,7 +56,9 @@ impl Rule for F131TemplateHasNoDraftingMarkers {
                          signer` and referenced by its placeholder",
                         crate::final_document::SIGNER_BOX
                     ),
-                    Marker::Placeholder(_) => unreachable!("drafting_markers skips placeholders"),
+                    Marker::Placeholder(_) | Marker::EmptyLoop(_) => {
+                        unreachable!("drafting_markers skips placeholders")
+                    }
                 };
                 Violation {
                     code: Self::CODE,

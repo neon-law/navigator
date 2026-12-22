@@ -79,6 +79,12 @@ A single-choice question uses the choice value:
 A text question uses the text:
 
   client_full_name: Ada Example
+
+A schedule uses a list of row maps:
+
+  schedule__items:
+    - {label: Alpha}
+    - {label: Beta}
 ";
 
 /// Read and parse a saved answers file.
@@ -485,6 +491,15 @@ mod tests {
         assert_eq!(fields["county"], "King");
         assert_eq!(fields["county.id"], "county-7");
         assert_eq!(fields["county.name"], "King County");
+
+        let schedule = super::pdf_fields(saved(
+            "schedule__items:\n  - {label: \"Alpha\"}\n  - {label: \"Beta\"}\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            schedule["schedule__items"],
+            r#"[{"label":"Alpha"},{"label":"Beta"}]"#
+        );
 
         for (yaml, expected) in [
             ("rows:\n  - plain\n", "needs a map of scalar properties"),

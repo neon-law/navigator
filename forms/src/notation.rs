@@ -365,10 +365,14 @@ fn render_loop(
     format_value: &impl Fn(&str) -> String,
 ) -> String {
     let Some(json) = context.get(state) else {
-        return String::new();
+        return unanswered_loop(var, state, block);
     };
-    let rows: Vec<BTreeMap<String, serde_json::Value>> =
-        serde_json::from_str(json).unwrap_or_default();
+    let Ok(rows) = serde_json::from_str::<Vec<BTreeMap<String, serde_json::Value>>>(json) else {
+        return unanswered_loop(var, state, block);
+    };
+    if rows.is_empty() {
+        return unanswered_loop(var, state, block);
+    }
     let mut out = String::new();
     for row in &rows {
         let mut piece = block.to_string();
@@ -379,6 +383,10 @@ fn render_loop(
         out.push_str(&expand_loops(&piece, context, format_value));
     }
     out
+}
+
+fn unanswered_loop(var: &str, state: &str, block: &str) -> String {
+    format!("{{{{#for {var} in {state}}}}}{block}{{{{/for}}}}")
 }
 
 fn json_scalar(value: &serde_json::Value) -> String {
@@ -520,8 +528,18 @@ mod tests {
             ),
             "Ada 30 true [] [\"x\"]/Ada"
         );
-        assert_eq!(fill("{{#for p in missing}}x{{/for}}!", &context), "!");
+        assert_eq!(
+            fill("{{#for p in missing}}x{{/for}}!", &context),
+            "{{#for p in missing}}x{{/for}}!"
+        );
         assert_eq!(fill("{{#for p list__people}}x{{/for}}!", &context), "!");
+        assert_eq!(
+            fill(
+                "{{#for p in list__people}}{{p.name}}{{/for}}",
+                &ctx(&[("list__people", "[]")])
+            ),
+            "{{#for p in list__people}}{{p.name}}{{/for}}"
+        );
         assert_eq!(
             fill("a {{#for p in list__people", &context),
             "a {{#for p in list__people"
