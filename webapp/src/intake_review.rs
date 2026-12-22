@@ -88,6 +88,10 @@ pub struct NotationAnswerRow {
     pub source: String,
     pub author: Option<String>,
     pub recorded_at: String,
+    /// Template title of the Notation that first recorded this value on the
+    /// Project, when this row confirms that Project Answer.
+    #[serde(default)]
+    pub reused_from: Option<String>,
 }
 
 #[cfg(feature = "server")]
@@ -103,6 +107,7 @@ impl From<store::answers::MatterAnswer> for NotationAnswerRow {
             source: row.source,
             author: row.author,
             recorded_at: row.recorded_at.to_rfc3339(),
+            reused_from: row.reused_from,
         }
     }
 }
@@ -123,7 +128,12 @@ pub(crate) fn answer_table(rows: &[NotationAnswerRow], reask: &[ReaskQuestion]) 
                             td { "{answer.question}" if let Some(step) = &answer.step { small { " ({step})" } } }
                             td { "{answer.value}" }
                             td { "{answer.respondent}" }
-                            td { "{answer.source}" }
+                            td {
+                                "{answer.source}"
+                                if let Some(from) = &answer.reused_from {
+                                    small { " (from {from})" }
+                                }
+                            }
                             td { {answer.author.as_deref().unwrap_or("Not recorded")} }
                             td { time { datetime: "{answer.recorded_at}", "{answer.recorded_at}" } }
                             if !reask.is_empty() {
@@ -811,11 +821,31 @@ mod tests {
             source: "client".into(),
             author: Some("Synthetic author".into()),
             recorded_at: "2026-12-03T18:00:00Z".into(),
+            reused_from: None,
         });
         let html = render(&review);
         assert!(html.contains("Recorded value") && html.contains("Synthetic author"));
         assert!(html.contains(">client</td>") && html.contains("2026-12-03T18:00:00Z"));
         assert!(html.contains(r##"href="#q-person__client""##));
+    }
+
+    #[test]
+    fn a_reused_answer_names_the_source_notation() {
+        let mut review = view("lawyer_review", None);
+        review.data.answers.push(NotationAnswerRow {
+            notation_id: NOTATION.into(),
+            notation: "Later petition".into(),
+            respondent: "Synthetic respondent".into(),
+            question: "Client name".into(),
+            step: Some("person__client".into()),
+            value: "Recorded value".into(),
+            source: "client".into(),
+            author: Some("Synthetic author".into()),
+            recorded_at: "2026-12-03T18:00:00Z".into(),
+            reused_from: Some("Synthetic answer template".into()),
+        });
+        let html = render(&review);
+        assert!(html.contains("from Synthetic answer template"), "{html}");
     }
 
     #[test]

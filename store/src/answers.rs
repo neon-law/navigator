@@ -27,6 +27,12 @@
 //! (`entity__company`, `entity__subsidiary`) so two records of the same type
 //! stay distinct — the bare `question_id` alone would collapse them.
 //!
+//! A later Notation on the same Project reuses the latest still-valid answer
+//! for that `state_name` and respondent ([`latest_for_project_state`]): the
+//! walk shows it to confirm, and a correction appends on the current
+//! Notation. An optional [`Answer::expires_at`] bounds freshness; an expired
+//! answer is asked again. Reuse never reads another Project or respondent.
+//!
 //! # The `value` column is the ported JSONB
 //!
 //! It carries three shapes: primitives as `{"value": …}` ([`primitive`]),
@@ -111,6 +117,10 @@ pub struct Answer {
     pub source: String,
     /// Who actually typed the answer. `None` for system answers.
     pub authored_by_person_id: Option<Uuid>,
+    /// Instant after which this answer is no longer a Project Answer. `None`
+    /// means it stays reusable until a later row supersedes it.
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -141,6 +151,7 @@ pub struct NewAnswer {
     /// a writer that names no author records one written by a lawyer.
     pub source: String,
     pub authored_by_person_id: Option<Uuid>,
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 impl NewAnswer {
@@ -157,6 +168,7 @@ impl NewAnswer {
             value,
             source: SOURCE_LAWYER.to_string(),
             authored_by_person_id: None,
+            expires_at: None,
         }
     }
 
@@ -174,6 +186,13 @@ impl NewAnswer {
     pub fn authored_by(mut self, source: impl Into<String>, person_id: Option<Uuid>) -> Self {
         self.source = source.into();
         self.authored_by_person_id = person_id;
+        self
+    }
+
+    /// Bound how long this answer remains a Project Answer.
+    #[must_use]
+    pub fn expires_at(mut self, when: DateTime<Utc>) -> Self {
+        self.expires_at = Some(when);
         self
     }
 }
@@ -205,6 +224,7 @@ pub async fn record(_db: &ApplicationStore, new: &NewAnswer) -> Result<Answer, A
         value: new.value.clone(),
         source: new.source.clone(),
         authored_by_person_id: new.authored_by_person_id,
+        expires_at: new.expires_at,
         inserted_at: now,
         updated_at: now,
     };
@@ -233,6 +253,86 @@ pub async fn latest_for_state(
     Ok(rows.into_iter().next())
 }
 
+/// A walk pre-fill: this Notation's latest answer, or a Project Answer from
+/// another Notation on the same Project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkPrior {
+    pub answer: Answer,
+    /// Template title of the Notation that collected this value, when it is
+    /// a Project Answer rather than this walk's own row.
+    pub source_notation: Option<String>,
+}
+
+/// Latest still-valid answer for this `state_name` and respondent on any
+/// other Notation in the same Project. Extracted proposals and expired
+/// rows are not Project Answers. Matching is on `state_name`, not
+/// `question_id`.
+///
+/// # Errors
+///
+/// [`AnswerError::Postgres`] if the lookup fails.
+pub async fn latest_for_project_state(
+    _db: &ApplicationStore,
+    person_id: Uuid,
+    state_name: &str,
+    notation_id: Uuid,
+) -> Result<Option<WalkPrior>, AnswerError> {
+    let pg = matter::authority_for(TABLE).await?;
+    let row: Option<(Json, String)> = sqlx::query_as(
+        "SELECT to_jsonb(a), t.title
+         FROM answer a
+         JOIN notation n ON n.id = a.notation_id
+         JOIN notation current ON current.id = $3
+         JOIN template t ON t.id = n.template_id
+         WHERE n.project_id = current.project_id
+           AND a.person_id = $1
+           AND a.state_name = $2
+           AND a.notation_id <> $3
+           AND a.source <> 'extracted'
+           AND (a.expires_at IS NULL OR a.expires_at > now())
+         ORDER BY a.inserted_at DESC, a.id DESC
+         LIMIT 1",
+    )
+    .bind(person_id)
+    .bind(state_name)
+    .bind(notation_id)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(matter::MatterAuthorityError::from)?;
+    row.map(|(value, source_notation)| {
+        Ok::<_, matter::MatterAuthorityError>(WalkPrior {
+            answer: serde_json::from_value(value)?,
+            source_notation: Some(source_notation),
+        })
+    })
+    .transpose()
+    .map_err(AnswerError::from)
+}
+
+/// The walker's pre-fill: this Notation's latest answer for the state, else
+/// the Project Answer for the same respondent and state.
+///
+/// # Errors
+///
+/// [`AnswerError::Postgres`] if either lookup fails.
+pub async fn prior_for_walk(
+    db: &ApplicationStore,
+    question_id: Uuid,
+    state_name: &str,
+    person_id: Uuid,
+    notation_id: Uuid,
+) -> Result<Option<WalkPrior>, AnswerError> {
+    if let Some(answer) =
+        latest_for_state(db, question_id, state_name, person_id, notation_id).await?
+    {
+        return Ok(Some(WalkPrior {
+            answer,
+            source_notation: None,
+        }));
+    }
+    latest_for_project_state(db, person_id, state_name, notation_id).await
+}
+
 /// A current questionnaire answer with its respondent and authorship.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatterAnswer {
@@ -245,6 +345,10 @@ pub struct MatterAnswer {
     pub source: String,
     pub author: Option<String>,
     pub recorded_at: DateTime<Utc>,
+    /// Template title of the Notation that first recorded this value on the
+    /// Project, when this row confirms that Project Answer.
+    #[serde(default)]
+    pub reused_from: Option<String>,
 }
 
 /// Read the latest answer per Notation and questionnaire step through the Project.
@@ -279,26 +383,20 @@ pub async fn current_for_notation(
     current_answers(project_id, Some(notation_id), None).await
 }
 
-async fn current_answers(
-    project_id: Uuid,
-    notation_id: Option<Uuid>,
-    respondent: Option<Uuid>,
-) -> Result<Vec<MatterAnswer>, AnswerError> {
-    type Row = (
-        Uuid,
-        String,
-        String,
-        String,
-        Option<String>,
-        Json,
-        String,
-        Option<String>,
-        DateTime<Utc>,
-    );
+type CurrentAnswerRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    Option<String>,
+    Json,
+    String,
+    Option<String>,
+    DateTime<Utc>,
+    Option<String>,
+);
 
-    let pg = matter::authority_for(TABLE).await?;
-    let rows = sqlx::query_as::<_, Row>(
-        "WITH scoped_notations AS (
+const CURRENT_ANSWERS_SQL: &str = "WITH scoped_notations AS (
            SELECT n.id, n.person_id, n.questionnaire_snapshot, n.inserted_at, t.title
            FROM notation n JOIN template t ON t.id = n.template_id
            WHERE n.project_id = $1 AND ($2::uuid IS NULL OR n.id = $2)
@@ -312,16 +410,33 @@ async fn current_answers(
          ), review_rows AS (
            SELECT n.id AS notation_id, n.title AS notation, p.name AS respondent,
                   q.prompt AS question, a.state_name AS step, a.value, a.source,
-                  author.name AS author, a.inserted_at AS recorded_at, q.id AS question_id
+                  author.name AS author, a.inserted_at AS recorded_at, q.id AS question_id,
+                  reuse.reused_from
            FROM current_answers a JOIN scoped_notations n ON n.id = a.notation_id
            JOIN person p ON p.id = a.person_id JOIN question q ON q.id = a.question_id
            LEFT JOIN person author ON author.id = a.authored_by_person_id
+           LEFT JOIN LATERAL (
+             SELECT t.title AS reused_from
+             FROM answer earlier
+             JOIN notation earlier_n ON earlier_n.id = earlier.notation_id
+             JOIN template t ON t.id = earlier_n.template_id
+             WHERE earlier_n.project_id = $1
+               AND earlier.person_id = a.person_id
+               AND earlier.state_name IS NOT DISTINCT FROM a.state_name
+               AND earlier.notation_id IS DISTINCT FROM a.notation_id
+               AND earlier.source <> 'extracted'
+               AND (earlier.expires_at IS NULL OR earlier.expires_at > now())
+               AND earlier.value = a.value
+               AND (earlier.inserted_at, earlier.id) < (a.inserted_at, a.id)
+             ORDER BY earlier.inserted_at DESC, earlier.id DESC
+             LIMIT 1
+           ) reuse ON true
            WHERE $3::uuid IS NULL OR (a.person_id = $3 AND a.source <> 'extracted')
            UNION ALL
            SELECT n.id, n.title, p.name,
                   concat('Signer: ', signer->>'role', ' of ', signer->>'entity_name'),
                   NULL, jsonb_build_object('value', signer->>'name'), 'Person–Entity Role',
-                  NULL, n.inserted_at, NULL
+                  NULL, n.inserted_at, NULL, NULL
            FROM scoped_notations n JOIN person p ON p.id = n.person_id
            CROSS JOIN LATERAL jsonb_array_elements(
              CASE WHEN jsonb_typeof(n.questionnaire_snapshot->'entity_role_signers') = 'array'
@@ -329,42 +444,55 @@ async fn current_answers(
            ) AS signer
            WHERE $3::uuid IS NULL
          )
-         SELECT notation_id, notation, respondent, question, step, value, source, author, recorded_at
+         SELECT notation_id, notation, respondent, question, step, value, source, author, recorded_at, reused_from
          FROM review_rows
-         ORDER BY notation, notation_id, question, question_id, step",
-    )
-    .bind(project_id)
-    .bind(notation_id)
-    .bind(respondent)
-    .bind(crate::templates::COUNSEL_PREVIEW_PREFIX)
-    .fetch_all(pg.pool())
-    .await
-    .map_err(matter::MatterAuthorityError::from)?;
+         ORDER BY notation, notation_id, question, question_id, step";
+
+fn matter_answer_from_current_row(
+    (
+        notation_id,
+        notation,
+        respondent,
+        question,
+        step,
+        value,
+        source,
+        author,
+        recorded_at,
+        reused_from,
+    ): CurrentAnswerRow,
+) -> MatterAnswer {
+    MatterAnswer {
+        notation_id,
+        notation,
+        respondent,
+        question,
+        step,
+        value: display_value(&value),
+        source,
+        author,
+        recorded_at,
+        reused_from,
+    }
+}
+
+async fn current_answers(
+    project_id: Uuid,
+    notation_id: Option<Uuid>,
+    respondent: Option<Uuid>,
+) -> Result<Vec<MatterAnswer>, AnswerError> {
+    let pg = matter::authority_for(TABLE).await?;
+    let rows = sqlx::query_as::<_, CurrentAnswerRow>(CURRENT_ANSWERS_SQL)
+        .bind(project_id)
+        .bind(notation_id)
+        .bind(respondent)
+        .bind(crate::templates::COUNSEL_PREVIEW_PREFIX)
+        .fetch_all(pg.pool())
+        .await
+        .map_err(matter::MatterAuthorityError::from)?;
     Ok(rows
         .into_iter()
-        .map(
-            |(
-                notation_id,
-                notation,
-                respondent,
-                question,
-                step,
-                value,
-                source,
-                author,
-                recorded_at,
-            )| MatterAnswer {
-                notation_id,
-                notation,
-                respondent,
-                question,
-                step,
-                value: display_value(&value),
-                source,
-                author,
-                recorded_at,
-            },
-        )
+        .map(matter_answer_from_current_row)
         .collect())
 }
 
@@ -514,13 +642,14 @@ pub async fn list_all(_db: &ApplicationStore) -> Result<Vec<Answer>, AnswerError
 mod tests {
     use super::{
         display_value, exists_for_state, exists_with_value, for_notation, for_person_in_notation,
-        for_question_and_person, latest_for_person, latest_for_state, list_all, primitive,
-        primitive_str, record, NewAnswer, SOURCE_CLIENT, SOURCE_EXTRACTED, SOURCE_LAWYER,
+        for_question_and_person, latest_for_person, latest_for_project_state, latest_for_state,
+        list_all, primitive, primitive_str, prior_for_walk, record, NewAnswer, SOURCE_CLIENT,
+        SOURCE_EXTRACTED, SOURCE_LAWYER,
     };
     use crate::application_store::ApplicationStore;
     use crate::persons::{self, NewPerson};
     use crate::questions::{self, NewQuestion};
-    use chrono::{DateTime, Utc};
+    use chrono::{DateTime, Duration, Utc};
     use serde_json::{json, Value as Json};
     use uuid::Uuid;
 
@@ -552,11 +681,20 @@ mod tests {
             &format!("Synthetic answer project {}", Uuid::now_v7()),
         )
         .await;
+        a_notation_on(db, person_id, project.id, "Synthetic answer template").await
+    }
+
+    async fn a_notation_on(
+        db: &ApplicationStore,
+        person_id: Uuid,
+        project_id: Uuid,
+        title: &str,
+    ) -> Uuid {
         let template = crate::test_support::seed_unpinned_project_template(
             db,
-            project.id,
+            project_id,
             &format!("answer-{}", Uuid::now_v7()),
-            "Synthetic answer template",
+            title,
             "person",
             None,
         )
@@ -570,7 +708,7 @@ mod tests {
         .bind(id)
         .bind(template.id)
         .bind(person_id)
-        .bind(project.id)
+        .bind(project_id)
         .execute(pg.pool())
         .await
         .unwrap();
@@ -1292,6 +1430,221 @@ mod tests {
                     .await
                     .unwrap(),
                 "the value check compares the whole envelope, not just the question"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_project_answer_is_the_latest_same_state_on_the_same_project() {
+        crate::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let question_id = a_question(&db, "client_name").await;
+            let person_id = a_person(&db).await;
+            let first = a_notation(&db, person_id).await;
+            let project_id = crate::notations::find_by_id(&db, first)
+                .await
+                .unwrap()
+                .unwrap()
+                .project_id;
+            let second = a_notation_on(&db, person_id, project_id, "Later petition").await;
+
+            record(
+                &db,
+                &NewAnswer::new(question_id, person_id, primitive("Libra Jones"))
+                    .in_notation(first, "person__client"),
+            )
+            .await
+            .unwrap();
+
+            let prior = latest_for_project_state(&db, person_id, "person__client", second)
+                .await
+                .unwrap()
+                .expect("the first Notation's answer is a Project Answer");
+            assert_eq!(display_value(&prior.answer.value), "Libra Jones");
+            assert_eq!(
+                prior.source_notation.as_deref(),
+                Some("Synthetic answer template")
+            );
+            assert_eq!(prior.answer.notation_id, Some(first));
+
+            let walk = prior_for_walk(&db, question_id, "person__client", person_id, second)
+                .await
+                .unwrap()
+                .expect("the second walk shows the first value to confirm");
+            assert_eq!(display_value(&walk.answer.value), "Libra Jones");
+            assert_eq!(
+                walk.source_notation.as_deref(),
+                Some("Synthetic answer template")
+            );
+
+            record(
+                &db,
+                &NewAnswer::new(question_id, person_id, primitive("Libra Stone"))
+                    .in_notation(second, "person__client"),
+            )
+            .await
+            .unwrap();
+            let corrected = prior_for_walk(&db, question_id, "person__client", person_id, second)
+                .await
+                .unwrap()
+                .expect("a correction lives on the current Notation");
+            assert_eq!(display_value(&corrected.answer.value), "Libra Stone");
+            assert_eq!(corrected.source_notation, None);
+            assert_eq!(corrected.answer.notation_id, Some(second));
+            assert_eq!(for_notation(&db, second).await.unwrap().len(), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_project_answer_does_not_leave_its_project_or_respondent() {
+        crate::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let question_id = a_question(&db, "client_name").await;
+            let person_id = a_person(&db).await;
+            let other_person = a_person(&db).await;
+            let first = a_notation(&db, person_id).await;
+            record(
+                &db,
+                &NewAnswer::new(question_id, person_id, primitive("Libra Jones"))
+                    .in_notation(first, "person__client"),
+            )
+            .await
+            .unwrap();
+
+            let other_project = a_notation(&db, person_id).await;
+            assert!(
+                latest_for_project_state(&db, person_id, "person__client", other_project)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "a different Project never sees the answer"
+            );
+
+            let project_id = crate::notations::find_by_id(&db, first)
+                .await
+                .unwrap()
+                .unwrap()
+                .project_id;
+            let same_project_other_respondent =
+                a_notation_on(&db, other_person, project_id, "Other respondent").await;
+            assert!(
+                latest_for_project_state(
+                    &db,
+                    other_person,
+                    "person__client",
+                    same_project_other_respondent
+                )
+                .await
+                .unwrap()
+                .is_none(),
+                "a different respondent never sees the answer"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_expired_project_answer_is_asked_again() {
+        crate::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let question_id = a_question(&db, "client_name").await;
+            let person_id = a_person(&db).await;
+            let first = a_notation(&db, person_id).await;
+            let project_id = crate::notations::find_by_id(&db, first)
+                .await
+                .unwrap()
+                .unwrap()
+                .project_id;
+            let second = a_notation_on(&db, person_id, project_id, "Later petition").await;
+
+            record(
+                &db,
+                &NewAnswer::new(question_id, person_id, primitive("expired wage"))
+                    .in_notation(first, "custom_usd__offered_wage")
+                    .expires_at(Utc::now() - Duration::hours(1)),
+            )
+            .await
+            .unwrap();
+            assert!(
+                latest_for_project_state(&db, person_id, "custom_usd__offered_wage", second)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "an expired answer is asked again"
+            );
+
+            record(
+                &db,
+                &NewAnswer::new(question_id, person_id, primitive("current wage"))
+                    .in_notation(first, "custom_usd__offered_wage")
+                    .expires_at(Utc::now() + Duration::hours(1)),
+            )
+            .await
+            .unwrap();
+            let fresh =
+                latest_for_project_state(&db, person_id, "custom_usd__offered_wage", second)
+                    .await
+                    .unwrap()
+                    .expect("a still-valid answer is reused");
+            assert_eq!(display_value(&fresh.answer.value), "current wage");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn review_marks_a_reused_answer_with_its_source_notation() {
+        crate::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let question_id = a_question(&db, "client_name").await;
+            let person_id = a_person(&db).await;
+            let first = a_notation(&db, person_id).await;
+            let project_id = crate::notations::find_by_id(&db, first)
+                .await
+                .unwrap()
+                .unwrap()
+                .project_id;
+            let second = a_notation_on(&db, person_id, project_id, "Later petition").await;
+
+            record(
+                &db,
+                &NewAnswer::new(question_id, person_id, primitive("Libra Jones"))
+                    .in_notation(first, "person__client"),
+            )
+            .await
+            .unwrap();
+            record(
+                &db,
+                &NewAnswer::new(question_id, person_id, primitive("Libra Jones"))
+                    .in_notation(second, "person__client"),
+            )
+            .await
+            .unwrap();
+
+            let rows = super::current_for_notation(&db, project_id, second)
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].value, "Libra Jones");
+            assert_eq!(
+                rows[0].reused_from.as_deref(),
+                Some("Synthetic answer template")
+            );
+
+            let project_rows = super::current_for_project(&db, project_id).await.unwrap();
+            let first_row = project_rows
+                .iter()
+                .find(|row| row.notation_id == first)
+                .expect("the collecting Notation still lists its own answer");
+            assert_eq!(first_row.reused_from, None);
+            let second_row = project_rows
+                .iter()
+                .find(|row| row.notation_id == second)
+                .expect("the confirming Notation lists the reused answer");
+            assert_eq!(
+                second_row.reused_from.as_deref(),
+                Some("Synthetic answer template")
             );
         })
         .await;

@@ -47,6 +47,10 @@ pub struct WalkerStepData {
     /// Prior answer to pre-fill, so navigating back re-displays it without
     /// mutating durable state.
     pub prior_answer: String,
+    /// Template title of the Notation that collected this value when it is a
+    /// Project Answer rather than this walk's own row.
+    #[serde(default)]
+    pub reused_from_notation: Option<String>,
     /// Seeded option names for a `country` question; empty for every other
     /// `answer_type`.
     pub country_options: Vec<String>,
@@ -172,10 +176,16 @@ fn step_body(view: &WalkerStepView) -> Element {
         }
     });
     let code = step.question_code.clone();
+    let reused = step.reused_from_notation.clone();
     let intro = rsx! {
         "Question "
         code { "{code}" }
         "."
+        if let Some(from) = reused {
+            p { class: "nav-muted",
+                "Confirm this answer from {from}, or correct it."
+            }
+        }
         if is_people_list {
             p { "{prompt}" }
         }
@@ -259,6 +269,7 @@ mod tests {
                 answer_type: answer_type.to_string(),
                 help_text: None,
                 prior_answer: prior.to_string(),
+                reused_from_notation: None,
                 country_options: country_options.iter().map(|s| (*s).to_string()).collect(),
                 choices: choices
                     .iter()
@@ -375,6 +386,19 @@ mod tests {
     fn a_prior_answer_pre_fills_so_navigating_back_re_displays_it() {
         let html = render(&view("string", "Libra", &[]));
         assert!(html.contains("value=\"Libra\""), "{html}");
+        assert!(!html.contains("Confirm this answer from"), "{html}");
+    }
+
+    #[test]
+    fn a_project_answer_asks_the_respondent_to_confirm() {
+        let mut view = view("string", "Libra", &[]);
+        view.step.reused_from_notation = Some("Synthetic answer template".into());
+        let html = render(&view);
+        assert!(html.contains("value=\"Libra\""), "{html}");
+        assert!(
+            html.contains("Confirm this answer from Synthetic answer template, or correct it."),
+            "{html}"
+        );
     }
 
     #[test]
