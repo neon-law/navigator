@@ -79,15 +79,16 @@ pub struct ProfileQuery {
 
 /// The sentence for an `?avatar_error=` outcome code.
 #[cfg_attr(not(feature = "server"), allow(dead_code))]
-fn avatar_error_notice(code: &str) -> Option<&'static str> {
-    match code {
-        "too_large" => Some("That image is larger than 5 MB. Choose a smaller one."),
+fn avatar_error_notice(code: Option<&str>) -> Option<String> {
+    let notice = match code? {
+        "too_large" => "That image is larger than 5 MB. Choose a smaller one.",
         "dimensions" => {
-            Some("That image is larger than 1024 × 1024 pixels. Resize it, then upload it again.")
+            "That image is larger than 1024 × 1024 pixels. Resize it, then upload it again."
         }
-        "unreadable" => Some("That file could not be read as one of the image types listed below."),
-        _ => None,
-    }
+        "unreadable" => "That file could not be read as one of the image types listed below.",
+        _ => return None,
+    };
+    Some(notice.to_string())
 }
 
 /// The calendar invitation card: whether the person gets invitations to every event on their matters.
@@ -457,6 +458,36 @@ async fn load_signature(
     }
 }
 
+/// The calendar invitation card for a Firm-tier viewer.
+#[cfg(feature = "server")]
+async fn load_calendar_invites(
+    person_id: uuid::Uuid,
+    outcome: Option<&str>,
+) -> CalendarInvitesCard {
+    let every_event = match store::postgres::PostgresDb::application().await {
+        Ok(db) => store::project_calendar::matter_invites(&db, person_id)
+            .await
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+    let demo_matters_hidden = if store::config::simulated_matters() {
+        Some(
+            store::persons::simulated_matters_hidden(person_id)
+                .await
+                .unwrap_or(false),
+        )
+    } else {
+        None
+    };
+    CalendarInvitesCard {
+        every_event,
+        demo_matters_hidden,
+        notice: outcome
+            .and_then(calendar_invites_notice)
+            .map(str::to_string),
+    }
+}
+
 #[cfg(feature = "server")]
 async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
     let csrf_token = dioxus_fullstack_core::FullstackContext::extract::<
@@ -509,30 +540,7 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
             .unwrap_or_default();
     let birth_details = load_birth_details(&application_store, query.birth_details.clone()).await;
     let calendar_invites = if firm_tier {
-        let every_event = match store::postgres::PostgresDb::application().await {
-            Ok(db) => store::project_calendar::matter_invites(&db, person_id)
-                .await
-                .unwrap_or(false),
-            Err(_) => false,
-        };
-        let demo_matters_hidden = if store::config::simulated_matters() {
-            Some(
-                store::persons::simulated_matters_hidden(person_id)
-                    .await
-                    .unwrap_or(false),
-            )
-        } else {
-            None
-        };
-        Some(CalendarInvitesCard {
-            every_event,
-            demo_matters_hidden,
-            notice: query
-                .calendar_invites
-                .as_deref()
-                .and_then(calendar_invites_notice)
-                .map(str::to_string),
-        })
+        Some(load_calendar_invites(person_id, query.calendar_invites.as_deref()).await)
     } else {
         None
     };
@@ -556,11 +564,7 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
         avatar_is_public: firm_tier,
         avatar_version: avatar_version(person.profile_image_url.as_deref()),
         avatar_updated: query.avatar.as_deref() == Some("updated"),
-        avatar_error: query
-            .avatar_error
-            .as_deref()
-            .and_then(avatar_error_notice)
-            .map(str::to_string),
+        avatar_error: avatar_error_notice(query.avatar_error.as_deref()),
         ssh_keys,
         signature,
         birth_details,
@@ -1189,7 +1193,7 @@ mod tests {
     fn a_refused_avatar_says_why_and_an_unknown_code_says_nothing() {
         fn app() -> Element {
             let fields = ProfileFields {
-                avatar_error: avatar_error_notice("too_large").map(str::to_string),
+                avatar_error: avatar_error_notice(Some("too_large")),
                 ..sample_fields()
             };
             avatar_upload_card(&fields, ViewerRole::Lawyer)
@@ -1200,9 +1204,10 @@ mod tests {
             "{out}"
         );
         assert!(!ssr(avatar_app).contains(r#"role="alert""#));
-        assert!(avatar_error_notice("dimensions").is_some_and(|text| text.contains("1024 × 1024")));
-        assert!(avatar_error_notice("unreadable").is_some());
-        assert_eq!(avatar_error_notice("<script>"), None);
+        assert!(avatar_error_notice(Some("dimensions"))
+            .is_some_and(|text| text.contains("1024 × 1024")));
+        assert!(avatar_error_notice(Some("unreadable")).is_some());
+        assert_eq!(avatar_error_notice(Some("<script>")), None);
     }
 
     #[test]

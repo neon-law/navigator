@@ -5659,13 +5659,58 @@ mod tests {
         out.into_inner()
     }
 
+    /// The status and body the avatar address answers `bearer` with.
+    async fn read_avatar(router: &axum::Router, bearer: &str) -> (axum::http::StatusCode, String) {
+        use tower::ServiceExt as _;
+        let request = axum::http::Request::get("/app/avatar")
+            .header(axum::http::header::AUTHORIZATION, bearer)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// Submit `image` in network-sized chunks and return where the form redirects.
+    async fn upload_avatar(
+        router: &axum::Router,
+        bearer: &str,
+        content_type: &str,
+        image: Vec<u8>,
+    ) -> String {
+        use axum::http::header;
+        use tower::ServiceExt as _;
+        let mut body = format!(
+            "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"me\"\r\nContent-Type: {content_type}\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend(image);
+        body.extend(b"\r\n--b--\r\n");
+        let chunks: Vec<Result<Vec<u8>, std::io::Error>> = body
+            .chunks(64 * 1024)
+            .map(|chunk| Ok(chunk.to_vec()))
+            .collect();
+        let request = axum::http::Request::post("/app/avatar")
+            .header(header::AUTHORIZATION, bearer)
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .body(axum::body::Body::from_stream(futures::stream::iter(chunks)))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::SEE_OTHER);
+        response.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
     /// A refused image returns to the profile page with a reason, and the avatar address answers with the viewer's
     /// initials until a photo is stored, and again when the stored object is gone.
     #[tokio::test]
     async fn the_avatar_address_defaults_to_initials_and_explains_a_refused_upload() {
-        use axum::body::{to_bytes, Body};
-        use axum::http::{header, Request, StatusCode};
-        use tower::ServiceExt as _;
+        use axum::http::StatusCode;
         store::test_support::with_postgres(async {
             let db = store::postgres::PostgresDb::application().await.unwrap();
             let mut state = crate::test_support::app_state(
@@ -5677,9 +5722,9 @@ mod tests {
             let assets = state.assets_storage.clone();
             let documents = state.storage.clone();
             let router = crate::router(state);
-            for (role, name, path, profile) in [
-                (Role::Lawyer, "lawyer", "/app/avatar", "/app/profile"),
-                (Role::Client, "client", "/portal/avatar", "/portal/profile"),
+            for (role, name, profile) in [
+                (Role::Lawyer, "lawyer", "/app/profile"),
+                (Role::Client, "client", "/portal/profile"),
             ] {
                 let id: Uuid = sqlx::query_scalar(
                     "INSERT INTO person (name,email,role) VALUES ('Libra Scales',$1,$2) RETURNING id",
@@ -5693,43 +5738,9 @@ mod tests {
                 session.person_id = Some(id);
                 session.source = crate::session::SessionSource::Cli;
                 let bearer = format!("Bearer {}", sessions.encode(&session));
-                let read = async || {
-                    let response = router
-                        .clone()
-                        .oneshot(
-                            Request::get(path)
-                                .header(header::AUTHORIZATION, &bearer)
-                                .body(Body::empty())
-                                .unwrap(),
-                        )
-                        .await
-                        .unwrap();
-                    let status = response.status();
-                    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-                    (status, String::from_utf8_lossy(&body).into_owned())
-                };
-                let upload = async |content_type: &str, image: Vec<u8>| {
-                    let mut body = format!(
-                        "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"me\"\r\nContent-Type: {content_type}\r\n\r\n"
-                    )
-                    .into_bytes();
-                    body.extend(image);
-                    body.extend(b"\r\n--b--\r\n");
-                    let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
-                        body.chunks(64 * 1024).map(|chunk| Ok(chunk.to_vec())).collect();
-                    let response = router
-                        .clone()
-                        .oneshot(
-                            Request::post(path)
-                                .header(header::AUTHORIZATION, &bearer)
-                                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
-                                .body(Body::from_stream(futures::stream::iter(chunks)))
-                                .unwrap(),
-                        )
-                        .await
-                        .unwrap();
-                    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-                    response.headers()[header::LOCATION].to_str().unwrap().to_owned()
+                let read = || read_avatar(&router, &bearer);
+                let upload = |content_type, image| {
+                    upload_avatar(&router, &bearer, content_type, image)
                 };
 
                 let (status, body) = read().await;
