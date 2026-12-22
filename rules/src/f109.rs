@@ -207,6 +207,16 @@ impl Rule for F109OutputFormat {
             // The AcroForm render mode: the form keys ride *with* it.
             violations.extend(require("form", "naming the bundled form"));
             violations.extend(require("origin_url", "for the bundled form"));
+            // When the blank was last fetched from `origin_url`; stamped by
+            // `hudson forms sync --sources`.
+            if let Some(at) = frontmatter::field(fm, "last_downloaded_at") {
+                if chrono::DateTime::parse_from_rfc3339(&at).is_err() {
+                    violations.push(violation(format!(
+                        "`last_downloaded_at: {at}` must be an RFC 3339 timestamp \
+                         such as `2026-12-21T22:00:00Z`"
+                    )));
+                }
+            }
         } else if form_present {
             // A typeset profile (`letter`) must not carry a form key.
             violations.push(violation(format!(
@@ -303,6 +313,21 @@ mod tests {
             path: PathBuf::from("trademark_coexistence.md"),
             contents: body.to_string(),
         }
+    }
+
+    #[test]
+    fn a_form_records_when_its_blank_was_last_downloaded_as_a_timestamp() {
+        let form = |at: &str| {
+            file(&format!(
+                "---\noutput: form\nform: ca__x\norigin_url: https://courts.ca.gov/x.pdf\n\
+                 last_downloaded_at: {at}\n---\n"
+            ))
+        };
+        assert!(F109OutputFormat
+            .lint(&form("2026-12-21T22:00:00Z"))
+            .is_empty());
+        let v = F109OutputFormat.lint(&form("last week"));
+        assert!(v[0].message.contains("RFC 3339"), "{v:?}");
     }
 
     #[test]

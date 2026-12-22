@@ -4,6 +4,7 @@ title: "Summons: Notice About a Marriage or Domestic Partnership"
 respondent_type: person
 jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/documents/FL%20Divorce%20200%20Summons%202026.09.pdf
+last_downloaded_at: 2026-12-21T22:34:58Z
 revision: 2026-09
 confidential: true
 public_preview: false

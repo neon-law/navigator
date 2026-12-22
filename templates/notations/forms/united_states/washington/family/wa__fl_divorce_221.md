@@ -4,6 +4,7 @@ title: "Motion for Immediate Restraining Order (Ex Parte)"
 respondent_type: person
 jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/?fa=forms.contribute&formID=13
+last_downloaded_at: 2026-12-21T22:35:01Z
 revision: 2024-06
 confidential: true
 public_preview: false

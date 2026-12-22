@@ -70,7 +70,8 @@ pub struct PreviewDoc {
     /// `views::harvard_outline::stage_html` — every notation has one, since
     /// every notation's body is Markdown prose.
     pub stage_html: String,
-    /// The government's own blank form, for a form template that declares
+    /// Where "View the form" points: the vendored blank under `/assets/`
+    /// for a form that records `last_downloaded_at`, else the template's
     /// `origin_url`. `None` for a letter.
     pub origin_url: Option<String>,
     /// The template's declared questionnaire, in order, from

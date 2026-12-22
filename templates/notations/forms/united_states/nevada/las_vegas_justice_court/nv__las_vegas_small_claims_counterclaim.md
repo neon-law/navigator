@@ -4,6 +4,7 @@ title: Small Claims Counterclaim (Las Vegas)
 respondent_type: person
 jurisdiction: NV
 origin_url: https://www.civillawselfhelpcenter.org/forms/small-claims-forms/284-las-vegas-small-claims-forms
+last_downloaded_at: 2026-12-21T21:52:44Z
 confidential: true
 output: form
 form: nv__las_vegas_small_claims_counterclaim

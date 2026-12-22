@@ -4,6 +4,7 @@ title: Decree Changing Name
 respondent_type: person
 jurisdiction: CA
 origin_url: https://www.courts.ca.gov/documents/NC130.pdf
+last_downloaded_at: 2026-12-21T21:52:25Z
 confidential: true
 output: form
 form: ca__name_change_decree
@@ -46,6 +47,16 @@ Petitioner takes to the DMV, the SSA, banks, and vital-records offices.
 
 The court completes the decree at or after the hearing; the firm prepares it with the Petitioner's information so the
 judge's version needs only findings and a signature.
+
+Each answer lands on the blank at the page and position below, measured in points from the page's lower-left corner to
+the lower-left corner of the answer's box:
+
+| Answer | Page | x | y |
+| --- | --- | --- | --- |
+| `custom_text__county_of_residence` | 1 | 228 | 638 |
+| `person__client.name` | 1 | 41 | 559 |
+| `person__client.name` | 1 | 65 | 185 |
+| `person__new_name.name` | 1 | 353 | 185 |
 
 Your answers above are placed onto the court's own official blank and a licensed Neon Law attorney reviews the **filled
 decree** before the hearing. Nothing reaches the courthouse unreviewed.

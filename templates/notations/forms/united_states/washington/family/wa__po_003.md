@@ -4,6 +4,7 @@ title: "Law Enforcement and Confidential Information (LECIF)"
 respondent_type: person
 jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/
+last_downloaded_at: 2026-12-21T22:35:17Z
 revision: 2026-03
 confidential: true
 public_preview: false

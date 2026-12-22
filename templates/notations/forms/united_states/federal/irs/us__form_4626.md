@@ -4,6 +4,7 @@ title: Alternative Minimum Tax — Corporations (2025 Form 4626)
 respondent_type: person_and_entity
 jurisdiction: US
 origin_url: https://www.irs.gov/pub/irs-prior/f4626--2025.pdf
+last_downloaded_at: 2026-12-21T22:35:18Z
 confidential: true
 public_preview: false
 output: form

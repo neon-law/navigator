@@ -127,6 +127,12 @@ async fn sync_all(
                 )
             })?;
         }
+        for item in &items {
+            let source = sources.join(format!("{}-official.pdf", item.code));
+            let downloaded_at: chrono::DateTime<chrono::Utc> =
+                std::fs::metadata(&source)?.modified()?.into();
+            stamp_last_downloaded(&item.local_blank.with_extension("md"), downloaded_at)?;
+        }
     }
     let mut vendored = 0usize;
     let mut verified = 0usize;
@@ -155,17 +161,56 @@ async fn sync_all(
     Ok(())
 }
 
+/// Record in a form notation's frontmatter when its official blank was
+/// downloaded from `origin_url`: replace `last_downloaded_at:` or add it
+/// after `origin_url:`. A form with no notation card is left alone.
+fn stamp_last_downloaded(notation: &Path, at: chrono::DateTime<chrono::Utc>) -> anyhow::Result<()> {
+    let Ok(text) = std::fs::read_to_string(notation) else {
+        return Ok(());
+    };
+    let stamp = format!(
+        "last_downloaded_at: {}",
+        at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    );
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let end = lines
+        .iter()
+        .skip(1)
+        .position(|line| line == "---")
+        .map_or(0, |i| i + 1);
+    let frontmatter = 1..end;
+    if let Some(i) = frontmatter
+        .clone()
+        .find(|&i| lines[i].starts_with("last_downloaded_at:"))
+    {
+        lines[i] = stamp;
+    } else if let Some(i) = frontmatter
+        .clone()
+        .find(|&i| lines[i].starts_with("origin_url:"))
+    {
+        lines.insert(i + 1, stamp);
+    } else {
+        anyhow::bail!("{} declares no `origin_url:`", notation.display());
+    }
+    std::fs::write(notation, lines.join("\n") + "\n")?;
+    Ok(())
+}
+
 /// Entry point for `cli forms fields <code>`: pull the blank, verify
 /// its pin, and print its `AcroForm` `/T` names one per line.
-pub fn run_fields(code: &str, bucket: Option<&str>) -> ExitCode {
+pub fn run_fields(code: &str, bucket: Option<&str>, positions: bool) -> ExitCode {
     let code = code.to_string();
     with_assets_storage("forms fields", bucket, |storage| async move {
-        print_fields(storage.as_ref(), &code).await
+        print_fields(storage.as_ref(), &code, positions).await
     })
 }
 
 /// The body of `hudson forms fields`: pull, pin-verify, and print.
-async fn print_fields(storage: &dyn StorageService, code: &str) -> anyhow::Result<()> {
+async fn print_fields(
+    storage: &dyn StorageService,
+    code: &str,
+    positions: bool,
+) -> anyhow::Result<()> {
     let form = forms::get(code)?
         .ok_or_else(|| anyhow::anyhow!("`{code}` is not in the vendored forms registry"))?;
     let blank = storage.get(form.object_path).await.map_err(|e| {
@@ -175,10 +220,33 @@ async fn print_fields(storage: &dyn StorageService, code: &str) -> anyhow::Resul
         )
     })?;
     form.verify(&blank.bytes)?;
-    for name in pdf::field_names(&blank.bytes)? {
-        println!("{name}");
+    if positions {
+        print!("{}", positions_table(&blank.bytes)?);
+    } else {
+        for name in pdf::field_names(&blank.bytes)? {
+            println!("{name}");
+        }
     }
     Ok(())
+}
+
+/// The Markdown table a form notation's body carries: where each answer
+/// lands on the blank, by page and the lower-left corner of its box in
+/// PDF points. `unmapped__` fields take no answer and are left out.
+fn positions_table(blank: &[u8]) -> anyhow::Result<String> {
+    use std::fmt::Write as _;
+    let mut table = String::from("| Answer | Page | x | y |\n| --- | --- | --- | --- |\n");
+    for position in pdf::field_positions(blank)? {
+        if position.name.starts_with(forms::UNMAPPED_PREFIX) {
+            continue;
+        }
+        writeln!(
+            table,
+            "| `{}` | {} | {:.0} | {:.0} |",
+            position.name, position.page, position.x, position.y
+        )?;
+    }
+    Ok(table)
 }
 
 /// Entry point for `cli forms re-author <code>` (#256 item 1): pull the
@@ -756,10 +824,10 @@ async fn sync_one(storage: &dyn StorageService, item: &SyncItem) -> anyhow::Resu
 mod tests {
     use super::{
         assets_lookup, bucket_without_object_store, fetch_official_blank, items_from_registry,
-        load_reauthor_map, print_fields, questionnaire_states, reauthor, reauthor_bytes,
-        reauthor_source, run_fields, run_reauthor, run_sync, run_verify_source, sync_all, sync_one,
-        tracked_manifest, verify_source_all, with_assets_storage_from, workspace_root, SyncItem,
-        SyncOutcome,
+        load_reauthor_map, positions_table, print_fields, questionnaire_states, reauthor,
+        reauthor_bytes, reauthor_source, run_fields, run_reauthor, run_sync, run_verify_source,
+        stamp_last_downloaded, sync_all, sync_one, tracked_manifest, verify_source_all,
+        with_assets_storage_from, workspace_root, SyncItem, SyncOutcome,
     };
     use cloud::StorageService;
     use std::process::ExitCode;
@@ -1336,10 +1404,60 @@ mod tests {
         assert!(err.to_string().contains("no working copy"), "{err:#}");
     }
 
+    #[test]
+    fn sync_stamps_when_the_official_blank_was_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = dir.path().join("x.md");
+        std::fs::write(
+            &card,
+            "---\ntitle: X\norigin_url: https://courts.ca.gov/x.pdf\nform: x\n---\n\nBody\n",
+        )
+        .unwrap();
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().to_utc();
+        stamp_last_downloaded(&card, at("2026-12-21T22:00:00Z")).unwrap();
+        stamp_last_downloaded(&card, at("2026-12-22T08:30:00Z")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&card).unwrap(),
+            "---\ntitle: X\norigin_url: https://courts.ca.gov/x.pdf\n\
+             last_downloaded_at: 2026-12-22T08:30:00Z\nform: x\n---\n\nBody\n"
+        );
+        std::fs::write(&card, "---\ntitle: X\n---\n").unwrap();
+        assert!(stamp_last_downloaded(&card, at("2026-12-21T22:00:00Z")).is_err());
+        assert!(
+            stamp_last_downloaded(&dir.path().join("none.md"), at("2026-12-21T22:00:00Z")).is_ok()
+        );
+    }
+
+    #[test]
+    fn positions_table_places_each_answer_and_leaves_out_unmapped_fields() {
+        let flat = pdf::blank_acroform(&[]);
+        let placed = |name: &str, rect: [f32; 4]| pdf::acroform::PositionedField {
+            name: name.into(),
+            page: 1,
+            rect,
+            checkbox: false,
+        };
+        let blank = pdf::acroform::with_positioned_fields(
+            &flat,
+            &[
+                placed("person__client.name", [72.0, 700.0, 300.0, 714.0]),
+                placed("unmapped__judge_signature", [72.0, 100.0, 300.0, 114.0]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            positions_table(&blank).unwrap(),
+            "| Answer | Page | x | y |\n| --- | --- | --- | --- |\n\
+             | `person__client.name` | 1 | 72 | 700 |\n"
+        );
+    }
+
     #[tokio::test]
     async fn fields_refuses_unknown_codes_missing_blanks_and_pin_mismatches() {
         let storage = fs_storage("fields").await;
-        let unknown = print_fields(&storage, "zz__not_a_form").await.unwrap_err();
+        let unknown = print_fields(&storage, "zz__not_a_form", false)
+            .await
+            .unwrap_err();
         assert!(
             unknown
                 .to_string()
@@ -1348,7 +1466,7 @@ mod tests {
         );
 
         let form = forms::registry().unwrap().remove(0);
-        let missing = print_fields(&storage, form.code).await.unwrap_err();
+        let missing = print_fields(&storage, form.code, false).await.unwrap_err();
         assert!(
             missing.to_string().contains("hudson forms sync"),
             "{missing:#}"
@@ -1358,7 +1476,7 @@ mod tests {
             .put(form.object_path, b"not the pinned blank", "application/pdf")
             .await
             .unwrap();
-        assert!(print_fields(&storage, form.code).await.is_err());
+        assert!(print_fields(&storage, form.code, false).await.is_err());
     }
 
     #[tokio::test]
@@ -1867,7 +1985,10 @@ mod tests {
         // Without a storage backend no command opens the assets bucket.
         let bucket = Some("example-assets");
         assert_eq!(run_sync(bucket, &[], None), ExitCode::from(2));
-        assert_eq!(run_fields("zz__not_a_form", bucket), ExitCode::from(2));
+        assert_eq!(
+            run_fields("zz__not_a_form", bucket, false),
+            ExitCode::from(2)
+        );
         assert_eq!(
             run_reauthor("zz__not_a_form", bucket, None),
             ExitCode::from(2)
