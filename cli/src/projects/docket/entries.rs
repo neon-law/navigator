@@ -299,7 +299,7 @@ pub async fn add(host: Option<&str>, project: Option<&str>, new: NewEntry, dry: 
             }
             let c = coordinates(host, project).await?;
             let row = post_entry(&c, &body).await?;
-            super::renumber::name_linked_document(&c, &row, Path::new(".")).await?;
+            super::renumber::settle_linked_document(&c, &row, Path::new(".")).await?;
             super::timeline_write::write_after(Path::new("."), &c.project_code, &row)?;
             Ok(row)
         }
@@ -333,7 +333,7 @@ pub async fn link_document(
             }
             let c = coordinates(host, project).await?;
             let row = post_link(&c, entry, &body).await?;
-            super::renumber::name_linked_document(&c, &row, Path::new(".")).await?;
+            super::renumber::settle_linked_document(&c, &row, Path::new(".")).await?;
             super::timeline_write::write_after(Path::new("."), &c.project_code, &row)?;
             Ok(row)
         }
@@ -390,11 +390,12 @@ pub async fn supersede(
                         "{}/app/api/projects/{}/docket/{entry}/supersede",
                         c.base, c.project_id
                     ))
-                    .bearer_auth(c.token)
+                    .bearer_auth(&c.token)
                     .json(&body),
                 "supersede",
             )
             .await?;
+            super::renumber::record_live_visibility(&c, &row, Path::new(".")).await?;
             super::timeline_write::write_after(Path::new("."), &c.project_code, &row)?;
             Ok(row)
         }

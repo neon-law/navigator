@@ -265,6 +265,80 @@ pub fn validate_checkout(root: &Path, entries: &[Value]) -> Result<()> {
     Ok(())
 }
 
+/// Whether `root` is a checkout of the Project the write went to.
+fn is_checkout_of(root: &Path, project: &str) -> bool {
+    crate::projects::manifest::read(root)
+        .and_then(|manifest| manifest.project)
+        .is_some_and(|named| named == project)
+}
+
+/// Record the linked document's live visibility on its Pointer. The site
+/// shares a verified court copy as part of the link, so a Pointer written
+/// before it can still say `internal`.
+pub async fn record_live_visibility(
+    c: &entries::Coordinates,
+    row: &Value,
+    root: &Path,
+) -> Result<()> {
+    let Some(asset) = row["document_asset_id"].as_str() else {
+        return Ok(());
+    };
+    if !is_checkout_of(root, &c.project_code) {
+        return Ok(());
+    }
+    let mut linked = None;
+    for relative in crate::document_read::discover_pointers(root)? {
+        let path = root.join(&relative);
+        if let Some(pointer) = crate::document_sync::read_pointer(&path)? {
+            if pointer.current_version.asset_id.to_string() == asset {
+                linked = Some((relative, path, pointer));
+                break;
+            }
+        }
+    }
+    let Some((relative, path, mut pointer)) = linked else {
+        return Ok(());
+    };
+    let client = crate::remote::DocumentClient::with_credential(
+        c.base.clone(),
+        c.token.clone(),
+        &c.project_code,
+    )
+    .await?;
+    let live = client
+        .list_documents()
+        .await?
+        .into_iter()
+        .find(|document| document.id == pointer.current_version.asset_id)
+        .context("linked document is absent from Project")?;
+    if pointer.visibility == live.visibility {
+        return Ok(());
+    }
+    pointer.visibility = live.visibility;
+    crate::document_sync::write_pointer_atomically(&path, &pointer.to_yaml()?)?;
+    let meaning = if pointer.visibility == "client" {
+        "the document is now visible to the client"
+    } else {
+        "the document is not visible to the client"
+    };
+    eprintln!(
+        "{}: {meaning}; recorded visibility: {}",
+        relative.display(),
+        pointer.visibility
+    );
+    Ok(())
+}
+
+/// Bring this checkout in line with the document a write linked.
+pub async fn settle_linked_document(
+    c: &entries::Coordinates,
+    row: &Value,
+    root: &Path,
+) -> Result<()> {
+    record_live_visibility(c, row, root).await?;
+    name_linked_document(c, row, root).await
+}
+
 /// Name a linked document from its court entry using the existing collision-safe reslug operation.
 pub async fn name_linked_document(
     c: &entries::Coordinates,
@@ -306,9 +380,7 @@ pub async fn name_linked_document(
             .context("Docket Entry has no number")?,
         row["title"].as_str().context("Docket Entry has no title")?,
     )?;
-    let matching_checkout = crate::projects::manifest::read(root)
-        .and_then(|manifest| manifest.project)
-        .is_some_and(|project| project == c.project_code);
+    let matching_checkout = is_checkout_of(root, &c.project_code);
     if slug != target {
         if matching_checkout {
             crate::remote::reslug_with_local(&client, document.id, &target, root, false).await?;
@@ -1088,6 +1160,114 @@ mod tests {
                 .all(|request| request.method.as_str() == "GET"),
             "a name the site already records needs no remote write"
         );
+    }
+
+    /// Linking can share the document on the server. The pointer in this
+    /// checkout follows, so the gate has nothing left to rewrite.
+    #[tokio::test]
+    async fn linking_a_shared_document_leaves_a_pointer_the_gate_does_not_rewrite() {
+        let asset = uuid::Uuid::now_v7();
+        let target = "DKT 0001 - Order.pdf";
+        let (server, _login, c) = docket_site(
+            json!([{
+                "id": asset, "byte_size": 4, "sha256_hex": "a".repeat(64), "filename": target,
+                "kind": "order", "visibility": "client", "slug": target,
+                "folder": "Docket Filings", "inserted_at": "2026-01-01T00:00:00Z"
+            }]),
+            json!([]),
+        )
+        .await;
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{}/documents/integrity", c.project_id),
+            200,
+            json!({"total": 1, "assets": [{
+                "asset_id": asset, "slug": target, "filename": target, "kind": "order",
+                "sha256": "a".repeat(64),
+                "exists": true, "size_bytes": 4, "recorded_size": 4, "operative": true, "version": 1,
+                "matter_folder": "Docket Filings",
+                "revision": {
+                    "version": 1, "asset_id": asset, "created_at": "2026-01-01T00:00:00Z",
+                    "sha256": "a".repeat(64), "size_bytes": 4, "filename": target,
+                    "visibility": "client", "operative": true
+                }
+            }]}),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("navigator.yaml"),
+            format!("project:\n  host: {}\n  name: sample\n", server.uri()),
+        )
+        .unwrap();
+        std::fs::write(root.join(".gitignore"), "documents/\nmail/\n").unwrap();
+        let pointer = root.join(format!("blobs/{target}.yaml"));
+        std::fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+        std::fs::write(&pointer, pointer_yaml(asset).replace("letter", "order")).unwrap();
+        let row = json!({"entry_number": "1", "title": "Order", "document_asset_id": asset});
+
+        settle_linked_document(&c, &row, root).await.unwrap();
+
+        let saved = crate::document_sync::read_pointer(&pointer)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.visibility, "client");
+        let client = crate::remote::DocumentClient::with_credential(
+            c.base.clone(),
+            c.token.clone(),
+            "sample",
+        )
+        .await
+        .unwrap();
+        let before = std::fs::read(&pointer).unwrap();
+        let outcome = crate::projects::document_check::check_with(root, &client, None, true, false)
+            .await
+            .unwrap();
+        assert!(
+            outcome
+                .fixes
+                .iter()
+                .all(|fix| !fix.path.starts_with("blobs/")),
+            "{outcome:?}"
+        );
+        assert!(outcome.errors.is_empty(), "{outcome:?}");
+        assert_eq!(std::fs::read(&pointer).unwrap(), before);
+    }
+
+    /// A numberless entry keeps its filename and still takes the visibility;
+    /// another Project's checkout is never written.
+    #[tokio::test]
+    async fn the_recorded_visibility_needs_no_number_and_stays_in_its_own_checkout() {
+        let asset = uuid::Uuid::now_v7();
+        let (server, _login, c) = docket_site(
+            json!([{
+                "id": asset, "byte_size": 4, "sha256_hex": "a".repeat(64), "filename": "notice.pdf",
+                "kind": "letter", "visibility": "client", "slug": "notice.pdf",
+                "inserted_at": "2026-01-01T00:00:00Z"
+            }]),
+            json!([]),
+        )
+        .await;
+        let row = json!({"entry_number": null, "number_pending": true, "title": "Notice", "document_asset_id": asset});
+        for (project, expected) in [("another", "internal"), ("sample", "client")] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::write(
+                root.join("navigator.yaml"),
+                format!("project:\n  host: {}\n  name: {project}\n", server.uri()),
+            )
+            .unwrap();
+            let pointer = root.join("blobs/notice.pdf.yaml");
+            std::fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+            std::fs::write(&pointer, pointer_yaml(asset)).unwrap();
+            settle_linked_document(&c, &row, root).await.unwrap();
+            let saved = crate::document_sync::read_pointer(&pointer)
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.visibility, expected, "{project}");
+        }
     }
 
     fn pointer_yaml(asset: uuid::Uuid) -> String {

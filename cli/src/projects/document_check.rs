@@ -325,9 +325,28 @@ async fn check_one_changed_pointer(
         .ok_or_else(|| anyhow!("changed path contains no document pointer"))?;
     if local.authority_id.is_none() {
         let slug = slug_from_pointer(dir, relative)?;
-        crate::document_read::read_pointer_chain(client, slug, Some(&local)).await?;
+        let (_, live) =
+            crate::document_read::read_pointer_chain(client, slug, Some(&local)).await?;
+        check_pointer_visibility(&local, &live.revisions)?;
     }
     Ok(())
+}
+
+/// Refuse a pushed Pointer whose visibility is not the live row's. This sits
+/// in the preflight and not in `check_pointer_drift`, so `document get` and
+/// `document log` still read a document whose visibility moved.
+fn check_pointer_visibility(local: &DocumentPointer, live: &[RevisionSummary]) -> Result<()> {
+    let operative = live
+        .iter()
+        .find(|revision| revision.operative && revision.deleted_at.is_none());
+    match operative {
+        Some(operative) if operative.visibility != local.visibility => Err(anyhow!(
+            "the pointer says visibility `{}` and the live document is `{}`; run `navigator project gate --check` to record the live visibility",
+            local.visibility,
+            operative.visibility
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A removed Pointer whose live document is still open is the pending
@@ -2929,6 +2948,47 @@ mod tests {
         assert!(errors["blobs/filings/edited.pdf.yaml"].contains("sha256 mismatch"));
         assert!(errors["blobs/filings/removed.pdf.yaml"].contains("its pointer was removed"));
         assert!(outcome.fixes.is_empty());
+    }
+
+    /// Sharing a court copy moves the live row to `client`. A pointer still
+    /// saying `internal` is refused here, before the merge gate would.
+    #[tokio::test]
+    async fn the_push_preflight_refuses_a_pointer_behind_the_live_visibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let relative = pointer_relative("filings/order.pdf");
+        let mut messages = Vec::new();
+        for visibility in ["client", "internal"] {
+            let (server, project_id, asset_id) = server().await;
+            mount_revisions(&server, project_id, "filings/order.pdf", asset_id, SHA).await;
+            write_tree(
+                dir.path(),
+                &relative,
+                &pointer_yaml(asset_id, SHA)
+                    .replace("visibility: internal", &format!("visibility: {visibility}")),
+            );
+            let changes = PointerChanges {
+                present: vec![PathBuf::from(&relative)],
+                removed: Vec::new(),
+            };
+            let outcome = check_pointer_changes(dir.path(), &client(&server, project_id), changes)
+                .await
+                .unwrap();
+            messages.push(
+                outcome
+                    .errors
+                    .into_iter()
+                    .map(|error| error.message)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let [differing, matching] = messages.try_into().unwrap();
+        assert_eq!(differing.len(), 1, "{differing:?}");
+        assert!(differing[0].contains("visibility"), "{differing:?}");
+        assert!(
+            differing[0].contains("navigator project gate --check"),
+            "{differing:?}"
+        );
+        assert!(matching.is_empty(), "{matching:?}");
     }
 
     /// A page whose `next_offset` departs from the planned concurrent reads
