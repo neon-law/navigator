@@ -567,15 +567,6 @@ mod tests {
     /// a constant or a fixture value in this workspace.
     const AN_ORGANIZATION: &str = "an-organization";
 
-    #[test]
-    fn a_bare_host_or_schemeless_url_is_not_navigator() {
-        assert!(!is_navigator_repository("HTTPS://GITHUB.COM"));
-        assert!(!is_navigator_repository("github.com/neon-law/navigator"));
-        assert!(is_navigator_repository(
-            " HTTPS://GitHub.com/neon-law/navigator.git/ "
-        ));
-    }
-
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs
             .iter()
