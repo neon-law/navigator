@@ -1,14 +1,10 @@
-//! A Client's Purchase of an Offering.
+//! Purchases: payments recorded before Navigator confirms them with Stripe.
 //!
-//! The catalog's name, price, and cadence are copied when a Purchase is
-//! reserved, before any provider write. Every paid Purchase collects through
-//! the Firm's Stripe Operating account: a one-time Purchase is a sent Stripe
-//! invoice, and a recurring one is hosted Checkout that retains the accepted
-//! terms. Each binds to the Firm and Stripe account it was reserved on. Only
-//! verified payment activates access, and Stripe access also ends at the last
-//! confirmed paid-through boundary. Stable Purchase keys make provider
-//! retries idempotent. Complimentary consultations never call a provider.
-//!
+//! A [Credit Top-Up](crate::credit_top_ups) is the one Purchase Navigator
+//! opens, and it belongs to a Project. The rows without a Project are
+//! consultations and plans sold directly to a Person. Navigator opens no more
+//! of them; it reconciles the ones it holds with Stripe, so paid access ends
+//! at the last confirmed paid-through boundary.
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -148,25 +144,10 @@ impl Purchase {
     }
 }
 
-/// What a Client is buying, copied from the catalog at the moment of purchase.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewPurchase {
-    pub person_id: Uuid,
-    pub email: String,
-    pub offering: String,
-    pub offering_name: String,
-    pub cadence: Cadence,
-    pub amount_cents: i64,
-    pub currency: String,
-    pub account_code: String,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum PurchaseError {
     #[error("purchase not found")]
     NotFound,
-    #[error("a paid Purchase needs a positive amount")]
-    InvalidAmount,
     #[error("purchase store error: {0}")]
     Store(String),
 }
@@ -238,199 +219,6 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<Purchase, PurchaseError> {
             }),
         },
     })
-}
-
-/// The Client's open (`invoicing` or `invoiced`) one-time Purchase of
-/// `new.offering`, bound to one Firm's Stripe account, recording a new
-/// `invoicing` one when there is none.
-///
-/// Concurrent calls for the same Client and Offering converge on one row:
-/// the partial unique index admits one open Purchase, and the loser of the
-/// race reads the winner's.
-///
-/// # Errors
-/// [`PurchaseError::InvalidAmount`] for a zero or negative price or a
-/// recurring Offering; [`PurchaseError::Store`] when the open Purchase is
-/// bound to another account or price.
-pub async fn open_stripe_invoice(
-    pg: &PostgresDb,
-    new: &NewPurchase,
-    now: DateTime<Utc>,
-    firm_id: Uuid,
-    account_id: &str,
-) -> Result<Purchase, PurchaseError> {
-    if new.cadence != Cadence::Once {
-        return Err(PurchaseError::InvalidAmount);
-    }
-    let row = open_inner(
-        pg,
-        new,
-        now,
-        Some(StripeAdmission {
-            firm_id,
-            account_id,
-            terms: None,
-        }),
-    )
-    .await?;
-    if row.amount_cents != new.amount_cents
-        || row.offering_name != new.offering_name
-        || row
-            .stripe_invoice
-            .as_ref()
-            .is_none_or(|stripe| stripe.firm_id != firm_id || stripe.account_id != account_id)
-    {
-        return Err(PurchaseError::Store(
-            "an existing purchase requires reconciliation".into(),
-        ));
-    }
-    Ok(row)
-}
-
-/// The Firm and Stripe account a Purchase is reserved on, and for a
-/// recurring Purchase the accepted, server-owned renewal terms.
-pub struct StripeAdmission<'a> {
-    pub firm_id: Uuid,
-    pub account_id: &'a str,
-    pub terms: Option<&'a str>,
-}
-
-/// Reserve a Stripe Purchase before the provider call; retries retain the original consent snapshot.
-pub async fn open_stripe(
-    pg: &PostgresDb,
-    new: &NewPurchase,
-    now: DateTime<Utc>,
-    admission: StripeAdmission<'_>,
-) -> Result<Purchase, PurchaseError> {
-    let Some(terms) = admission.terms.filter(|terms| !terms.trim().is_empty()) else {
-        return Err(PurchaseError::InvalidAmount);
-    };
-    if new.cadence == Cadence::Once {
-        return Err(PurchaseError::InvalidAmount);
-    }
-    let firm_id = admission.firm_id;
-    let account_id = admission.account_id.to_owned();
-    let terms = terms.to_owned();
-    let row = open_inner(pg, new, now, Some(admission)).await?;
-    if row.amount_cents != new.amount_cents
-        || row.cadence != new.cadence
-        || row.offering_name != new.offering_name
-        || row.stripe.as_ref().is_none_or(|stripe| {
-            stripe.firm_id != firm_id
-                || stripe.account_id != account_id
-                || stripe.renewal_terms != terms
-        })
-    {
-        return Err(PurchaseError::Store(
-            "an existing purchase requires reconciliation".into(),
-        ));
-    }
-    Ok(row)
-}
-
-async fn open_inner(
-    pg: &PostgresDb,
-    new: &NewPurchase,
-    now: DateTime<Utc>,
-    stripe: Option<StripeAdmission<'_>>,
-) -> Result<Purchase, PurchaseError> {
-    // LAW-362 keeps open whether self-serve Purchases, which belong to no
-    // matter, are excluded from trust-first collection. Until it closes they
-    // collect into the Firm's Stripe Operating account, never trust.
-    if new.amount_cents <= 0 {
-        return Err(PurchaseError::InvalidAmount);
-    }
-    sqlx::query(
-        "INSERT INTO purchase (id, person_id, email, offering, offering_name, cadence, \
-         amount_cents, currency, account_code, state, inserted_at, updated_at, \
-         stripe_firm_id, stripe_account_id, renewal_terms, renewal_consented_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'invoicing', $10, $10, $11, $12, $13, \
-         CASE WHEN $13 IS NOT NULL THEN $10 ELSE NULL END) \
-         ON CONFLICT (person_id, offering) WHERE state IN ('invoicing', 'invoiced') DO NOTHING",
-    )
-    .bind(Uuid::new_v4())
-    .bind(new.person_id)
-    .bind(&new.email)
-    .bind(&new.offering)
-    .bind(&new.offering_name)
-    .bind(new.cadence.as_str())
-    .bind(new.amount_cents)
-    .bind(&new.currency)
-    .bind(&new.account_code)
-    .bind(now)
-    .bind(stripe.as_ref().map(|s| s.firm_id))
-    .bind(stripe.as_ref().map(|s| s.account_id))
-    .bind(stripe.as_ref().and_then(|s| s.terms))
-    .execute(pg.pool())
-    .await?;
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM purchase WHERE person_id = $1 AND offering = $2 \
-         AND state IN ('invoicing', 'invoiced')"
-    )))
-    .bind(new.person_id)
-    .bind(&new.offering)
-    .fetch_one(pg.pool())
-    .await?;
-    from_row(&row)
-}
-
-/// Record a complimentary Purchase. It is never invoiced.
-///
-/// # Errors
-/// A database error.
-pub async fn record_complimentary(
-    pg: &PostgresDb,
-    new: &NewPurchase,
-    now: DateTime<Utc>,
-) -> Result<Purchase, PurchaseError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO purchase (id, person_id, email, offering, offering_name, cadence, \
-         amount_cents, currency, account_code, state, inserted_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8, 'complimentary', $9, $9) RETURNING {COLUMNS}"
-    )))
-    .bind(Uuid::new_v4())
-    .bind(new.person_id)
-    .bind(&new.email)
-    .bind(&new.offering)
-    .bind(&new.offering_name)
-    .bind(new.cadence.as_str())
-    .bind(&new.currency)
-    .bind(&new.account_code)
-    .bind(now)
-    .fetch_one(pg.pool())
-    .await?;
-    from_row(&row)
-}
-
-/// Record the sent Stripe invoice for an `invoicing` one-time Purchase. A
-/// Purchase already `invoiced` keeps the invoice it has; a different
-/// invoice id needs reconciliation.
-///
-/// # Errors
-/// [`PurchaseError::NotFound`] when no open Stripe invoice Purchase has this
-/// id or it already holds another invoice.
-pub async fn record_stripe_invoice(
-    pg: &PostgresDb,
-    id: Uuid,
-    invoice_id: &str,
-    invoice_url: Option<&str>,
-    now: DateTime<Utc>,
-) -> Result<Purchase, PurchaseError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE purchase SET state = 'invoiced', stripe_invoice_id = $2, \
-         invoice_url = COALESCE($3, invoice_url), updated_at = $4 \
-         WHERE id = $1 AND cadence = 'once' AND stripe_account_id IS NOT NULL \
-         AND state IN ('invoicing', 'invoiced') \
-         AND (stripe_invoice_id IS NULL OR stripe_invoice_id = $2) RETURNING {COLUMNS}"
-    )))
-    .bind(id)
-    .bind(invoice_id)
-    .bind(invoice_url)
-    .bind(now)
-    .fetch_optional(pg.pool())
-    .await?
-    .ok_or(PurchaseError::NotFound)?;
-    from_row(&row)
 }
 
 /// Turn an `invoiced` one-time Purchase `active` once Stripe reports its
@@ -512,22 +300,6 @@ pub async fn for_offerings(
     rows.iter().map(from_row).collect()
 }
 
-/// Purchases awaiting payment, least recently checked first: the queue the
-/// activation schedule drains.
-///
-/// # Errors
-/// A database error.
-pub async fn invoiced(pg: &PostgresDb, limit: i64) -> Result<Vec<Purchase>, PurchaseError> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM purchase WHERE state = 'invoiced' \
-         ORDER BY updated_at ASC, id LIMIT $1"
-    )))
-    .bind(limit)
-    .fetch_all(pg.pool())
-    .await?;
-    rows.iter().map(from_row).collect()
-}
-
 /// Note a payment refresh attempt so unpaid invoices and active subscriptions
 /// rotate even when the provider refuses the refresh.
 ///
@@ -592,17 +364,6 @@ pub async fn sync_stripe(
     .await?
     .ok_or(PurchaseError::NotFound)?;
     from_row(&row)
-}
-
-/// Record a provider-confirmed stop of future renewal; retain invoices and engagement records.
-pub async fn record_renewal_cancelled(
-    pg: &PostgresDb,
-    id: Uuid,
-    now: DateTime<Utc>,
-) -> Result<(), PurchaseError> {
-    sqlx::query("UPDATE purchase SET renewal_cancelled_at = COALESCE(renewal_cancelled_at, $2), updated_at = $2 WHERE id = $1")
-        .bind(id).bind(now).execute(pg.pool()).await?;
-    Ok(())
 }
 
 /// Rotate pending payments and Stripe renewals by last attempt so one refusal cannot starve the queue.

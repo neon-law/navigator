@@ -179,7 +179,31 @@ async fn profile_top_up_does_not_credit_an_unconfirmed_checkout() {
                 .is_none()
         );
 
-        // A valid amount opens the owner's Project, but this fixture Firm has no Stripe trust route.
+        // Profile offers the personal Project before it exists; opening it twice reaches one Project.
+        let open_project = |csrf: String| {
+            router.clone().oneshot(
+                Request::post("/portal/profile/personal-project")
+                    .header("host", "www.neonlaw.com")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("_csrf={csrf}")))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            open_project("forged".into()).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let personal = format!(
+            "/portal/projects/{}",
+            store::personal_projects::personal_code(client.id)
+        );
+        for _ in 0..2 {
+            let response = open_project(session.csrf_token.clone()).await.unwrap();
+            assert_eq!(response.headers()["location"], personal.as_str());
+        }
+
+        // A valid amount uses that Project, but this fixture Firm has no Stripe trust route.
         assert_eq!(
             submit("15").await.unwrap().headers()["location"],
             "/portal/profile?top_up=unavailable#workspace-credit"

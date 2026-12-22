@@ -50,6 +50,8 @@ pub const PROFILE_CALENDAR_INVITES_PATH: &str = "/app/profile/calendar-invites";
 pub const WORKSPACE_CREDIT_HREF: &str = "/app/profile#workspace-credit";
 pub const WORKSPACE_CREDIT_TOP_UP_PATH: &str = "/app/profile/workspace-credit/top-up";
 pub const WORKSPACE_CREDIT_RETURN_PATH: &str = "/app/profile/workspace-credit/return";
+/// Opens the client's personal Project, creating it the first time.
+pub const PERSONAL_PROJECT_PATH: &str = "/portal/profile/personal-project";
 
 /// The `?ssh_key=` / `?signature=` outcome the profile page's forms redirect
 /// back with — fixed codes, never the submitted text.
@@ -309,6 +311,14 @@ pub struct ProfileFields {
     pub calendar_invites: Option<CalendarInvitesCard>,
     #[serde(default)]
     workspace_credit: Option<WorkspaceCreditCard>,
+    #[serde(default)]
+    personal_project: Option<PersonalProjectCard>,
+}
+
+/// The viewer's personal Project at this Firm: its address, or `None` before it is opened.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+struct PersonalProjectCard {
+    href: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -351,6 +361,55 @@ async fn load_workspace_credit(
     }
     .map(str::to_owned);
     Ok(Some(WorkspaceCreditCard { cents, notice }))
+}
+
+/// A client always has the card; a Firm-tier viewer has it once they own a
+/// personal Project.
+#[cfg(feature = "server")]
+async fn load_personal_project(
+    db: &store::application_store::ApplicationStore,
+    person: uuid::Uuid,
+    role: store::persons::Role,
+) -> Result<Option<PersonalProjectCard>, ServerFnError> {
+    use crate::lawyer_project_detail::server_error;
+    let client = role == store::persons::Role::Client;
+    let brand = crate::app_chrome::request_brand().await;
+    let Some(firm) = store::firms::firm_id_for_brand_key(db, brand.as_str())
+        .await
+        .map_err(server_error)?
+    else {
+        return Ok(None);
+    };
+    let pg = db.postgres().await.map_err(server_error)?;
+    let project = match store::personal_projects::credit_project(&pg, person, firm)
+        .await
+        .map_err(server_error)?
+    {
+        Some(id) => store::projects::find_by_id(db, id)
+            .await
+            .map_err(server_error)?,
+        None => None,
+    };
+    let area = if client { "portal" } else { "app" };
+    let href = project.map(|project| format!("/{area}/projects/{}", project.code));
+    Ok((client || href.is_some()).then_some(PersonalProjectCard { href }))
+}
+
+fn personal_project_card(card: &PersonalProjectCard, csrf: &str) -> Element {
+    rsx! {
+        section { id: "personal-project", class: "nav-card", aria_label: "Your personal Project",
+            h2 { "Your personal Project" }
+            p { "Your own Project at this Firm. It holds your Workspace Credit." }
+            if let Some(href) = &card.href {
+                a { class: "nav-btn nav-btn--primary", href: "{href}", "Open your Project" }
+            } else {
+                form { method: "post", action: PERSONAL_PROJECT_PATH,
+                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                    button { r#type: "submit", class: "nav-btn nav-btn--primary", "Open your Project" }
+                }
+            }
+        }
+    }
 }
 
 fn workspace_credit_card(card: &WorkspaceCreditCard, csrf: &str) -> Element {
@@ -547,6 +606,8 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
     } else {
         load_workspace_credit(&application_store, person_id, query.top_up.as_deref()).await?
     };
+    let personal_project =
+        load_personal_project(&application_store, person_id, person.role).await?;
     let (ssh_keys, signature) = if firm_tier {
         (
             Some(load_ssh_keys(person_id, query.clone()).await),
@@ -568,6 +629,7 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
         birth_details,
         calendar_invites,
         workspace_credit,
+        personal_project,
     })))
 }
 
@@ -945,6 +1007,9 @@ fn render_profile(resource: &Resource<Result<ProfileView, ServerFnError>>) -> El
                     }
                     {avatar_upload_card(fields, view.role)}
                     {contact_card(fields)}
+                    if let Some(card) = &fields.personal_project {
+                        {personal_project_card(card, &fields.csrf_token)}
+                    }
                     if let Some(card) = &fields.workspace_credit {
                         {workspace_credit_card(card, &fields.csrf_token)}
                     }
@@ -991,7 +1056,22 @@ mod tests {
             birth_details: None,
             calendar_invites: None,
             workspace_credit: None,
+            personal_project: None,
         }
+    }
+
+    #[test]
+    fn the_personal_project_card_links_or_opens_the_project() {
+        let existing = ssr(|| {
+            let href = Some("/portal/projects/navigator-synthetic".to_string());
+            personal_project_card(&PersonalProjectCard { href }, "csrf-token")
+        });
+        assert!(existing.contains(r#"href="/portal/projects/navigator-synthetic""#));
+        assert!(!existing.contains("<form"), "{existing}");
+        let first =
+            ssr(|| personal_project_card(&PersonalProjectCard { href: None }, "csrf-token"));
+        assert!(first.contains(r#"action="/portal/profile/personal-project""#));
+        assert!(first.contains(r#"value="csrf-token""#), "{first}");
     }
 
     fn calendar_invites_on_app() -> Element {

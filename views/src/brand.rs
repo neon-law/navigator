@@ -1134,10 +1134,6 @@ impl BrandKey {
         if path == "/contact/sent" {
             return true;
         }
-        // A lead confirmed from any brand lands on its Purchases there.
-        if path == "/purchases" || path.starts_with("/purchases/") {
-            return true;
-        }
         // `/world` is Vesta's calculated astrocartography page — the birth-form
         // surface that stays request-local. Its server-function endpoint rides
         // beneath it (`/world/resolve_birth_data`), so subpaths publish too.
@@ -3743,7 +3739,6 @@ mod letterhead_and_path_tests {
             ("/pricing", &[BrandKey::Daybridge]),
             ("/ppp", &[BrandKey::Daybridge, BrandKey::Vesta]),
             ("/contact/sent", &BRAND_KEYS[..]),
-            ("/purchases/receipt", &BRAND_KEYS[..]),
             ("/world/resolve_birth_data", &[BrandKey::Vesta]),
             ("/team/someone", &[BrandKey::GuiebShook]),
             ("/practice/estates", &[BrandKey::GuiebShook]),

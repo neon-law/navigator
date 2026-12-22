@@ -289,36 +289,10 @@ route_allow if {
     input.session.role in {"client", "lawyer", "admin", "owner"}
 }
 
-# Every signed-in Person can manage their own purchases, including after a
-# role change. New purchases remain client-only; handlers enforce ownership.
-route_allow if {
-    input.path[0] == "purchases"
-    count(input.path) == 1
-    input.method == "GET"
-    is_authenticated(input.session)
-}
-
-route_allow if {
-    input.path[0] == "purchases"
-    count(input.path) == 2
-    input.method == "POST"
-    input.session.role == "client"
-}
-
-# Cancellation remains available to the owner of a Purchase at every tier.
-route_allow if {
-    count(input.path) == 3
-    input.path[0] == "purchases"
-    input.path[2] == "cancel"
-    input.method == "POST"
-    is_authenticated(input.session)
-}
-
 # The Legal Sandbox is the subscriber's own workspace: a client reads the
 # page and posts a prompt to the session. Whether the caller's subscription
 # actually opens the composer — versus the preview — is the Delete Your Data gate's
-# decision, made against the Purchase ledger; Rego carries only the role
-# contract, like the purchase page above.
+# decision, made against the Purchase ledger; Rego carries only the role contract.
 route_allow if {
     input.path[0] == "app"
     input.path[1] == "sandbox"

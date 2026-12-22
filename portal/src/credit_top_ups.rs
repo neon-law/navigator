@@ -192,6 +192,10 @@ pub(crate) fn profile_routes(state: &crate::AppState) -> axum::Router {
             .route(WORKSPACE_CREDIT_TOP_UP_PATH, post(profile_top_up))
             .route(WORKSPACE_CREDIT_RETURN_PATH, get(profile_return))
             .route(
+                webapp::profile::PERSONAL_PROJECT_PATH,
+                post(open_personal_project),
+            )
+            .route(
                 "/portal/profile/workspace-credit/top-up",
                 post(profile_top_up),
             )
@@ -290,6 +294,36 @@ async fn profile_top_up(
         Err(TopUpRefusal::BelowMinimum) => credit_profile(Some("minimum")).into_response(),
         Err(TopUpRefusal::OpenTopUp) => credit_profile(Some("open")).into_response(),
         Err(_) => credit_profile(Some("unavailable")).into_response(),
+    }
+}
+
+/// Open the client's personal Project, creating it the first time.
+async fn open_personal_project(
+    State(state): State<ProfileCredit>,
+    Extension(session): Extension<crate::SessionData>,
+    Extension(brand): Extension<BrandKey>,
+) -> Response {
+    let Some((person, firm, pg)) = profile_context(&state, &session, brand).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let project =
+        match store::personal_projects::ensure_credit_project(&pg, person.id, firm, brand.as_str())
+            .await
+        {
+            Ok(id) => store::projects::find_by_id(&state.db, id)
+                .await
+                .ok()
+                .flatten(),
+            Err(error) => {
+                tracing::error!(%error, "personal Project could not be opened");
+                None
+            }
+        };
+    match project {
+        Some(project) => {
+            Redirect::to(&format!("/portal/projects/{}", project.code)).into_response()
+        }
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 

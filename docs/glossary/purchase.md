@@ -1,31 +1,21 @@
 ---
 title: "Purchase"
-description: "A Purchase is a Client's order of one Offering, activated after provider-verified payment."
+description: "A Purchase is a payment recorded before Stripe collects it and activated once Stripe verifies it."
 ---
 
-A Client's order of one [Offering](offering.md) at its published price. Navigator records the Purchase in PostgreSQL
-before calling a provider. Every paid Purchase collects through the Firm's Stripe Operating account, bound to that Firm
-and account. A consultation is a sent Stripe invoice keyed on the Purchase id; its hosted page is the pay link. A
-recurring Offering uses Stripe Checkout, retaining the accepted terms and consent time on the Purchase. Retries reuse
-that Purchase's provider key. A Purchase becomes `active` after server-side verification of payment. Stripe access also
-requires an unexpired provider-confirmed paid-through date. See [privacy and recurring
-purchases](../privacy-and-purchases.md) for cancellation and provider boundaries.
+A payment Navigator records in PostgreSQL before calling Stripe and activates after server-side verification. Billing
+belongs to a [Project](project.md), so the one Purchase Navigator opens is a [Credit Top-Up](credit-top-up.md), which
+collects into the matter's trust account. Matter fees and costs follow their own [Matter Invoice](matter-invoice.md).
 
 Code: `store::purchases::Purchase`.
 
-A Purchase is `complimentary`, `invoicing`, `invoiced`, `active`, or `expired`. An expired, unpaid Stripe Checkout
-retains its consent record and releases the reservation so the Client can try again. A complimentary Purchase is a
-[Consultation](consultation.md) waived for a Client who signed in with Google; it never reaches Stripe. The Offering's
-name, price, cadence, and account code are copied onto the row, so a later price change never rewrites what a Client was
-invoiced.
+A Purchase is `complimentary`, `invoicing`, `invoiced`, `active`, or `expired`. Rows without a `project_id` are
+[Offerings](offering.md) sold directly to a Person. Navigator opens no more of them and reconciles the ones it holds:
+each stays bound to the Firm and Stripe account that sold it, and a plan's access ends at its last verified paid period.
 
-Purchases are self-service orders. Matter billing follows its own invoice and lawyer-review workflow. The one Purchase
-tied to a matter is a [Credit Top-Up](credit-top-up.md), which collects into the matter's trust account rather than the
-Operating account.
-
-- Table: [`purchase`](../../store/postgres/migrations/20261020120000_create_purchase.sql) Queries:
-  [`store::purchases`](../../store/src/purchases.rs) Door: [`portal::purchases`](../../portal/src/purchases.rs)
+- Table: [`purchase`](../../store/postgres/schema.sql) Queries: [`store::purchases`](../../store/src/purchases.rs)
 - Activation: the DBOS `PurchaseActivation` schedule,
-  [`purchase_activation`](../../workflows/src/dbos_engine/purchase_activation.rs)
+  [`purchase_activation`](../../workflows/src/dbos_engine/purchase_activation.rs), through
+  [`portal::purchases`](../../portal/src/purchases.rs)
 
 The table is `purchase`.

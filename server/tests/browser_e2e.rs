@@ -3764,7 +3764,6 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
             webapp::app_chrome::HEARINGS_PATH,
             webapp::lawyer_dashboard::reports::PATH,
             "/app/forms",
-            "/purchases",
             "/app/profile"
         ]),
         "the lawyer's palette is not the lawyer's destination set: {state}"
@@ -4102,7 +4101,6 @@ async fn the_client_portal_palette_behaves_like_the_firm_app() {
             "/portal/client/inbox",
             "/portal/client/contacts",
             "/portal/client/documents",
-            "/purchases",
             "/portal/profile"
         ]),
         "the client's palette is not the client's destination set: {state}"

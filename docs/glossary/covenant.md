@@ -12,4 +12,4 @@ conflict between duties requires a lawyer's decision; satisfying one requirement
 promises describe implemented, tested behavior and its limits. A provider integration alone does not establish
 compliance or replace a filing, consent, or professional judgment.
 
-See [privacy and recurring purchases](../privacy-and-purchases.md).
+See [privacy and purchases](../privacy-and-purchases.md).

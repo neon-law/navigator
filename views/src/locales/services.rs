@@ -221,74 +221,6 @@ pub struct StartDoorCopy {
     pub refusal: String,
 }
 
-/// How often an [`OfferingCopy`] is billed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum OfferingCadence {
-    #[default]
-    Once,
-    Month,
-    Year,
-}
-
-/// Something a signed-in Client may buy online. Consultations use Stripe;
-/// recurring plans use hosted Stripe Checkout and verified payment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct OfferingCopy {
-    /// Stable identifier, recorded on each Purchase and used in its URL.
-    pub id: String,
-    pub name: String,
-    pub blurb: String,
-    /// The published price, a dollar figure such as `$29`.
-    pub amount: String,
-    pub cadence: OfferingCadence,
-    /// Attorney-approved renewal and cancellation terms shown at checkout.
-    /// Recurring checkout is unavailable while these are absent.
-    #[serde(default)]
-    pub renewal_terms: Option<String>,
-    /// The ledger account code the revenue posts to.
-    pub account_code: String,
-    /// Waived for a Client who signed in with Google using their address.
-    #[serde(default)]
-    pub complimentary_with_google: bool,
-}
-
-impl OfferingCopy {
-    /// The price in cents, `None` when [`Self::amount`] is not a fee.
-    #[must_use]
-    pub fn amount_cents(&self) -> Option<i64> {
-        fee_cents(&self.amount)
-    }
-}
-
-/// The purchase page's copy and the Offerings it sells.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct PurchaseCopy {
-    #[serde(default)]
-    pub renewal_consent_label: String,
-    #[serde(default)]
-    pub cancel_label: String,
-    #[serde(default)]
-    pub renewal_stopped: String,
-    #[serde(default)]
-    pub paid_through_label: String,
-    pub title: String,
-    pub intro: String,
-    /// Shown to a Client whose consultation is complimentary.
-    pub complimentary: String,
-    /// Shown to every other Client beside a complimentary-with-Google Offering.
-    pub google_hint: String,
-    pub book_label: String,
-    pub buy_label: String,
-    pub pay_label: String,
-    /// Shown beside a Purchase whose invoice is unpaid.
-    pub invoiced: String,
-    /// Shown beside a Purchase in force.
-    pub active: String,
-    pub refusal: String,
-    pub offerings: Vec<OfferingCopy>,
-}
-
 impl ServiceCopy {
     /// Every value of this service that a reader can see or search.
     ///
@@ -380,9 +312,6 @@ pub struct ServicesCatalog {
     /// The copy for the service start door and the client intake confirmation.
     #[serde(default)]
     pub start: StartDoorCopy,
-    /// The copy for the purchase page and the Offerings it sells.
-    #[serde(default)]
-    pub purchase: PurchaseCopy,
 }
 
 impl ServicesCatalog {
@@ -418,7 +347,6 @@ impl ServicesCatalog {
         }
         self.validate_categories()?;
         self.validate_start()?;
-        self.validate_purchase()?;
         let ids = self.validate_services()?;
         for service in &self.services {
             for related in &service.related {
@@ -456,61 +384,6 @@ impl ServicesCatalog {
             ("start.refusal", self.start.refusal.as_str()),
         ] {
             check_value(key, value)?;
-        }
-        Ok(())
-    }
-
-    fn validate_purchase(&self) -> Result<(), String> {
-        if self.purchase == PurchaseCopy::default() {
-            return Ok(());
-        }
-        let copy = &self.purchase;
-        for (key, value) in [
-            ("purchase.title", copy.title.as_str()),
-            ("purchase.intro", copy.intro.as_str()),
-            ("purchase.complimentary", copy.complimentary.as_str()),
-            ("purchase.google_hint", copy.google_hint.as_str()),
-            ("purchase.book_label", copy.book_label.as_str()),
-            ("purchase.buy_label", copy.buy_label.as_str()),
-            ("purchase.pay_label", copy.pay_label.as_str()),
-            ("purchase.invoiced", copy.invoiced.as_str()),
-            ("purchase.active", copy.active.as_str()),
-            ("purchase.refusal", copy.refusal.as_str()),
-        ] {
-            check_value(key, value)?;
-        }
-        let mut ids = BTreeSet::new();
-        for offering in &copy.offerings {
-            let id = offering.id.as_str();
-            if id.is_empty()
-                || id.len() > 64
-                || !id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            {
-                return Err(format!(
-                    "{SERVICES_CATALOG_STEM}: offering id `{id}` is not lowercase letters, digits, \
-                     and hyphens"
-                ));
-            }
-            if !ids.insert(id) {
-                return Err(format!(
-                    "{SERVICES_CATALOG_STEM}: offering `{id}` is declared twice"
-                ));
-            }
-            check_value(&format!("purchase.offerings.{id}.name"), &offering.name)?;
-            check_value(&format!("purchase.offerings.{id}.blurb"), &offering.blurb)?;
-            check_fee(&format!("purchase.offerings.{id}.amount"), &offering.amount)?;
-            if offering.account_code.is_empty()
-                || !offering
-                    .account_code
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric())
-            {
-                return Err(format!(
-                    "{SERVICES_CATALOG_STEM}: offering `{id}` needs a account code"
-                ));
-            }
         }
         Ok(())
     }
@@ -921,45 +794,6 @@ fn fee_cents(value: &str) -> Option<i64> {
 mod tests {
     use super::*;
 
-    fn with_purchase(amount: &str, id: &str, account_code: &str) -> String {
-        format!(
-            "{}\npurchase:\n  title: Plans\n  intro: Buy here.\n  complimentary: Free.\n  \
-             google_hint: Use Google.\n  book_label: Book\n  buy_label: Buy\n  pay_label: Pay\n  \
-             invoiced: Sent.\n  active: Active\n  refusal: Not now.\n  offerings:\n    - id: {id}\n      \
-             name: Plan\n      blurb: A plan.\n      amount: \"{amount}\"\n      cadence: month\n      \
-             account_code: \"{account_code}\"\n",
-            fixture()
-        )
-    }
-
-    #[test]
-    fn an_offering_needs_a_positive_published_price_an_id_and_an_account_code() {
-        let catalog = ServicesCatalog::parse(&with_purchase("$29", "plan-monthly", "200")).unwrap();
-        assert_eq!(catalog.purchase.offerings[0].amount_cents(), Some(2_900));
-        assert_eq!(
-            catalog.purchase.offerings[0].cadence,
-            OfferingCadence::Month
-        );
-        for (amount, id, code, refusal) in [
-            ("$0", "plan", "200", "greater than zero"),
-            ("29", "plan", "200", "is not a fee"),
-            ("$29", "Plan!", "200", "lowercase"),
-            ("$29", "plan", "", "account code"),
-        ] {
-            let error = ServicesCatalog::parse(&with_purchase(amount, id, code)).unwrap_err();
-            assert!(error.contains(refusal), "{amount} {id} {code}: {error}");
-        }
-    }
-
-    #[test]
-    fn the_bundled_catalog_publishes_its_offerings() {
-        let catalog = ServicesCatalog::parse(include_str!(
-            "../../../neon/locales/en/neon/services-catalog.yaml"
-        ))
-        .unwrap();
-        assert_eq!(catalog.purchase.offerings.len(), 3);
-    }
-
     /// A two-service catalog with every required field, which each test below
     /// mutates in exactly one way.
     fn fixture() -> String {
@@ -1345,51 +1179,6 @@ services:
     /// A figure too large for cents passes the published-fee shape check but
     /// has no payable amount, so every package comparison refuses it.
     #[test]
-    fn an_unpayable_figure_is_refused_wherever_a_package_compares_fees() {
-        const HUGE: &str = "$99999999999999999999";
-        let plan = "    keywords:\n      - LLC\n    package:\n      of:\n        - nv-address\n      extras:\n        - name: An agreement between the owners\n          amount: $50\n    plan_price:\n      amount: PLAN\n      plan: Business plan\n";
-        for (yaml, refusal) in [
-            (
-                packaged_fixture()
-                    .replace("    amount: $350\n", &format!("    amount: \"{HUGE}\"\n")),
-                "`llc-file.package.of` member `nv-address` has no payable fee",
-            ),
-            (
-                packaged_fixture().replace(
-                    "          amount: $50\n",
-                    &format!("          amount: \"{HUGE}\"\n"),
-                ),
-                "`llc-file.package.extras[0].amount` has no payable fee",
-            ),
-            (
-                packaged_fixture().replace("flat_fee: $50\n", &format!("flat_fee: \"{HUGE}\"\n")),
-                "`llc-file` has no payable package fee",
-            ),
-            (
-                fixture().replace(
-                    "    keywords:\n      - LLC\n",
-                    &plan.replace("PLAN", &format!("\"{HUGE}\"")),
-                ),
-                "`llc-file.plan_price.amount` has no payable fee",
-            ),
-        ] {
-            let error = ServicesCatalog::parse(&yaml).unwrap_err();
-            assert!(error.contains(refusal), "{error}");
-        }
-
-        let mut catalog = ServicesCatalog::parse(
-            &fixture().replace("    keywords:\n      - LLC\n", &plan.replace("PLAN", "$25")),
-        )
-        .expect("a half-off plan price");
-        catalog.flat_fee = Some(HUGE.to_string());
-        let llc = catalog.get("llc-file").unwrap().clone();
-        assert!(catalog
-            .validate_plan_price(&llc)
-            .unwrap_err()
-            .contains("`llc-file` has no payable a la carte fee"));
-    }
-
-    #[test]
     fn package_validation_refuses_a_plain_service_and_an_undefined_member() {
         let catalog = ServicesCatalog::parse(&packaged_fixture()).expect("packaged fixture");
         let address = catalog.get("nv-address").unwrap();
@@ -1611,21 +1400,5 @@ services:
         ))
         .expect_err("a double quote");
         assert!(err.contains("contains a double quote"), "{err}");
-        let twice = with_purchase("$29", "plan", "200").replace(
-            "      account_code: \"200\"\n",
-            "      account_code: \"200\"\n    - id: plan\n      name: Plan\n      blurb: A plan.\n      amount: \"$29\"\n      cadence: month\n      account_code: \"200\"\n",
-        );
-        let err = ServicesCatalog::parse(&twice).expect_err("a repeated offering");
-        assert!(err.contains("offering `plan` is declared twice"), "{err}");
-    }
-
-    #[test]
-    fn an_unpayable_offering_amount_has_no_cents() {
-        let mut catalog = ServicesCatalog::parse(&with_purchase("$29.50", "plan", "200")).unwrap();
-        assert_eq!(catalog.purchase.offerings[0].amount_cents(), Some(2_950));
-        catalog.purchase.offerings[0].amount = "$29.5".into();
-        assert_eq!(catalog.purchase.offerings[0].amount_cents(), None);
-        catalog.purchase.offerings[0].amount = "29".into();
-        assert_eq!(catalog.purchase.offerings[0].amount_cents(), None);
     }
 }

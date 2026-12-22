@@ -58,9 +58,6 @@ pub const APP_ADMIN_HREF: &str = "/app/admin";
 /// end-session endpoint is a separate hop.
 pub const APP_SIGN_OUT_HREF: &str = "/auth/logout";
 
-/// A signed-in person's purchases, an account destination beside Profile.
-pub const PURCHASES_HREF: &str = "/purchases";
-
 /// The lawyer workspace's hearing coverage board.
 pub const HEARINGS_PATH: &str = "/app/lawyer/hearings";
 
@@ -87,7 +84,6 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
             };
             AppNavLink::new(label, page.path())
         }));
-        destinations.push(AppNavLink::new("Purchases", PURCHASES_HREF));
         destinations.push(AppNavLink::new("Profile", "/portal/profile"));
         destinations.push(AppNavLink::new("Sign out", APP_SIGN_OUT_HREF));
         return destinations;
@@ -146,7 +142,6 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
     if role.is_admin_tier() {
         destinations.push(AppNavLink::new("Admin", APP_ADMIN_HREF));
     }
-    destinations.push(AppNavLink::new("Purchases", PURCHASES_HREF));
     destinations.push(AppNavLink::new("Profile", APP_PROFILE_HREF));
     destinations.push(AppNavLink::new("Sign out", APP_SIGN_OUT_HREF));
     destinations
@@ -517,7 +512,6 @@ mod tests {
                 "Inbox",
                 "Contacts",
                 "Documents",
-                "Purchases",
                 "Profile",
                 "Sign out"
             ]
@@ -529,7 +523,6 @@ mod tests {
                 "Projects",
                 "Inbox",
                 "Notations",
-                "Purchases",
                 "Profile",
                 "Sign out"
             ]
@@ -549,7 +542,6 @@ mod tests {
                 "Hearings",
                 "Reports",
                 "Notations",
-                "Purchases",
                 "Profile",
                 "Sign out"
             ]
@@ -663,10 +655,10 @@ mod tests {
         }
     }
 
-    /// The palette carries the navbar's destinations minus Sign out, which
-    /// include Purchases, plus the clause library for the admin tier.
+    /// The palette carries the navbar's destinations minus Sign out, plus the
+    /// clause library for the admin tier.
     #[test]
-    fn the_palette_adds_purchases_and_admin_clauses() {
+    fn the_palette_adds_admin_clauses() {
         let hrefs = |role: ViewerRole| -> Vec<String> {
             palette_destinations(role)
                 .into_iter()
@@ -675,14 +667,13 @@ mod tests {
         };
         for role in [ViewerRole::Owner, ViewerRole::Admin] {
             let links = hrefs(role);
-            assert!(links.iter().any(|path| path == "/purchases"));
             assert!(links
                 .iter()
                 .any(|path| path == crate::clause_library::CLAUSES_PATH));
         }
     }
 
-    /// A client's palette adds Purchases to their navbar, minus Sign out.
+    /// A client's palette is their navbar, minus Sign out.
     /// Never a firm home,
     /// the inbox, or an admin door — the palette must not advertise a 403.
     #[test]
@@ -696,7 +687,7 @@ mod tests {
             crate::client_workspace::ClientPage::ALL
                 .map(crate::client_workspace::ClientPage::path)
                 .into_iter()
-                .chain(["/purchases", "/portal/profile"])
+                .chain(["/portal/profile"])
                 .collect::<Vec<_>>()
         );
     }

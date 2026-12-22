@@ -231,11 +231,6 @@ fn plan(path: &str) -> AuditPlan {
     if path == "/leads" {
         return AuditPlan::Skip("the POST-only lead-capture write handler");
     }
-    // Buying one Offering (`portal::purchases`) is a `POST`-only command; the
-    // form a Client fills in is rendered on `/purchases`, which is audited.
-    if path == "/purchases/{offering}" {
-        return AuditPlan::Skip("the POST-only purchase command");
-    }
     if let Some((_, urls)) = PARAMETERISED.iter().find(|(declared, _)| *declared == path) {
         return AuditPlan::Audit(urls.iter().map(|u| (*u).to_string()).collect());
     }
