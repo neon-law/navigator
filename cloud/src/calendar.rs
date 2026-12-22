@@ -177,6 +177,49 @@ impl ProjectGuestPolicy {
     }
 }
 
+/// Keep a managed guest who is still assigned to the Project after they become ineligible.
+pub fn retain_assigned_project_guests(
+    desired: &mut BTreeMap<uuid::Uuid, String>,
+    private: &BTreeMap<String, String>,
+    eligible: &BTreeMap<uuid::Uuid, String>,
+    assigned: &BTreeSet<uuid::Uuid>,
+) {
+    for (key, email) in private {
+        let Some(raw) = key.strip_prefix(INVITED_GUEST_PREFIX) else {
+            continue;
+        };
+        let Ok(person) = uuid::Uuid::parse_str(raw) else {
+            continue;
+        };
+        if assigned.contains(&person)
+            && !eligible.contains_key(&person)
+            && !desired.contains_key(&person)
+        {
+            desired.insert(person, email.clone());
+        }
+    }
+}
+
+/// The guests an event should carry: currently eligible choices, plus assigned people already invited.
+#[must_use]
+pub fn event_project_guests(
+    policy: &ProjectGuestPolicy,
+    event_id: Option<&str>,
+    eligible: &BTreeMap<uuid::Uuid, String>,
+    existing: Option<&BTreeMap<String, String>>,
+    assigned: &BTreeSet<uuid::Uuid>,
+) -> BTreeMap<uuid::Uuid, String> {
+    let mut desired = policy
+        .guests(event_id, eligible)
+        .into_iter()
+        .map(|(id, email)| (id, email.to_owned()))
+        .collect();
+    if let Some(private) = existing {
+        retain_assigned_project_guests(&mut desired, private, eligible, assigned);
+    }
+    desired
+}
+
 impl CalendarEvent {
     /// Record the verified Project roster on a Deadline event.
     pub fn set_project_guests<'a, K: std::fmt::Display>(
@@ -667,11 +710,13 @@ pub trait CalendarService: Send + Sync {
     ) -> Result<bool, CalendarError>;
 
     /// Reconcile upcoming organizer events against the verified roster and saved guest choices.
+    /// `assigned` is every firm-side Project participant, including those who are currently ineligible.
     async fn reconcile_project_events(
         &self,
         calendar_id: &str,
         open_project_code: Option<&str>,
         members: &BTreeMap<uuid::Uuid, String>,
+        assigned: &BTreeSet<uuid::Uuid>,
         policy: &ProjectGuestPolicy,
     ) -> Result<(), CalendarError>;
 
@@ -1203,6 +1248,7 @@ impl CalendarService for GoogleCalendar {
         calendar_id: &str,
         open_project_code: Option<&str>,
         members: &BTreeMap<uuid::Uuid, String>,
+        assigned: &BTreeSet<uuid::Uuid>,
         policy: &ProjectGuestPolicy,
     ) -> Result<(), CalendarError> {
         let now = chrono::Utc::now();
@@ -1241,8 +1287,18 @@ impl CalendarService for GoogleCalendar {
         }
         let mut incomplete = None;
         for event in events.into_values() {
-            let desired = policy.guests(Some(&event.id), members);
-            let patch = match event.membership_patch(open_project_code, &desired) {
+            let desired = event_project_guests(
+                policy,
+                Some(&event.id),
+                members,
+                Some(&event.extended_properties.private),
+                assigned,
+            );
+            let desired_refs: BTreeMap<_, _> = desired
+                .iter()
+                .map(|(id, email)| (*id, email.as_str()))
+                .collect();
+            let patch = match event.membership_patch(open_project_code, &desired_refs) {
                 Ok(Some(patch)) => patch,
                 Ok(None) => continue,
                 Err(error) => {
@@ -3115,6 +3171,7 @@ impl CalendarService for FakeCalendar {
         calendar_id: &str,
         open_project_code: Option<&str>,
         members: &BTreeMap<uuid::Uuid, String>,
+        assigned: &BTreeSet<uuid::Uuid>,
         policy: &ProjectGuestPolicy,
     ) -> Result<(), CalendarError> {
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
@@ -3126,7 +3183,13 @@ impl CalendarService for FakeCalendar {
                 if let Some(code) = open_project_code {
                     event.summary = model::projects::calendar_event_title(code, &event.summary);
                 }
-                let desired = policy.guests(Some(id), members);
+                let desired = event_project_guests(
+                    policy,
+                    Some(id),
+                    members,
+                    Some(&event.private_properties),
+                    assigned,
+                );
                 if event
                     .private_properties
                     .get("navigator_mirror")
@@ -3140,10 +3203,9 @@ impl CalendarService for FakeCalendar {
                         .private_properties
                         .retain(|key, _| !key.starts_with(INVITED_GUEST_PREFIX));
                     for (id, email) in desired {
-                        event.private_properties.insert(
-                            format!("{INVITED_GUEST_PREFIX}{}", id.simple()),
-                            email.into(),
-                        );
+                        event
+                            .private_properties
+                            .insert(format!("{INVITED_GUEST_PREFIX}{}", id.simple()), email);
                     }
                 }
             }
@@ -4068,7 +4130,7 @@ fn overlaps(
 #[cfg(test)]
 mod tests {
     use chrono::DateTime;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
     use async_trait::async_trait;
@@ -4516,6 +4578,7 @@ mod tests {
                 "shared",
                 Some("acme"),
                 &BTreeMap::new(),
+                &BTreeSet::new(),
                 &ProjectGuestPolicy::default(),
             )
             .await
@@ -4574,6 +4637,7 @@ mod tests {
                 "shared",
                 Some("sample"),
                 &roster,
+                &roster.keys().copied().collect(),
                 &ProjectGuestPolicy {
                     invite_participants: true,
                     ..Default::default()
@@ -4635,7 +4699,13 @@ mod tests {
         };
         let members = [(uuid::Uuid::nil(), "lawyer@example.test".into())].into();
         google(&server)
-            .reconcile_project_events("shared", Some("sample"), &members, &policy)
+            .reconcile_project_events(
+                "shared",
+                Some("sample"),
+                &members,
+                &members.keys().copied().collect(),
+                &policy,
+            )
             .await
             .unwrap();
     }
@@ -4655,7 +4725,8 @@ mod tests {
                     "shared",
                     Some("sample"),
                     &BTreeMap::new(),
-                    &ProjectGuestPolicy::default()
+                    &BTreeSet::new(),
+                    &ProjectGuestPolicy::default(),
                 )
                 .await,
             Err(CalendarError::Api { status: 503, .. })
@@ -6022,6 +6093,7 @@ mod tests {
                 &restored.id,
                 None,
                 &BTreeMap::new(),
+                &BTreeSet::new(),
                 &ProjectGuestPolicy::default(),
             )
             .await
@@ -6034,6 +6106,7 @@ mod tests {
                 &restored.id,
                 Some("matter-7"),
                 &BTreeMap::new(),
+                &BTreeSet::new(),
                 &ProjectGuestPolicy::default(),
             )
             .await

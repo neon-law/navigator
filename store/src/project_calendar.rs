@@ -14,9 +14,11 @@
 //! and preserves other Google Calendar grants.
 
 mod invitations;
+use invitations::invitation_guest_roster;
 pub use invitations::{
-    invitation_candidates, invitation_policy, matter_invites, open_calendar_matters,
-    set_guest_override, set_invite_participants, set_matter_invites, set_simulated_matters_hidden,
+    invitation_candidates, invitation_gaps, invitation_policy, matter_invites,
+    open_calendar_matters, set_guest_override, set_invite_participants, set_matter_invites,
+    set_simulated_matters_hidden,
 };
 mod retirement;
 pub use retirement::confirm_archived_calendars;
@@ -92,6 +94,8 @@ pub enum ProjectCalendarError {
     Command(#[from] ProjectCommandError),
     #[error("database: {0}")]
     Db(String),
+    #[error("{reason}")]
+    IneligibleGuest { person_id: Uuid, reason: String },
 }
 
 /// A cross-replica Calendar write lane. Dropping it releases the transaction lock.
@@ -390,11 +394,23 @@ pub async fn sync_membership(
     // A recorded id is an operator input. Verify it still identifies this
     // Project's calendar in the owning Firm's Workspace before sharing.
     verify_private_calendar(calendar, &project.code, &calendar_id).await?;
+    let assigned = if project.status == "open" {
+        load_rosters(&db, &[project.id])
+            .await?
+            .remove(&project.id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| row.0)
+            .collect::<BTreeSet<_>>()
+    } else {
+        BTreeSet::new()
+    };
     let (desired, mut report) = if project.status == "open" {
         let mut rosters = load_rosters(&db, &[project.id]).await?;
         eligible_roster(
             rosters.remove(&project.id).unwrap_or_default(),
             &owner,
+            firm_approved_email_domain(&db, firm_id).await?.as_deref(),
             CalendarPurpose::Access,
         )?
     } else {
@@ -415,7 +431,13 @@ pub async fn sync_membership(
     let open_project_code = (project.status == "open").then_some(project.code.as_str());
     let policy = invitation_policy(&db, &project).await?;
     calendar
-        .reconcile_project_events(&calendar_id, open_project_code, &desired, &policy)
+        .reconcile_project_events(
+            &calendar_id,
+            open_project_code,
+            &desired,
+            &assigned,
+            &policy,
+        )
         .await?;
     Ok(report)
 }
@@ -544,24 +566,32 @@ type RosterRow = (
 );
 type Roster = (BTreeMap<Uuid, String>, Vec<ParticipantSync>);
 
+/// Eligible guests, assigned Person ids, and the gap for each ineligible assignee.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GuestRoster {
+    pub eligible: BTreeMap<Uuid, String>,
+    pub assigned: BTreeSet<Uuid>,
+    pub gaps: BTreeMap<Uuid, String>,
+}
+
 /// The scoped roster for direct reader grants also receives Deadline invitations.
 pub(crate) async fn deadline_guests(
     project: &Project,
     calendar_id: &str,
     calendar: &dyn CalendarService,
-) -> Result<BTreeMap<Uuid, String>, ProjectCalendarError> {
+) -> Result<GuestRoster, ProjectCalendarError> {
     let db = crate::postgres::PostgresDb::application()
         .await
         .map_err(sync_db)?;
-    let desired = invitation_candidates(&db, project).await?;
+    let roster = invitation_guest_roster(&db, project).await?;
     verify_private_calendar(calendar, &project.code, calendar_id).await?;
-    for (&person_id, email) in &desired {
+    for (&person_id, email) in &roster.eligible {
         calendar
             .verify_workspace_member(email)
             .await
             .map_err(|source| ProjectCalendarError::Participant { person_id, source })?;
     }
-    Ok(desired)
+    Ok(roster)
 }
 
 async fn load_rosters(
@@ -632,14 +662,18 @@ enum CalendarPurpose {
     Booking,
 }
 
+type CalendarCandidateRow = (Uuid, Uuid, String, Option<String>, String, Option<String>);
+
 async fn calendar_candidates(
     db: &crate::postgres::PostgresDb,
     firms: &[Uuid],
     people: &[Uuid],
     purpose: CalendarPurpose,
 ) -> Result<BTreeMap<Uuid, Vec<SharedCalendar>>, ProjectCalendarError> {
-    let projects: Vec<(Uuid, Uuid, String, Option<String>, String)> = crate::firms::calendar_owners_query()
-        .push("SELECT p.id, p.firm_id, p.code, p.calendar_id, c.owner FROM project p JOIN calendar_owners c ON c.firm_id = p.firm_id
+    let projects: Vec<CalendarCandidateRow> = crate::firms::calendar_owners_query()
+        .push("SELECT p.id, p.firm_id, p.code, p.calendar_id, c.owner, f.approved_email_domain
+               FROM project p JOIN calendar_owners c ON c.firm_id = p.firm_id
+               JOIN firm f ON f.id = p.firm_id
                WHERE c.owner IS NOT NULL AND p.status = 'open' AND p.firm_id = ANY(")
         .push_bind(firms)
         .push(") AND EXISTS (SELECT 1 FROM person_project_role r WHERE r.project_id = p.id AND r.person_id = ANY(")
@@ -652,14 +686,18 @@ async fn calendar_candidates(
     let ids: Vec<_> = projects.iter().map(|(id, ..)| *id).collect();
     let mut rosters = load_rosters(db, &ids).await?;
     let mut calendars = BTreeMap::<_, Vec<_>>::new();
-    for (id, firm, code, calendar_id, owner) in projects {
+    for (id, firm, code, calendar_id, owner, approved) in projects {
         if purpose == CalendarPurpose::Booking
             && calendar_id.as_deref().is_none_or(|id| id.trim().is_empty())
         {
             continue;
         }
-        let (eligible, _) =
-            eligible_roster(rosters.remove(&id).unwrap_or_default(), &owner, purpose)?;
+        let (eligible, _) = eligible_roster(
+            rosters.remove(&id).unwrap_or_default(),
+            &owner,
+            approved.as_deref(),
+            purpose,
+        )?;
         let people: Vec<_> = eligible
             .into_keys()
             .filter(|person| people.contains(person))
@@ -679,6 +717,7 @@ async fn calendar_candidates(
 fn eligible_roster(
     rows: Vec<RosterRow>,
     owner: &str,
+    approved_domain: Option<&str>,
     purpose: CalendarPurpose,
 ) -> Result<Roster, ProjectCalendarError> {
     let owner_domain = owner.rsplit_once('@').map(|(_, domain)| domain);
@@ -709,7 +748,7 @@ fn eligible_roster(
         } else if membership.as_deref() != Some(expected.as_str()) {
             Some("not_a_firm_member")
         } else {
-            delivery_gap(&address, confirmed, owner_domain)
+            delivery_gap(&address, confirmed, owner_domain, approved_domain)
         };
         report.push(ParticipantSync {
             person_id,
@@ -741,6 +780,7 @@ fn delivery_gap(
     address: &str,
     confirmed: bool,
     owner_domain: Option<&str>,
+    approved_domain: Option<&str>,
 ) -> Option<&'static str> {
     let Some((local, domain)) = address.rsplit_once('@') else {
         return Some("missing_or_placeholder_address");
@@ -754,11 +794,32 @@ fn delivery_gap(
         Some("missing_or_placeholder_address")
     } else if !confirmed {
         Some("unverified_address")
-    } else if !owner_domain.is_some_and(|owner| domain.eq_ignore_ascii_case(owner)) {
+    } else if !domain_is_firm_workspace(domain, owner_domain, approved_domain) {
         Some("outside_firm_workspace")
     } else {
         None
     }
+}
+
+fn domain_is_firm_workspace(
+    domain: &str,
+    owner_domain: Option<&str>,
+    approved_domain: Option<&str>,
+) -> bool {
+    owner_domain.is_some_and(|owner| domain.eq_ignore_ascii_case(owner))
+        || approved_domain.is_some_and(|approved| domain.eq_ignore_ascii_case(approved))
+}
+
+pub(crate) async fn firm_approved_email_domain(
+    db: &crate::postgres::PostgresDb,
+    firm_id: Uuid,
+) -> Result<Option<String>, ProjectCalendarError> {
+    sqlx::query_scalar("SELECT approved_email_domain FROM firm WHERE id = $1")
+        .bind(firm_id)
+        .fetch_optional(db.pool())
+        .await
+        .map_err(sync_db)
+        .map(Option::flatten)
 }
 
 async fn delete_grant(
@@ -898,6 +959,7 @@ mod tests {
         let (desired, report) = super::eligible_roster(
             vec![shown.clone(), hidden.clone()],
             "owner@firm.test",
+            None,
             super::CalendarPurpose::Access,
         )
         .unwrap();
@@ -1495,23 +1557,146 @@ mod tests {
     #[test]
     fn only_confirmed_addresses_inside_the_firm_workspace_are_eligible() {
         let firm = Some("firm.test");
-        assert_eq!(super::delivery_gap("clerk@firm.test", true, firm), None);
         assert_eq!(
-            super::delivery_gap("clerk@another-firm.test", true, firm),
+            super::delivery_gap("clerk@firm.test", true, firm, None),
+            None
+        );
+        assert_eq!(
+            super::delivery_gap("clerk@another-firm.test", true, firm, None),
             Some("outside_firm_workspace")
         );
         assert_eq!(
-            super::delivery_gap("clerk@firm.test", false, firm),
+            super::delivery_gap("clerk@firm.test", false, firm, None),
             Some("unverified_address")
         );
         assert_eq!(
-            super::delivery_gap("clerk@placeholder.invalid", true, firm),
+            super::delivery_gap("clerk@placeholder.invalid", true, firm, None),
             Some("missing_or_placeholder_address")
         );
         assert_eq!(
-            super::delivery_gap("nobody", true, firm),
+            super::delivery_gap("nobody", true, firm, None),
             Some("missing_or_placeholder_address")
         );
+        assert_eq!(
+            super::delivery_gap(
+                "lawyer@firm-b.test",
+                true,
+                Some("firm-a.test"),
+                Some("firm-b.test")
+            ),
+            None
+        );
+        assert_eq!(
+            super::delivery_gap(
+                "lawyer@firm-a.test",
+                true,
+                Some("firm-a.test"),
+                Some("firm-b.test")
+            ),
+            None
+        );
+        assert_eq!(
+            super::delivery_gap(
+                "lawyer@other.test",
+                true,
+                Some("firm-a.test"),
+                Some("firm-b.test")
+            ),
+            Some("outside_firm_workspace")
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_firm_domain_is_eligible_for_calendar_guests() {
+        use crate::firms::{self, FirmEdit, FirmMembership};
+        use crate::participation::{add_participant, AddParticipantCommand, DriActor, DriRequest};
+
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let (project_id, firm_id) = seed_calendar_project().await;
+            firms::set_calendar_owner(&db, Role::Owner, None, firm_id, "calendar@firm-a.test")
+                .await
+                .unwrap();
+            let lawyer = create_calendar_participant(
+                &db,
+                firm_id,
+                "dri",
+                "lawyer@firm-b.test",
+                Role::Lawyer,
+                FirmMembership::Lawyer,
+            )
+            .await;
+            add_participant(
+                &db,
+                &AddParticipantCommand {
+                    project_id,
+                    person_id: lawyer.id,
+                    dri: DriRequest::Designate(projects::DriSide::Lawyer),
+                    actor: DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+            let outsider = create_calendar_participant(
+                &db,
+                firm_id,
+                "outsider",
+                "lawyer@other.test",
+                Role::Lawyer,
+                FirmMembership::Lawyer,
+            )
+            .await;
+            add_participant(
+                &db,
+                &AddParticipantCommand {
+                    project_id,
+                    person_id: outsider.id,
+                    dri: DriRequest::Unchanged,
+                    actor: DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+            firms::update(
+                &db,
+                Role::Owner,
+                None,
+                firm_id,
+                &FirmEdit {
+                    approved_email_domain: Some("firm-b.test".into()),
+                    ..FirmEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+            projects::set_calendar_id(&db, project_id, "calendar-id")
+                .await
+                .unwrap();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let row = super::find(&db, project_id).await.unwrap();
+            let eligible = super::invitation_candidates(&pg, &row).await.unwrap();
+            assert_eq!(
+                eligible.get(&lawyer.id).map(String::as_str),
+                Some("lawyer@firm-b.test")
+            );
+            assert!(!eligible.contains_key(&outsider.id));
+            let gaps = super::invitation_gaps(&pg, &row).await.unwrap();
+            assert_eq!(
+                gaps.get(&outsider.id).map(String::as_str),
+                Some("outside_firm_workspace")
+            );
+            super::set_guest_override(&pg, &row, "hearing", Some(&[lawyer.id]))
+                .await
+                .unwrap();
+            let refused = super::set_guest_override(&pg, &row, "hearing", Some(&[outsider.id]))
+                .await
+                .unwrap_err();
+            assert!(
+                refused.to_string().contains("outside_firm_workspace"),
+                "{refused}"
+            );
+        })
+        .await;
     }
 
     #[tokio::test]

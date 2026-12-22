@@ -536,29 +536,48 @@ async fn guest_policy(
     event: Option<&str>,
     participants: &[uuid::Uuid],
 ) -> ExitCode {
-    let result = async {
-        let (base, token) = remote::resolve(host)?;
-        let mut fields = vec![
-            ("project_code".to_string(), project),
-            ("mode".to_string(), mode),
-        ];
-        if let Some(event) = event {
-            fields.push(("event".into(), event));
-        }
-        fields.extend(participants.iter().map(|id| (format!("person_{id}"), "on")));
-        let response = remote::authenticated_client_builder(&base)?
-            .build()?
-            .post(format!("{base}/app/api/calendars/invitations"))
-            .bearer_auth(token)
-            .form(&fields)
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(response.json().await?)
+    finish(
+        "navigator project calendar invitations",
+        post_invitations(host, project, mode, event, participants).await,
+        false,
+    )
+}
+
+async fn post_invitations(
+    host: Option<&str>,
+    project: &str,
+    mode: &str,
+    event: Option<&str>,
+    participants: &[uuid::Uuid],
+) -> Result<Value> {
+    let (base, token) = remote::resolve(host)?;
+    let mut fields = vec![
+        ("project_code".to_string(), project),
+        ("mode".to_string(), mode),
+    ];
+    if let Some(event) = event {
+        fields.push(("event".into(), event));
     }
-    .await;
-    finish("navigator project calendar invitations", result, false)
+    fields.extend(participants.iter().map(|id| (format!("person_{id}"), "on")));
+    let response = remote::authenticated_client_builder(&base)?
+        .build()?
+        .post(format!("{base}/app/api/calendars/invitations"))
+        .bearer_auth(token)
+        .form(&fields)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await?;
+    let status = response.status();
+    if let Err(error) = response.error_for_status_ref() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(error).with_context(|| {
+            format!(
+                "/app/api/calendars/invitations refused: {}",
+                crate::firm_forgejo::refusal(status, &body)
+            )
+        });
+    }
+    Ok(response.json().await?)
 }
 
 async fn register(host: Option<&str>, calendar_id: Option<&str>, kind: &str) -> ExitCode {
@@ -1031,6 +1050,56 @@ mod tests {
         );
         assert_eq!(
             project(&server, &["guests", "evt-1", "--inherit"]).await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn invitations_and_guests_print_the_ineligible_reason() {
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let person = uuid::Uuid::new_v4();
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/invitations"))
+            .and(body_string_contains("mode=show"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "eligible": {},
+                "ineligible": { person.to_string(): "outside_firm_workspace" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/invitations"))
+            .and(body_string_contains("mode=choose"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error": "outside_firm_workspace",
+                "person_id": person
+            })))
+            .mount(&server)
+            .await;
+        let listed = post_invitations(Some(&server.uri()), "matter", "show", None, &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            listed["ineligible"][person.to_string()],
+            "outside_firm_workspace"
+        );
+        let id = person.to_string();
+        let refused = post_invitations(
+            Some(&server.uri()),
+            "matter",
+            "choose",
+            Some("evt-1"),
+            &[person],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("outside_firm_workspace"),
+            "{refused:#}"
+        );
+        assert_eq!(
+            project(&server, &["guests", "evt-1", "--participant", &id]).await,
             ExitCode::FAILURE
         );
     }
