@@ -226,11 +226,11 @@ A template is not legally usable until an attorney has reviewed the body copy. T
 (N106) precisely so a licensed human is always in the loop before anything is sent or filed.
 
 Question codes should stay minimal and reusable. A Question is the stable prompt/fact type (`citizenship_status`,
-`passport_expiration_date`, `registered_agent`); an Answer is the respondent's time-bound value for that question. If a
-future workflow needs to know whether an answer is still fresh, add freshness/expiration metadata to the answer side
-rather than minting a new one-off question code. That keeps questionnaires short: reuse a still-valid answer when it can
-lawfully answer the question, and ask again only when the recorded answer has expired or is no longer adequate for the
-matter.
+`passport_expiration_date`, `registered_agent`); an Answer is the respondent's time-bound value for that question. Pick
+role names on purpose so two questionnaires that mean the same fact share a `state_name`: a
+[Project Answer](glossary/project-answer.md) is the latest still-valid value for that state on the Project, shown for
+confirmation on a later Notation. Attach an optional expiry when the fact goes stale (a passport date, a wage tied to a
+rule date). An expired answer is asked again. Do not mint a one-off question code for freshness.
 
 ## Trial-preparation cards
 

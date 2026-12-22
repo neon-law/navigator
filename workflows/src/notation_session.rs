@@ -1673,6 +1673,16 @@ async fn intake_step(
                 .or_else(|| latest_value.get(question_code_for_state(code)))
                 .cloned();
             if prior_value.is_none() {
+                prior_value = store::answers::latest_for_project_state(
+                    application_store,
+                    person_id,
+                    code,
+                    notation_id,
+                )
+                .await?
+                .map(|prior| store::answers::display_value(&prior.answer.value));
+            }
+            if prior_value.is_none() {
                 prior_value = address_prior_value(application_store, person_id, code).await?;
             }
             return Ok(ClientIntakeStep::NeedsAnswer {
