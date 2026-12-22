@@ -32,7 +32,7 @@ tells the reader what to expect.
 - **Visibility.** `--visibility internal|client` on the CLI expresses the existing client lead rule. Creation defaults
   to internal. Choosing `internal` clears the client lead. Choosing `client` requires an explicit client lead and its
   internal lead. Updates preserve visibility unless a new choice is supplied. No second visibility field is stored.
-- **Owner.** `owner_person_id` is the optional Person responsible for the date.
+- **Owner.** `owner_person_id` is the optional Person responsible for the date. On the CLI, `--owner` takes that Person's email or id.
 - **Where it was read.** `source_document_id` is the optional Document ([Asset](glossary/asset.md)) that records the
   date. It is not `source`: `source` is still the producing workflow, or `lawyer` for a hand-entered date.
 - **Category.** A Deadline may be `court`, `hearing`, `discovery`, `internal`, `tickler`, `trial_day`, `deposition`,

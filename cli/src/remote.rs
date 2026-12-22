@@ -4482,8 +4482,8 @@ async fn post_project_transition(
 }
 
 #[derive(Debug, Deserialize)]
-struct VisiblePerson {
-    id: Uuid,
+pub(crate) struct VisiblePerson {
+    pub(crate) id: Uuid,
     email: String,
     name: String,
     role: String,
@@ -4504,7 +4504,7 @@ struct PeopleLinks {
     next: Option<String>,
 }
 
-async fn find_visible_person(
+pub(crate) async fn find_visible_person(
     client: &reqwest::Client,
     base: &str,
     token: &str,

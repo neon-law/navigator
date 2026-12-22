@@ -3086,9 +3086,9 @@ pub enum DeadlineCmd {
         /// Document that records the date.
         #[arg(long)]
         source_document: Option<uuid::Uuid>,
-        /// Person responsible for the date.
-        #[arg(long)]
-        owner: Option<uuid::Uuid>,
+        /// Person responsible for the date, by email or Person id.
+        #[arg(long, value_parser = projects::deadline::owner_person)]
+        owner: Option<String>,
         /// `firm`, `opponent`, or `hearing`.
         #[arg(long)]
         calendar_role: model::project_deadlines::CalendarRole,
@@ -3169,8 +3169,9 @@ pub enum DeadlineCmd {
         source: Option<String>,
         #[arg(long)]
         source_document: Option<uuid::Uuid>,
-        #[arg(long)]
-        owner: Option<uuid::Uuid>,
+        /// Person responsible for the date, by email or Person id.
+        #[arg(long, value_parser = projects::deadline::owner_person)]
+        owner: Option<String>,
         #[arg(long)]
         calendar_role: Option<String>,
         /// `court`, `hearing`, `discovery`, `tickler`, or `internal`. An empty value clears it.
@@ -7944,6 +7945,49 @@ mod gate_helpers_tests {
             "lawyer@example.test"
         ])
         .is_ok());
+    }
+
+    #[test]
+    fn deadline_owner_accepts_a_person_email_or_id() {
+        let owner_id = "0192f0a0-0000-7000-8000-000000000001";
+        let create = |owner: &str| {
+            Cli::try_parse_from([
+                "navigator",
+                "project",
+                "deadline",
+                "create",
+                "--title",
+                "Answer due",
+                "--due-on",
+                "2026-12-31",
+                "--authority-kind",
+                "internal",
+                "--calendar-role",
+                "firm",
+                "--owner",
+                owner,
+            ])
+        };
+        let update = |owner: &str| {
+            Cli::try_parse_from([
+                "navigator",
+                "project",
+                "deadline",
+                "update",
+                owner_id,
+                "--owner",
+                owner,
+            ])
+        };
+        assert!(create("lawyer@example.test").is_ok());
+        assert!(create(owner_id).is_ok());
+        assert!(update("lawyer@example.test").is_ok());
+        assert!(update(owner_id).is_ok());
+        let refused = create("not-an-id").err().expect("a refusal").to_string();
+        assert!(
+            refused.contains("Person email") && refused.contains("Person id"),
+            "{refused}"
+        );
     }
 
     #[test]
