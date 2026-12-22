@@ -19,8 +19,8 @@ view, or re-render.
 
 Sending is a step of the run. Envelope prepare refuses a render whose Draft or Brand no longer matches its Project.
 Re-rendering a stale render with no envelope out supersedes the attempt and opens the next one on the same Draft for the
-same client; the superseded attempt stays in the run's history. The review page and `navigator site notation status`
-name the reviewer and the render's source revision and Brand.
+same client; the superseded attempt stays in the run's history, marked voided or cancelled. The review page and
+`navigator site notation status` name the reviewer and the render's source revision and Brand.
 
 - Resolver: [`portal/src/notation_run.rs`](../../portal/src/notation_run.rs)
 - Page: [`webapp/src/notation_run.rs`](../../webapp/src/notation_run.rs)

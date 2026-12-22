@@ -509,7 +509,24 @@ async fn stamp_terminal(
     .bind(state.as_str())
     .bind(provider.as_str())
     .bind(provider_id);
-    Ok(authority::affected(&pg, query).await? > 0)
+    let stamped = authority::affected(&pg, query).await? > 0;
+    // The envelope kept a replaced version open; it ends with the envelope.
+    // Runs on a redelivery too, so an interrupted first delivery still ends it.
+    let project: Option<Uuid> = sqlx::query_scalar(
+        "SELECT n.project_id FROM signature s JOIN notation n ON n.id = s.notation_id \
+         WHERE s.provider = $1 AND s.provider_id = $2",
+    )
+    .bind(provider.as_str())
+    .bind(provider_id)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(authority::SignatureFamilyError::from)?;
+    if let Some(project) = project {
+        crate::postgres::notations::supersede_replaced(pg.pool(), project)
+            .await
+            .map_err(authority::SignatureFamilyError::from)?;
+    }
+    Ok(stamped)
 }
 
 /// Stamp a declined terminal state for a known provider envelope.

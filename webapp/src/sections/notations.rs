@@ -510,7 +510,7 @@ pub async fn load_notations(
     if lens == super::PageLens::Clerk {
         return Ok(NotationsData::default());
     }
-    let notations = store::notations::list_by_project(application_store, source.project_id)
+    let notations = store::notations::current_by_projects(application_store, &[source.project_id])
         .await
         .map_err(|e| e.to_string())?;
     let template_ids: Vec<uuid::Uuid> = notations.iter().map(|n| n.template_id).collect();

@@ -352,6 +352,7 @@ pub struct MatterAnswer {
 }
 
 /// Read the latest answer per Notation and questionnaire step through the Project.
+/// A replaced version's answers stay on its own review page and are not read here.
 /// Review also shows the Person–Entity Role signers frozen when each Notation opened.
 /// Person-scoped answers have no matter attribution.
 pub async fn current_for_project(
@@ -402,6 +403,7 @@ const CURRENT_ANSWERS_SQL: &str = "WITH scoped_notations AS (
            WHERE n.project_id = $1 AND ($2::uuid IS NULL OR n.id = $2)
              AND (($2::uuid IS NOT NULL AND $3::uuid IS NULL)
                   OR NOT starts_with(COALESCE(n.template_source_commit_sha, ''), $4))
+             AND ($2::uuid IS NOT NULL OR NOT notation_is_prior_version(n.id))
          ), current_answers AS (
            SELECT DISTINCT ON (a.notation_id, a.state_name, CASE WHEN a.state_name IS NULL THEN a.question_id END) a.*
            FROM answer a JOIN scoped_notations n ON n.id = a.notation_id
@@ -466,7 +468,10 @@ fn matter_answer_from_current_row(
         notation_id,
         notation,
         respondent,
-        question,
+        question: step.as_deref().map_or_else(
+            || question.clone(),
+            |step| rules::questionnaire_hover::localize_prompt_for_state(&question, step),
+        ),
         step,
         value: display_value(&value),
         source,
@@ -1138,6 +1143,30 @@ mod tests {
                 .is_empty());
         })
         .await;
+    }
+
+    #[test]
+    fn an_answer_names_its_question_as_the_respondent_saw_it() {
+        let row = |step: Option<&str>| {
+            super::matter_answer_from_current_row((
+                Uuid::nil(),
+                "Onboarding letter".into(),
+                "Synthetic".into(),
+                "Which jurisdiction is {{for_label}}?".into(),
+                step.map(str::to_owned),
+                primitive("Nevada"),
+                SOURCE_CLIENT.into(),
+                None,
+                Utc::now(),
+                None,
+            ))
+            .question
+        };
+        assert_eq!(
+            row(Some("jurisdiction__governing_law")),
+            "Which jurisdiction is governing law?"
+        );
+        assert_eq!(row(None), "Which jurisdiction is {{for_label}}?");
     }
 
     #[tokio::test]

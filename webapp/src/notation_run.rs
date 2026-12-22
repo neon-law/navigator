@@ -88,6 +88,9 @@ pub struct RunAttempt {
     pub opened_at: String,
     #[serde(default)]
     pub superseded_at: Option<String>,
+    /// How a superseded attempt ended: `voided` or `cancelled`.
+    #[serde(default)]
+    pub end_state: Option<String>,
 }
 
 /// Everything the run page renders, resolved by the portal pre-layer.
@@ -217,7 +220,7 @@ fn run_body(view: &NotationRunView) -> Element {
                             }
                             " — "
                             code { "{attempt.state}" }
-                            if let Some(at) = &attempt.superseded_at { " — superseded {at}" }
+                            if let (Some(end), Some(at)) = (&attempt.end_state, &attempt.superseded_at) { " — {end} {at}" }
                             if attempt.notation_id == data.notation_id { " (this run)" }
                         }
                     }
@@ -301,12 +304,14 @@ mod tests {
                         state: "lawyer_review".into(),
                         opened_at: "2026-12-10".into(),
                         superseded_at: None,
+                        end_state: None,
                     },
                     RunAttempt {
                         notation_id: "n-1".into(),
                         state: "generate_pdf__engagement_pdf".into(),
                         opened_at: "2026-12-09".into(),
                         superseded_at: Some("2026-12-10".into()),
+                        end_state: Some("voided".into()),
                     },
                 ],
                 ..NotationRunData::default()
@@ -327,7 +332,7 @@ mod tests {
             "action=\"/app/lawyer/notations/n-2/approve-send\"",
             "value=\"TOK\"",
             "href=\"/app/lawyer/notations/n-1/run\"",
-            "superseded 2026-12-10",
+            "voided 2026-12-10",
             "notation-workflow__node--current",
         ] {
             assert!(html.contains(expected), "{expected} missing: {html}");

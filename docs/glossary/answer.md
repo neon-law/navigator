@@ -11,7 +11,8 @@ that latest still-valid value as a [Project Answer](project-answer.md).
 Code: `store::answers::Answer`, `store::answers::record`.
 
 Firm-side lawyers on the Project see the current Answers and their authorship on the Notation review page and in the
-Project's Answers tab. The tab groups Answers by Notation and marks a reused Answer with the Notation it came from.
+Project's Answers tab. The tab is one table with a Notation column. It shows the newest version of each document, writes
+each recorded time on the matter's clock, and marks a reused Answer with the Notation it came from.
 
 The table is `answer`.
 

@@ -63,13 +63,19 @@ fn override_keys_for_state(ty: &str, role: &str) -> Vec<String> {
     }
 }
 
-/// Substitute the `{{for_label}}` / `{label}` placeholder in a bank prompt
-/// with the state's role, rendered as words. Mirrors
-/// `workflows::notation_session::localize_prompt_for_state`.
-fn substitute_label(prompt: &str, role: &str) -> String {
-    let label = role.replace('_', " ");
+/// Substitute a prompt's `{{for_label}}` / `{{label}}` / `{label}`
+/// placeholders with the state's role discriminator in words
+/// (`person__client` → `client`), so every surface that names a question
+/// reads as the respondent saw it.
+#[must_use]
+pub fn localize_prompt_for_state(prompt: &str, state: &str) -> String {
+    let label = state
+        .split_once("__")
+        .map_or(state, |(_, label)| label)
+        .replace('_', " ");
     prompt
         .replace("{{for_label}}", &label)
+        .replace("{{label}}", &label)
         .replace("{label}", &label)
 }
 
@@ -85,7 +91,7 @@ pub fn resolve_prompt(frontmatter_yaml: &str, state: &str) -> Option<ResolvedPro
         if let Some(cq) = parsed.prompts.get(role) {
             if !cq.trim().is_empty() {
                 return Some(ResolvedPrompt {
-                    prompt: substitute_label(cq, role),
+                    prompt: localize_prompt_for_state(cq, state),
                     provenance: PromptProvenance::Custom,
                 });
             }
@@ -93,7 +99,7 @@ pub fn resolve_prompt(frontmatter_yaml: &str, state: &str) -> Option<ResolvedPro
         // Undefined custom question: fall back to the bank's generic wording
         // so the author still sees something (N104 flags the missing entry).
         return Some(ResolvedPrompt {
-            prompt: substitute_label(bank_prompt(ty)?, role),
+            prompt: localize_prompt_for_state(bank_prompt(ty)?, state),
             provenance: PromptProvenance::Inherited,
         });
     }
@@ -101,13 +107,13 @@ pub fn resolve_prompt(frontmatter_yaml: &str, state: &str) -> Option<ResolvedPro
     for key in override_keys_for_state(ty, role) {
         if let Some(prompt) = parsed.prompts.get(&key) {
             return Some(ResolvedPrompt {
-                prompt: substitute_label(prompt, role),
+                prompt: localize_prompt_for_state(prompt, state),
                 provenance: PromptProvenance::Overridden,
             });
         }
     }
     Some(ResolvedPrompt {
-        prompt: substitute_label(bank_prompt(ty)?, role),
+        prompt: localize_prompt_for_state(bank_prompt(ty)?, state),
         provenance: PromptProvenance::Inherited,
     })
 }

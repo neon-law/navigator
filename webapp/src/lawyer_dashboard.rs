@@ -588,10 +588,10 @@ async fn current_states_for_projects(
     projects: &[&store::projects::Project],
 ) -> Result<std::collections::HashMap<uuid::Uuid, String>, ServerFnError> {
     let project_ids: Vec<uuid::Uuid> = projects.iter().map(|project| project.id).collect();
-    let notations = store::notations::list_by_projects(application_store, &project_ids)
+    let notations = store::notations::current_by_projects(application_store, &project_ids)
         .await
         .map_err(|e| {
-            tracing::error!(error = %e, "dashboard: list_by_projects failed");
+            tracing::error!(error = %e, "dashboard: current_by_projects failed");
             dioxus_fullstack_core::FullstackContext::commit_http_status(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                 None,

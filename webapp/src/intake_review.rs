@@ -87,17 +87,27 @@ pub struct NotationAnswerRow {
     pub value: String,
     pub source: String,
     pub author: Option<String>,
+    /// The recorded instant, RFC 3339, for the `time` element.
     pub recorded_at: String,
+    /// The same instant as a person reads it, on the matter's clock.
+    #[serde(default)]
+    pub recorded: String,
     /// Template title of the Notation that first recorded this value on the
     /// Project, when this row confirms that Project Answer.
     #[serde(default)]
     pub reused_from: Option<String>,
 }
 
+/// Rows for the answer table, each time written on the matter's clock.
 #[cfg(feature = "server")]
-impl From<store::answers::MatterAnswer> for NotationAnswerRow {
-    fn from(row: store::answers::MatterAnswer) -> Self {
-        Self {
+#[must_use]
+pub fn answer_rows(
+    answers: Vec<store::answers::MatterAnswer>,
+    zone: store::projects::CalendarZone,
+) -> Vec<NotationAnswerRow> {
+    answers
+        .into_iter()
+        .map(|row| NotationAnswerRow {
             notation_id: row.notation_id.to_string(),
             notation: row.notation,
             respondent: row.respondent,
@@ -106,17 +116,25 @@ impl From<store::answers::MatterAnswer> for NotationAnswerRow {
             value: row.value,
             source: row.source,
             author: row.author,
+            recorded: crate::project_timeline::timed_date(row.recorded_at, zone),
             recorded_at: row.recorded_at.to_rfc3339(),
             reused_from: row.reused_from,
-        }
-    }
+        })
+        .collect()
 }
 
-pub(crate) fn answer_table(rows: &[NotationAnswerRow], reask: &[ReaskQuestion]) -> Element {
+/// The answer table. `by_notation` adds the Notation column a table spanning
+/// a whole matter needs; one Notation's own review page leaves it out.
+pub(crate) fn answer_table(
+    rows: &[NotationAnswerRow],
+    by_notation: bool,
+    reask: &[ReaskQuestion],
+) -> Element {
     rsx! {
         div { class: "nav-table-wrap",
             table { class: "nav-table",
                 thead { tr {
+                    if by_notation { th { scope: "col", "Notation" } }
                     for heading in ["Question", "Answer", "Respondent", "Source", "Author", "Recorded"] {
                         th { scope: "col", "{heading}" }
                     }
@@ -125,6 +143,7 @@ pub(crate) fn answer_table(rows: &[NotationAnswerRow], reask: &[ReaskQuestion]) 
                 tbody {
                     for answer in rows {
                         tr {
+                            if by_notation { td { "{answer.notation}" } }
                             td { "{answer.question}" if let Some(step) = &answer.step { small { " ({step})" } } }
                             td { "{answer.value}" }
                             td { "{answer.respondent}" }
@@ -135,7 +154,7 @@ pub(crate) fn answer_table(rows: &[NotationAnswerRow], reask: &[ReaskQuestion]) 
                                 }
                             }
                             td { {answer.author.as_deref().unwrap_or("Not recorded")} }
-                            td { time { datetime: "{answer.recorded_at}", "{answer.recorded_at}" } }
+                            td { time { datetime: "{answer.recorded_at}", "{answer.recorded}" } }
                             if !reask.is_empty() {
                                 td {
                                     if let Some(question) = reask.iter().find(|q| Some(&q.code) == answer.step.as_ref()) {
@@ -536,7 +555,7 @@ fn review_answers(data: &IntakeReviewData, can_approve: bool) -> Element {
     rsx! {
         section { "aria-labelledby": "notation-answers",
             h2 { id: "notation-answers", "Answers" }
-            {answer_table(&data.answers, reask)}
+            {answer_table(&data.answers, false, reask)}
         }
     }
 }
@@ -821,12 +840,47 @@ mod tests {
             source: "client".into(),
             author: Some("Synthetic author".into()),
             recorded_at: "2026-12-03T18:00:00Z".into(),
+            recorded: "3 Dec 26, 10 AM PT (1 PM ET)".into(),
             reused_from: None,
         });
         let html = render(&review);
         assert!(html.contains("Recorded value") && html.contains("Synthetic author"));
-        assert!(html.contains(">client</td>") && html.contains("2026-12-03T18:00:00Z"));
+        assert!(
+            html.contains(">client</td>") && html.contains(">3 Dec 26, 10 AM PT (1 PM ET)</time>")
+        );
+        assert!(
+            html.contains(r#"datetime="2026-12-03T18:00:00Z""#),
+            "{html}"
+        );
+        assert!(
+            !html.contains(">Notation</th>"),
+            "one Notation needs no column"
+        );
         assert!(html.contains(r##"href="#q-person__client""##));
+    }
+
+    #[test]
+    #[cfg(feature = "server")]
+    fn an_answer_row_reads_its_time_on_the_matters_clock() {
+        let answer = store::answers::MatterAnswer {
+            notation_id: uuid::Uuid::nil(),
+            notation: "Onboarding letter".into(),
+            respondent: "Synthetic respondent".into(),
+            question: "Client name".into(),
+            step: None,
+            value: "Libra".into(),
+            source: "client".into(),
+            author: None,
+            recorded_at: "2026-12-04T02:05:00Z".parse().unwrap(),
+            reused_from: None,
+        };
+        let rows = answer_rows(vec![answer], "America/Los_Angeles".parse().unwrap());
+        assert!(
+            rows[0].recorded.starts_with("3 Dec 26, 6:05 PM PT"),
+            "{}",
+            rows[0].recorded
+        );
+        assert_eq!(rows[0].recorded_at, "2026-12-04T02:05:00+00:00");
     }
 
     #[test]
@@ -842,6 +896,7 @@ mod tests {
             source: "client".into(),
             author: Some("Synthetic author".into()),
             recorded_at: "2026-12-03T18:00:00Z".into(),
+            recorded: "3 Dec 26, 10 AM PT (1 PM ET)".into(),
             reused_from: Some("Synthetic answer template".into()),
         });
         let html = render(&review);

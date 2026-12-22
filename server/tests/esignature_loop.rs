@@ -547,6 +547,15 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
             assert_eq!(attempt.template_id, superseded.template_id);
             assert_eq!(attempt.person_id, superseded.person_id);
             assert!(attempt.superseded_at.is_none());
+            // The replaced attempt can no longer go out for signature.
+            let refusal = webapp::lawyer_project_notations::notation_render_staleness(
+                &application_store,
+                &superseded,
+            )
+            .await
+            .unwrap()
+            .expect("a replaced attempt is stale");
+            assert!(refusal.to_string().contains(&next.to_string()), "{refusal}");
             let history = app
                 .clone()
                 .oneshot(
@@ -560,7 +569,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
                 .unwrap();
             let history = body_string(history).await;
             assert!(history.contains(&format!("href=\"/app/lawyer/notations/{nid}/run\"")));
-            assert!(history.contains("superseded"));
+            assert!(history.contains("cancelled"));
             // The rest of this loop drives the first attempt.
             store::notations::supersede(&application_store, next)
                 .await

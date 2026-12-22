@@ -1112,9 +1112,18 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         None => Vec::new(),
     };
     let notations = if active_tab == MatterTab::Documents {
-        project_notation_board(&application_store, &storage, id)
+        let shown: std::collections::HashSet<String> =
+            store::notations::current_by_projects(&application_store, &[id])
+                .await
+                .map_err(server_error)?
+                .into_iter()
+                .map(|notation| notation.id.to_string())
+                .collect();
+        let mut rows = project_notation_board(&application_store, &storage, id)
             .await
-            .map_err(server_error)?
+            .map_err(server_error)?;
+        rows.retain(|row| row.notation_id.as_ref().is_none_or(|id| shown.contains(id)));
+        rows
     } else {
         Vec::new()
     };
@@ -1317,12 +1326,15 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         client_portal_href: views::brand::project_origin_for_request(&project.brand, authority)
             .map(|origin| format!("{origin}{}", crate::client_preview::PORTAL_PATH)),
         matter_answers: if active_tab == MatterTab::Fields {
-            store::answers::current_for_project(&application_store, id)
+            let zone = store::projects::calendar_timezone(&application_store, &project)
                 .await
-                .map_err(server_error)?
-                .into_iter()
-                .map(crate::intake_review::NotationAnswerRow::from)
-                .collect()
+                .map_err(server_error)?;
+            crate::intake_review::answer_rows(
+                store::answers::current_for_project(&application_store, id)
+                    .await
+                    .map_err(server_error)?,
+                zone,
+            )
         } else {
             Vec::new()
         },
@@ -1752,10 +1764,8 @@ pub fn LawyerProjectDetail() -> Element {
                         h2 { "Answers" }
                         if view.matter_answers.is_empty() {
                             p { "No questionnaire answers recorded for this matter." }
-                        }
-                        for group in view.matter_answers.chunk_by(|a, b| a.notation_id == b.notation_id) {
-                            h3 { "{group[0].notation}" }
-                            {crate::intake_review::answer_table(group, &[])}
+                        } else {
+                            {crate::intake_review::answer_table(&view.matter_answers, true, &[])}
                         }
                     },
                     MatterTab::Documents => rsx! {
