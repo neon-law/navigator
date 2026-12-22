@@ -22,9 +22,9 @@ status-level = "fail"
 final-status-level = "fail"
 # The `features` crate's cucumber suites are `harness = false` binaries
 # that do not speak nextest's `--list` protocol, so a workspace run
-# aborts on them. Exclude the package here and run those suites with
+# aborts on them. Exclude them here and run those suites with
 # `cargo test -p features` until they adopt cucumber's libtest writer.
-default-filter = "not package(features)"
+default-filter = "not (package(features) & kind(test))"
 
 [test-groups]
 # macOS's keychain trust-settings API fails with -36 ("I/O error")

@@ -48,6 +48,8 @@ fn navigator_command(credentials: &Path) -> StdCommand {
     command.env_remove("GITHUB_REPOSITORY");
     command.env_remove("GITHUB_TOKEN");
     command.env_remove("NAVIGATOR_GITHUB_TOKEN");
+    // A developer's shell may name their real workspace.
+    command.env_remove("NAVIGATOR_WORKSPACE_ROOT");
     command.env("NAVIGATOR_CREDENTIALS_FILE", credentials);
     command
 }
@@ -159,7 +161,6 @@ async fn sync_uses_the_navigator_folder_under_home_from_any_directory() {
         let mut cmd = command(&login);
         cmd.current_dir(cwd.path())
             .env("HOME", home.path())
-            .env_remove("NAVIGATOR_WORKSPACE_ROOT")
             .args(["sync", "--host", &host]);
         cmd
     };
@@ -176,7 +177,6 @@ fn source_sync_dry_run_selects_the_same_workspace_without_authentication() {
     let expected = home.path().join("Navigator");
     let result = run(command(&home.path().join("signed-out.json"))
         .env("HOME", home.path())
-        .env_remove("NAVIGATOR_WORKSPACE_ROOT")
         .args(["sync", "--source", "--dry-run"]));
     assert!(result.success, "{}", result.stderr);
     assert!(result
@@ -578,15 +578,12 @@ exit 7
         attempted.contains("git\nclone\n--colocate\n--branch\nmain\n--\n"),
         "{attempted}"
     );
-    assert!(attempted.starts_with(
-        login
-            .path()
-            .join("Navigator")
-            .canonicalize()
-            .unwrap()
-            .to_str()
-            .unwrap()
-    ));
+    let root = login.path().join("Navigator").canonicalize().unwrap();
+    assert!(
+        attempted.starts_with(root.to_str().unwrap()),
+        "expected {}, got {attempted}",
+        root.display()
+    );
     assert!(!login.path().join("Navigator").join(CODE).exists());
     for expected in [
         "repository: Created (https://forge.example.test/firm/sample-import)",

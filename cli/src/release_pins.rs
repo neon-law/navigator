@@ -784,7 +784,7 @@ mod tests {
     }
 
     /// The required `ci` job runs on every non-canceled pull request and
-    /// requires the Rust job. The pin command runs on pull requests
+    /// requires the checks job. The pin command runs on pull requests
     /// independent of Rust scope, including edits to composite actions.
     #[test]
     fn the_always_run_ci_gate_runs_the_same_command() {
@@ -799,14 +799,14 @@ mod tests {
         assert!(
             required["needs"]
                 .as_sequence()
-                .is_some_and(|needs| needs.iter().any(|job| job.as_str() == Some("rust"))),
-            "the required CI job must carry the rust job's result"
+                .is_some_and(|needs| needs.iter().any(|job| job.as_str() == Some("checks"))),
+            "the required CI job must carry the checks job's result"
         );
-        let gate = &workflow["jobs"]["rust"];
+        let gate = &workflow["jobs"]["checks"];
         assert_eq!(
             gate["if"].as_str(),
-            Some("github.event_name == 'pull_request' || github.ref == 'refs/heads/main'"),
-            "the Rust job must run on every pull request"
+            Some("github.event_name == 'pull_request'"),
+            "the checks job must run on every pull request"
         );
 
         let runs_it = gate["steps"]
@@ -814,7 +814,7 @@ mod tests {
             .expect("the gate job has steps")
             .iter()
             .any(|step| {
-                step["if"].as_str() == Some("github.event_name == 'pull_request'")
+                step["if"].is_null()
                     && step
                         .get("run")
                         .and_then(serde_yaml::Value::as_str)

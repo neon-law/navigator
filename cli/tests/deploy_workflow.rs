@@ -1953,30 +1953,32 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
         .iter()
         .filter_map(serde_yaml::Value::as_str)
         .collect();
-    assert_eq!(needs, ["source-policy", "licenses", "browser-gate", "rust"]);
-    assert!(jobs["rust"]["needs"].is_null());
-    assert!(jobs["browser-gate"]["needs"].is_null());
+    assert_eq!(
+        needs,
+        [
+            "source-policy",
+            "licenses",
+            "checks",
+            "lint",
+            "browser-gate",
+            "rust"
+        ]
+    );
+    for job in ["checks", "lint", "browser-gate", "rust"] {
+        assert!(jobs[job]["needs"].is_null(), "{job} runs in parallel");
+    }
     assert_eq!(
         jobs["ci"]["if"].as_str(),
         Some("${{ !cancelled() && github.event_name == 'pull_request' }}")
     );
     let required_step = &jobs["ci"]["steps"][0];
-    assert_eq!(
-        required_step["env"]["SOURCE_POLICY_RESULT"].as_str(),
-        Some("${{ needs.source-policy.result }}")
-    );
-    assert_eq!(
-        required_step["env"]["LICENSES_RESULT"].as_str(),
-        Some("${{ needs.licenses.result }}")
-    );
-    assert_eq!(
-        required_step["env"]["BROWSER_GATE_RESULT"].as_str(),
-        Some("${{ needs.browser-gate.result }}")
-    );
-    assert_eq!(
-        required_step["env"]["RUST_RESULT"].as_str(),
-        Some("${{ needs.rust.result }}")
-    );
+    for job in needs {
+        let variable = format!("{}_RESULT", job.replace('-', "_").to_uppercase());
+        assert_eq!(
+            required_step["env"][variable.as_str()].as_str(),
+            Some(format!("${{{{ needs.{job}.result }}}}").as_str())
+        );
+    }
     let required_script = required_step["run"].as_str().unwrap();
     let results = ["success", "failure", "cancelled", "skipped"];
     for gate in results {
@@ -1985,6 +1987,8 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
                 .args(["-c", required_script])
                 .env("SOURCE_POLICY_RESULT", "success")
                 .env("LICENSES_RESULT", "success")
+                .env("CHECKS_RESULT", "success")
+                .env("LINT_RESULT", "success")
                 .env("BROWSER_GATE_RESULT", gate)
                 .env("RUST_RESULT", rust)
                 .output()
@@ -1996,19 +2000,21 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
             );
         }
     }
-    for (source_policy, licenses) in [("failure", "success"), ("success", "failure")] {
+    let gates = [
+        "SOURCE_POLICY_RESULT",
+        "LICENSES_RESULT",
+        "CHECKS_RESULT",
+        "LINT_RESULT",
+    ];
+    for failed in gates {
         let output = Command::new("bash")
             .args(["-c", required_script])
-            .env("SOURCE_POLICY_RESULT", source_policy)
-            .env("LICENSES_RESULT", licenses)
+            .envs(gates.map(|gate| (gate, if gate == failed { "failure" } else { "success" })))
             .env("BROWSER_GATE_RESULT", "success")
             .env("RUST_RESULT", "success")
             .output()
             .unwrap();
-        assert!(
-            !output.status.success(),
-            "source-policy={source_policy} licenses={licenses}"
-        );
+        assert!(!output.status.success(), "{failed}=failure must fail `ci`");
     }
 
     let gate = &jobs["browser-gate"];
