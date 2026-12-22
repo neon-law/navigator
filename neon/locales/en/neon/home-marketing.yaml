@@ -52,7 +52,7 @@ bands:
     overline: Navigator MCP
     heading: Connect Navigator to Your LLM
     description: >-
-      Find Navigator on your LLM plugin store or install it manually.
+      Set up separate connectors for Neon Law staging and Guieb & Shook. Use the server URL for your matter.
     tabs:
       - label: ChatGPT
         items:
@@ -70,7 +70,12 @@ bands:
               - - text: "Under Connection, select Server URL and enter "
                 - text: https://www.neonlaw.com/app/mcp
                   code: true
-                - text: ". Set Authentication to OAuth."
+                - text: " for Neon Law staging matters. Set Authentication to OAuth."
+              - - text: Sign in to Neon Law staging with your invited test account.
+              - - text: "Guieb & Shook clients, clerks, lawyers, admins, and owners use "
+                - text: https://www.guiebshook.com/app/mcp
+                  code: true
+                - text: " and sign in with their firm-authorized account."
               - - text: "Open Advanced OAuth settings. Keep User-Defined OAuth Client selected and enter "
                 - text: navigator-chatgpt
                   code: true
@@ -84,13 +89,13 @@ bands:
               - - text: >-
                     Review the warning, check I understand and want to continue, then click Create as a plugin.
                     Click Continue to Navigator, sign in, and approve the connection.
-                    A lawyer can also authorize one eligible client Project on the consent page.
+                    A lawyer can also authorize one additional eligible Project on the consent page.
           - title: Choose your Project in chat
             body:
               - - text: "Select Navigator in ChatGPT and ask "
                 - text: Help me prepare a Nevada LLC draft.
                   code: true
-                - text: " Choose your personal Project or an authorized client Project and answer the questions in chat."
+                - text: " Choose a Project you authorized and answer the questions in chat."
           - title: Review and download your draft
             body:
               - - text: "Check your saved answers, download the draft PDF, and file it yourself. You can also "
@@ -103,8 +108,8 @@ bands:
           - title: Continue a Notation in Navigator
             body:
               - - text: >-
-                    Ask for a Notation link for your personal Project or the client Project you authorized when you
-                    connected. Sign in to Navigator with the account that participates in that Project.
+                    Ask for a Notation link for a Project you authorized when you connected. Sign in to Navigator with the
+                    account that participates in that Project.
                     A lawyer on the Project can also open an eligible Template from that link.
               - - text: >-
                     For a document that requires signatures, the lawyer reviews the rendered PDF, signers, and
@@ -124,19 +129,24 @@ bands:
                 - text: ", and click Add custom connector. Enter Navigator as the name and "
                 - text: https://www.neonlaw.com/app/mcp
                   code: true
-                - text: " as the remote MCP server URL."
+                - text: " as the remote MCP server URL for Neon Law staging matters."
+              - - text: Sign in to Neon Law staging with your invited test account.
+              - - text: "Guieb & Shook clients, clerks, lawyers, admins, and owners use "
+                - text: https://www.guiebshook.com/app/mcp
+                  code: true
+                - text: " and sign in with their firm-authorized account."
               - - text: >-
                     Open Advanced settings and enter the OAuth Client ID shown on the Chat page after you sign in to
                     Navigator, or the one Neon Law sends you. Leave the client secret blank and click Add.
               - - text: >-
                     Click Connect, sign in to Navigator, and review the access before you allow it.
-                    A lawyer can also authorize one eligible client Project on the consent page.
+                    A lawyer can also authorize one additional eligible Project on the consent page.
           - title: Choose your Project in chat
             body:
               - - text: "In a new chat, open the tools menu, turn on Navigator, and ask "
                 - text: Help me prepare a Nevada LLC draft.
                   code: true
-                - text: " Choose your personal Project or an authorized client Project and answer the questions in chat."
+                - text: " Choose a Project you authorized and answer the questions in chat."
           - title: Review and download your draft
             body:
               - - text: "Check your saved answers, download the draft PDF, and file it yourself. You can also "
@@ -149,8 +159,8 @@ bands:
           - title: Continue a Notation in Navigator
             body:
               - - text: >-
-                    Ask for a Notation link for your personal Project or the client Project you authorized when you
-                    connected. Sign in to Navigator with the account that participates in that Project.
+                    Ask for a Notation link for a Project you authorized when you connected. Sign in to Navigator with the
+                    account that participates in that Project.
                     A lawyer on the Project can also open an eligible Template from that link.
               - - text: >-
                     For a document that requires signatures, the lawyer reviews the rendered PDF, signers, and
