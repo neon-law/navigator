@@ -1003,6 +1003,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn forgejo_provisioning_stops_when_the_site_cannot_list_the_firm() {
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let host = server.uri();
+        let code = firm(&["provision-forgejo", "sample-firm", "--host", &host]).await;
+        assert_eq!(code, std::process::ExitCode::FAILURE);
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+    }
+
+    #[tokio::test]
     #[allow(clippy::too_many_lines)] // One walk reaches every verb's door.
     async fn every_firm_and_brand_verb_reaches_its_door_through_the_stored_login() {
         use std::process::ExitCode;

@@ -2287,4 +2287,140 @@ By: {{client.signature}}
         assert!(super::is_unedited_stub(&contents));
         assert!(contents.contains("kind: onboarding"));
     }
+
+    #[test]
+    fn a_stub_is_not_written_where_its_directory_cannot_be_created() {
+        let root = tempfile::tempdir().expect("temp");
+        std::fs::write(root.path().join("drafts"), "occupied").expect("file");
+        let path = root.path().join("drafts/onboarding__letter.md");
+        let error = write_template_stub(&path, ONBOARDING).unwrap_err();
+        assert!(error.to_string().starts_with("create "), "{error:#}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_letter_migrates_only_with_a_kind_onto_a_regular_file_destination() {
+        let root = tempfile::tempdir().expect("temp");
+        let drafts = root.path().join("drafts");
+        std::fs::create_dir(&drafts).expect("drafts");
+        let untyped = drafts.join("untyped.md");
+        std::fs::write(&untyped, "---\ntitle: Letter\n---\nAuthored.\n").expect("untyped");
+        let error = super::migrate_letter_file(root.path(), "drafts", &untyped).unwrap_err();
+        assert!(
+            error.to_string().contains("declares no `kind:`"),
+            "{error:#}"
+        );
+
+        let legacy = drafts.join("engagement__letter.md");
+        std::fs::write(&legacy, "---\nkind: agreement\n---\nAuthored.\n").expect("legacy");
+        std::fs::create_dir(drafts.join("onboarding__letter.md")).expect("occupied");
+        let error = super::migrate_letter_file(root.path(), "drafts", &legacy).unwrap_err();
+        assert!(
+            error.to_string().contains("must be a regular file"),
+            "{error:#}"
+        );
+        assert!(legacy.is_file());
+    }
+
+    fn commit_signed_offboarding_pointer(root: &Path) {
+        let folder = root.join("blobs/offboarding");
+        std::fs::create_dir_all(&folder).expect("pointer folder");
+        let pointer = format!(
+            "kind: offboarding\nvisibility: internal\ndocusign_envelope_id: 0199b9e4-14b7-7ad0-87a5-71ef24a46d41\ncurrent_version:\n  version: 1\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 1\n  asset_id: 00000000-0000-0000-0000-000000000001\n",
+            "a".repeat(64)
+        );
+        std::fs::write(folder.join("letter_signed.pdf.yaml"), pointer).expect("pointer");
+        git_ok(root, &["add", "blobs"]);
+        git_ok(root, &["commit", "--quiet", "-m", "File the signed letter"]);
+        git_ok(root, &["push", "--quiet", "origin", "main"]);
+    }
+
+    /// A signed, published offboarding letter reaches the close, and a close
+    /// that cannot read the live Project fails the offboarding without
+    /// touching the checkout.
+    #[tokio::test]
+    async fn a_signed_offboarding_fails_when_the_project_cannot_be_closed() {
+        let root = tempfile::tempdir().expect("temp");
+        init_project_repository(root.path(), OFFBOARDING);
+        commit_signed_offboarding_pointer(root.path());
+        let _login = crate::projects::test_login::signed_in("http://127.0.0.1:9").await;
+        let head = git(root.path(), &["rev-parse", "HEAD"]).stdout;
+        assert_eq!(
+            run_offboard(
+                root.path(),
+                None,
+                None,
+                &super::Disengagement::default(),
+                &super::OffboardOptions::default(),
+            )
+            .await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(git(root.path(), &["rev-parse", "HEAD"]).stdout, head);
+        assert!(git(root.path(), &["status", "--porcelain"])
+            .stdout
+            .is_empty());
+    }
+
+    /// A filed offboarding PDF retires the notation still at BEGIN before the
+    /// close is attempted.
+    #[tokio::test]
+    async fn a_filed_offboarding_retires_its_begin_notation_then_attempts_the_close() {
+        use wiremock::matchers::{method, path};
+        let project = uuid::Uuid::now_v7();
+        let notation = uuid::Uuid::now_v7();
+        let inventory = serde_json::json!([{"id": project, "code": "acme"}]);
+        let (server, _login) = crate::projects::test_login::site(inventory).await;
+        let answer = crate::projects::test_login::answer;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project}/documents"),
+            200,
+            serde_json::json!([{
+                "id": uuid::Uuid::now_v7(), "byte_size": 10, "sha256_hex": "00",
+                "filename": "offboarding.pdf", "kind": "offboarding", "visibility": "client",
+                "slug": "offboarding.pdf", "inserted_at": "2026-12-01T00:00:00Z",
+            }]),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project}/notation-inventory"),
+            200,
+            serde_json::json!([{
+                "template_code": "offboarding__letter", "notation_id": notation,
+                "current_state": "BEGIN", "workflow_states": ["BEGIN"],
+                "state_entered_at": {}, "respondent_email": "client@example.com",
+                "signature_request_id": null, "last_transition_at": null,
+            }]),
+        )
+        .await;
+        wiremock::Mock::given(method("POST"))
+            .and(path(format!("/app/api/notations/{notation}/retirement")))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "notation_id": notation,
+                    "state": "retired",
+                })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let root = tempfile::tempdir().expect("temp");
+        init_project_repository(root.path(), OFFBOARDING);
+        let host = server.uri();
+        let filed = super::OffboardOptions {
+            filed: true,
+            cancel: false,
+        };
+        let none = super::Disengagement::default();
+        // The site has no Project read for the close, which stops it there.
+        assert_eq!(
+            super::offboard(Some(&host), root.path(), None, &none, &filed).await,
+            ExitCode::FAILURE
+        );
+        server.verify().await;
+    }
 }

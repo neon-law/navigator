@@ -1795,6 +1795,43 @@ mod tests {
         assert!(error.to_string().contains("required check ci failed"));
     }
 
+    /// A green check keeps being polled until the forge reports the merge; a
+    /// check still pending is polled again; a green check that never merges
+    /// names the merge, and a merge with no deployment is not a delivery.
+    #[tokio::test]
+    async fn the_merge_wait_polls_again_and_a_missing_deployment_is_not_delivery() {
+        let later = || Instant::now() + super::CHECK_TIMEOUT;
+        let merging = MockForge::green_after(3);
+        let sha = super::merge_commit_within(&merging, &merging.review, later(), instant_sleep)
+            .await
+            .unwrap();
+        assert_eq!(sha, "merge111");
+        assert_eq!(*merging.polls.lock().unwrap(), 3);
+
+        let mut pending = MockForge::green_after(2);
+        pending.check = CheckVerdict::Pending;
+        let sha = super::merge_commit_within(&pending, &pending.review, later(), instant_sleep)
+            .await
+            .unwrap();
+        assert_eq!(sha, "merge111");
+
+        let unmerged = MockForge::green_after(usize::MAX);
+        let now = Instant::now();
+        let error = super::merge_commit_within(&unmerged, &unmerged.review, now, instant_sleep)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("did not merge within"));
+
+        let mut undeployed = MockForge::green_after(1);
+        undeployed.deployment_missing = true;
+        let merged = "merge111".to_string();
+        let error =
+            super::finish_delivery(&undeployed, &undeployed.review, merged, now, instant_sleep)
+                .await
+                .unwrap_err();
+        assert!(error.to_string().contains("deployment remains unverified"));
+    }
+
     #[test]
     fn the_binary_pin_refuses_a_mismatch() {
         let error = check_version_pin(Some("1.0.0"), "not-a-version").unwrap_err();

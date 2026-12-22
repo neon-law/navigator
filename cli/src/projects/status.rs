@@ -589,6 +589,73 @@ mod ownership_tests {
         );
     }
 
+    /// A closed Project's read carries the archive state of its recorded
+    /// repository, and a matter's envelope refresh prints what the site holds.
+    #[tokio::test]
+    async fn a_closed_project_reports_its_archive_and_envelopes_refresh() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": "acme"}])).await;
+        let host = server.uri();
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}/status"),
+            200,
+            json!({
+                "code": "acme", "project_status": "closed",
+                "repository_remotes": {"origin": "ssh://git@forge.example.test/sample/other.git"},
+            }),
+        )
+        .await;
+        let value = read(Some(&host), Some("acme")).await.unwrap();
+        let archive = value["repository_archive"]["error"].as_str().unwrap();
+        assert!(archive.contains("differs from the Project"), "{archive}");
+
+        answer(
+            &server,
+            "POST",
+            &format!("/app/api/projects/{id}/envelopes/refresh"),
+            200,
+            json!({"envelopes": []}),
+        )
+        .await;
+        assert_eq!(
+            refresh_envelopes(Some(&host), "acme", None).await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    /// Inside the Project's own checkout the status also inspects the local
+    /// tree; a directory that is not a repository adds no local-change note.
+    #[tokio::test]
+    async fn a_status_read_from_the_projects_checkout_inspects_the_local_tree() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_status_read_from_the_projects_checkout_inspects_the_local_tree"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": "acme"}])).await;
+        let host = server.uri();
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}/status"),
+            200,
+            json!({"code": "acme", "project_status": "open", "repository_remotes": {}}),
+        )
+        .await;
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::write(
+            checkout.path().join("navigator.yaml"),
+            format!("project:\n  name: acme\n  host: {host}\n"),
+        )
+        .unwrap();
+        std::env::set_current_dir(checkout.path()).unwrap();
+        assert_eq!(run(None, None, true, false, false).await, ExitCode::SUCCESS);
+    }
+
     /// A role that cannot list Firms still sees the id and brand.
     #[tokio::test]
     async fn a_caller_who_cannot_list_firms_still_sees_the_id_and_brand() {

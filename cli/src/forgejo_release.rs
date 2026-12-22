@@ -153,20 +153,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_named_host_publishes_through_its_stored_owner_session() {
-        let site = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/app/api/forgejo/releases/mirror"))
-            .and(header("authorization", "Bearer synthetic-token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "uploaded": false,
-            })))
-            .expect(1)
-            .mount(&site)
-            .await;
-        let _login = crate::test_paths::stored_login(&site.uri());
-        run_mirror("https://forge.example.test", VERSION, Some(&site.uri()))
-            .await
-            .unwrap();
+        for uploaded in [false, true] {
+            let site = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/app/api/forgejo/releases/mirror"))
+                .and(header("authorization", "Bearer synthetic-token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "uploaded": uploaded,
+                })))
+                .expect(1)
+                .mount(&site)
+                .await;
+            let _login = crate::test_paths::stored_login(&site.uri());
+            run_mirror("https://forge.example.test", VERSION, Some(&site.uri()))
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]

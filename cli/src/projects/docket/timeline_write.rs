@@ -252,6 +252,11 @@ mod tests {
             std::fs::read_to_string(dir.path().join(relative)).unwrap(),
             written
         );
+        // A row the store did not return in full is left for sync to reconcile.
+        assert!(render(&json!({"entry_number": "5"})).is_err());
+        write_after(dir.path(), "acme", &json!({"entry_number": "5"})).unwrap();
+        let folder = dir.path().join("documents").join(FOLDER);
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
     }
 
     #[test]

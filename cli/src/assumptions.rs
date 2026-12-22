@@ -216,6 +216,43 @@ mod tests {
         }
     }
 
+    /// A site that keeps answering 503 is tried three times, with the two
+    /// short waits between, and then named as unavailable.
+    #[tokio::test]
+    async fn a_site_that_stays_unavailable_is_retried_a_bounded_number_of_times() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let error = execute_at(FIRM, &server.uri(), "synthetic", AssumptionsCmd::List)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "assumptions service unavailable after bounded retries (503 Service Unavailable)"
+        );
+    }
+
+    /// An unreachable site is a transport failure; the clock is paused, so the
+    /// waits between attempts pass without real waiting.
+    #[tokio::test(start_paused = true)]
+    async fn an_unreachable_site_is_named_after_its_bounded_retries() {
+        let error = execute_at(
+            FIRM,
+            "http://127.0.0.1:1",
+            "synthetic",
+            AssumptionsCmd::Catalog,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "assumptions command transport unavailable after bounded retries"
+        );
+    }
+
     #[tokio::test]
     async fn a_value_that_is_not_json_and_a_client_refusal_both_fail() {
         let server = MockServer::start().await;

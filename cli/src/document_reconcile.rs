@@ -615,6 +615,46 @@ mod tests {
         );
     }
 
+    /// A conflict offered without a local side accepts only the live side, a
+    /// skip, or a quit; a quit, at a conflict or a deletion, declines the rest.
+    #[test]
+    fn a_one_sided_conflict_ignores_local_and_a_quit_declines_what_follows() {
+        let mut asker = terminal("l\nx\nq\nr\n");
+        assert_eq!(
+            asker.choose_side("which?", false).unwrap(),
+            Resolution::Decline
+        );
+        assert_eq!(
+            asker.choose_side("next?", true).unwrap(),
+            Resolution::Decline
+        );
+        assert_eq!(
+            asker.confirm_deletion("delete?", false).unwrap(),
+            Resolution::Decline
+        );
+        let mut asker = terminal("q\ny\n");
+        assert_eq!(
+            asker.confirm_deletion("delete?", false).unwrap(),
+            Resolution::Decline
+        );
+        assert_eq!(asker.confirm("overwrite?").unwrap(), Resolution::Decline);
+    }
+
+    /// Nothing anywhere needs nothing, and so do untouched bytes under an
+    /// operative pointer whose recorded hash is the local one.
+    #[test]
+    fn nothing_on_either_side_and_untouched_operative_bytes_need_nothing() {
+        assert_eq!(decide(&Facts::default()), Decision::Nothing);
+        let chain = chain();
+        let facts = Facts {
+            local: Some(OLD),
+            pointer: Some(pointer(chain.new, OLD)),
+            live: Some(live(&chain, NEW)),
+            ..Facts::default()
+        };
+        assert_eq!(decide(&facts), Decision::Nothing);
+    }
+
     #[test]
     fn a_conflict_prompt_returns_the_side_the_person_chose() {
         assert_eq!(

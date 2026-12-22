@@ -174,5 +174,30 @@ mod tests {
             run(Some(&host), "sample-project", None).await,
             ExitCode::FAILURE
         );
+
+        // The Project's own page reaches the draft, which stops at the
+        // site's unavailable Firm Mail Provider before any mailbox is opened.
+        server.reset().await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/projects",
+            200,
+            json!([{"id": id, "code": "sample-project"}]),
+        )
+        .await;
+        let invitation = json!({
+            "recipient": "member@example.test",
+            "portal_url": "https://member.example.test/app/projects/sample-project",
+        });
+        answer(&server, "GET", &door, 200, invitation).await;
+        assert_eq!(
+            run(Some(&host), "sample-project", None).await,
+            ExitCode::FAILURE
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .any(|request| request.url.path() == "/app/api/mail-provider"));
     }
 }

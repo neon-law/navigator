@@ -580,6 +580,12 @@ mod tests {
         finish_checkout(root).unwrap();
         assert!(root.join("extra.txt").is_file());
         assert_eq!(dirty_paths(root).unwrap(), ["extra.txt"]);
+        reconcile_local(root, false).unwrap();
+        assert!(reconcile_local(root, true).is_err());
+        std::os::unix::fs::symlink("extra.txt", root.join("link.txt")).unwrap();
+        assert!(!all_match_upstream(root, &["link.txt".to_owned()]));
+        assert!(!all_match_upstream(root, &["absent.txt".to_owned()]));
+        std::fs::remove_file(root.join("link.txt")).unwrap();
         git_text(root, &["switch", "-qc", "topic"]).unwrap();
         assert!(!can_fast_forward(root));
         finish_checkout(root).unwrap();

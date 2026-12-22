@@ -345,6 +345,78 @@ mod tests {
         let bytes = archive.into_inner().unwrap().finish().unwrap();
         assert_eq!(extract_executable(&bytes).unwrap(), b"executable");
         assert!(extract_executable(b"invalid archive").is_err());
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let empty = tar::Builder::new(encoder);
+        let bytes = empty.into_inner().unwrap().finish().unwrap();
+        let error = extract_executable(&bytes).unwrap_err();
+        assert!(error.to_string().contains("no navigator executable"));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_manifest_or_release_host_stops_the_gate() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join("navigator.yaml")).unwrap();
+        let error = run(project.path(), "26.10.24", &[]).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("read navigator.yaml for the gate release"));
+        // A local build names no release, so it runs the gate itself.
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("navigator.yaml"), "version: 26.10.23\n").unwrap();
+        assert!(run(local.path(), "", &[]).await.unwrap().is_none());
+
+        let destination = project.path().join("navigator");
+        let unreachable = download_from(
+            &reqwest::Client::new(),
+            "http://127.0.0.1:1",
+            "26.10.24",
+            "macos",
+            &destination,
+        )
+        .await;
+        assert!(unreachable.is_err());
+        assert!(!destination.exists());
+    }
+
+    #[tokio::test]
+    async fn a_firm_workspace_refuses_project_modes_and_a_repository_checks_changed_pointers() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_firm_workspace_refuses_project_modes_and_a_repository_checks_changed_pointers"
+        )) {
+            return;
+        }
+        let parent = tempfile::tempdir().unwrap();
+        let repository = |name: &str| {
+            let root = parent.path().join(name);
+            std::fs::create_dir_all(root.join(".git")).unwrap();
+            std::fs::write(root.join("README.md"), "# Synthetic\n").unwrap();
+            std::env::set_current_dir(&root).unwrap();
+        };
+        std::env::remove_var("CI");
+        repository("workspace");
+        let since = || GateMode::ChangedPointers("main".into());
+        assert_eq!(dispatch(since()).await, ExitCode::from(2));
+        let content = |ci: bool| GateMode::Content {
+            ci,
+            check: false,
+            deep: false,
+            offline: false,
+            all: false,
+        };
+        assert_eq!(dispatch(content(true)).await, ExitCode::from(2));
+        std::fs::write("stray.txt", "not part of a Firm workspace").unwrap();
+        assert_ne!(dispatch(content(false)).await, ExitCode::SUCCESS);
+
+        // Without a pin the installed release reads the changed pointers,
+        // and an uninitialized repository has no reference to compare.
+        repository("matter");
+        assert_ne!(dispatch(since()).await, ExitCode::SUCCESS);
+        // The tracked-files mode needs a declared Project, and a pin that is
+        // not a release tag stops every mode.
+        assert_eq!(dispatch(GateMode::TrackedFiles).await, ExitCode::from(2));
+        std::fs::write("navigator.yaml", "version: latest\n").unwrap();
+        assert_eq!(dispatch(since()).await, ExitCode::from(2));
     }
 
     #[tokio::test]

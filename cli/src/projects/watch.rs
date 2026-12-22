@@ -2065,6 +2065,36 @@ exec '{}' "$@"
         );
     }
 
+    /// A closed Project's checkout stays on disk untouched, and a configured
+    /// workspace root that is a file stops a sync or a watch before any work.
+    #[tokio::test]
+    async fn a_closed_checkout_is_retained_and_a_file_workspace_root_is_refused() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_closed_checkout_is_retained_and_a_file_workspace_root_is_refused"
+        )) {
+            return;
+        }
+        let inventory =
+            json!([{"id": Uuid::new_v4(), "code": "closed-matter", "status": "closed"}]);
+        let (server, _login) = site(inventory).await;
+        let host = server.uri();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("checkouts");
+        let manifest = root.join("closed-matter/navigator.yaml");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(&manifest, "project:\n  name: closed-matter\n").unwrap();
+        let issues = sync_once(&host, None, &root, false, None).await.unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(manifest.is_file());
+
+        let file = temp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        std::env::set_var(crate::projects::workspace_root::WORKSPACE_ROOT_ENV, &file);
+        assert_eq!(run_sync(&host, None, true, false).await, ExitCode::from(2));
+        assert_eq!(run(None, Some(&host), true).await, ExitCode::from(2));
+    }
+
     #[tokio::test]
     async fn an_unreadable_inventory_fails_the_sync_and_its_preview() {
         let server = wiremock::MockServer::start().await;

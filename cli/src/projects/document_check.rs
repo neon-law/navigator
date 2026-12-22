@@ -3204,6 +3204,34 @@ mod tests {
         );
     }
 
+    /// A removed Pointer that never had a live chain pushes; a chain the site
+    /// refuses to show stops the push with the site's own refusal.
+    #[tokio::test]
+    async fn a_removed_pointer_without_a_chain_pushes_and_a_refused_read_does_not() {
+        let (server, project_id, _) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = client(&server, project_id);
+        let removed = pointer_relative("filings/never-filed.pdf");
+        let absent = Mock::given(method("GET"))
+            .and(path(revisions_route(project_id)))
+            .respond_with(ResponseTemplate::new(404))
+            .mount_as_scoped(&server)
+            .await;
+        check_one_removed_pointer(dir.path(), &client, Path::new(&removed))
+            .await
+            .unwrap();
+        drop(absent);
+        Mock::given(method("GET"))
+            .and(path(revisions_route(project_id)))
+            .respond_with(ResponseTemplate::new(403).set_body_string("forbidden"))
+            .mount(&server)
+            .await;
+        let refused = check_one_removed_pointer(dir.path(), &client, Path::new(&removed))
+            .await
+            .unwrap_err();
+        assert!(format!("{refused:#}").contains("403"), "{refused:#}");
+    }
+
     /// LAW-284: a pointer whose own revision is intact but superseded by a
     /// later writer's upload is advice, not drift — reported as a warning,
     /// never blocking cd, and the pointer is left exactly as committed.
@@ -4171,6 +4199,34 @@ mod tests {
 
         assert!(error.contains("404 Not Found: not found"), "{error}");
         assert!(error.contains("attempt 1 of 3"), "{error}");
+    }
+
+    /// A renewal the deployment refuses ends the run as an expired CI
+    /// session, and a read that saw the earlier session reuses a renewal
+    /// another read already made instead of minting again.
+    #[tokio::test]
+    async fn a_refused_renewal_ends_the_session_and_a_made_renewal_is_shared() {
+        let (server, project_id, _) = server().await;
+        let client = client(&server, project_id);
+        let refused: Remint = Box::new(|| Box::pin(async { Err(anyhow!("mint refused")) }));
+        let session = LiveSession::new(&client, Some(&refused));
+        session.state().minted_at =
+            Some(tokio::time::Instant::now() - CI_SESSION_TTL.mul_f64(SESSION_RENEW_AT));
+        let error = session.integrity(false).await.unwrap_err().to_string();
+        assert!(error.starts_with("CI session expired"), "{error}");
+        assert!(error.contains("renewing ahead of the session's expiry failed"));
+        assert!(
+            error.contains("renewing it failed: mint refused"),
+            "{error}"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        let (remint, mints) = counting_remint();
+        let session = LiveSession::new(&client, Some(&remint));
+        let first = session.renew(0).await.unwrap();
+        let shared = session.renew(0).await.unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &shared));
+        assert_eq!(mints.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// A renewal that counts its mints and hands back `fresh-token`.

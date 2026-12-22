@@ -1099,5 +1099,15 @@ mod tests {
         assert_eq!(run(Some(&host), false, false).await, ExitCode::SUCCESS);
         server.reset().await;
         assert_eq!(run(Some(&host), true, false).await, ExitCode::FAILURE);
+
+        // A listed Project whose sources cannot be read is grouped and reported incomplete.
+        let project = json!({"id": Uuid::new_v4(), "code": "sample-0", "name": "Synthetic Project",
+                             "status": "open", "firm_id": Uuid::new_v4()});
+        Mock::given(method("GET"))
+            .and(path(deadlines::INVENTORY_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"projects": [project]})))
+            .mount(&server)
+            .await;
+        assert_eq!(run(Some(&host), true, true).await, ExitCode::FAILURE);
     }
 }

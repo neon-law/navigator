@@ -1645,4 +1645,72 @@ mod tests {
             .to_string();
         assert!(error.contains("assign-matches refused: 500"), "{error}");
     }
+
+    /// A first-contact reply with no saved Gmail draft needs the inbound
+    /// Message-ID and a reserved attempt before anything is drafted.
+    #[tokio::test]
+    async fn a_first_contact_draft_needs_a_message_id_and_a_reserved_attempt() {
+        let contact = serde_json::json!({
+            "status": "draft",
+            "id": Uuid::from_u128(10),
+            "conflict_check_id": Uuid::from_u128(9),
+            "mailbox": "lawyer@example.test",
+            "body": "Thank you for writing.",
+            "gmail_draft_id": null
+        });
+        let out = tempfile::tempdir().unwrap();
+        let unidentified = applied_with(&serde_json::json!({
+            "route": "first_contact",
+            "first_contact": contact,
+            "result": {"provider_message_id": null, "subject": null}
+        }));
+        let base = serve_once("200 OK", unidentified).await;
+        let _credentials = stored_login(&base);
+        let message = Uuid::from_u128(7);
+        let error = super::process(message, true, None, None, Some(out.path()), Some(&base))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "the first-contact message has no Message-ID");
+
+        let drafted = applied_with(&serde_json::json!({
+            "route": "first_contact",
+            "first_contact": contact
+        }));
+        let base = serve_each(vec![
+            ("200 OK".into(), drafted.into_bytes()),
+            ("200 OK".into(), b"{}".to_vec()),
+        ])
+        .await;
+        let _credentials = stored_login(&base);
+        let error = super::process(message, true, None, None, None, Some(&base))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "the first-contact draft attempt is unavailable or in progress"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_attachment_writes_nothing() {
+        let out = tempfile::tempdir().unwrap();
+        let plan = plan_with_attachment(&model::documents::sha256_hex(ATTACHMENT_BYTES));
+        let base = serve_each(vec![
+            ("200 OK".into(), plan.into_bytes()),
+            ("403 Forbidden".into(), b"{}".to_vec()),
+        ])
+        .await;
+        let _credentials = stored_login(&base);
+        let exit = run(InboxAction::Attachments {
+            message: Uuid::from_u128(7),
+            dir: out.path().to_path_buf(),
+            only: None,
+            host: Some(base),
+        })
+        .await;
+        assert_eq!(exit, std::process::ExitCode::FAILURE);
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+    }
 }

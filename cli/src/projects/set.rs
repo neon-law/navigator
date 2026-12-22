@@ -1157,6 +1157,28 @@ mod tests {
         let replaced = replace_project_key(&output, "lawyer_dri", "new@example.com").unwrap();
         assert!(replaced.contains("lawyer_dri: new@example.com"));
         assert!(!replaced.contains("lawyer@example.com"));
+        // A key lands inside the `project:` map even when another top-level
+        // key follows it, and a value with a line break stays on one line.
+        let trailing = "project:\n  name: acme\nreferences: []\n";
+        let output = replace_project_key(trailing, "legal_plan", "one\ntwo").unwrap();
+        assert_eq!(
+            output,
+            "project:\n  legal_plan: \"one\\ntwo\"\n  name: acme\nreferences: []\n"
+        );
+        let error = replace_project_key("version: 1\n", "legal_plan", "one").unwrap_err();
+        assert!(error.to_string().contains("nested project: map"));
+    }
+
+    #[test]
+    fn clearing_the_drive_folder_drops_its_key_and_reports_the_change() {
+        let input = "version: v26.10.6\nproject:\n  host: https://example.com\n  name: acme\n  drive_folder_id: 1OLDFOLDER\n";
+        let parsed = crate::projects::manifest::parse(input).unwrap();
+        let values = [None, None, None, None, None, None];
+        let (updated, changed) =
+            super::apply_manifest_values(&parsed, input, values, false, true).unwrap();
+        assert!(!updated.contains("drive_folder_id"), "{updated}");
+        assert!(updated.ends_with("  name: acme\n"), "{updated}");
+        assert_eq!(changed, ["drive_folder_id"]);
     }
 
     /// LAW-213: `--drive-folder` follows `--calendar` into the nested

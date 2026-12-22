@@ -281,6 +281,18 @@ mod tests {
         assert!(body.get("document_id").is_none());
         assert!(body.get("letter_id").is_none());
         assert!(add_body(&NewService::default()).is_err());
+        let (document, letter) = (uuid::Uuid::max(), uuid::Uuid::nil());
+        let body = add_body(&NewService {
+            document: Some(document),
+            slug: Some("pleadings/motion.pdf".into()),
+            letter: Some(letter),
+            ..NewService::default()
+        })
+        .unwrap();
+        assert_eq!(body["document_id"], document.to_string());
+        assert_eq!(body["letter_id"], letter.to_string());
+        assert!(body.get("slug").is_none());
+        assert!(body.get("sent_email_id").is_none());
     }
 
     fn matter_tree(served: &str) -> (tempfile::TempDir, std::path::PathBuf, String) {
@@ -357,5 +369,20 @@ mod tests {
             .unwrap();
         assert!(certificate.contains("Example Counsel"));
         assert!(certificate.contains("200 Sample Street"));
+
+        // A pleading with no caption title is named by the document it serves.
+        let untitled = contents.replace("caption_title: NOTICE OF APPEARANCE\n", "");
+        let certificate = super::certificate_for(&notice, &untitled, false)
+            .unwrap()
+            .unwrap();
+        assert!(!certificate.contains("NOTICE OF APPEARANCE"));
+        assert!(certificate.contains("Example Counsel"));
+
+        // A pointer path that cannot be read is named, not treated as absent.
+        let pointer = dir.path().join("blobs/pleadings/motion.pdf.yaml");
+        std::fs::remove_file(&pointer).unwrap();
+        std::fs::create_dir(&pointer).unwrap();
+        let unreadable = super::certificate_for(&notice, &contents, false).unwrap_err();
+        assert!(unreadable.starts_with("read "), "{unreadable}");
     }
 }

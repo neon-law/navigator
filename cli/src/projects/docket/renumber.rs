@@ -1090,6 +1090,66 @@ mod tests {
         );
     }
 
+    fn pointer_yaml(asset: uuid::Uuid) -> String {
+        format!("kind: letter\nvisibility: internal\ncurrent_version:\n  version: 1\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 4\n  asset_id: {asset}\n", "a".repeat(64))
+    }
+
+    #[test]
+    fn a_pointer_with_an_older_docket_name_is_listed_before_it_records_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(super::filings(root).is_err());
+        std::fs::write(
+            root.join("navigator.yaml"),
+            "project:\n  host: site.example.test\n  name: sample\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("blobs")).unwrap();
+        let asset = uuid::Uuid::now_v7();
+        std::fs::write(root.join("blobs/di-1-order.pdf.yaml"), pointer_yaml(asset)).unwrap();
+        std::fs::write(
+            root.join("blobs/letter.pdf.yaml"),
+            pointer_yaml(uuid::Uuid::now_v7()),
+        )
+        .unwrap();
+        let found = super::filings(root).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].slug, "di-1-order.pdf");
+        assert_eq!(found[0].asset_id, asset.to_string());
+        assert!(!found[0].docket_exempt);
+    }
+
+    #[tokio::test]
+    async fn an_unlinked_unnumbered_or_otherwise_foldered_entry_changes_no_name() {
+        let asset = uuid::Uuid::now_v7();
+        let slug = "Correspondence (Served)/letter.pdf";
+        let (server, _login, c) = docket_site(
+            json!([{
+                "id": asset, "byte_size": 4, "sha256_hex": "a".repeat(64), "filename": "letter.pdf",
+                "kind": "letter", "visibility": "internal", "slug": slug,
+                "folder": "Correspondence (Served)", "inserted_at": "2026-01-01T00:00:00Z"
+            }]),
+            json!([]),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let before = server.received_requests().await.unwrap().len();
+        for row in [
+            json!({"entry_number": "1", "title": "Order"}),
+            json!({"entry_number": null, "title": "Order", "document_asset_id": asset}),
+        ] {
+            name_linked_document(&c, &row, dir.path()).await.unwrap();
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), before);
+        let row = json!({"entry_number": "1", "title": "Order", "document_asset_id": asset});
+        name_linked_document(&c, &row, dir.path()).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.len() > before);
+        assert!(requests
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+    }
+
     #[tokio::test]
     async fn the_renumber_command_lists_then_reconciles_from_the_checkout() {
         if crate::test_paths::run_in_subprocess(concat!(

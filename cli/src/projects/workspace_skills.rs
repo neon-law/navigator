@@ -2668,6 +2668,79 @@ mod tests {
         .is_err());
     }
 
+    /// A person's own link or folder under the workspace's Claude skills
+    /// keeps its name, and a dry run names a relink without making it.
+    #[test]
+    fn a_local_link_or_folder_shadows_a_synced_skill_and_a_dry_run_leaves_a_relink_undone() {
+        let root = tempfile::tempdir().unwrap();
+        let claude = root.path().join(CLAUDE_SKILLS);
+        let (linked, folder) = (claude.join(GENERIC[0].0), claude.join(GENERIC[1].0));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink("/elsewhere", &linked).unwrap();
+        let sync = |dry_run| {
+            materialize(
+                root.path(),
+                GENERIC,
+                &BTreeMap::new(),
+                &BTreeSet::new(),
+                dry_run,
+            )
+            .unwrap()
+        };
+        let notes = sync(false).notes.join("\n");
+        assert!(
+            notes.contains("records-subpoena is a local link"),
+            "{notes}"
+        );
+        assert!(notes.contains("email-draft is a local skill"), "{notes}");
+        assert_eq!(
+            std::fs::read_link(&linked).unwrap(),
+            Path::new("/elsewhere")
+        );
+        assert!(folder.is_dir() && !folder.is_symlink());
+
+        std::fs::remove_file(&linked).unwrap();
+        let drifted = format!("{ROOT_LINK}{}", GENERIC[1].0);
+        std::os::unix::fs::symlink(&drifted, &linked).unwrap();
+        let dry = sync(true);
+        let relink = format!("relink {CLAUDE_SKILLS}/{}", GENERIC[0].0);
+        assert!(dry.changes.contains(&relink), "{:?}", dry.changes);
+        assert_eq!(std::fs::read_link(&linked).unwrap(), Path::new(&drifted));
+    }
+
+    /// A name that passes between the release layer and a Firm namespace
+    /// keeps only the files of the layer that owns it now.
+    #[test]
+    fn a_name_passing_between_a_release_skill_and_a_firm_namespace_changes_hands() {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path(), "alpha-matter", "sample");
+        firm_skill(root.path(), "sample", "certified-mail", "A vendor\n");
+        let release: &[(&str, &str)] = &[("sample", "---\nname: sample\n---\nRelease.\n")];
+        let (unscoped, scope) = (BTreeMap::new(), firms(&[("alpha-matter", "sample")]));
+        let namespace = root.path().join(SKILLS).join("sample");
+        let sync = |catalog, scope| {
+            materialize(root.path(), catalog, scope, &BTreeSet::new(), false).unwrap()
+        };
+        sync(release, &unscoped);
+        assert_eq!(skill_text(&namespace), release[0].1);
+
+        let to_firm = sync(&[], &scope);
+        let removed = format!("remove stale {SKILLS}/sample/SKILL.md");
+        assert!(to_firm.changes.contains(&removed), "{:?}", to_firm.changes);
+        assert!(!namespace.join("SKILL.md").exists());
+        assert!(namespace.join("certified-mail").is_symlink());
+
+        let to_release = sync(release, &unscoped);
+        let unlinked = format!("unlink {SKILLS}/sample/certified-mail");
+        assert!(
+            to_release.changes.contains(&unlinked),
+            "{:?}",
+            to_release.changes
+        );
+        assert_eq!(skill_text(&namespace), release[0].1);
+        assert!(std::fs::symlink_metadata(namespace.join("certified-mail")).is_err());
+    }
+
     #[test]
     fn firm_rules_cannot_resolve_through_links_into_another_firm() {
         let root = tempfile::tempdir().unwrap();

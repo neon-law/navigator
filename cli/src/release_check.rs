@@ -529,5 +529,15 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("GITHUB_OUTPUT"));
+
+        // A releasable version whose output cannot be recorded fails the command.
+        let repo = repo_with_tags(&["26.8.20"]);
+        let manifest = manifest_at(repo.path(), "26.8.23");
+        assert_eq!(run(&manifest, repo.path(), false, true), ExitCode::from(2));
+        std::env::set_var("GITHUB_OUTPUT", &output);
+        assert_eq!(run(&manifest, repo.path(), false, true), ExitCode::SUCCESS);
+        assert!(std::fs::read_to_string(&output)
+            .unwrap()
+            .ends_with("tag=26.8.23\npublishable=true\nprerelease=false\n"));
     }
 }

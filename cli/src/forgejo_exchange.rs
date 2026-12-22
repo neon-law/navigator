@@ -304,7 +304,7 @@ mod tests {
                 Ok(())
             }
         };
-        let report = exchange(&site.uri(), "test-token", &hosts(), cached, store)
+        let report = exchanged(&site.uri(), &hosts(), &cached, &store)
             .await
             .unwrap();
 
@@ -345,15 +345,8 @@ mod tests {
             .mount(&site)
             .await;
         let hosts = BTreeSet::from([FORGE_A.to_owned()]);
-        let stored = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let store = {
-            let stored = stored.clone();
-            move |_: &str, _: &str, _: &str, _: i64| {
-                stored.lock().unwrap().push(());
-                Ok(())
-            }
-        };
-        let error = exchange(&site.uri(), "test-token", &hosts, |_| None, store)
+        let (stored, store) = recording_store();
+        let error = exchanged(&site.uri(), &hosts, &|_| None, &store)
             .await
             .unwrap_err();
         assert!(
@@ -384,11 +377,21 @@ mod tests {
                 Ok(())
             }
         };
-        let report = exchange(&site.uri(), "test-token", &hosts, |_| None, store)
+        let report = exchanged(&site.uri(), &hosts, &|_| None, &store)
             .await
             .unwrap();
         assert_eq!(report.len(), 1);
         assert_eq!(stored.lock().unwrap().len(), 1);
+    }
+
+    /// Every test drives the exchange through one lookup and one store type.
+    async fn exchanged(
+        site: &str,
+        hosts: &BTreeSet<String>,
+        cached: &dyn Fn(&str) -> Option<i64>,
+        store: &dyn Fn(&str, &str, &str, i64) -> Result<()>,
+    ) -> Result<Vec<String>> {
+        exchange(site, "test-token", hosts, cached, store).await
     }
 
     type Recorded = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
@@ -416,7 +419,7 @@ mod tests {
     async fn exchange_error(site: &str) -> String {
         let (stored, store) = recording_store();
         let hosts = BTreeSet::from([FORGE_A.to_owned()]);
-        let error = exchange(site, "test-token", &hosts, |_| None, store)
+        let error = exchanged(site, &hosts, &|_| None, &store)
             .await
             .unwrap_err();
         assert!(stored.lock().unwrap().is_empty(), "nothing is stored");
@@ -496,7 +499,7 @@ mod tests {
         let hosts = BTreeSet::from([FORGE_A.to_owned()]);
         let now = chrono::Utc::now().timestamp();
         let (stored, store) = recording_store();
-        let report = exchange(&site.uri(), "test-token", &hosts, |_| Some(now + 60), store)
+        let report = exchanged(&site.uri(), &hosts, &|_| Some(now + 60), &store)
             .await
             .unwrap();
         assert_eq!(*stored.lock().unwrap(), [FORGE_A.to_owned()]);
@@ -507,13 +510,9 @@ mod tests {
 
         let site = MockServer::start().await;
         mount_door(&site, FORGE_A, &minted_password(&site)).await;
-        let error = exchange(
-            &site.uri(),
-            "test-token",
-            &hosts,
-            |_| None,
-            |_, _, _, _| Err(anyhow!("helper refused")),
-        )
+        let error = exchanged(&site.uri(), &hosts, &|_| None, &|_, _, _, _| {
+            Err(anyhow!("helper refused"))
+        })
         .await
         .unwrap_err();
         assert!(

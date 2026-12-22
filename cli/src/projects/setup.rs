@@ -652,4 +652,70 @@ mod tests {
             ExitCode::from(2)
         );
     }
+
+    /// Opening a Project whose repository is attached leaves the checkout for
+    /// the follow-up setup run and says so.
+    #[tokio::test]
+    async fn a_new_project_with_a_repository_reports_its_checkout_as_pending() {
+        let server = wiremock::MockServer::start().await;
+        let id = uuid::Uuid::now_v7();
+        let surfaces = ProjectSurfaces {
+            code: "sample-matter".to_string(),
+            documents_prefix: "projects/sample-matter/documents".to_string(),
+            drive_folder_id: None,
+            drive_status: SurfaceStatus::Created,
+            drive_detail: None,
+            repository_url: Some("https://forge.example.test/firm/sample-matter".to_string()),
+            repository_status: SurfaceStatus::Created,
+            repository_detail: None,
+        };
+        crate::projects::test_login::answer(
+            &server,
+            "POST",
+            &format!("/app/api/project-surfaces/{id}"),
+            200,
+            serde_json::to_value(surfaces).unwrap(),
+        )
+        .await;
+        let project = super::VisibleProject {
+            id,
+            code: "sample-matter".to_string(),
+            firm_id: None,
+            brand: None,
+            status: None,
+        };
+        let outcome = super::setup_one(
+            &server.uri(),
+            "fixture-token",
+            &project,
+            super::WorkspaceMode::Pending,
+        )
+        .await;
+        assert_eq!(outcome.resources["forgejo"].outcome, "created");
+        let workspace = &outcome.resources["workspace"];
+        assert_eq!(workspace.outcome, "pending");
+        assert!(!succeeded(workspace));
+    }
+
+    #[tokio::test]
+    async fn setup_for_every_project_stops_when_the_project_list_is_refused() {
+        use std::process::ExitCode;
+        let server = wiremock::MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            "/app/api/projects",
+            500,
+            serde_json::json!({"error": "unavailable"}),
+        )
+        .await;
+        let host = server.uri();
+        assert_eq!(
+            super::run(Some(&host), None, true, true).await,
+            ExitCode::from(2)
+        );
+        let posts = server.received_requests().await.unwrap();
+        assert!(posts.iter().all(|request| request.method.as_str() == "GET"));
+    }
 }

@@ -535,6 +535,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recording_names_the_declarant_and_each_paper_below_documents() {
+        let dir = packet();
+        let manifest_path = dir.path().join(super::super::MANIFEST);
+        let recipients = "recipients:\n  - name: Opposing Counsel\n    role: opposing_counsel\n    method: mail\n    address: 100 Sample Street, Sampleton\n";
+        std::fs::write(&manifest_path, recipients).unwrap();
+        let record = || {
+            serve(Request {
+                dry_run: false,
+                served_on: NaiveDate::from_ymd_opt(2026, 12, 10),
+                ..request(dir.path())
+            })
+        };
+        let unnamed = record().await.unwrap_err();
+        assert!(
+            unnamed.to_string().contains("add `declarant:`"),
+            "{unnamed:#}"
+        );
+        let declarant = "declarant:\n  name: Pat Sample\n  business_address: 300 Sample Road, Sampleton\n  executed_at: Sampleton\n";
+        std::fs::write(&manifest_path, format!("{recipients}{declarant}")).unwrap();
+        let outside = record().await.unwrap_err();
+        assert!(
+            outside
+                .to_string()
+                .contains("is not below a checkout's documents/"),
+            "{outside:#}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_packet_without_recipients_or_declarant_is_refused_or_prompted() {
         let dir = packet();
         let manifest_path = dir.path().join(super::super::MANIFEST);

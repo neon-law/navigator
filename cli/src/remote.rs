@@ -12535,6 +12535,8 @@ mod tests {
         );
         assert!(select_candidate(&question, "3").is_err());
         assert!(select_candidate(&question, "France").is_err());
+        let unanswered = picker_selection_fields(&question, "  ").unwrap_err();
+        assert!(unanswered.to_string().contains("needs a picker selection"));
     }
 
     #[test]
@@ -13522,6 +13524,68 @@ mod tests {
         );
         assert_eq!(std::fs::read(blocker).unwrap(), b"blocks target directory");
         assert!(!dir.path().join("blobs/filed/forms/a.pdf.yaml").exists());
+    }
+
+    /// A live move that answers a different pair than the preview leaves the
+    /// checkout alone, and a local failure whose live restore is refused
+    /// names both failures.
+    #[tokio::test]
+    async fn a_reslug_that_changed_underneath_or_cannot_be_restored_is_named() {
+        let server = MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let asset_id = Uuid::now_v7();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("documents/notes")).unwrap();
+        std::fs::create_dir_all(dir.path().join("blobs/notes")).unwrap();
+        std::fs::write(dir.path().join("blobs/notes/a.pdf.yaml"), "pointer").unwrap();
+        std::fs::write(dir.path().join("documents/notes/a.pdf"), "bytes").unwrap();
+        let endpoint = format!("/app/api/projects/{project_id}/documents/{asset_id}");
+        let wants = |dry_run: bool| {
+            Mock::given(method("PATCH"))
+                .and(path(endpoint.clone()))
+                .and(body_json(serde_json::json!({
+                    "slug": "filed/forms/a.pdf", "reslug": true, "dry_run": dry_run
+                })))
+        };
+        wants(true)
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "slug": "filed/forms/a.pdf", "previous_slug": "notes/a.pdf", "dry_run": true
+            })))
+            .mount(&server)
+            .await;
+        let elsewhere = wants(false)
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "slug": "filed/forms/a.pdf", "previous_slug": "drafts/a.pdf", "dry_run": false
+            })))
+            .mount_as_scoped(&server)
+            .await;
+        let client = DocumentClient::for_check_tests(server.uri(), project_id);
+        let error = reslug_with_local(&client, asset_id, "filed/forms/a.pdf", dir.path(), false)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("changed concurrently"),
+            "{error:#}"
+        );
+        assert!(dir.path().join("blobs/notes/a.pdf.yaml").exists());
+        drop(elsewhere);
+
+        let blocker = dir.path().join("documents/filed");
+        wants(false)
+            .respond_with(move |_: &wiremock::Request| {
+                std::fs::write(&blocker, "blocks target directory").unwrap();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "slug": "filed/forms/a.pdf", "previous_slug": "notes/a.pdf", "dry_run": false
+                }))
+            })
+            .mount(&server)
+            .await;
+        let error = reslug_with_local(&client, asset_id, "filed/forms/a.pdf", dir.path(), false)
+            .await
+            .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("could not be restored"), "{error}");
+        assert!(dir.path().join("blobs/notes/a.pdf.yaml").exists());
     }
 
     #[tokio::test(flavor = "current_thread")]

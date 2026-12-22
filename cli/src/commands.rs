@@ -10059,6 +10059,252 @@ mod signed_out_dispatch_tests {
             assert_ne!(dispatch(cli), ExitCode::SUCCESS, "{args:?}");
         }
     }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn billing_workspace_and_packet_verbs_refuse_without_a_login_or_a_folder() {
+        let _login = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(signed_out());
+        let p = ["--project", "sample-estate", "--host", HOST];
+        let h = ["--host", HOST];
+        let zone = ["--due-timezone", "America/Los_Angeles"];
+        let commands: Vec<Vec<&str>> = vec![
+            with(&["project", "billing"], &p),
+            with(&["project", "legal-plan", "set", "--plan", "ARAG"], &p),
+            with(&["project", "cost", "list"], &p),
+            with(
+                &["project", "scaffold", "--dir", "/nonexistent/scaffold"],
+                &h,
+            ),
+            with(&["project", "setup", "sample-estate"], &h),
+            with(
+                &["project", "catch-up", "--workspace", "/nonexistent/work"],
+                &h,
+            ),
+            with(&["project", "watch", "--dir", "/nonexistent/work"], &h),
+            vec!["project", "sync", "--dry-run"],
+            vec!["project", "search", "estate", "--dir", "/nonexistent/work"],
+            vec![
+                "project",
+                "packet",
+                "clark",
+                "intake",
+                "/nonexistent/packet",
+                "--to",
+                "clerk@example.test",
+            ],
+            vec![
+                "project",
+                "packet",
+                "clark",
+                "review",
+                "/nonexistent/packet",
+                "receipt-1",
+                "--page",
+                "1",
+            ],
+            vec!["project", "packet", "view", "/nonexistent/packet"],
+            with(
+                &[
+                    "project",
+                    "efiling",
+                    "prepare",
+                    "/nonexistent/motion.pdf",
+                    "--code",
+                    "MOT",
+                    "--description",
+                    "Motion",
+                    "--submission-date",
+                    "2026-12-01",
+                    "--service-notice",
+                    "/nonexistent/notice.eml",
+                ],
+                &h,
+            ),
+            vec!["project", "trademark", "check", "/nonexistent/mark.yaml"],
+            // The crate directory is no repository root, so each gate mode refuses.
+            vec!["project", "gate", "--check"],
+            vec!["project", "gate", "--tracked-files"],
+            vec!["project", "gate", "--check", "--since", "main"],
+            vec!["project", "notify-main-push", "--gate", "pass", "--ci"],
+            vec!["project", "skill", "status"],
+            // Every stored host refuses the connection.
+            vec!["project", "deadline", "list"],
+            vec!["project", "deadline", "brief", "--all-hosts"],
+            vec![
+                "project",
+                "packet",
+                "clark",
+                "record",
+                "/nonexistent/packet",
+                "/nonexistent/reply.eml",
+                "--submitted",
+                "/nonexistent/submitted.pdf",
+                "--submitted-asset",
+                ID,
+                "--rejected",
+                "--host",
+                HOST,
+            ],
+            vec![
+                "project",
+                "skill",
+                "feedback",
+                "--file",
+                "/nonexistent/feedback.md",
+            ],
+            with(
+                &[
+                    "project",
+                    "deadline",
+                    "create",
+                    "--title",
+                    "Hearing",
+                    "--due-at",
+                    "2026-12-31T10:00:00-08:00",
+                    "--authority-kind",
+                    "court_rule",
+                    "--calendar-role",
+                    "firm",
+                ],
+                &[&zone[..], &p].concat(),
+            ),
+            with(
+                &["project", "deadline", "update", ID],
+                &[&zone[..], &p].concat(),
+            ),
+        ];
+        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
+            assert_ne!(dispatch(cli), ExitCode::SUCCESS, "{args:?}");
+        }
+    }
+
+    /// `sync-skills` restores the embedded contract in a scaffolded checkout,
+    /// then reports the checkout current.
+    #[test]
+    fn sync_skills_repairs_a_scaffolded_checkout_and_then_finds_it_current() {
+        let _login = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(signed_out());
+        let root = tempfile::tempdir().unwrap();
+        crate::projects::repository::emit_scaffold(
+            root.path(),
+            "matter-one",
+            "www.neonlaw.com",
+            "lawyer@example.com",
+            "client@example.com",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.path().join(".git")).unwrap();
+        let contract = root.path().join("AGENTS.md");
+        let canonical = std::fs::read_to_string(&contract).unwrap();
+        std::fs::write(&contract, "# older project contract\n").unwrap();
+        let dir = root.path().to_str().unwrap();
+        for _ in 0..2 {
+            let args = ["project", "repository", "sync-skills", "--dir", dir];
+            let cli = parse_all(&[args.to_vec()]).remove(0);
+            assert_eq!(dispatch(cli), ExitCode::SUCCESS);
+            assert_eq!(std::fs::read_to_string(&contract).unwrap(), canonical);
+        }
+    }
+
+    #[test]
+    fn local_and_site_verbs_refuse_a_missing_file_or_a_host_without_a_login() {
+        let _login = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(signed_out());
+        let commands: Vec<Vec<&str>> = vec![
+            vec!["mail", "id", "not-a-gmail-link"],
+            vec![
+                "audiobook",
+                "--file",
+                "/nonexistent/chapter.md",
+                "--voice",
+                "narrator",
+                "--out",
+                "/nonexistent/chapter.mp3",
+            ],
+            vec!["format", "--dir", "/nonexistent/tree", "--check"],
+            vec!["validate", "/nonexistent/tree"],
+            vec![
+                "relationship",
+                "add",
+                "--person-email",
+                "client@example.test",
+                "--type",
+                "call",
+                "--detail",
+                "Synthetic observation",
+                "--project",
+                "sample-estate",
+                "--host",
+                HOST,
+            ],
+            vec!["notation", "frame", "/nonexistent/draft.md"],
+            vec![
+                "site",
+                "asset",
+                "upload",
+                "--host",
+                HOST,
+                "/nonexistent/asset.png",
+            ],
+            vec![
+                "site",
+                "authorities",
+                "create",
+                "--class",
+                "case",
+                "--citation",
+                "1 U.S. 1",
+                "--title",
+                "Synthetic Authority",
+                "--file",
+                "/nonexistent/authority.pdf",
+                "--host",
+                HOST,
+            ],
+            vec![
+                "release",
+                "archive-receipt",
+                "status",
+                "--host",
+                HOST,
+                "--tag",
+                "26.12.8",
+                "--phase",
+                "pre",
+            ],
+            vec![
+                "skill",
+                "move",
+                "no-such-skill",
+                "--to",
+                "firm",
+                "--dir",
+                "/nonexistent/workspace",
+                "--dry-run",
+            ],
+        ];
+        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
+            assert_ne!(dispatch(cli), ExitCode::SUCCESS, "{args:?}");
+        }
+        // A CI import with no `seeds/` tree has nothing to exchange a token for.
+        let ci = ["navigator", "site", "import", "--ci", "--host", HOST];
+        assert_eq!(
+            dispatch(Cli::try_parse_from(ci).unwrap()),
+            ExitCode::SUCCESS
+        );
+        // A dry run names the source checkout it would create and writes nothing.
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let dir = workspace.to_str().unwrap();
+        let cli = Cli::try_parse_from(["navigator", "sync", "--source", "--dry-run", "--dir", dir])
+            .unwrap();
+        assert_eq!(dispatch(cli), ExitCode::SUCCESS);
+        assert!(!workspace.exists());
+    }
 }
 
 #[cfg(test)]
@@ -10082,6 +10328,10 @@ mod gate_entry_tests {
         assert_eq!(
             super::DeadlineCloseArg::Keep.into_choice(),
             DeadlineChoice::Keep
+        );
+        assert_eq!(
+            super::DeadlineCloseArg::Cancel.into_choice(),
+            DeadlineChoice::Cancel
         );
     }
 

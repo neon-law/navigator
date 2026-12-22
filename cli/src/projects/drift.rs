@@ -903,11 +903,8 @@ mod tests {
             &live(&["acme"]),
         );
 
-        assert!(
-            kinds(&report.findings).contains(&"duplicate-code"),
-            "{:?}",
-            kinds(&report.findings)
-        );
+        let found = kinds(&report.findings);
+        assert!(found.contains(&"duplicate-code"), "{found:?}");
         assert!(!report.is_reconciled());
     }
 
@@ -1284,13 +1281,10 @@ mod tests {
 
         let found = scan(root.path()).unwrap();
 
+        let error = found[0].manifest_error.as_deref();
         assert!(
-            found[0]
-                .manifest_error
-                .as_deref()
-                .is_some_and(|detail| detail.contains("not valid YAML")),
-            "{:?}",
-            found[0].manifest_error
+            error.is_some_and(|detail| detail.contains("not valid YAML")),
+            "{error:?}"
         );
     }
 
@@ -1340,13 +1334,10 @@ mod tests {
 
         let found = scan(root.path()).unwrap();
 
+        let error = found[0].manifest_error.as_deref();
         assert!(
-            found[0]
-                .manifest_error
-                .as_deref()
-                .is_some_and(|detail| detail.contains("not a valid Project code")),
-            "{:?}",
-            found[0].manifest_error
+            error.is_some_and(|detail| detail.contains("not a valid Project code")),
+            "{error:?}"
         );
     }
 

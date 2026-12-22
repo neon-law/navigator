@@ -525,11 +525,17 @@ fn action(args: &[&str]) -> MailAction {
 
 /// Run a parsed `navigator mail` command against the mock Graph server.
 async fn dispatched(server: &MockServer, args: &[&str]) -> Result<()> {
+    dispatched_for(server, args, None).await
+}
+
+/// Run a parsed `navigator mail` command for the Firm of `binding(1, …)`,
+/// reading Graph from `server` and the Navigator site from `host`.
+async fn dispatched_for(server: &MockServer, args: &[&str], host: Option<&str>) -> Result<()> {
     let base = Url::parse(&format!("{}/v1.0", server.uri())).unwrap();
     dispatch(
         action(args),
         binding(1, "owner@example.test"),
-        None,
+        host,
         move |binding| async move {
             Ok(Client {
                 http: outlook_auth::http_client()?,
@@ -1002,21 +1008,7 @@ async fn a_reply_source_must_be_received_with_a_foreign_reply_address() {
 /// Run a parsed `navigator mail` command for the Firm of `binding(1, …)`
 /// against `server`, which answers both Graph and the Navigator site.
 async fn dispatched_on_site(server: &MockServer, args: &[&str]) -> Result<()> {
-    let base = Url::parse(&format!("{}/v1.0", server.uri())).unwrap();
-    dispatch(
-        action(args),
-        binding(1, "owner@example.test"),
-        Some(&server.uri()),
-        move |binding| async move {
-            Ok(Client {
-                http: outlook_auth::http_client()?,
-                base,
-                access: "synthetic-access".into(),
-                binding,
-            })
-        },
-    )
-    .await
+    dispatched_for(server, args, Some(&server.uri())).await
 }
 
 /// The Navigator document doors one Outlook filing reads and writes.
@@ -1686,4 +1678,70 @@ async fn graph_paging_stops_at_the_page_limit_and_generic_draft_saving_is_refuse
         .unwrap_err()
         .to_string()
         .contains("unavailable"));
+}
+
+/// A signed draft body takes the deployment's stored signature, falls back
+/// to the environment's when the deployment has none, and otherwise refuses.
+#[tokio::test]
+async fn a_signed_body_uses_the_stored_signature_then_the_environment_fallback() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let _login = crate::test_paths::stored_login(&base);
+    serve(
+        &server,
+        "/app/api/mail-signature",
+        json!({"person_id": Uuid::from_u128(2), "body": "Stored Lawyer", "updated_at": null}),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let body = dir.path().join("body.txt");
+    std::fs::write(&body, "Thank you for writing.\n").unwrap();
+    let mailbox = "owner@example.test";
+    let host = Some(base.as_str());
+    assert_eq!(
+        drafts::signed_body(None, mailbox, host, false)
+            .await
+            .unwrap(),
+        None
+    );
+    let unsigned = drafts::signed_body(Some(&body), mailbox, host, true)
+        .await
+        .unwrap();
+    assert_eq!(unsigned.as_deref(), Some("Thank you for writing.\n"));
+    let stored = drafts::signed_body(Some(&body), mailbox, host, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.ends_with("Stored Lawyer"), "{stored}");
+
+    // No login for this host: the deployment's signature is unavailable.
+    let elsewhere = Some("http://127.0.0.1:9");
+    std::env::remove_var("NAVIGATOR_OUTLOOK_SIGNATURE");
+    let refused = drafts::signed_body(Some(&body), mailbox, elsewhere, false)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("use --no-signature"), "{refused}");
+    std::env::set_var("NAVIGATOR_OUTLOOK_SIGNATURE", "Fallback Lawyer");
+    let fallback = drafts::signed_body(Some(&body), mailbox, elsewhere, false)
+        .await
+        .unwrap()
+        .unwrap();
+    std::env::remove_var("NAVIGATOR_OUTLOOK_SIGNATURE");
+    assert!(fallback.ends_with("Fallback Lawyer"), "{fallback}");
+}
+
+/// A Graph refusal fails the listing commands, and an unreadable body file
+/// fails a draft before Graph is asked for anything.
+#[tokio::test]
+async fn listing_commands_report_a_graph_refusal_and_a_draft_needs_a_readable_body() {
+    let server = MockServer::start().await;
+    for args in [vec!["inbox-preview"], vec!["drafts"]] {
+        assert!(dispatched(&server, &args).await.is_err(), "{args:?}");
+    }
+    let asked = server.received_requests().await.unwrap().len();
+    let unreadable = ["draft", "--body-file", "/nonexistent/reply.txt"];
+    let error = dispatched(&server, &unreadable).await.unwrap_err();
+    assert!(format!("{error:#}").contains("read draft body"));
+    assert_eq!(server.received_requests().await.unwrap().len(), asked);
 }

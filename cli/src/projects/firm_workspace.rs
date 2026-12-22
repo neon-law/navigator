@@ -250,6 +250,10 @@ mod tests {
     fn project_draft_uses_only_its_synced_firm_clauses() {
         let workspace = tempfile::tempdir().unwrap();
         let letter = "---\nkind: letter\nquestionnaire:\n  BEGIN: {_ : END}\nclauses:\n  example: {source: firm_example@1}\n---\n{{> example}}\n";
+        // A draft outside any Project has no library to compose with.
+        let loose = workspace.path().join("loose.md");
+        fs::write(&loose, letter).unwrap();
+        assert!(compose_project_draft(&loose, letter).unwrap().is_none());
         for firm in ["sample-first", "sample-second"] {
             let project = workspace.path().join(firm);
             let rules_checkout = workspace.path().join(".firm").join(firm);

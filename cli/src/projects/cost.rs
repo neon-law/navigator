@@ -883,8 +883,9 @@ mod tests {
         std::fs::create_dir_all(&mail).unwrap();
         let email = mail.join("Direct Legal receipt.eml");
         std::fs::write(&email, b"From: billing\r\n\r\nPaid $409.70").unwrap();
+        // Only the email is ever handed to the renderer.
         let rendered = |kind: ReceiptFile, bytes: Vec<u8>| async move {
-            assert_eq!(kind, ReceiptFile::Email);
+            anyhow::ensure!(kind == ReceiptFile::Email, "only the email is rendered");
             assert!(bytes.ends_with(b"Paid $409.70"));
             Ok(b"%PDF-rendered".to_vec())
         };
@@ -904,14 +905,22 @@ mod tests {
         // A PDF is copied as it is, without rendering.
         let scan = mail.join("2026.11.20_court fee.pdf");
         std::fs::write(&scan, b"%PDF-court").unwrap();
-        let never = |_: ReceiptFile, _: Vec<u8>| async { anyhow::bail!("a PDF is not rendered") };
-        let relative = file_receipt(&mail, &scan, None, today, never)
+        let relative = file_receipt(&mail, &scan, None, today, rendered)
             .await
             .unwrap();
         assert_eq!(relative, "documents/Costs/2026.11.20_court-fee.pdf");
+        // A given name is kept as it is, under the PDF extension.
+        let relative = file_receipt(&mail, &scan, Some(" court fee.eml "), today, rendered)
+            .await
+            .unwrap();
+        assert_eq!(relative, "documents/Costs/court fee.pdf");
+        assert_eq!(
+            std::fs::read(checkout.path().join(&relative)).unwrap(),
+            b"%PDF-court"
+        );
         // A second filing never replaces the first; a path is not a name; outside a checkout nothing is filed; a
         // file that is neither a PDF, an email nor a photo is refused.
-        let fake = |_: ReceiptFile, _: Vec<u8>| async { Ok(b"%PDF".to_vec()) };
+        let fake = rendered;
         assert!(file_receipt(&mail, &email, None, today, fake)
             .await
             .is_err());
@@ -1669,5 +1678,44 @@ mod tests {
             details: details(),
         };
         assert_eq!(run(describe).await, ExitCode::FAILURE);
+        // Readable details still need a Project to be saved against.
+        let unplaced = CostCmd::Describe {
+            host: HostOpt { host: None },
+            project: None,
+            receipt,
+            details: ReceiptDetails {
+                amount: Some("4.00".into()),
+                ..details()
+            },
+        };
+        assert_eq!(run(unplaced).await, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn the_command_files_a_receipt_from_inside_a_checkout() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_command_files_a_receipt_from_inside_a_checkout"
+        )) {
+            return;
+        }
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::write(
+            checkout.path().join("navigator.yaml"),
+            "project: synthetic\n",
+        )
+        .unwrap();
+        let scan = checkout.path().join("stub.pdf");
+        std::fs::write(&scan, b"%PDF-stub").unwrap();
+        std::env::set_current_dir(checkout.path()).unwrap();
+        let filed = CostCmd::FileReceipt {
+            from: scan,
+            name: Some("parking.pdf".into()),
+        };
+        assert_eq!(run(filed).await, ExitCode::SUCCESS);
+        assert_eq!(
+            std::fs::read(checkout.path().join("documents/Costs/parking.pdf")).unwrap(),
+            b"%PDF-stub"
+        );
     }
 }

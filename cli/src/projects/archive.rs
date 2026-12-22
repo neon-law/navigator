@@ -1141,4 +1141,107 @@ mod tests {
         assert_eq!(report["forges"]["forgejo"]["archived"], false);
         forgejo.verify().await;
     }
+
+    /// Answer the site's close transition and its document upload door.
+    async fn accept_close_and_filing(site: &MockServer) {
+        use wiremock::matchers::path_regex;
+        Mock::given(method("POST"))
+            .and(path_regex("^/app/api/projects/[^/]+/lifecycle$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(site)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex("^/app/api/projects/[^/]+/documents$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "kind": "closed_repository",
+                "visibility": "internal",
+                "current_version": {
+                    "version": 1,
+                    "asset_id": uuid::Uuid::new_v4(),
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "sha256": "aa",
+                    "size_bytes": 1
+                }
+            })))
+            .mount(site)
+            .await;
+    }
+
+    /// The requests the site received at routes ending in `suffix`.
+    async fn posted(site: &MockServer, suffix: &str) -> Vec<serde_json::Value> {
+        let requests = site.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .filter(|request| request.url.path().ends_with(suffix))
+            .map(|request| request.body_json().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_open_project_closes_files_its_archive_then_archives_its_forgejo_primary() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_open_project_closes_files_its_archive_then_archives_its_forgejo_primary"
+        )) {
+            return;
+        }
+        let unfiled = |_: &str| serde_json::json!([]);
+        let (dir, site, forgejo, _login, _credential) = bound("open", unfiled, 1).await;
+        accept_close_and_filing(&site).await;
+        let root = dir.path();
+        let host = site.uri();
+        let head = git_text(root, &["rev-parse", "HEAD"]).unwrap();
+        let options = |no_archive| CloseOptions {
+            reason: ClosureReason::EngagementCompleted,
+            effective_at: None,
+            no_archive,
+            dry_run: false,
+            deadlines: None,
+            no_repository: false,
+        };
+        assert_eq!(
+            close(Some(&host), "matter", root, options(true)).await,
+            ExitCode::SUCCESS
+        );
+        let filed = posted(&site, "/documents").await;
+        assert_eq!(filed.len(), 1);
+        assert_eq!(filed[0]["slug"], "closed_repository.zip");
+        assert_eq!(filed[0]["metadata"]["commit_sha"], head.as_str());
+        let transitions = posted(&site, "/lifecycle").await;
+        assert_eq!(transitions[0]["transition"], "close");
+        assert!(forgejo
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+
+        assert_eq!(
+            close(Some(&host), "matter", root, options(false)).await,
+            ExitCode::SUCCESS
+        );
+        forgejo.verify().await;
+    }
+
+    #[tokio::test]
+    async fn a_closed_project_retry_files_a_missing_archive_before_archiving() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_closed_project_retry_files_a_missing_archive_before_archiving"
+        )) {
+            return;
+        }
+        let unfiled = |_: &str| serde_json::json!([]);
+        let (dir, site, forgejo, _login, _credential) = bound("closed", unfiled, 1).await;
+        accept_close_and_filing(&site).await;
+        let host = site.uri();
+        assert_eq!(
+            retry(Some(&host), "matter", dir.path(), false).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(posted(&site, "/documents").await.len(), 1);
+        assert!(posted(&site, "/lifecycle").await.is_empty());
+        forgejo.verify().await;
+    }
 }

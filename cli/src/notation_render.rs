@@ -1415,11 +1415,7 @@ mod tests {
                 .args(args)
                 .output()
                 .expect("git runs");
-            assert!(
-                output.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            assert!(output.status.success(), "git {args:?} failed");
         };
         git(&["init", "--quiet", "--initial-branch=main"]);
         git(&["config", "user.email", "notation-render@example.com"]);
@@ -1593,6 +1589,9 @@ mod tests {
     fn a_final_body_refuses_unfinished_text() {
         assert!(final_body_is_finished("Every fact is answered."));
         assert!(!final_body_is_finished("Pay [CONFIRM: amount] today."));
+        assert!(!final_body_is_finished(
+            "Dated.\n\n<!-- counsel-signature -->\n"
+        ));
     }
 
     fn washington_pleading(signed_on: bool) -> (tempfile::TempDir, std::path::PathBuf, String) {
@@ -1714,6 +1713,11 @@ mod tests {
             Some(ExitCode::from(1))
         );
         assert_eq!(render_validation_gate(&file, contents, None, true), None);
+        let composed = Some(contents.as_str());
+        assert_eq!(
+            render_validation_gate(&file, contents, composed, true),
+            None
+        );
         assert_eq!(
             read_render_source(&file, false, Some(contents)).unwrap_err(),
             ExitCode::from(1)
