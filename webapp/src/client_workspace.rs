@@ -1359,6 +1359,145 @@ mod tests {
 
     /// A thread reads as a chat: the client's own messages as `You`, the
     /// firm's replies under their sender, each with its channel and time.
+    /// The client reads their own thread: their words as `You`, a sent reply under its author's name or the
+    /// firm's, nothing unsent, and no one else's conversation.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One seeded thread, read by its client and by someone else.
+    async fn a_client_thread_names_each_side_and_shows_only_sent_replies() {
+        use store::persons::{NewPerson, Role};
+        store::test_support::with_required_postgres(async {
+            let db = store::test_support::uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let firm = store::test_support::seed_firm_with_new_brand(&db, "synthetic-thread")
+                .await
+                .0;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic thread")
+                    .await;
+            let person = |name: &'static str, email: &'static str, role| {
+                let db = db.clone();
+                async move {
+                    store::persons::create(&db, &NewPerson::with_role(name, email, role))
+                        .await
+                        .unwrap()
+                        .id
+                }
+            };
+            let client = person(
+                "Synthetic Client",
+                "thread-client@example.com",
+                Role::Client,
+            )
+            .await;
+            let lawyer = person(
+                "Synthetic Lawyer",
+                "thread-lawyer@example.com",
+                Role::Lawyer,
+            )
+            .await;
+            let ingested = store::inbox::ingest_inbound(
+                &db,
+                &store::inbox::IngestInbound {
+                    firm_id: firm,
+                    project_id: Some(project.id),
+                    brand_key: None,
+                    channel: store::inbox::channel::EMAIL,
+                    provider_account: "support@example.com",
+                    provider_message_id: "client-thread-1",
+                    provider_thread_ref: None,
+                    provider_post_id: None,
+                    interaction_type: None,
+                    parent_provider_message_id: None,
+                    visibility: None,
+                    external_address: "thread-client@example.com",
+                    external_name: None,
+                    subject: Some("Synthetic question"),
+                    body: "Is the hearing still on?",
+                    source_page: None,
+                    source_channel: None,
+                    matter_consent: false,
+                    promotional_opt_in: false,
+                    email_conversation_id: None,
+                    attachments: Vec::new(),
+                    occurred_at: "2026-12-01T10:00:00Z",
+                    raw_storage_key: None,
+                },
+            )
+            .await
+            .unwrap();
+            let conversation = ingested.conversation_id;
+            sqlx::query(
+                "UPDATE inbox_conversation SET person_id = $2, project_id = $3 WHERE id = $1",
+            )
+            .bind(conversation)
+            .bind(client)
+            .bind(project.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            for (body, author, state, at) in [
+                (
+                    "It moved to Monday.",
+                    Some(lawyer),
+                    "delivered",
+                    "2026-12-01T11:00:00Z",
+                ),
+                ("See you there.", None, "submitted", "2026-12-01T12:00:00Z"),
+                (
+                    "Unsent draft.",
+                    Some(lawyer),
+                    "queued",
+                    "2026-12-01T13:00:00Z",
+                ),
+            ] {
+                sqlx::query(
+                    "INSERT INTO message (id, conversation_id, direction, body, author_person_id, \
+                     delivery_state, occurred_at, inserted_at, updated_at) \
+                     VALUES ($1, $2, 'outbound', $3, $4, $5, $6, now(), now())",
+                )
+                .bind(uuid::Uuid::now_v7())
+                .bind(conversation)
+                .bind(body)
+                .bind(author)
+                .bind(state)
+                .bind(at)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            let projects = [project.clone()];
+            let thread = client_thread(&db, &projects, client, conversation, "Synthetic Firm")
+                .await
+                .unwrap()
+                .expect("the client's own thread");
+            assert_eq!(thread.subject, "Synthetic question");
+            assert_eq!(thread.matter, project.name);
+            let lines: Vec<_> = thread
+                .messages
+                .iter()
+                .map(|m| (m.from.as_str(), m.mine, m.channel.as_str(), m.body.as_str()))
+                .collect();
+            assert_eq!(
+                lines,
+                [
+                    ("You", true, "Email", "Is the hearing still on?"),
+                    ("Synthetic Lawyer", false, "Email", "It moved to Monday."),
+                    ("Synthetic Firm", false, "Email", "See you there."),
+                ]
+            );
+            assert_eq!(thread.messages[0].when, "2026-12-01 10:00 UTC");
+            assert!(
+                client_thread(&db, &projects, lawyer, conversation, "Synthetic Firm")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(channel_label(store::inbox::channel::SMS), "Text");
+        })
+        .await;
+    }
+
     #[test]
     fn a_thread_shows_both_sides_with_channel_and_time() {
         let mut view = sample(ClientPage::Inbox, None);

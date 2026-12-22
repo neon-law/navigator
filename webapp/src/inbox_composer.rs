@@ -25,10 +25,33 @@ pub(crate) struct ReplyTarget {
 }
 
 /// The text under review and whether the assistant wrote it.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Pending {
     body: String,
     drafted: bool,
+}
+
+/// What pressing the composer's button does.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// Open the lawyer's own words in the review.
+    Review(Pending),
+    /// Ask the assistant at this endpoint for a draft.
+    Draft(String),
+    /// Explain why nothing opened.
+    Refuse(&'static str),
+}
+
+fn next_step(assisted: bool, words: &str, assistant: Option<&str>) -> Next {
+    match (assisted, assistant) {
+        (true, Some(endpoint)) => Next::Draft(endpoint.to_owned()),
+        (true, None) => Next::Refuse(UNAVAILABLE),
+        (false, _) if words.is_empty() => Next::Refuse("Write a message first."),
+        (false, _) => Next::Review(Pending {
+            body: words.to_owned(),
+            drafted: false,
+        }),
+    }
 }
 
 #[component]
@@ -108,25 +131,21 @@ pub(crate) fn Composer(target: ReplyTarget) -> Element {
                     onclick: move |_| {
                         error.set(None);
                         let words = text.peek().trim().to_string();
-                        if !*assisted.peek() {
-                            if words.is_empty() {
-                                error.set(Some("Write a message first.".into()));
-                            } else {
-                                pending.set(Some(Pending { body: words, drafted: false }));
+                        match next_step(*assisted.peek(), &words, assistant.as_deref()) {
+                            Next::Review(review) => pending.set(Some(review)),
+                            Next::Refuse(message) => error.set(Some(message.into())),
+                            Next::Draft(endpoint) => {
+                                let csrf = csrf.clone();
+                                busy.set(true);
+                                spawn(async move {
+                                    match request_draft(endpoint, csrf, words).await {
+                                        Ok(body) => pending.set(Some(Pending { body, drafted: true })),
+                                        Err(message) => error.set(Some(message)),
+                                    }
+                                    busy.set(false);
+                                });
                             }
-                            return;
                         }
-                        let (Some(endpoint), csrf) = (assistant.clone(), csrf.clone()) else {
-                            return;
-                        };
-                        busy.set(true);
-                        spawn(async move {
-                            match request_draft(endpoint, csrf, words).await {
-                                Ok(body) => pending.set(Some(Pending { body, drafted: true })),
-                                Err(message) => error.set(Some(message)),
-                            }
-                            busy.set(false);
-                        });
                     },
                     "{submit}"
                 }
@@ -240,6 +259,26 @@ async fn request_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_button_reviews_the_lawyers_words_or_asks_the_assistant() {
+        assert_eq!(
+            next_step(false, "See you Monday.", Some("/draft")),
+            Next::Review(Pending {
+                body: "See you Monday.".into(),
+                drafted: false,
+            })
+        );
+        assert_eq!(
+            next_step(false, "", None),
+            Next::Refuse("Write a message first.")
+        );
+        assert_eq!(
+            next_step(true, "", Some("/draft")),
+            Next::Draft("/draft".into())
+        );
+        assert_eq!(next_step(true, "Confirm.", None), Next::Refuse(UNAVAILABLE));
+    }
 
     fn target(assistant: Option<&str>) -> ReplyTarget {
         ReplyTarget {

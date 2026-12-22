@@ -158,6 +158,100 @@ async fn matter_workspace_redirects_to_a_private_narrowed_chat_with_the_daybridg
 
 const DAYBRIDGE: Option<&str> = Some("www.daybridgedivorce.com");
 
+/// A client opens their own email thread from their workspace Inbox; a malformed, unknown, or someone
+/// else's conversation is the same 404.
+#[tokio::test]
+async fn a_client_opens_only_their_own_inbox_thread() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let (router, sessions) = router(Arc::new(NoCompletion)).await;
+        let db = ApplicationStore::uninitialized();
+        let client = person(&pg, Role::Client).await;
+        let stranger = person(&pg, Role::Client).await;
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic thread").await;
+        for participant in [client, stranger] {
+            store::participation::add_participant(
+                &db,
+                &store::participation::AddParticipantCommand {
+                    project_id: project.id,
+                    person_id: participant,
+                    dri: store::participation::DriRequest::Unchanged,
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let conversation = store::inbox::ingest_inbound(
+            &db,
+            &store::inbox::IngestInbound {
+                firm_id: firm,
+                brand_key: None,
+                interaction_type: None,
+                provider_post_id: None,
+                parent_provider_message_id: None,
+                visibility: None,
+                channel: store::inbox::channel::EMAIL,
+                provider_account: "support@example.com",
+                provider_message_id: "synthetic-client-thread-1",
+                provider_thread_ref: None,
+                external_address: "synthetic-client@example.com",
+                external_name: None,
+                subject: Some("Synthetic lease question"),
+                body: "Did the landlord sign the lease?",
+                raw_storage_key: None,
+                source_page: None,
+                source_channel: None,
+                matter_consent: false,
+                promotional_opt_in: false,
+                email_conversation_id: None,
+                attachments: Vec::new(),
+                project_id: Some(project.id),
+                occurred_at: "2026-12-01T10:00:00Z",
+            },
+        )
+        .await
+        .unwrap()
+        .conversation_id;
+        sqlx::query("UPDATE inbox_conversation SET person_id = $2, project_id = $3 WHERE id = $1")
+            .bind(conversation)
+            .bind(client)
+            .bind(project.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        // The client portal shows the matters that wear the serving host's Brand.
+        sqlx::query("UPDATE project SET brand = 'neon' WHERE id = $1")
+            .bind(project.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let own = session(client, Role::Client);
+        let path = format!("/portal/client/inbox/{conversation}");
+        let page = send(&router, &sessions, &own, &path, None).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let page = html(page).await;
+        assert!(page.contains("Synthetic lease question"));
+        assert!(page.contains("Did the landlord sign the lease?"));
+        let other = session(stranger, Role::Client);
+        let unknown = format!("/portal/client/inbox/{}", Uuid::now_v7());
+        for (viewer, path) in [
+            (&other, path.as_str()),
+            (&own, unknown.as_str()),
+            (&own, "/portal/client/inbox/not-a-conversation"),
+        ] {
+            let refused = send(&router, &sessions, viewer, path, None).await;
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    })
+    .await;
+}
+
 struct DaybridgeSkill;
 
 #[async_trait::async_trait]
@@ -354,6 +448,13 @@ async fn the_inbox_drafts_a_reply_only_for_a_lawyer_who_may_send_it_and_meters_t
         let stranger = format!("/app/inbox/{}/assistant-reply", Uuid::now_v7());
         let missing = post_json(&router, &sessions, &owner, &stranger, &ask, true).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let malformed = "/app/inbox/not-a-conversation/assistant-reply";
+        let unread = post_json(&router, &sessions, &owner, malformed, &ask, true).await;
+        assert_eq!(unread.status(), StatusCode::NOT_FOUND);
+        let rambling = json!({ "instructions": "word ".repeat(2_000) });
+        let too_long = post_json(&router, &sessions, &owner, &path, &rambling, true).await;
+        assert_eq!(too_long.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html(too_long).await.contains("Shorten the instructions"));
 
         let before = store::daily_chat_allowance::remaining(&pg, owner_id, chrono::Utc::now())
             .await
