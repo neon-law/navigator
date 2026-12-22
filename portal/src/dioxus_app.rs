@@ -6088,7 +6088,7 @@ mod tests {
     /// Only Profile, which hosts the credit top-up, permits form redirects to Stripe.
     #[test]
     fn checkout_form_redirects_are_admitted_only_from_profile() {
-        let base = super::csp_with_nonce("nonce", None, false, false, false);
+        let base = super::csp_with_nonce(&super::generate_nonce(), None, false, false, false);
         for path in ["/portal/profile", "/app/profile"] {
             let policy = super::checkout_form_policy(path, base.clone());
             assert!(policy.contains("form-action 'self' https://checkout.stripe.com"));
