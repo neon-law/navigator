@@ -8,8 +8,11 @@ use std::process::{Command, ExitCode, Output};
 use anyhow::{ensure, Context, Result};
 use image::RgbImage;
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
+use serde::Deserialize;
 
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_REGIONS_BYTES: u64 = 64 * 1024;
+const REGION_SCALE: u32 = 10_000;
 const MAX_PAGES: usize = 100;
 const MAX_PAGE_PIXELS: u32 = 4_000_000;
 
@@ -18,12 +21,21 @@ pub async fn run(
     file: PathBuf,
     out: PathBuf,
     letterhead: PathBuf,
+    regions: Option<PathBuf>,
     record: bool,
 ) -> ExitCode {
     let result = async {
         let worker_project = project.clone();
         let copy = tokio::task::spawn_blocking(move || {
-            sanitize(&worker_project, &file, &out, &letterhead)
+            sanitize_in(
+                std::env::current_dir()?,
+                &worker_project,
+                &file,
+                &out,
+                &letterhead,
+                regions.as_deref(),
+                Path::new(""),
+            )
         })
         .await??;
         if record {
@@ -52,17 +64,6 @@ struct DistributionCopy {
     output_sha: String,
 }
 
-fn sanitize(project: &str, file: &Path, out: &Path, letterhead: &Path) -> Result<DistributionCopy> {
-    sanitize_in(
-        std::env::current_dir()?,
-        project,
-        file,
-        out,
-        letterhead,
-        Path::new(""),
-    )
-}
-
 /// `tools` is the directory holding the Poppler tools and Tesseract; empty searches `PATH`.
 fn sanitize_in(
     root: PathBuf,
@@ -70,6 +71,7 @@ fn sanitize_in(
     file: &Path,
     out: &Path,
     letterhead: &Path,
+    regions: Option<&Path>,
     tools: &Path,
 ) -> Result<DistributionCopy> {
     let manifest = crate::projects::manifest::read(&root).context("run from a Project checkout")?;
@@ -88,6 +90,10 @@ fn sanitize_in(
     let destination = output_path(&root, out)?;
     let input = read_pdf(file)?;
     let source_sha = model::documents::sha256_hex(&input);
+    let regions = match regions {
+        Some(path) => read_regions(path, &source_sha)?,
+        None => Vec::new(),
+    };
     let proof = read_pdf(letterhead)?;
     let scratch = tempfile::tempdir().context("create private PDF scratch directory")?;
     let source_path = scratch.path().join("source.pdf");
@@ -100,6 +106,7 @@ fn sanitize_in(
         &frame.name,
         scratch.path(),
         &destination,
+        &regions,
         tools,
     )?;
     let removed = if report.removed.is_empty() {
@@ -125,6 +132,83 @@ fn sanitize_in(
         source_sha,
         output_sha: report.output_sha,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RedactionRegions {
+    source_sha256: String,
+    regions: Vec<Region>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Region {
+    page: usize,
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+fn read_regions(path: &Path, source_sha: &str) -> Result<Vec<Region>> {
+    use std::io::Read as _;
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "choose a regular local regions file"
+    );
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_REGIONS_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_REGIONS_BYTES,
+        "regions file exceeds 64 KiB"
+    );
+    let manifest: RedactionRegions =
+        serde_json::from_slice(&bytes).context("parse redaction regions")?;
+    ensure!(
+        manifest.source_sha256 == source_sha,
+        "redaction regions name a different source PDF"
+    );
+    ensure!(!manifest.regions.is_empty(), "provide a redaction region");
+    for region in &manifest.regions {
+        ensure!(
+            region.left < region.right
+                && region.top < region.bottom
+                && region.right <= REGION_SCALE
+                && region.bottom <= REGION_SCALE,
+            "redaction region on page {} has invalid page-crop coordinates",
+            region.page
+        );
+    }
+    Ok(manifest.regions)
+}
+
+impl Region {
+    fn mask(&self, image: &mut RgbImage) -> Result<()> {
+        let width = u64::from(image.width());
+        let height = u64::from(image.height());
+        let scale = u64::from(REGION_SCALE);
+        let left = u32::try_from(u64::from(self.left) * width / scale)?;
+        let top = u32::try_from(u64::from(self.top) * height / scale)?;
+        let right = u32::try_from((u64::from(self.right) * width).div_ceil(scale))?;
+        let bottom = u32::try_from((u64::from(self.bottom) * height).div_ceil(scale))?;
+        ensure!(
+            left < right && top < bottom,
+            "redaction region has no rendered pixels"
+        );
+        ensure!(
+            self.page != 1 || top >= image.height() / 5,
+            "redaction region overlaps the approved first-page letterhead"
+        );
+        for y in top..bottom {
+            for x in left..right {
+                image.put_pixel(x, y, image::Rgb([0, 0, 0]));
+            }
+        }
+        Ok(())
+    }
 }
 
 async fn file_copy(client: &crate::remote::DocumentClient, copy: &DistributionCopy) -> Result<()> {
@@ -258,30 +342,38 @@ fn inspect(source: &Path) -> Result<Report> {
         report.removed.insert("incremental revisions");
     }
     for object in pdf.objects.values() {
-        inspect_object(object, &mut report)?;
+        inspect_object(&pdf, object, &mut report)?;
     }
     Ok(report)
 }
 
-fn inspect_object(object: &Object, report: &mut Report) -> Result<()> {
+fn inspect_object(pdf: &Document, object: &Object, report: &mut Report) -> Result<()> {
     match object {
-        Object::Dictionary(dict) => inspect_dict(dict, report),
+        Object::Dictionary(dict) => inspect_dict(pdf, dict, report),
         Object::Stream(stream) => {
             ensure!(
                 !stream.dict.has(b"F"),
                 "an external PDF stream cannot be inspected safely"
             );
-            inspect_dict(&stream.dict, report)
+            inspect_dict(pdf, &stream.dict, report)
         }
         Object::Array(entries) => entries
             .iter()
-            .try_for_each(|entry| inspect_object(entry, report)),
+            .try_for_each(|entry| inspect_object(pdf, entry, report)),
         _ => Ok(()),
     }
 }
 
-fn inspect_dict(dict: &Dictionary, report: &mut Report) -> Result<()> {
-    let subtype = dict.get(b"Subtype").and_then(Object::as_name).ok();
+fn inspect_dict(pdf: &Document, dict: &Dictionary, report: &mut Report) -> Result<()> {
+    let subtype = if dict.has(b"Subtype") {
+        Some(
+            dict.get_deref(b"Subtype", pdf)
+                .and_then(Object::as_name)
+                .context("inspect PDF object subtype")?,
+        )
+    } else {
+        None
+    };
     let kind = dict.get(b"Type").and_then(Object::as_name).ok();
     ensure!(
         subtype != Some(b"Redact"),
@@ -308,7 +400,7 @@ fn inspect_dict(dict: &Dictionary, report: &mut Report) -> Result<()> {
         }
     }
     for (_, value) in dict {
-        inspect_object(value, report)?;
+        inspect_object(pdf, value, report)?;
     }
     Ok(())
 }
@@ -438,16 +530,23 @@ fn rewrite(
     firm: &str,
     scratch: &Path,
     destination: &Path,
+    regions: &[Region],
     tools: &Path,
 ) -> Result<Report> {
     let mut report = inspect(source)?;
+    ensure!(
+        regions
+            .iter()
+            .all(|region| (1..=report.pages).contains(&region.page)),
+        "redaction region names a page outside the source PDF"
+    );
     inspect(proof).context("inspect approved letterhead reference")?;
     let expected = rendered_page(tools, proof, scratch, 1)?;
     let mut pdf = Document::with_version("1.5");
     let pages = pdf.new_object_id();
     let mut children = Vec::with_capacity(report.pages);
     for number in 1..=report.pages {
-        let image = rendered_page(tools, source, scratch, number)?;
+        let mut image = rendered_page(tools, source, scratch, number)?;
         let encoded = run_local(
             Command::new(tools.join("pdftotext"))
                 .args(["-f", &number.to_string(), "-l", &number.to_string()])
@@ -464,6 +563,9 @@ fn rewrite(
             verify_letterhead(tools, &image, &expected, firm, scratch)?;
         }
         let (width, height) = page_size(tools, source, number)?;
+        for region in regions.iter().filter(|region| region.page == number) {
+            region.mask(&mut image)?;
+        }
         children.push(Object::Reference(image_page(
             &mut pdf, pages, image, width, height,
         )?));
@@ -560,6 +662,32 @@ fn image_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_redactions_can_be_selected_for_a_local_distribution_copy() {
+        use clap::Parser as _;
+
+        let args = [
+            "navigator",
+            "site",
+            "document",
+            "sanitize",
+            "--project",
+            "sample-matter",
+            "--file",
+            "source.pdf",
+            "--out",
+            "copy.pdf",
+            "--letterhead",
+            "letterhead.pdf",
+            "--regions",
+            "regions.json",
+        ];
+        assert!(crate::commands::Cli::try_parse_from(args).is_ok());
+        assert!(
+            crate::commands::Cli::try_parse_from(args.into_iter().chain(["--record"])).is_err()
+        );
+    }
 
     fn fixture(path: &Path, content: &str) -> Document {
         let mut pdf = Document::with_version("1.5");
@@ -681,6 +809,13 @@ mod tests {
         pdf.save(&file).unwrap();
         let error = inspect(&file).err().unwrap();
         assert!(error.to_string().contains("apply all redactions"));
+        let indirect = pdf.add_object(Object::Name(b"Redact".to_vec()));
+        pdf.get_dictionary_mut(redaction)
+            .unwrap()
+            .set("Subtype", Object::Reference(indirect));
+        pdf.save(&file).unwrap();
+        let error = inspect(&file).err().unwrap();
+        assert!(error.to_string().contains("apply all redactions"));
         pdf.objects.remove(&redaction);
         pdf.get_dictionary_mut(page).unwrap().remove(b"Annots");
         let root = pdf.trailer.get(b"Root").unwrap().as_reference().unwrap();
@@ -750,7 +885,8 @@ mod tests {
                 .count(),
             2
         );
-        let reported = rewrite(&input, &expected, "Synthetic Firm", base, &out, &tools).unwrap();
+        let reported =
+            rewrite(&input, &expected, "Synthetic Firm", base, &out, &[], &tools).unwrap();
         for label in [
             "document properties",
             "incremental revisions",
@@ -771,6 +907,7 @@ mod tests {
             "Another Firm",
             base,
             &base.join("wrong.pdf"),
+            &[],
             &tools
         )
         .is_err());
@@ -782,6 +919,7 @@ mod tests {
             "Synthetic Firm",
             base,
             &base.join("draft.pdf"),
+            &[],
             &tools
         )
         .is_err());
@@ -860,6 +998,7 @@ mod tests {
             "Synthetic Firm",
             base,
             &base.join(name),
+            &[],
             tools,
         )
     }
@@ -988,6 +1127,7 @@ mod tests {
 
     #[test]
     fn dynamic_forms_layers_and_external_streams_refuse_and_extras_are_reported() {
+        let pdf = Document::new();
         let mut report = Report::default();
         for (object, expected) in [
             (
@@ -1007,13 +1147,14 @@ mod tests {
                 "external PDF stream",
             ),
         ] {
-            let error = inspect_object(&object, &mut report)
+            let error = inspect_object(&pdf, &object, &mut report)
                 .err()
                 .unwrap()
                 .to_string();
             assert!(error.contains(expected), "{error}");
         }
         inspect_object(
+            &pdf,
             &Object::Dictionary(dictionary! { "Thumb" => 1, "JS" => "app.alert(1)" }),
             &mut report,
         )
@@ -1070,6 +1211,109 @@ mod tests {
     }
 
     #[test]
+    fn only_a_matching_source_and_valid_regions_produce_an_irreversibly_masked_copy() {
+        use serde_json::json;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let checkout = base.join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        std::fs::write(
+            checkout.join("navigator.yaml"),
+            "project:\n  name: sample-matter\n  host: www.neonlaw.com\n  brand: neon\n",
+        )
+        .unwrap();
+        let source = base.join("source.pdf");
+        let proof = base.join("proof.pdf");
+        fixture(&source, "Synthetic text inside the selected region.");
+        fixture(&proof, "Letterhead template.");
+        let original = std::fs::read(&source).unwrap();
+        let source_sha = model::documents::sha256_hex(&original);
+        let firm = crate::rendering_letterhead::for_project(Some("neon"), Some("www.neonlaw.com"))
+            .unwrap()
+            .name;
+        let tools = fake_tools(
+            &base,
+            "Synthetic text",
+            &format!("{firm} Synthetic text"),
+            LETTER,
+        );
+        let out = base.join("copy.pdf");
+        let region_file = base.join("regions.json");
+        let region = json!({ "page": 1, "left": 2501, "top": 4001, "right": 4499, "bottom": 4999 });
+        let run = |digest: &str, regions: serde_json::Value, tools: &Path| {
+            std::fs::write(
+                &region_file,
+                json!({ "source_sha256": digest, "regions": regions }).to_string(),
+            )
+            .unwrap();
+            sanitize_in(
+                checkout.clone(),
+                "sample-matter",
+                &source,
+                &out,
+                &proof,
+                Some(&region_file),
+                tools,
+            )
+        };
+        let refuses = |attempt: Result<DistributionCopy>, expected: &str| {
+            let error = attempt.err().unwrap();
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+            assert!(!out.exists());
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+        };
+        refuses(
+            run("stale", json!([region]), &tools),
+            "different source PDF",
+        );
+        refuses(
+            run(&source_sha, json!([]), &tools),
+            "provide a redaction region",
+        );
+        for (field, value, expected) in [
+            ("page", 2, "outside the source"),
+            ("right", 10_001, "invalid page-crop coordinates"),
+            ("top", 1_999, "overlaps the approved"),
+        ] {
+            let mut rejected = region.clone();
+            rejected[field] = json!(value);
+            refuses(run(&source_sha, json!([rejected]), &tools), expected);
+        }
+        let odd = fake_tools(
+            &base.join("odd"),
+            "Synthetic text",
+            &format!("{firm} Synthetic text"),
+            "Page    1 size: 6001 x 792 pts\n",
+        );
+        refuses(
+            run(&source_sha, json!([region]), &odd),
+            "unsupported PDF page dimension",
+        );
+        run(&source_sha, json!([region]), &tools).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        let built = Document::load(&out).unwrap();
+        let stream = built
+            .objects
+            .values()
+            .filter_map(|object| object.as_stream().ok())
+            .find(|stream| {
+                stream.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image")
+            })
+            .unwrap();
+        let raster = RgbImage::from_raw(120, 150, stream.decompressed_content().unwrap()).unwrap();
+        for (x, y, actual) in raster.enumerate_pixels() {
+            let expected = if (30..54).contains(&x) && (60..75).contains(&y) {
+                [0, 0, 0]
+            } else {
+                [u8::try_from(x).unwrap(), u8::try_from(y).unwrap(), 9]
+            };
+            assert_eq!(actual.0, expected, "pixel ({x}, {y})");
+        }
+        assert_clean_distribution_graph(&out);
+    }
+
+    #[test]
     fn a_checkout_sanitizes_only_its_own_branded_project() {
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path().canonicalize().unwrap();
@@ -1094,6 +1338,7 @@ mod tests {
                 &source,
                 &out,
                 &proof,
+                None,
                 &tools,
             )
         };
@@ -1139,6 +1384,7 @@ mod tests {
             scratch.path().join("missing.pdf"),
             out.clone(),
             scratch.path().join("letterhead.pdf"),
+            None,
             true,
         )
         .await;
