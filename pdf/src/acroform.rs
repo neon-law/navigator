@@ -2608,10 +2608,10 @@ mod tests {
     fn unmatched_field_is_a_loud_error_not_a_silent_drop() {
         let blank = blank_acroform(&["known"]);
         let err = fill_acroform(&blank, &fields(&[("nonexistent", "v")])).unwrap_err();
-        match err {
-            PdfError::UnmatchedField(name) => assert_eq!(name, "nonexistent"),
-            other => panic!("expected UnmatchedField, got {other:?}"),
-        }
+        assert!(
+            matches!(&err, PdfError::UnmatchedField(name) if name == "nonexistent"),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -2818,18 +2818,9 @@ mod tests {
             options: vec!["Regular".into(), "1HOUR Expedite".into()],
         }]);
         let err = fill_acroform(&blank, &fields(&[("processing", "Overnight")])).unwrap_err();
-        match err {
-            PdfError::InvalidChoice {
-                field,
-                value,
-                allowed,
-            } => {
-                assert_eq!(field, "processing");
-                assert_eq!(value, "Overnight");
-                assert_eq!(allowed, vec!["1HOUR Expedite", "Regular"]);
-            }
-            other => panic!("expected InvalidChoice, got {other:?}"),
-        }
+        let expected = "InvalidChoice { field: \"processing\", value: \"Overnight\", \
+                        allowed: [\"1HOUR Expedite\", \"Regular\"] }";
+        assert_eq!(format!("{err:?}"), expected);
     }
 
     #[test]

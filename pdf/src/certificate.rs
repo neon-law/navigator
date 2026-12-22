@@ -139,10 +139,10 @@ mod tests {
             pdf.starts_with(b"%PDF-"),
             "rendered bytes are not a PDF: {head:?}"
         );
+        let bytes = pdf.len();
         assert!(
             pdf.len() > 1000,
-            "certificate unexpectedly tiny: {} bytes",
-            pdf.len()
+            "certificate unexpectedly tiny: {bytes} bytes"
         );
     }
 

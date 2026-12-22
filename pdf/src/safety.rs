@@ -218,4 +218,13 @@ trailer
 
         assert!(matches!(err, PdfSafetyError::Parse(_)));
     }
+
+    #[test]
+    fn rejects_empty_input_and_bytes_without_a_pdf_header() {
+        assert_eq!(validate_pdf(b""), Err(PdfSafetyError::Empty));
+        assert_eq!(
+            validate_pdf(b"<html>%%EOF"),
+            Err(PdfSafetyError::MissingHeader)
+        );
+    }
 }
