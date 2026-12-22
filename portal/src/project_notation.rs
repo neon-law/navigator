@@ -318,103 +318,98 @@ impl CreateProjectNotationError {
                 "git repo storage is not configured",
             )
                 .into_response(),
-            // The code was authored in neither this Project's repo nor the
-            // bundled firm catalog. (A repo miss alone falls back to the
-            // catalog inside `create_notation_from_repo`; this fires only when
-            // the catalog has no such code either.)
-            Self::Session(NotationSessionError::TemplateNotFound(code)) => (
-                StatusCode::NOT_FOUND,
-                missing_template_message(&code),
-            )
-                .into_response(),
-            // The matter has no notation yet and this template is not an
-            // engagement (a retainer or an onboarding).
-            Self::Session(NotationSessionError::EngagementMustBeFirst { code, kind }) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!(
-                    "the first notation on this matter must be the engagement that opens it — \
-                     a retainer or an onboarding — `{code}` is kind `{kind}`. Open the \
-                     engagement first, then add this."
-                ),
-            )
-                .into_response(),
-            Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::PublicationUnavailable)) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                publication_unavailable_message(),
-            ).into_response(),
-            Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::TemplateNotFound { code })) => (
-                StatusCode::NOT_FOUND,
-                missing_forgejo_draft_message(&code),
-            ).into_response(),
-            Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::UnsupportedKind {
-                code,
-                kind,
-            })) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                unsupported_kind_message(&code, &kind),
-            )
-                .into_response(),
-            Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::Invalid {
-                code,
-                violations,
-            })) => {
-                tracing::warn!(%code, count = violations.len(), "project_notation_new: template refused");
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    invalid_template_message(&code, &violations),
-                )
-                    .into_response()
-            }
-            // The template's declared workflow/questionnaire failed the
-            // engine's parse — the cause lives in the template, not the
-            // server (LAW-200: this answered `500 internal`).
-            Self::Session(NotationSessionError::Spec(e)) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("template spec: {e}"),
-            )
-                .into_response(),
-            // The project repo carries both blueprint directories — the
-            // lawyer removes one so the template is unambiguous (LAW-200).
-            Self::Session(NotationSessionError::TemplateSource(
-                TemplateSourceError::AmbiguousBlueprintDirectories,
-            )) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "the project repo contains both `templates/` and `drafts/` blueprint directories; remove one so the template is unambiguous",
-            )
-                .into_response(),
-            Self::Session(NotationSessionError::TemplateSource(
-                TemplateSourceError::InvalidLayout(details),
-            )) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("invalid project blueprint layout: {details}"),
-            )
-                .into_response(),
-            Self::Session(NotationSessionError::TemplateSource(
-                TemplateSourceError::NotUtf8(path),
-            )) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("template `{path}` body is not valid UTF-8"),
-            )
-                .into_response(),
-            Self::Session(NotationSessionError::TemplateSource(
-                TemplateSourceError::Composition(details),
-            )) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("clause composition: {details}"),
-            )
-                .into_response(),
-            Self::Session(e) => {
-                if let Some(message) = e.lawyer_fault() {
-                    tracing::warn!(error = %e, "project_notation_new: lawyer-fixable create failure");
-                    return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
-                }
-                tracing::error!(error = %e, "project_notation_new: create failed");
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
-            }
+            Self::Session(error) => session_error_to_lawyer_response(error),
             Self::Db(e) => {
                 tracing::error!(error = %e, "project_notation_new: database error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
             }
+        }
+    }
+}
+
+fn session_error_to_lawyer_response(error: NotationSessionError) -> Response {
+    match error {
+        // The code was authored in neither this Project's repo nor the
+        // bundled firm catalog. (A repo miss alone falls back to the
+        // catalog inside `create_notation_from_repo`; this fires only when
+        // the catalog has no such code either.)
+        NotationSessionError::TemplateNotFound(code) => {
+            (StatusCode::NOT_FOUND, missing_template_message(&code)).into_response()
+        }
+        // The matter has no notation yet and this template is not an
+        // engagement (a retainer or an onboarding).
+        NotationSessionError::EngagementMustBeFirst { code, kind } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "the first notation on this matter must be the engagement that opens it — \
+                 a retainer or an onboarding — `{code}` is kind `{kind}`. Open the \
+                 engagement first, then add this."
+            ),
+        )
+            .into_response(),
+        NotationSessionError::TemplateSource(TemplateSourceError::PublicationUnavailable) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            publication_unavailable_message(),
+        )
+            .into_response(),
+        NotationSessionError::TemplateSource(TemplateSourceError::TemplateNotFound { code }) => (
+            StatusCode::NOT_FOUND,
+            missing_forgejo_draft_message(&code),
+        )
+            .into_response(),
+        NotationSessionError::TemplateSource(TemplateSourceError::UnsupportedKind {
+            code,
+            kind,
+        }) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            unsupported_kind_message(&code, &kind),
+        )
+            .into_response(),
+        NotationSessionError::TemplateSource(TemplateSourceError::Invalid { code, violations }) => {
+            tracing::warn!(%code, count = violations.len(), "project_notation_new: template refused");
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                invalid_template_message(&code, &violations),
+            )
+                .into_response()
+        }
+        // The template's declared workflow/questionnaire failed the
+        // engine's parse — the cause lives in the template, not the
+        // server (LAW-200: this answered `500 internal`).
+        NotationSessionError::Spec(e) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, format!("template spec: {e}")).into_response()
+        }
+        // The project repo carries both blueprint directories — the
+        // lawyer removes one so the template is unambiguous (LAW-200).
+        NotationSessionError::TemplateSource(TemplateSourceError::AmbiguousBlueprintDirectories) => {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the project repo contains both `templates/` and `drafts/` blueprint directories; remove one so the template is unambiguous",
+            )
+                .into_response()
+        }
+        NotationSessionError::TemplateSource(TemplateSourceError::InvalidLayout(details)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("invalid project blueprint layout: {details}"),
+        )
+            .into_response(),
+        NotationSessionError::TemplateSource(TemplateSourceError::NotUtf8(path)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("template `{path}` body is not valid UTF-8"),
+        )
+            .into_response(),
+        NotationSessionError::TemplateSource(TemplateSourceError::Composition(details)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("clause composition: {details}"),
+        )
+            .into_response(),
+        e => {
+            if let Some(message) = e.lawyer_fault() {
+                tracing::warn!(error = %e, "project_notation_new: lawyer-fixable create failure");
+                return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
+            }
+            tracing::error!(error = %e, "project_notation_new: create failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
         }
     }
 }
