@@ -156,7 +156,7 @@ image or PDF metadata unless `.github/public-snapshot/allowlist.toml` lists the 
 
 ### The PII scan
 
-The always-required `gate` job in `.github/workflows/ci.yml` runs `hudson pii` against a digest-pinned
+The always-required `checks` job in `.github/workflows/ci.yml` runs `hudson pii` against a digest-pinned
 [Presidio](https://github.com/data-privacy-stack/presidio) analyzer on loopback. Rust scans tracked prose and source
 strings and comments. Presidio supplies name recognition through spaCy, plus email, phone, Social Security, ITIN,
 credit-card and IBAN recognizers. Its Python runtime stays inside the upstream container; this repository needs no

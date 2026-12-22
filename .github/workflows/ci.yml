@@ -121,6 +121,11 @@ jobs:
           save-if: false
       - name: build and run the synthetic browser gate
         if: steps.scope.outputs.run == 'true'
+        # The job env keeps `CARGO_BUILD_JOBS: "2"` because the cache keys on it.
+        # Compiles take all four vCPUs, with heavy crates alone under the lock.
+        env:
+          CARGO_BUILD_JOBS: "4"
+          RUSTC_WRAPPER: ${{ github.workspace }}/scripts/rustc-heavy-lock.sh
         run: |
           cargo build --locked -p hudson --bin hudson --quiet
           bash .github/scripts/native-browser-integration.sh pull-request
@@ -133,22 +138,27 @@ jobs:
             target/nextest/ci/junit.xml
             /tmp/navigator-native-browser/*.log
 
-  rust:
-    name: ${{ github.event_name == 'pull_request' && 'cargo test (workspace)' || 'seed Rust dependency cache' }}
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 180
+  # Every check that needs a built binary or a container but no test run. It
+  # runs beside the Rust suite, on a free runner.
+  checks:
+    name: static checks
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      RUSTFLAGS: "-C link-arg=-fuse-ld=lld -C strip=symbols"
+      CARGO_BUILD_JOBS: "2"
+      RUST_MIN_STACK: "33554432"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: does this PR touch Rust
+      - &rust-scope
+        name: does this PR touch Rust
         id: scope
         if: github.event_name == 'pull_request'
         run: |
@@ -171,12 +181,180 @@ jobs:
               echo "-> out of scope: no Rust sources in this PR"
               echo "rust=false" >> "${GITHUB_OUTPUT}"
           fi
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: gate-cli
+          save-if: false
+      - name: build Hudson and the navigator CLI
+        # One build: selecting each package alone resolves different dependency
+        # features and compiles the shared graph twice. The job env keeps
+        # `CARGO_BUILD_JOBS: "2"` because the `gate-cli` cache keys on it.
+        env:
+          CARGO_BUILD_JOBS: "4"
+          RUSTC_WRAPPER: ${{ github.workspace }}/scripts/rustc-heavy-lock.sh
+        run: cargo build --locked -p hudson -p cli --bin hudson --bin navigator --quiet
+      - name: gate the content tree with navigator
+        run: "${CARGO_TARGET_DIR:-target}/debug/navigator project gate --ci"
+      - name: start the local PII analyzer
+        run: |
+          # Start the analyzer as a plain docker step, not a job service: its
+          # lifetime then spans only the scan instead of the whole build. The
+          # analyzer is healthy in seconds after `docker run` but has been
+          # observed dying (or dropping its port mapping) ~8-11 minutes after
+          # startup, so jobs whose build reaches the old job-service poll later
+          # than that always failed (runs 41185810987, 41187088855 x3) while
+          # shorter builds passed the identical poll. Same pinned digest, port,
+          # env, and log suppression as the service it replaces. Analyzer
+          # errors can contain input text. Never upload its raw logs.
+          docker run --detach --name presidio-analyzer \
+            --env LOG_LEVEL=WARNING \
+            --publish 3000:3000 \
+            --log-driver none \
+            ghcr.io/data-privacy-stack/presidio-analyzer:2.2.364@sha256:ae8f6f111ac2f04e3fec552f7f80edd0dcbfa2dd69ee1b9e030475be31669885
+      - name: wait for the local PII analyzer
+        # --retry-all-errors, not just --retry-connrefused: docker's port proxy
+        # accepts the connection and the booting app resets it, which curl
+        # reports as exit 56 and would otherwise not retry at all.
+        run: curl --fail --silent --output /dev/null --retry 30 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health
+      - name: scan for personal data with Presidio
+        run: '"${CARGO_TARGET_DIR:-target}/debug/hudson" pii --analyzer-url http://127.0.0.1:3000'
+      - name: stop the local PII analyzer
+        if: always()
+        run: docker rm -f presidio-analyzer >/dev/null 2>&1 || true
+      - name: scan the working tree for secrets
+        run: |
+          scan_root="$(mktemp -d)"
+          trap 'rm -rf "$scan_root"' EXIT
+          git archive HEAD | tar -xf - -C "$scan_root"
+          docker run --rm \
+            --volume "$scan_root:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            dir --redact --config /repo/.gitleaks.toml /repo
+      - name: do the self-referencing action pins name the workspace version
+        run: "${CARGO_TARGET_DIR:-target}/debug/navigator release pins"
+      - name: validate the SOPS key inventory
+        run: ./scripts/tests/check-sops-inventory.sh
+      - name: check the staging e2e harness api capture pattern
+        run: ./scripts/tests/check-staging-jev-e2e-subshell.sh
+      - name: check PostgreSQL rollout recovery
+        run: bash scripts/tests/check-postgres-image-rollout.sh
+      - name: Exercise WAL receiver startup and slot recovery
+        run: bash scripts/tests/check-postgres-wal-receiver.sh
+      - name: Exercise the backup health probe
+        run: bash scripts/tests/check-postgres-backup-health.sh
+      - name: Exercise immutable base backup uploads
+        run: bash scripts/tests/check-postgres-base-upload.sh
+      - name: Exercise base backup integrity verification
+        run: bash scripts/tests/check-postgres-restore-fetch.sh
+      - name: Exercise the restore drill's WAL gap check
+        run: bash scripts/tests/check-postgres-restore-wal-gap.sh
+      - name: check the deployment tree
+        run: >-
+          "${CARGO_TARGET_DIR:-target}/debug/hudson"
+          ops deployments
+          --deployments-dir deploy/tests/fixtures/deployment-tree
+      - name: test the external deployment-coordinate denylist scanner
+        run: ruby scripts/validate-deployment-coordinates.rb --self-test
+      - name: verify generated SendGrid adapter
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        run: "${CARGO_TARGET_DIR:-target}/debug/hudson dev sendgrid-openapi --verify"
+      - name: is the workspace version a releasable one
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        run: "${CARGO_TARGET_DIR:-target}/debug/navigator release check"
+      - name: are the third-party notices current
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        run: |
+          rm -rf "${CARGO_HOME:-$HOME/.cargo}/registry/src"
+          cargo fetch --locked
+          df -h
+          "${CARGO_TARGET_DIR:-target}/debug/hudson" ops notices --check
+      - name: does Cargo.lock agree with the manifest
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        run: cargo metadata --locked --no-deps --format-version 1 > /dev/null
+
+  lint:
+    name: lint
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+      RUST_MIN_STACK: "33554432"
+    steps:
+      - *checkout
+      - *rust-scope
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        with:
+          toolchain: 1.98.0
+          components: rustfmt, clippy
+      - name: cargo fmt
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        run: cargo fmt --all -- --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        with:
+          shared-key: gate-cli
+          save-if: false
+      - name: does this PR touch the wasm client graph
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        id: wasm-scope
+        run: |
+          set -uo pipefail
+          if ! changed="$(git diff --name-only HEAD^ HEAD 2>/dev/null)" || [ -z "${changed}" ]; then
+              echo "could not read the PR diff — running the wasm check anyway"
+              echo "run=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+          fi
+          echo "changed files:"
+          echo "${changed}" | sed 's/^/  /'
+          if echo "${changed}" | grep -qE '^(webapp/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'; then
+              echo "-> in scope: running the wasm client check"
+              echo "run=true" >> "${GITHUB_OUTPUT}"
+          else
+              echo "-> out of scope: nothing here can reach the wasm graph"
+              echo "run=false" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: install the wasm client target
+        if: steps.wasm-scope.outputs.run == 'true' && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        run: rustup target add wasm32-unknown-unknown
+      - name: cargo check (webapp, wasm client)
+        if: steps.wasm-scope.outputs.run == 'true' && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        env:
+          CARGO_BUILD_JOBS: "4"
+        run: cargo check -p webapp --target wasm32-unknown-unknown --features web
+      - name: cargo clippy
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        env:
+          CARGO_BUILD_JOBS: "4"
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  rust:
+    name: ${{ github.event_name == 'pull_request' && 'cargo test (workspace)' || 'seed Rust dependency cache' }}
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld -C strip=symbols"
+    steps:
+      - *checkout
+      - *rust-scope
       - name: free disk space
         if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           swap-storage: false
       - name: install lld and poppler-utils
+        if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         run: |
           sudo apt-get update
           sudo apt-get install -y lld poppler-utils
@@ -243,11 +421,12 @@ jobs:
               echo "cache-target=target" >> "${GITHUB_OUTPUT}"
           fi
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         with:
           toolchain: 1.98.0
           # `llvm-tools-preview` supplies `llvm-profdata`/`llvm-cov`, the
           # instrumentation tooling the coverage floor in the test step needs.
-          components: rustfmt, clippy, llvm-tools-preview
+          components: llvm-tools-preview
       - name: install cargo-llvm-cov
         if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
@@ -259,6 +438,7 @@ jobs:
         with:
           tool: nextest@0.9.140
       - name: cache the Rust dependencies
+        if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -276,155 +456,19 @@ jobs:
         if: github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          cargo build --locked -p hudson --quiet
-          cargo build --locked -p cli --bin navigator --quiet
-          cargo clippy --locked --workspace --all-targets
+          eval "$(cargo llvm-cov show-env --export-prefix)"
+          cargo nextest run --locked --workspace --no-run
+          # Pull requests rebuild every workspace package, so cache dependencies only.
           cargo metadata --locked --no-deps --format-version 1 \
               | jq -r '.packages[].name | "--package=" + .' \
               | xargs cargo clean --verbose
-          eval "$(cargo llvm-cov show-env --export-prefix)"
-          cargo nextest run --locked --workspace --no-run
       - name: discard compiled workspace packages after cache restore
-        if: github.event_name == 'pull_request'
-        run: &clean-workspace-packages |
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        run: |
           set -euo pipefail
           cargo metadata --no-deps --format-version 1 \
               | jq -r '.packages[].name | "--package=" + .' \
               | xargs cargo clean --verbose
-      - name: cargo fmt
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        run: cargo fmt --all -- --check
-      - name: does this PR touch the wasm client graph
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        id: wasm-scope
-        run: |
-          set -uo pipefail
-          if ! changed="$(git diff --name-only HEAD^ HEAD 2>/dev/null)" || [ -z "${changed}" ]; then
-              echo "could not read the PR diff — running the wasm check anyway"
-              echo "run=true" >> "${GITHUB_OUTPUT}"
-              exit 0
-          fi
-          echo "changed files:"
-          echo "${changed}" | sed 's/^/  /'
-          if echo "${changed}" | grep -qE '^(webapp/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'; then
-              echo "-> in scope: running the wasm client check"
-              echo "run=true" >> "${GITHUB_OUTPUT}"
-          else
-              echo "-> out of scope: nothing here can reach the wasm graph"
-              echo "run=false" >> "${GITHUB_OUTPUT}"
-          fi
-      - name: install the wasm client target
-        if: steps.wasm-scope.outputs.run == 'true' && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        run: rustup target add wasm32-unknown-unknown
-      - name: cargo check (webapp, wasm client)
-        if: steps.wasm-scope.outputs.run == 'true' && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        run: cargo check -p webapp --target wasm32-unknown-unknown --features web
-      - name: build Hudson privacy scanner
-        if: github.event_name == 'pull_request'
-        run: cargo build -p hudson --quiet
-      - name: build navigator CLI
-        if: github.event_name == 'pull_request'
-        run: cargo build -p cli --bin navigator --quiet
-      - name: gate the content tree with navigator
-        if: github.event_name == 'pull_request'
-        run: "${CARGO_TARGET_DIR:-target}/debug/navigator project gate --ci"
-      - name: start the local PII analyzer
-        if: github.event_name == 'pull_request'
-        run: |
-          # Start the analyzer as a plain docker step, not a job service: its
-          # lifetime then spans only the scan instead of the whole build. The
-          # analyzer is healthy in seconds after `docker run` but has been
-          # observed dying (or dropping its port mapping) ~8-11 minutes after
-          # startup, so jobs whose build reaches the old job-service poll later
-          # than that always failed (runs 41185810987, 41187088855 x3) while
-          # shorter builds passed the identical poll. Same pinned digest, port,
-          # env, and log suppression as the service it replaces. Analyzer
-          # errors can contain input text. Never upload its raw logs.
-          docker run --detach --name presidio-analyzer \
-            --env LOG_LEVEL=WARNING \
-            --publish 3000:3000 \
-            --log-driver none \
-            ghcr.io/data-privacy-stack/presidio-analyzer:2.2.364@sha256:ae8f6f111ac2f04e3fec552f7f80edd0dcbfa2dd69ee1b9e030475be31669885
-      - name: wait for the local PII analyzer
-        if: github.event_name == 'pull_request'
-        # --retry-all-errors, not just --retry-connrefused: docker's port proxy
-        # accepts the connection and the booting app resets it, which curl
-        # reports as exit 56 and would otherwise not retry at all.
-        run: curl --fail --silent --output /dev/null --retry 30 --retry-all-errors --retry-delay 2 http://127.0.0.1:3000/health
-      - name: scan for personal data with Presidio
-        if: github.event_name == 'pull_request'
-        run: '"${CARGO_TARGET_DIR:-target}/debug/hudson" pii --analyzer-url http://127.0.0.1:3000'
-      - name: stop the local PII analyzer
-        if: always() && github.event_name == 'pull_request'
-        run: docker rm -f presidio-analyzer >/dev/null 2>&1 || true
-      - name: scan the working tree for secrets
-        if: github.event_name == 'pull_request'
-        run: |
-          scan_root="$(mktemp -d)"
-          trap 'rm -rf "$scan_root"' EXIT
-          git archive HEAD | tar -xf - -C "$scan_root"
-          docker run --rm \
-            --volume "$scan_root:/repo:ro" \
-            ghcr.io/gitleaks/gitleaks:v8.30.1 \
-            dir --redact --config /repo/.gitleaks.toml /repo
-      - name: do the self-referencing action pins name the workspace version
-        if: github.event_name == 'pull_request'
-        run: "${CARGO_TARGET_DIR:-target}/debug/navigator release pins"
-      - name: validate the SOPS key inventory
-        if: github.event_name == 'pull_request'
-        run: ./scripts/tests/check-sops-inventory.sh
-      - name: check the staging e2e harness api capture pattern
-        if: github.event_name == 'pull_request'
-        run: ./scripts/tests/check-staging-jev-e2e-subshell.sh
-      - name: check PostgreSQL rollout recovery
-        if: github.event_name == 'pull_request'
-        run: bash scripts/tests/check-postgres-image-rollout.sh
-
-      - name: Exercise WAL receiver startup and slot recovery
-        run: bash scripts/tests/check-postgres-wal-receiver.sh
-
-      - name: Exercise the backup health probe
-        run: bash scripts/tests/check-postgres-backup-health.sh
-
-      - name: Exercise immutable base backup uploads
-        run: bash scripts/tests/check-postgres-base-upload.sh
-
-      - name: Exercise base backup integrity verification
-        run: bash scripts/tests/check-postgres-restore-fetch.sh
-
-      - name: Exercise the restore drill's WAL gap check
-        run: bash scripts/tests/check-postgres-restore-wal-gap.sh
-      - name: check the deployment tree
-        if: github.event_name == 'pull_request'
-        run: >-
-          "${CARGO_TARGET_DIR:-target}/debug/hudson"
-          ops deployments
-          --deployments-dir deploy/tests/fixtures/deployment-tree
-      - name: test the external deployment-coordinate denylist scanner
-        if: github.event_name == 'pull_request'
-        run: ruby scripts/validate-deployment-coordinates.rb --self-test
-      - name: cargo clippy
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: verify generated SendGrid adapter
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        run: "${CARGO_TARGET_DIR:-target}/debug/hudson dev sendgrid-openapi --verify"
-      - name: is the workspace version a releasable one
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        run: "${CARGO_TARGET_DIR:-target}/debug/navigator release check"
-      - name: are the third-party notices current
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        run: |
-          rm -rf "${CARGO_HOME:-$HOME/.cargo}/registry/src"
-          cargo fetch --locked
-          df -h
-          "${CARGO_TARGET_DIR:-target}/debug/hudson" ops notices --check
-      - name: does Cargo.lock agree with the manifest
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        run: cargo metadata --locked --no-deps --format-version 1 > /dev/null
-      - name: clear workspace build artifacts before coverage
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        run: *clean-workspace-packages
       - name: report free disk before the test build
         if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: df -h
@@ -477,9 +521,10 @@ jobs:
         if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         run: |
           image="$(awk '/newName:/ {name=$2} /digest: sha256:/ {print name "@" $2; exit}' k8s/postgres/kustomization.yaml)"
+          # The database dies with the job, so it never waits on a disk flush.
           docker run -d --name test-postgres --shm-size=256m -p 127.0.0.1:25432:5432 \
             -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=smoke \
-            "$image"
+            "$image" postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           # The image's init answers pg_isready on a temporary server before
           # it creates `smoke` and restarts, so retry until the schema applies.
           for attempt in $(seq 1 60); do
@@ -607,22 +652,40 @@ jobs:
               2>&1 | tee /tmp/navigator-workspace-tests.log || test_status=$?
           # The workspace run excludes the custom Cucumber harnesses.
           # Keep the active fixture and workflow-document checks alongside the browser gate.
-          cargo test -p features --lib --test=acroform_fill \
+          # `--workspace`, not `-p features`: selecting one package resolves different
+          # dependency features and recompiles most of the graph built above.
+          cargo test --workspace --test=acroform_fill \
               --test=compliance_filings_workflow_shapes --test=legal_workflow_shapes \
               --test=nonprofit_workflow_shapes --test=template_validate || test_status=$?
           cargo test --workspace --doc || test_status=$?
           # Report all instrumented workspace paths except live KIND and browser drivers.
           # Their behavior is verified by the release and Forgejo integration jobs.
           live_driver_paths='(deploy/src/devx/(browser_e2e|chrome|e2e|seaweedfs|orchestrate|staging)|deploy/src/devx/forgejo/(cluster|kind_release|oidc|release_proof|smoke)|features/src/webdriver|deploy/src/scraper/browser)\.rs$'
-          echo 'Coverage across all measured workspace files'
-          cargo llvm-cov report --ignore-filename-regex "$live_driver_paths" || test_status=$?
+          # Export once: each `llvm-cov report` re-reads every instrumented binary.
+          coverage="$(mktemp)"
+          cargo llvm-cov report --json --summary-only --output-path "$coverage" \
+              --ignore-filename-regex "$live_driver_paths" || test_status=$?
           # The tracked file list defines the exclusions from the required scope.
-          # All tests feed both reports. New source paths enter the required report.
-          prior_paths=$(sed '/^#/d; /^$/d; s/\./\\./g' .github/coverage-baseline-exclusions.txt | paste -sd '|' -)
+          # All tests feed both totals. New source paths enter the required scope.
           required_line_coverage=98.00
-          echo "Coverage for the required source scope (floor: ${required_line_coverage}%)"
-          cargo llvm-cov report --summary-only --fail-under-lines "$required_line_coverage" \
-              --ignore-filename-regex "$live_driver_paths|(^|/)($prior_paths)\$" || test_status=$?
+          jq -er --arg root "$PWD/" --argjson floor "$required_line_coverage" \
+              --rawfile exclusions .github/coverage-baseline-exclusions.txt '
+            def total: {count: (map(.count) | add // 0), covered: (map(.covered) | add // 0)};
+            def row($name):
+              [$name, .count, .count - .covered,
+               (if .count == 0 then "-" else "\(10000 * .covered / .count | floor / 100)%" end)] | @tsv;
+            ($exclusions | split("\n") | map(select(test("^(#|$)") | not) | {(.): true}) | add // {}) as $prior
+            | [.data[0].files[] | .summary.lines + {name: (.filename | ltrimstr($root))}] as $files
+            | ($files | map(select($prior[.name] | not)) | total) as $required
+            | "Coverage across all measured workspace files",
+              (["File", "Lines", "Missed Lines", "Cover"] | @tsv),
+              ($files[] | row(.name)),
+              ($files | total | row("TOTAL")),
+              "Coverage for the required source scope (floor: \($floor)%)",
+              ($required | row("TOTAL")),
+              (if $required.count > 0 and 100 * $required.covered >= $floor * $required.count then empty
+               else error("required line coverage is below \($floor)%") end)
+          ' "$coverage" || test_status=$?
           exit "$test_status"
       - name: stop covered PostgreSQL fixture
         if: always() && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
@@ -646,7 +709,7 @@ jobs:
   # The ruleset requires `ci` alongside the CodeQL job.
   ci:
     name: ci
-    needs: [source-policy, licenses, browser-gate, rust]
+    needs: [source-policy, licenses, checks, lint, browser-gate, rust]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -655,11 +718,13 @@ jobs:
         env:
           SOURCE_POLICY_RESULT: ${{ needs.source-policy.result }}
           LICENSES_RESULT: ${{ needs.licenses.result }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
           BROWSER_GATE_RESULT: ${{ needs.browser-gate.result }}
           RUST_RESULT: ${{ needs.rust.result }}
         run: |
           status=0
-          for job in "source-policy=$SOURCE_POLICY_RESULT" "licenses=$LICENSES_RESULT" "browser-gate=$BROWSER_GATE_RESULT" "rust=$RUST_RESULT"; do
+          for job in "source-policy=$SOURCE_POLICY_RESULT" "licenses=$LICENSES_RESULT" "checks=$CHECKS_RESULT" "lint=$LINT_RESULT" "browser-gate=$BROWSER_GATE_RESULT" "rust=$RUST_RESULT"; do
             if [ "${job#*=}" != success ]; then
               echo "::error::${job%%=*} ended with ${job#*=}"
               status=1

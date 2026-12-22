@@ -3183,8 +3183,8 @@ mod tests {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(workflow).expect("ci.yml parses as YAML");
-        let steps = parsed["jobs"]["rust"]["steps"].as_sequence().unwrap();
-        let scope = steps
+        let steps = |job: &str| parsed["jobs"][job]["steps"].as_sequence().unwrap();
+        let scope = steps("rust")
             .iter()
             .find(|step| step["id"] == "scope")
             .and_then(|step| step["run"].as_str())
@@ -3209,19 +3209,23 @@ mod tests {
             );
             std::fs::remove_file(&output_path).unwrap();
         }
-        for name in ["cargo clippy", "cargo test with coverage"] {
-            let step = steps.iter().find(|s| s["name"] == name).unwrap();
+        for (job, name) in [
+            ("lint", "cargo clippy"),
+            ("rust", "cargo test with coverage"),
+        ] {
+            let step = steps(job).iter().find(|s| s["name"] == name).unwrap();
             assert_eq!(
                 step["if"],
                 "steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false"
             );
         }
-        let content = steps
+        let content = steps("checks")
             .iter()
             .find(|s| s["name"] == "gate the content tree with navigator")
             .unwrap();
+        assert!(content["if"].is_null());
         assert_eq!(
-            content["if"].as_str(),
+            parsed["jobs"]["checks"]["if"].as_str(),
             Some("github.event_name == 'pull_request'")
         );
         assert!(!workflow.contains("ops github check-signatures"));
