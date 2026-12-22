@@ -28,6 +28,7 @@ pub(super) async fn upload_all(
         .rsplit_once('/')
         .context("a filed message slug must have a parent directory")?;
     let mut used = HashSet::from([source_name.to_ascii_lowercase()]);
+    let mut untyped_used = used.clone();
     let inventory = client.list_documents().await?;
     provenance["attachment"] = serde_json::Value::Bool(true);
     let execution = DocumentExecution {
@@ -43,14 +44,24 @@ pub(super) async fn upload_all(
         let filename = dated_name(&attachment.filename, parsed.dated_at, &mut used);
         let slug = format!("{directory}/{filename}");
 
-        let extension = extension_or_bin(&attachment.filename);
-        let indexed = format!("{directory}/{index}.{extension}");
-        let raw_door = model::mail_attachments::slug(
-            &model::mail_attachments::eml_provenance_id(&parsed.message_ref),
-            index,
-            &attachment.filename,
-            received_on,
-        );
+        // The names an earlier filing may hold these bytes under. An unnamed
+        // part was once filed as `attachment.bin` whatever its media type.
+        let unnamed = attachment.filename
+            == model::mail_attachments::unnamed_part_filename(&attachment.content_type);
+        let untyped = if unnamed { "" } else { &attachment.filename };
+        let mut earlier = vec![format!(
+            "{directory}/{}",
+            dated_name(untyped, parsed.dated_at, &mut untyped_used)
+        )];
+        for name in [attachment.filename.as_str(), untyped] {
+            earlier.push(format!("{directory}/{index}.{}", extension_or_bin(name)));
+            earlier.push(model::mail_attachments::slug(
+                &model::mail_attachments::eml_provenance_id(&parsed.message_ref),
+                index,
+                name,
+                received_on,
+            ));
+        }
         let digest = model::documents::sha256_hex(&attachment.bytes);
         let current = inventory
             .iter()
@@ -61,7 +72,7 @@ pub(super) async fn upload_all(
                 && row
                     .slug
                     .as_deref()
-                    .is_some_and(|held| held == indexed || held == raw_door)
+                    .is_some_and(|held| earlier.iter().any(|name| name == held))
         });
         if let Some(existing) = prior {
             if let Some(root) = checkout {

@@ -464,9 +464,10 @@ navigator mail attachments "https://mail.google.com/mail/u/0/#inbox/18fa3bc2d4e5
   only to disk, never to stdout.
 - **Filenames.** Each file keeps its attachment's filename, with surrounding whitespace trimmed. A name with a path
   separator or a control character, or one that is empty or only dots, refuses the run before anything is written. Pass
-  `--only` to pick the other attachments. An unnamed part becomes `attachment-<n>.<ext>`, with the extension from its
-  MIME type. Two attachments with the same name and identical bytes produce one file. With different bytes, the later
-  one gets `-2`, `-3`, and so on before the extension.
+  `--only` to pick the other attachments. An unnamed part takes its name from its media type: `invite.ics` for a
+  calendar part, and otherwise `attachment` with that type's extension, or `.bin` when the type is unknown. `mail parse`
+  files the same name after the message date, as `<date>_invite.ics`. Two attachments with the same name and identical
+  bytes produce one file. With different bytes, the later one gets `-2`, `-3`, and so on before the extension.
 - **Never clobbers.** An existing file with identical bytes is left alone, so a re-run is idempotent. An existing file
   with different bytes refuses the whole run before anything is written.
 - **`--only <glob>`.** Writes only filenames matching the glob. `*` matches any run of characters and `?` matches one.

@@ -75,21 +75,6 @@ pub fn glob_matches(pattern: &str, name: &str) -> bool {
     pattern[p..].iter().all(|c| *c == '*')
 }
 
-/// The extension for an unnamed part, from its MIME type.
-fn extension_for(ctype: &str, subtype: &str) -> &'static str {
-    match (ctype, subtype) {
-        ("application", "pdf") => "pdf",
-        ("message", "rfc822") => "eml",
-        ("image", "png") => "png",
-        ("image", "jpeg" | "jpg") => "jpg",
-        ("image", "gif") => "gif",
-        ("text", "plain") => "txt",
-        ("text", "html") => "html",
-        ("text", "calendar") => "ics",
-        _ => "bin",
-    }
-}
-
 /// Walks a raw RFC 822 message and returns its attachments, named and
 /// filtered. Every name is checked before anything is returned, so a bad
 /// name refuses the whole run before a byte is written.
@@ -102,7 +87,7 @@ pub(super) fn extract(raw: &[u8], selection: &Selection<'_>) -> Result<Vec<Extra
         .parse(raw)
         .ok_or_else(|| anyhow!("the message is not a MIME email"))?;
     let mut found = Vec::new();
-    for (index, part) in message.attachments().enumerate() {
+    for part in message.attachments() {
         let (ctype, subtype) = part.content_type().map_or_else(
             || ("application".to_owned(), "octet-stream".to_owned()),
             |content_type| {
@@ -120,11 +105,8 @@ pub(super) fn extract(raw: &[u8], selection: &Selection<'_>) -> Result<Vec<Extra
         }
         let name = match part.attachment_name() {
             Some(name) => checked_filename(name)?,
-            None => format!(
-                "attachment-{}.{}",
-                index + 1,
-                extension_for(&ctype, &subtype)
-            ),
+            None => model::mail_attachments::unnamed_part_filename(&format!("{ctype}/{subtype}"))
+                .to_owned(),
         };
         if selection
             .only
@@ -437,12 +419,17 @@ bytes\r\n--b--\r\n";
     }
 
     #[test]
-    fn an_unnamed_part_gets_a_numbered_name_from_its_type() {
+    fn an_unnamed_part_is_named_from_its_type() {
         let raw = b"From: a@example.test\r\nSubject: x\r\nMIME-Version: 1.0\r\n\
 Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n\
---b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment\r\n\r\nbytes\r\n--b--\r\n";
+--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment\r\n\r\nbytes\r\n\
+--b\r\nContent-Type: text/calendar; charset=utf-8; method=REQUEST\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n\
+--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment\r\n\r\nother\r\n--b--\r\n";
         let attachments = extract(raw, &all()).unwrap();
-        assert_eq!(names(&attachments), ["attachment-1.pdf"]);
+        assert_eq!(
+            names(&attachments),
+            ["attachment.pdf", "invite.ics", "attachment-2.pdf"]
+        );
     }
 
     #[test]
@@ -636,23 +623,6 @@ Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain
                 ".hidden-2"
             ]
         );
-    }
-
-    #[test]
-    fn unnamed_parts_take_their_extension_from_the_mime_type() {
-        for (ctype, subtype, extension) in [
-            ("application", "pdf", "pdf"),
-            ("message", "rfc822", "eml"),
-            ("image", "png", "png"),
-            ("image", "jpeg", "jpg"),
-            ("image", "gif", "gif"),
-            ("text", "plain", "txt"),
-            ("text", "html", "html"),
-            ("text", "calendar", "ics"),
-            ("application", "zip", "bin"),
-        ] {
-            assert_eq!(extension_for(ctype, subtype), extension);
-        }
     }
 
     #[test]
