@@ -1606,6 +1606,12 @@ pub fn ops_notifier(
     }
 }
 
+/// Log why Slack refused a post. A workflow's durable error names only the
+/// failed step, so this line is the record of the reason.
+pub(crate) fn log_undelivered(channel: &str, error: &SlackBotError) {
+    tracing::warn!(channel, %error, "Slack post was not delivered");
+}
+
 /// Posts with a Slack bot to one channel.
 #[derive(Clone)]
 pub struct ChannelNotifier {
@@ -1629,6 +1635,7 @@ impl Notifier for ChannelNotifier {
         self.bot
             .post_message(&self.channel_id, &text)
             .await
+            .inspect_err(|error| log_undelivered(&self.channel_id, error))
             .map_err(|error| NotifyError::Transport(error.to_string()))
     }
 }
@@ -1788,6 +1795,73 @@ mod tests {
         );
         refused(refusing.replace_canvas("F1", "T", "b").await);
         assert!(refusing.canvas_writes().is_empty());
+    }
+
+    /// Collects formatted log lines for a test to read.
+    #[derive(Clone, Default)]
+    struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_channel_post_logs_the_reason_slack_gave() {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": false, "error": "not_in_channel"
+            })))
+            .mount(&server)
+            .await;
+        let bot = Arc::new(SlackBotClient::with_base_url(
+            "synthetic-token",
+            server.uri(),
+        ));
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+
+        super::ChannelNotifier::new(bot.clone(), "C0NOTICE")
+            .notify("notice".into())
+            .await
+            .unwrap_err();
+        #[cfg(feature = "dbos")]
+        assert!(
+            !crate::dbos_engine::post_once_keyed(
+                bot.as_ref(),
+                "C0ALERT",
+                "alert",
+                "key",
+                chrono::Utc::now()
+            )
+            .await
+        );
+
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        for channel in ["C0NOTICE", "C0ALERT"] {
+            if channel == "C0ALERT" && cfg!(not(feature = "dbos")) {
+                continue;
+            }
+            assert!(
+                logs.lines()
+                    .any(|line| line.contains(channel) && line.contains("not_in_channel")),
+                "{channel}: {logs}"
+            );
+        }
+        assert!(!logs.contains("synthetic-token"));
     }
 
     #[tokio::test]
