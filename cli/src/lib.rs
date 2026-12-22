@@ -49,6 +49,7 @@ pub mod release_pins;
 pub mod release_version;
 pub mod remote;
 pub mod scraper_config;
+pub mod serving_host;
 pub mod site_asset;
 pub mod slugless_mail_repair;
 pub mod snapshot_audit;

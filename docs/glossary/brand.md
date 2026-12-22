@@ -24,11 +24,12 @@ administration](../firm-and-brand-administration.md#brand-rows).
 
 ## Engagement identity
 
-The Project manifest's `project.brand` selects the Brand for the engagement. `project.host` names the firm's host, the
-only host that serves the workspace and `navigator` sign-in; a Brand's client site cannot stand in for it. Without
-`project.brand`, the letterhead wears the Brand of the firm's host. The live Project provides the authoritative Firm and
-Brand. The agreement, legal-party text and signature identify the legal [Firm](firm.md) associated with the Brand and
-Project, even when its name differs from the Brand's display name.
+The Project manifest's `project.brand` selects the Brand for the engagement. `project.host` names the deployment's
+canonical host, the only host that serves the workspace and `navigator` sign-in, or a Brand's `www` host on that
+deployment; the CLI asks the Brand host's `/version` for the canonical host and works there. Without `project.brand`,
+the letterhead wears the Brand of the firm's host. The live Project provides the authoritative Firm and Brand. The
+agreement, legal-party text and signature identify the legal [Firm](firm.md) associated with the Brand and Project, even
+when its name differs from the Brand's display name.
 
 The CLI letterhead resolver uses the compiled House Brand registry and refuses a missing or unknown host or an unknown
 declared key. A runtime Brand row alone supplies no routable host or compiled letterhead. The Firm/Brand pair is checked

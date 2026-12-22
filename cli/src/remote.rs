@@ -44,7 +44,11 @@ struct UploadSessionExpired(String);
 /// Resolve `(base_url, bearer_token)` for `host`, erroring clearly when
 /// there's no login or the stored token has expired.
 pub fn resolve(host: Option<&str>) -> Result<(String, String)> {
-    let creds = credentials::load(&default_credentials_path())?;
+    let mut creds = credentials::load(&default_credentials_path())?;
+    if let Some(host) = host {
+        crate::serving_host::learn_before_request(host, &creds);
+        creds = credentials::load(&default_credentials_path())?;
+    }
     let base = resolve_base(host, &creds)?;
     let cred: &HostCredential = creds
         .get(&base)
@@ -7531,6 +7535,9 @@ async fn fetch_project_list_with(
                 if status == reqwest::StatusCode::UNAUTHORIZED {
                     return Err(UploadSessionExpired(base.to_string()).into());
                 }
+                if status == reqwest::StatusCode::NOT_FOUND {
+                    return Err(not_a_workspace_host(base).await);
+                }
                 failure = format!("{status}: {}", trimmed_body(&body));
                 retryable_lookup_status(status)
             }
@@ -7554,6 +7561,20 @@ async fn fetch_project_list_with(
         tokio::time::sleep(delay * attempt).await;
     }
     unreachable!("the final attempt returns")
+}
+
+/// A host that answers `/app` with 404 serves only client pages. Name the
+/// canonical host its deployment reports, rather than its HTML 404 page.
+async fn not_a_workspace_host(base: &str) -> anyhow::Error {
+    match crate::serving_host::canonical_host(base).await {
+        Some(canonical) => anyhow!(
+            "{base} serves only client pages; this deployment's workspace answers on \
+             {canonical}: pass --host {canonical}"
+        ),
+        None => anyhow!(
+            "{base} serves no Navigator workspace (/app); pass --host with your firm's host"
+        ),
+    }
 }
 
 /// A response body as one short line: markup tags dropped, whitespace
@@ -12755,10 +12776,45 @@ mod tests {
             if status == 401 {
                 assert!(error.downcast_ref::<UploadSessionExpired>().is_some());
             } else {
-                assert!(format!("{error:#}").contains("404"));
+                assert!(format!("{error:#}").contains("serves no Navigator workspace"));
             }
-            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+            let lookups = server.received_requests().await.unwrap();
+            assert_eq!(
+                lookups
+                    .iter()
+                    .filter(|request| request.url.path() == "/app/api/projects")
+                    .count(),
+                1
+            );
         }
+    }
+
+    /// A Brand host's 404 names the canonical host its deployment reports
+    /// instead of printing its HTML 404 page.
+    #[tokio::test]
+    async fn a_brand_hosts_404_names_the_canonical_host() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(
+                ResponseTemplate::new(404).set_body_string("<html><h1>Not found</h1></html>"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/version"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"canonical_host": "www.firm.example.test"})),
+            )
+            .mount(&server)
+            .await;
+        let error = format!("{:#}", lookup(&server).await.unwrap_err());
+        assert!(
+            error.contains("pass --host www.firm.example.test"),
+            "{error}"
+        );
+        assert!(!error.contains("Not found"), "{error}");
     }
 
     #[tokio::test]

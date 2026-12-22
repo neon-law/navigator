@@ -96,6 +96,11 @@ async fn login(
     progress: &mut (impl Write + Send),
     interactive_change: bool,
 ) -> Result<String> {
+    // A host with its own session is its own serving host.
+    let creds = credentials::load(&credentials::default_credentials_path()).unwrap_or_default();
+    if creds.get(&credentials::origin(host)).is_none() {
+        crate::serving_host::learn([host]).await;
+    }
     let base = base_url(host);
     ensure_firm_host(&base).await?;
 

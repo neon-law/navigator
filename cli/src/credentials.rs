@@ -28,6 +28,21 @@ use serde::{Deserialize, Serialize};
 pub struct Credentials {
     #[serde(default)]
     pub hosts: BTreeMap<String, HostCredential>,
+    /// Each host's serving deployment host, as that deployment reported it on
+    /// `/version` (see [`crate::serving_host`]): a Brand's `www` host maps to
+    /// the canonical host that serves its workspace, API and CLI sign-in, and
+    /// a canonical host maps to itself.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub served_by: BTreeMap<String, ServedBy>,
+}
+
+/// Where one host's workspace and API answer, and when that was read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServedBy {
+    /// The serving deployment's canonical base URL.
+    pub base: String,
+    /// Unix epoch seconds the deployment last reported it.
+    pub checked_at: i64,
 }
 
 /// One host's stored login: the bearer token and the identity + expiry
@@ -91,14 +106,49 @@ impl Credentials {
     }
 }
 
-/// Normalize a `--host` value into a base URL. A bare hostname gets
-/// `https://`. An explicit `http://` is honored ONLY for a loopback host
-/// (the KIND / local-dev case); for any other host it is upgraded to
-/// `https://` so the 8h bearer token is never sent in the clear to a
-/// remote origin (a typo'd or malicious `--host` can't downgrade us). A
-/// trailing slash is trimmed so the key is stable.
+/// Normalize a `--host` value into the base URL of the deployment host that
+/// serves it. A bare hostname gets `https://`. An explicit `http://` is
+/// honored ONLY for a loopback host (the KIND / local-dev case); for any other
+/// host it is upgraded to `https://` so the 8h bearer token is never sent in
+/// the clear to a remote origin (a typo'd or malicious `--host` can't
+/// downgrade us). A trailing slash is trimmed so the key is stable.
+///
+/// A host whose deployment reported a different canonical host (a Brand's
+/// `www` host, which serves only client pages) resolves to that canonical
+/// host, so its session, API calls, and host checks all name one deployment.
+/// [`origin`] is the host itself, for links a client opens.
 #[must_use]
 pub fn base_url(host: &str) -> String {
+    let origin = origin(host);
+    served_by_path()
+        .and_then(|path| load(&path).ok())
+        .and_then(|creds| {
+            creds
+                .served_by
+                .get(&origin)
+                .map(|served| served.base.clone())
+        })
+        .unwrap_or(origin)
+}
+
+/// The file that records serving hosts. A unit test reads only a file it
+/// installed, never the developer's own credentials.
+#[cfg(test)]
+pub(crate) fn served_by_path() -> Option<PathBuf> {
+    crate::test_paths::CREDENTIALS.with(|slot| slot.borrow().clone())
+}
+
+/// The file that records serving hosts: the credentials file.
+#[cfg(not(test))]
+#[allow(clippy::unnecessary_wraps)] // the test build has no file to read
+pub(crate) fn served_by_path() -> Option<PathBuf> {
+    Some(default_credentials_path())
+}
+
+/// Normalize a `--host` value into its own base URL, with no serving-host
+/// resolution: the scheme and trailing-slash rules of [`base_url`].
+#[must_use]
+pub fn origin(host: &str) -> String {
     let h = host.trim().trim_end_matches('/');
     if let Some(authority) = h.strip_prefix("http://") {
         if is_loopback_host(authority) {
@@ -289,6 +339,35 @@ mod tests {
         assert_eq!(base_url("www.neonlaw.com/"), "https://www.neonlaw.com");
         assert_eq!(base_url("http://localhost:8080"), "http://localhost:8080");
         assert_eq!(base_url("http://localhost:8080/"), "http://localhost:8080");
+    }
+
+    #[test]
+    fn a_reported_serving_host_resolves_a_brand_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let mut creds = Credentials::default();
+        creds.served_by.insert(
+            "https://www.brand.example.test".into(),
+            ServedBy {
+                base: "https://www.firm.example.test".into(),
+                checked_at: 1,
+            },
+        );
+        save(&path, &creds).unwrap();
+        let _path = crate::test_paths::Override::new(&crate::test_paths::CREDENTIALS, path);
+        let resolved = (
+            base_url("www.brand.example.test/"),
+            origin("www.brand.example.test/"),
+            base_url("www.other.example.test"),
+        );
+        assert_eq!(
+            resolved,
+            (
+                "https://www.firm.example.test".to_owned(),
+                "https://www.brand.example.test".to_owned(),
+                "https://www.other.example.test".to_owned(),
+            )
+        );
     }
 
     #[test]

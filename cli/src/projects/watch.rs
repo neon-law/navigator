@@ -224,6 +224,11 @@ pub async fn run_sync(host: &str, dir: Option<&Path>, dry_run: bool, verbose: bo
             ExitCode::FAILURE
         };
     }
+    crate::serving_host::learn(super::repoint::checkout_hosts(&dir)).await;
+    if let Err(error) = super::repoint::run(&dir, host, dry_run).await {
+        eprintln!("navigator sync: {error:#}");
+        return ExitCode::FAILURE;
+    }
     if dry_run {
         return run_preview(host, &dir, verbose).await;
     }

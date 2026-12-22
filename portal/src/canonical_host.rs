@@ -40,6 +40,9 @@
 //! admitted so canonical-host enforcement cannot bounce it back to a different
 //! public host. Health probes remain exempt.
 //!
+//! The staging deployment (`NAVIGATOR_STAGING=true`) holds only sample matters
+//! and has no public face: its `/` redirects to `/auth/login`.
+//!
 //! Locally there is no DNS standing in for a second brand's real hostname, so
 //! [`CanonicalHost`] also carries a *local port map*: a `BrandKey` a
 //! developer reached by binding one of its own local ports (see
@@ -64,6 +67,7 @@ pub struct CanonicalHost {
     local_ports: BTreeMap<u16, BrandKey>,
     sign_in_origin: Option<url::Url>,
     slack_callback_host: Option<String>,
+    staging: bool,
 }
 
 impl CanonicalHost {
@@ -79,6 +83,7 @@ impl CanonicalHost {
         )
         .with_local_ports(local_brand_ports_from_lookup(|k| std::env::var(k).ok()))
         .with_slack_callback_host(std::env::var("NAVIGATOR_SLACK_CALLBACK_HOST").ok())
+        .with_staging(store::config::staging_from(|key| std::env::var(key).ok()).unwrap_or(false))
     }
 
     #[must_use]
@@ -88,7 +93,16 @@ impl CanonicalHost {
             local_ports: BTreeMap::new(),
             sign_in_origin: None,
             slack_callback_host: None,
+            staging: false,
         }
+    }
+
+    /// Mark the deployment as staging (`NAVIGATOR_STAGING=true`). Staging holds
+    /// only sample matters and has no public face: its `/` goes to sign-in.
+    #[must_use]
+    pub fn with_staging(mut self, staging: bool) -> Self {
+        self.staging = staging;
+        self
     }
 
     /// Attach the local port → brand overrides this deployment resolved.
@@ -295,6 +309,9 @@ pub async fn resolve_brand_and_enforce_host(
     }
     if let Some(detour) = raw_host.and_then(|host| sign_in_detour(&cfg, host, req.uri())) {
         return detour;
+    }
+    if cfg.staging && req.uri().path() == "/" {
+        return Redirect::to("/auth/login").into_response();
     }
     // The local port map takes the full authority — a bound local port
     // forces its brand regardless of hostname, since `localhost` (or any
@@ -542,6 +559,106 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), expected, "{host}{path}");
+        }
+    }
+
+    /// Production: the workspace and CLI sign-in answer on the canonical
+    /// host alone, and every admitted Brand `www` host keeps its `/portal`
+    /// pages.
+    #[tokio::test]
+    async fn production_serves_the_workspace_on_the_firm_host_and_portals_on_every_brand() {
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use axum::{middleware, Router};
+        use tower::ServiceExt as _;
+
+        let firm = "www.guiebshook.com";
+        let config = CanonicalHost::new(Some(firm.into()))
+            .with_sign_in_origin(Some(&format!("https://{firm}/auth/callback")));
+        let app = Router::new()
+            .fallback(|| async { StatusCode::NO_CONTENT })
+            .layer(middleware::from_fn_with_state(
+                config,
+                super::resolve_brand_and_enforce_host,
+            ));
+        let call = |host: &'static str, path: &'static str| {
+            let app = app.clone();
+            async move {
+                app.oneshot(
+                    Request::get(path)
+                        .header(header::HOST, host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+            }
+        };
+        for path in ["/app/lawyer", "/auth/cli/start", "/portal/projects"] {
+            assert_eq!(call(firm, path).await, StatusCode::NO_CONTENT, "{path}");
+        }
+        for (_, host) in views::brand::live_brand_hosts() {
+            if host == firm {
+                continue;
+            }
+            assert_eq!(
+                call(host, "/portal/projects").await,
+                StatusCode::NO_CONTENT,
+                "{host}"
+            );
+            for path in ["/app/lawyer", "/auth/cli/start", "/auth/cli/whoami"] {
+                assert_eq!(
+                    call(host, path).await,
+                    StatusCode::NOT_FOUND,
+                    "{host}{path}"
+                );
+            }
+        }
+    }
+
+    /// Staging has no public face: its home page sends a visitor to sign-in,
+    /// and every other path is served as usual. Production keeps its home page.
+    #[tokio::test]
+    async fn the_staging_home_page_redirects_to_sign_in() {
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use axum::{middleware, Router};
+        use tower::ServiceExt as _;
+
+        let host = views::brand::STAGING_HOST;
+        for (staging, path, expected, location) in [
+            (true, "/", StatusCode::SEE_OTHER, Some("/auth/login")),
+            (true, "/auth/login", StatusCode::NO_CONTENT, None),
+            (true, "/portal/projects", StatusCode::NO_CONTENT, None),
+            (false, "/", StatusCode::NO_CONTENT, None),
+        ] {
+            let config = CanonicalHost::new(Some(host.into()))
+                .with_sign_in_origin(Some(&format!("https://{host}/auth/callback")))
+                .with_staging(staging);
+            let response = Router::new()
+                .fallback(|| async { StatusCode::NO_CONTENT })
+                .layer(middleware::from_fn_with_state(
+                    config,
+                    super::resolve_brand_and_enforce_host,
+                ))
+                .oneshot(
+                    Request::get(path)
+                        .header(header::HOST, host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "staging={staging} {path}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|value| value.to_str().ok()),
+                location,
+                "staging={staging} {path}"
+            );
         }
     }
 

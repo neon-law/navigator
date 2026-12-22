@@ -235,6 +235,29 @@ impl Coordinates {
     }
 }
 
+/// The canary's hostname is not enough: its deployment must report
+/// `staging: true` on `/version`, so a canary whose host serves production
+/// data is refused before any rollout side effect.
+async fn confirm_staging_deployment(host: &str) -> Result<()> {
+    let version: Value = crate::remote::authenticated_client_builder(host)?
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?
+        .get(format!("{host}/version"))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .with_context(|| format!("read the staging deployment's version at {host}"))?
+        .json()
+        .await
+        .with_context(|| format!("read the staging deployment's version at {host}"))?;
+    ensure!(
+        version["staging"] == true,
+        "the selected staging Project's deployment at {host} does not report staging; \
+         select a canary on the staging deployment"
+    );
+    Ok(())
+}
+
 /// The forge host and organization of the checkout's `origin`.
 fn checkout_forgejo_repository(dir: &Path) -> Result<Option<(String, String)>> {
     if !dir.join(".git").exists() {
@@ -430,7 +453,9 @@ async fn bump_approved(
         model::archive_receipts::valid_rollout_id(rollout_id),
         "rollout IDs are 3 to 96 lowercase letters, digits, '.', '_' or '-'"
     );
-    let mut fleet = Fleet::read(&workspace_root::selected(dir)?, excluded, staging_project)?;
+    let root = workspace_root::selected(dir)?;
+    crate::serving_host::learn(crate::projects::repoint::checkout_hosts(&root)).await;
+    let mut fleet = Fleet::read(&root, excluded, staging_project)?;
     if let Some(head) = approved_head {
         let object = format!("{head}^{{commit}}");
         let matching = std::iter::once(&fleet.staging)
@@ -487,6 +512,12 @@ async fn bump_approved(
         tag == crate::cli_version(),
         "run the bump with Navigator {tag} to generate its Project files"
     );
+    let code = fleet
+        .staging
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("missing staging Project name")?;
+    confirm_staging_deployment(&Coordinates::read(&fleet.staging, code)?.host).await?;
     let home = std::env::home_dir().context("cannot locate the private release ledger")?;
     let mut ledger = Ledger::open(&home, tag)?;
     ledger.bind_scope(
@@ -1794,6 +1825,45 @@ mod tests {
         assert!(refusal("matter")
             .unwrap()
             .contains("project.host is missing"));
+        Ok(())
+    }
+
+    /// The canary's deployment decides staging: one that reports
+    /// `staging: true` is accepted, and one that reports production, reports
+    /// nothing, or cannot be read is refused.
+    #[tokio::test]
+    async fn the_canary_deployment_must_report_staging() -> Result<()> {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        for (body, accepted) in [
+            (json!({"release":"26.12.21","staging":true}), true),
+            (json!({"release":"26.12.21","staging":false}), false),
+            (json!({"release":"26.12.21","staging":null}), false),
+            (json!({"release":"26.12.21"}), false),
+        ] {
+            let site = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/version"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+                .mount(&site)
+                .await;
+            let outcome = confirm_staging_deployment(&site.uri()).await;
+            assert_eq!(outcome.is_ok(), accepted, "{body}");
+            if let Err(error) = outcome {
+                assert!(
+                    error.to_string().contains("does not report staging"),
+                    "{error:#}"
+                );
+            }
+        }
+        let missing = MockServer::start().await;
+        let error = confirm_staging_deployment(&missing.uri())
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("staging deployment's version"),
+            "{error:#}"
+        );
         Ok(())
     }
 
