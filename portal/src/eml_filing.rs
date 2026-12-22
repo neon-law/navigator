@@ -5,9 +5,8 @@
 //! export), so no per-machine Gmail OAuth grant is involved: the door parses
 //! the MIME here and files the message through the same
 //! `(channel, source_ref)` idempotent ingest every email Communication uses.
-//! An optional `mailbox` — the firm address the filing lawyer files from —
-//! decides direction by comparing it to the message's `From`; without it the
-//! message files as inbound.
+//! The handler decides direction from the Firm's own addresses, on the sender
+//! and on every recipient ([`header_addresses`]).
 
 /// Reasons a raw `.eml` cannot file.
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +33,24 @@ pub fn reference_sender_matches(from: &str, mailbox: &str) -> bool {
     !mailbox.is_empty() && address.eq_ignore_ascii_case(mailbox)
 }
 
+/// The addresses in a formatted `To` or `Cc` header, each as `Name <a@b>` or
+/// `a@b`. A comma inside a display name stays with the address it precedes.
+#[must_use]
+pub fn header_addresses(header: &str) -> Vec<String> {
+    let mut addresses = Vec::new();
+    let mut name = String::new();
+    for piece in header.split(',') {
+        if !name.is_empty() {
+            name.push(',');
+        }
+        name.push_str(piece);
+        if piece.contains('@') {
+            addresses.push(std::mem::take(&mut name).trim().to_owned());
+        }
+    }
+    addresses
+}
+
 /// One raw `.eml` parsed into everything filing needs. Pure, so the door's
 /// tests and the handler agree on shape by construction.
 pub struct ParsedEml {
@@ -45,12 +62,15 @@ pub struct ParsedEml {
     /// (angle brackets dropped), or a content digest for messages that never
     /// carried one.
     pub source_ref: String,
-    /// `inbound`, unless the optional mailbox matches `From`.
+    /// `inbound`, unless the optional mailbox matches `From`; the handler
+    /// settles it against the Firm's own addresses.
     pub direction: &'static str,
     /// `From` header text, `Name <a@b>` when a display name is present.
     pub from: String,
     /// `To` header text, same shape.
     pub to: String,
+    /// `Cc` header text, same shape.
+    pub cc: String,
     pub subject: Option<String>,
     /// The Date header as an RFC 3339 instant (read as UTC).
     pub at: String,
@@ -87,6 +107,7 @@ pub fn parse_eml(raw: &[u8], mailbox: Option<&str>) -> Result<ParsedEml, EmlPars
         .unwrap_or_default();
     let from = address_text(message.from());
     let to = address_text(message.to());
+    let cc = address_text(message.cc());
     let direction = match mailbox {
         Some(mailbox) if from_address(message.from()) == mailbox.trim().to_ascii_lowercase() => {
             "outbound"
@@ -116,6 +137,7 @@ pub fn parse_eml(raw: &[u8], mailbox: Option<&str>) -> Result<ParsedEml, EmlPars
         direction,
         from,
         to,
+        cc,
         subject: message.subject().map(str::to_string),
         at,
         body,
@@ -196,6 +218,15 @@ fn from_address(address: Option<mail_parser::AddressList<'_>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_addresses_keep_a_comma_inside_a_display_name() {
+        assert_eq!(
+            header_addresses("Example, Pat <pat@example.test>, desk@example.test"),
+            ["Example, Pat <pat@example.test>", "desk@example.test"]
+        );
+        assert!(header_addresses("").is_empty());
+    }
 
     const PLAIN: &str = "Message-ID: <abc-123@example.test>\r\n\
 From: Client <client@example.test>\r\n\

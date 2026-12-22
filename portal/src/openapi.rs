@@ -7880,8 +7880,8 @@ fn canonical_document(base: &str) -> Value {
                   "properties": {
                     "raw_base64": { "type": "string", "description": "The raw .eml message, base64-encoded" },
                     "gmail_message_id": { "type": "string", "description": "Optional Gmail message ID. For reference filing, records the mailbox-scoped identifier alongside the RFC 822 source reference." },
-                    "gmail_sent": { "type": "boolean", "description": "The Gmail SENT label, used for direction even when the sender uses an alias" },
-                    "mailbox": { "type": "string", "description": "The firm mailbox filing the message; matching From marks it outbound" },
+                    "gmail_sent": { "type": "boolean", "description": "The Gmail SENT label. True marks the message as sent by the Firm whatever address it left from. False proves nothing: the sender's address decides, because a colleague's email carries no SENT label in this mailbox." },
+                    "mailbox": { "type": "string", "description": "The firm mailbox filing the message. A From that is this mailbox, an address of a member of the Project's Firm, or an address on a domain of that Firm's Brands files as outbound, or as internal when every recipient is also the Firm's." },
                     "kind": {
                       "type": "string",
                       "description": "Required asset-lane document classification when the message carries attachments.",
@@ -7897,7 +7897,7 @@ fn canonical_document(base: &str) -> Value {
               "200": { "description": "Dry run, or a replay of an already-filed message", "content": { "application/json": { "schema": {
                 "type": "object", "required": ["source_ref", "direction", "deduped", "attachments", "filed"], "properties": {
                   "source_ref": { "type": "string" },
-                  "direction": { "type": "string", "enum": ["inbound", "outbound"] },
+                  "direction": { "type": "string", "enum": ["inbound", "outbound", "internal"] },
                   "deduped": { "type": "boolean" },
                   "communication_id": { "type": "string", "format": "uuid" },
                   "attachments": { "type": "array", "items": { "type": "object", "required": ["filename", "content_type", "size_bytes"], "properties": {
@@ -7912,7 +7912,7 @@ fn canonical_document(base: &str) -> Value {
               "201": { "description": "The message filed as a Communication, with one pointer per filed attachment", "content": { "application/json": { "schema": {
                 "type": "object", "required": ["source_ref", "direction", "deduped", "attachments", "filed"], "properties": {
                   "source_ref": { "type": "string" },
-                  "direction": { "type": "string", "enum": ["inbound", "outbound"] },
+                  "direction": { "type": "string", "enum": ["inbound", "outbound", "internal"] },
                   "deduped": { "type": "boolean" },
                   "communication_id": { "type": "string", "format": "uuid" },
                   "attachments": { "type": "array", "items": { "type": "object" } },

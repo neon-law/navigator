@@ -10417,7 +10417,8 @@ pub(crate) async fn file_mail_attachments(
 struct EmlUploadRequest {
     /// Provider message ID, scoped by the filing mailbox for Gmail deduplication.
     gmail_message_id: Option<String>,
-    /// Gmail's SENT label determines direction independently of sending aliases.
+    /// Gmail's SENT label. Present, the message went out whatever address it
+    /// was sent from; absent, the Firm's own addresses decide.
     gmail_sent: Option<bool>,
     /// The raw RFC 822 message, base64-encoded: bytes the caller already
     /// holds (a saved copy, a downloaded export), so no per-machine Gmail
@@ -10461,6 +10462,8 @@ struct EmlUploadRequest {
     from: Option<String>,
     /// The message's `To` addresses, comma-joined; reference filings only.
     to: Option<String>,
+    /// The message's `Cc` addresses, comma-joined; reference filings only.
+    cc: Option<String>,
     /// The message subject; reference filings only.
     subject: Option<String>,
     /// The plain-text body as the filing CLI parsed it; reference filings
@@ -10574,6 +10577,7 @@ async fn eml_upload_door(
             input.source_ref.as_deref(),
             input.from.as_deref(),
             input.to.as_deref(),
+            input.cc.as_deref(),
             input.subject.as_deref(),
             input.text_body.as_deref(),
             input.occurred_at.as_deref(),
@@ -10642,11 +10646,11 @@ async fn file_raw_eml(
         };
     }
     let db = &state.application_store;
-    let sent = match input.gmail_sent {
-        Some(sent) => sent,
-        None => firm_sent(db, lawyer, id, mailbox.as_deref(), &parsed.from).await?,
-    };
-    parsed.direction = if sent { "outbound" } else { "inbound" };
+    let parties = FirmAddresses::load(db, lawyer, id, mailbox.as_deref())
+        .await?
+        .parties(input.gmail_sent, &parsed.from, &parsed.to, &parsed.cc)
+        .await?;
+    parsed.direction = parties.direction;
     let has_attachments = !parsed.attachments.is_empty();
     let kind = input
         .kind
@@ -10684,7 +10688,7 @@ async fn file_raw_eml(
             .into_response());
     }
     Box::pin(file_parsed_eml(
-        state, id, lawyer, parsed, kind, visibility, &raw,
+        state, id, lawyer, parsed, &parties, kind, visibility, &raw,
     ))
     .await
 }
@@ -10712,37 +10716,120 @@ fn gmail_source_ref(
     ))
 }
 
-/// Whether a message without Gmail label evidence went out from the Firm: its
-/// From is the filing mailbox, an address of the filing lawyer's own Person
-/// (primary or alias), or an address on a domain of the Project's Firm's
-/// Brands.
-async fn firm_sent(
-    db: &store::application_store::ApplicationStore,
-    lawyer: &LawyerSession,
-    project_id: Uuid,
-    mailbox: Option<&str>,
-    from: &str,
-) -> Result<bool, ApiError> {
-    if mailbox.is_some_and(|mailbox| crate::eml_filing::reference_sender_matches(from, mailbox)) {
-        return Ok(true);
-    }
-    let address = crate::inbox::extract_addr(from);
-    if let Some(person) = store::persons::find_by_any_email(db, &address).await? {
-        if lawyer.0.person_id == Some(person.id) {
-            return Ok(true);
+/// Which way a filed message went, and who is on the other side of it.
+struct MailParties {
+    direction: &'static str,
+    counterparty: String,
+}
+
+impl MailParties {
+    /// The email channel the direction files on. Mail between Firm addresses
+    /// is the Firm's own sent mail, kept out of every client view by its
+    /// `internal` direction.
+    fn channel(&self) -> &'static str {
+        if self.direction == store::communications::direction::INBOUND {
+            store::communications::channel::EMAIL_INBOUND
+        } else {
+            store::communications::channel::EMAIL_OUTBOUND
         }
     }
-    let Some(firm) = store::projects::find_by_id(db, project_id)
-        .await
-        .map_err(|error| ApiError::Db(error.to_string()))?
-        .and_then(|project| project.firm_id)
-    else {
-        return Ok(false);
-    };
-    let brands = store::brands::for_firm(db, firm)
-        .await
-        .map_err(|error| ApiError::Db(error.to_string()))?;
-    Ok(store::brand_domains::DomainPolicy::from_brands(&brands).admits(&address))
+}
+
+/// The addresses that speak for the Firm on one matter: the filing mailbox,
+/// every address (primary or alias) of the filing lawyer and of the Project
+/// Firm's members, and any address on a domain of that Firm's Brands.
+struct FirmAddresses<'a> {
+    db: &'a store::application_store::ApplicationStore,
+    mailbox: Option<&'a str>,
+    people: std::collections::HashSet<Uuid>,
+    domains: store::brand_domains::DomainPolicy,
+}
+
+impl<'a> FirmAddresses<'a> {
+    async fn load(
+        db: &'a store::application_store::ApplicationStore,
+        lawyer: &LawyerSession,
+        project_id: Uuid,
+        mailbox: Option<&'a str>,
+    ) -> Result<Self, ApiError> {
+        let mut firm = Self {
+            db,
+            mailbox,
+            people: lawyer.0.person_id.into_iter().collect(),
+            domains: store::brand_domains::DomainPolicy::default(),
+        };
+        let project = store::projects::find_by_id(db, project_id)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
+        if let Some(id) = project.and_then(|project| project.firm_id) {
+            let members = store::firms::memberships_for_firm(db, id)
+                .await
+                .map_err(|error| ApiError::Db(error.to_string()))?;
+            firm.people
+                .extend(members.into_iter().map(|member| member.person_id));
+            let brands = store::brands::for_firm(db, id)
+                .await
+                .map_err(|error| ApiError::Db(error.to_string()))?;
+            firm.domains = store::brand_domains::DomainPolicy::from_brands(&brands);
+        }
+        Ok(firm)
+    }
+
+    async fn holds(&self, party: &str) -> Result<bool, ApiError> {
+        if self
+            .mailbox
+            .is_some_and(|mailbox| crate::eml_filing::reference_sender_matches(party, mailbox))
+        {
+            return Ok(true);
+        }
+        let address = crate::inbox::extract_addr(party);
+        if self.domains.admits(&address) {
+            return Ok(true);
+        }
+        Ok(store::persons::find_by_any_email(self.db, &address)
+            .await?
+            .is_some_and(|person| self.people.contains(&person.id)))
+    }
+
+    /// Settle a message's direction. Gmail's SENT label proves a message went
+    /// out; its absence proves nothing, because a colleague's mail carries no
+    /// such label in this mailbox. A message whose every named recipient is
+    /// also the Firm's is internal.
+    async fn parties(
+        &self,
+        gmail_sent: Option<bool>,
+        from: &str,
+        to: &str,
+        cc: &str,
+    ) -> Result<MailParties, ApiError> {
+        use store::communications::direction::{INBOUND, INTERNAL, OUTBOUND};
+        if gmail_sent != Some(true) && !self.holds(from).await? {
+            return Ok(MailParties {
+                direction: INBOUND,
+                counterparty: from.to_owned(),
+            });
+        }
+        let mut named = false;
+        for header in [to, cc] {
+            let mut outside = Vec::new();
+            for party in crate::eml_filing::header_addresses(header) {
+                named = true;
+                if !self.holds(&party).await? {
+                    outside.push(party);
+                }
+            }
+            if !outside.is_empty() {
+                return Ok(MailParties {
+                    direction: OUTBOUND,
+                    counterparty: outside.join(", "),
+                });
+            }
+        }
+        Ok(MailParties {
+            direction: if named { INTERNAL } else { OUTBOUND },
+            counterparty: to.to_owned(),
+        })
+    }
 }
 
 /// The signed-in lawyer's own address, the mailbox a request without one
@@ -10774,32 +10861,18 @@ fn eml_attachments(parsed: &crate::eml_filing::ParsedEml) -> Vec<EmlUploadAttach
 /// The filing half of the .eml door: ingest the parsed message as a
 /// Communication, file its attachments, and report the outcome. Validation
 /// and the dry-run report stay in the handler above.
+#[allow(clippy::too_many_arguments)]
 async fn file_parsed_eml(
     state: &ApiState,
     project_id: Uuid,
     lawyer: &LawyerSession,
     parsed: crate::eml_filing::ParsedEml,
+    parties: &MailParties,
     kind: Option<&str>,
     visibility: &'static str,
     raw: &[u8],
 ) -> Result<Response, ApiError> {
     let attachments = eml_attachments(&parsed);
-    let (channel, direction) = if parsed.direction == "outbound" {
-        (
-            store::communications::channel::EMAIL_OUTBOUND,
-            store::communications::direction::OUTBOUND,
-        )
-    } else {
-        (
-            store::communications::channel::EMAIL_INBOUND,
-            store::communications::direction::INBOUND,
-        )
-    };
-    let counterparty = if parsed.direction == "outbound" {
-        &parsed.to
-    } else {
-        &parsed.from
-    };
     // Keep the request future small while the raw source is ingested.
     let raw_asset = Box::pin(store::assets::ingest_content(
         &state.application_store,
@@ -10814,10 +10887,10 @@ async fn file_parsed_eml(
         &state.application_store,
         &store::communications::IngestArgs {
             project_id,
-            channel,
-            direction,
+            channel: parties.channel(),
+            direction: parties.direction,
             author_person_id: Some(author_person_id),
-            counterparty: Some(counterparty),
+            counterparty: Some(&parties.counterparty),
             subject: parsed.subject.as_deref(),
             body: &parsed.body,
             source_ref: Some(&parsed.source_ref),
@@ -10895,6 +10968,7 @@ async fn file_eml_reference(
     source_ref: Option<&str>,
     from: Option<&str>,
     to: Option<&str>,
+    cc: Option<&str>,
     subject: Option<&str>,
     text_body: Option<&str>,
     occurred_at: Option<&str>,
@@ -10937,25 +11011,26 @@ async fn file_eml_reference(
         Some(mailbox) => Some(mailbox),
         None => filing_lawyer_mailbox(&state.application_store, lawyer).await?,
     };
-    let outbound = match gmail_sent {
-        Some(sent) => sent,
-        None => {
-            firm_sent(
-                &state.application_store,
-                lawyer,
-                project_id,
-                mailbox.as_deref(),
-                from,
-            )
-            .await?
-        }
-    };
+    let parties = FirmAddresses::load(
+        &state.application_store,
+        lawyer,
+        project_id,
+        mailbox.as_deref(),
+    )
+    .await?
+    .parties(
+        gmail_sent,
+        from,
+        to.unwrap_or_default(),
+        cc.unwrap_or_default(),
+    )
+    .await?;
     if dry_run {
         return Ok((
             StatusCode::OK,
             Json(EmlUploadResponse {
                 source_ref: source_ref.to_string(),
-                direction: if outbound { "outbound" } else { "inbound" }.to_string(),
+                direction: parties.direction.to_string(),
                 deduped: false,
                 communication_id: None,
                 attachments: Vec::new(),
@@ -10973,11 +11048,10 @@ async fn file_eml_reference(
         attachment_documents,
         source_ref,
         from,
-        to,
+        &parties,
         subject,
         text_body,
         occurred_at,
-        outbound,
         gmail_source,
     )
     .await
@@ -10992,11 +11066,10 @@ async fn file_validated_eml_reference(
     attachment_documents: Vec<Uuid>,
     source_ref: &str,
     from: &str,
-    to: Option<&str>,
+    parties: &MailParties,
     subject: Option<&str>,
     text_body: &str,
     occurred_at: &str,
-    outbound: bool,
     gmail_source: Option<&str>,
 ) -> Result<Response, ApiError> {
     let source = store::assets::find_by_id(&state.application_store, source_document)
@@ -11030,34 +11103,22 @@ async fn file_validated_eml_reference(
             ));
         }
     }
-    let (channel, direction) = if outbound {
-        (
-            store::communications::channel::EMAIL_OUTBOUND,
-            store::communications::direction::OUTBOUND,
-        )
-    } else {
-        (
-            store::communications::channel::EMAIL_INBOUND,
-            store::communications::direction::INBOUND,
-        )
-    };
-    let counterparty = if outbound { to.unwrap_or("") } else { from };
     let author_person_id = lawyer.0.person_id.ok_or(ApiError::NotFound)?;
     let (ingested, stored_direction) = store::communications::ingest_filed_eml(
         &state.application_store,
         &store::communications::IngestArgs {
             project_id,
-            channel,
-            direction,
+            channel: parties.channel(),
+            direction: parties.direction,
             author_person_id: Some(author_person_id),
-            counterparty: Some(counterparty),
+            counterparty: Some(&parties.counterparty),
             subject,
             body: text_body,
             source_ref: Some(source_ref),
             asset_id: Some(source_document),
             occurred_at,
         },
-        outbound.then_some(from),
+        (parties.direction != store::communications::direction::INBOUND).then_some(from),
         gmail_source,
     )
     .await
@@ -11071,7 +11132,7 @@ async fn file_validated_eml_reference(
         status,
         Json(EmlUploadResponse {
             source_ref: source_ref.to_string(),
-            direction: stored_direction.to_string(),
+            direction: stored_direction,
             deduped: ingested.deduped,
             communication_id: Some(ingested.communication_id),
             attachments: Vec::new(),

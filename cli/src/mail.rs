@@ -4398,6 +4398,7 @@ async fn stage_eml_filing(
         "source_ref": parsed.source_ref,
         "from": parsed.from,
         "to": parsed.to,
+        "cc": parsed.cc,
         "subject": parsed.subject,
         "text_body": parsed.body,
         "occurred_at": parsed.occurred_at,
@@ -4461,6 +4462,7 @@ struct ParsedEmlFile {
     source_ref: String,
     from: String,
     to: String,
+    cc: String,
     subject: Option<String>,
     /// RFC 3339 instant the message was sent or received.
     occurred_at: String,
@@ -4519,6 +4521,7 @@ fn parse_eml_for_filing(raw: &[u8]) -> Option<ParsedEmlFile> {
     });
     let from = address_list_text(message.from());
     let to = address_list_text(message.to());
+    let cc = address_list_text(message.cc());
     let html = message.body_html(0).unwrap_or_default();
     let mut attachments = Vec::new();
     for part in message.attachments() {
@@ -4556,6 +4559,7 @@ fn parse_eml_for_filing(raw: &[u8]) -> Option<ParsedEmlFile> {
         message_ref,
         from,
         to,
+        cc,
         subject: message.subject().map(str::to_string),
         occurred_at,
         dated_at,
