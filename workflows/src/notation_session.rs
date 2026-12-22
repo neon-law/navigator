@@ -1599,44 +1599,16 @@ async fn intake_step(
     let id_to_code: BTreeMap<Uuid, String> =
         by_code.values().map(|q| (q.id, q.code.clone())).collect();
 
-    // Client-facing questions, in spec order.
-    let client_codes: Vec<String> = codes
-        .iter()
-        .filter(|c| {
-            metadata_lookup(&definition.audiences, c).map_or_else(
-                || {
-                    by_code
-                        .get(question_code_for_state(c))
-                        .is_some_and(|q| store::questions::is_client_facing(&q.audience))
-                },
-                |audience| store::questions::is_client_facing(audience),
-            )
-        })
-        .cloned()
-        .collect();
+    let client_codes = client_facing_codes(&codes, &definition, &by_code);
     let total = client_codes.len();
-
-    // One pass over the respondent's answers: latest value per code (for
-    // pre-fill) and the set of codes the client has answered themselves.
-    let answers =
-        store::answers::for_person_in_notation(application_store, person_id, notation_id).await?;
-    let mut latest_value: BTreeMap<String, String> = BTreeMap::new();
-    let mut client_answer_counts: BTreeMap<String, usize> = BTreeMap::new();
-    for a in answers {
-        let Some(canonical_code) = id_to_code.get(&a.question_id) else {
-            continue;
-        };
-        let answer_code = a
-            .state_name
-            .clone()
-            .unwrap_or_else(|| canonical_code.clone());
-        if a.source == store::answers::SOURCE_CLIENT
-            || (supervised && a.source == store::answers::SOURCE_LAWYER)
-        {
-            *client_answer_counts.entry(answer_code.clone()).or_default() += 1;
-        }
-        latest_value.insert(answer_code, store::answers::display_value(&a.value));
-    }
+    let (latest_value, client_answer_counts) = person_answer_maps(
+        application_store,
+        person_id,
+        notation_id,
+        &id_to_code,
+        supervised,
+    )
+    .await?;
     let client_answered = answered_client_states(&client_codes, client_answer_counts);
 
     let frontier = client_codes
@@ -1668,23 +1640,14 @@ async fn intake_step(
             if is_author_facing_help(code) {
                 question.help_text = None;
             }
-            let mut prior_value = latest_value
-                .get(code)
-                .or_else(|| latest_value.get(question_code_for_state(code)))
-                .cloned();
-            if prior_value.is_none() {
-                prior_value = store::answers::latest_for_project_state(
-                    application_store,
-                    person_id,
-                    code,
-                    notation_id,
-                )
-                .await?
-                .map(|prior| store::answers::display_value(&prior.answer.value));
-            }
-            if prior_value.is_none() {
-                prior_value = address_prior_value(application_store, person_id, code).await?;
-            }
+            let prior_value = prior_value_for_intake(
+                application_store,
+                person_id,
+                code,
+                notation_id,
+                &latest_value,
+            )
+            .await?;
             return Ok(ClientIntakeStep::NeedsAnswer {
                 question,
                 prior_value,
@@ -1730,6 +1693,79 @@ fn client_question_index(
 /// display line, the same shape a lawyer's free-typed address answer takes
 /// today (see `TEST_ENTITY_ADDRESS` in this module's tests) — there is no
 /// structured "address answer" shape to match.
+async fn person_answer_maps(
+    application_store: &store::application_store::ApplicationStore,
+    person_id: Uuid,
+    notation_id: Uuid,
+    id_to_code: &BTreeMap<Uuid, String>,
+    supervised: bool,
+) -> Result<(BTreeMap<String, String>, BTreeMap<String, usize>), NotationSessionError> {
+    let answers =
+        store::answers::for_person_in_notation(application_store, person_id, notation_id).await?;
+    let mut latest_value: BTreeMap<String, String> = BTreeMap::new();
+    let mut client_answer_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for a in answers {
+        let Some(canonical_code) = id_to_code.get(&a.question_id) else {
+            continue;
+        };
+        let answer_code = a
+            .state_name
+            .clone()
+            .unwrap_or_else(|| canonical_code.clone());
+        if a.source == store::answers::SOURCE_CLIENT
+            || (supervised && a.source == store::answers::SOURCE_LAWYER)
+        {
+            *client_answer_counts.entry(answer_code.clone()).or_default() += 1;
+        }
+        latest_value.insert(answer_code, store::answers::display_value(&a.value));
+    }
+    Ok((latest_value, client_answer_counts))
+}
+
+fn client_facing_codes(
+    codes: &[String],
+    definition: &QuestionnaireDefinition,
+    by_code: &BTreeMap<String, store::questions::Question>,
+) -> Vec<String> {
+    codes
+        .iter()
+        .filter(|c| {
+            metadata_lookup(&definition.audiences, c).map_or_else(
+                || {
+                    by_code
+                        .get(question_code_for_state(c))
+                        .is_some_and(|q| store::questions::is_client_facing(&q.audience))
+                },
+                |audience| store::questions::is_client_facing(audience),
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+async fn prior_value_for_intake(
+    application_store: &store::application_store::ApplicationStore,
+    person_id: Uuid,
+    code: &str,
+    notation_id: Uuid,
+    latest_value: &BTreeMap<String, String>,
+) -> Result<Option<String>, NotationSessionError> {
+    if let Some(value) = latest_value
+        .get(code)
+        .or_else(|| latest_value.get(question_code_for_state(code)))
+        .cloned()
+    {
+        return Ok(Some(value));
+    }
+    if let Some(prior) =
+        store::answers::latest_for_project_state(application_store, person_id, code, notation_id)
+            .await?
+    {
+        return Ok(Some(store::answers::display_value(&prior.answer.value)));
+    }
+    address_prior_value(application_store, person_id, code).await
+}
+
 async fn address_prior_value(
     application_store: &store::application_store::ApplicationStore,
     person_id: Uuid,
