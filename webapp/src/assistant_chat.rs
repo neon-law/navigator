@@ -1,11 +1,12 @@
-//! Assistant Chat inside the signed-in app shell: the workspace sidebar, then the person's own chats, then the
-//! conversation. The forms post natively to the portal's handlers, which redirect back here.
+//! A client's Assistant Chat inside the portal shell: the workspace sidebar, then the client's own chats, then the
+//! conversation. The forms post natively to the portal's handlers, which redirect back here. Lawyers draft with the
+//! assistant from the Inbox composer instead.
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub const PATH: &str = "/app/chat";
+pub const PATH: &str = "/portal/chat";
 /// One chat's page; the same component renders it and [`PATH`].
-pub const CHAT_PATH: &str = "/app/chat/{id}";
+pub const CHAT_PATH: &str = "/portal/chat/{id}";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatLabel {
@@ -44,7 +45,6 @@ pub(crate) struct ChatPanelData {
     pub(crate) mcp_url: String,
     pub(crate) claude_client_id: String,
     workspace_credit_cents: Option<i64>,
-    allowance_remaining_cents: Option<i64>,
 }
 
 impl std::fmt::Debug for ChatPanelData {
@@ -81,41 +81,28 @@ impl ChatPanelData {
         pg: &store::postgres::PostgresDb,
         person: uuid::Uuid,
         firm: Option<uuid::Uuid>,
-        role: store::persons::Role,
         chats: &[store::assistant_chat::AssistantChat],
     ) -> Result<(), ServerFnError> {
         use crate::lawyer_project_detail::server_error;
         use dioxus_fullstack_core::FullstackContext;
-        self.chats = chats
-            .iter()
-            .map(|chat| label(chat, role == store::persons::Role::Client))
-            .collect();
+        self.chats = chats.iter().map(label).collect();
         self.csrf = FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>()
             .await
             .map(|axum::Extension(token)| token.0)
             .unwrap_or_default();
-        if role == store::persons::Role::Client {
-            let mut cents = 0;
-            if let Some(firm) = firm {
-                if let Some(project) = store::personal_projects::credit_project(pg, person, firm)
+        let mut cents = 0;
+        if let Some(firm) = firm {
+            if let Some(project) = store::personal_projects::credit_project(pg, person, firm)
+                .await
+                .map_err(server_error)?
+            {
+                cents = store::workspace_credit::balance(pg, firm, project)
                     .await
                     .map_err(server_error)?
-                {
-                    cents = store::workspace_credit::balance(pg, firm, project)
-                        .await
-                        .map_err(server_error)?
-                        .display_cents();
-                }
+                    .display_cents();
             }
-            self.workspace_credit_cents = Some(cents);
-        } else {
-            self.allowance_remaining_cents = Some(
-                store::daily_chat_allowance::remaining(pg, person, chrono::Utc::now())
-                    .await
-                    .map_err(server_error)?
-                    / 10_000,
-            );
         }
+        self.workspace_credit_cents = Some(cents);
         Ok(())
     }
 }
@@ -129,16 +116,13 @@ pub(crate) fn chat_panel(view: &ChatPanelData, preview: bool, active: Option<&st
             if preview {
                 p { class: "empty", "A client's chats are private to them, so a preview does not show them." }
             } else {
-                form { method: "post", action: if view.workspace_credit_cents.is_some() { "/portal/chat" } else { PATH },
+                form { method: "post", action: PATH,
                     input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
                     button { class: "nav-btn nav-btn--primary", r#type: "submit", "Start a chat" }
                 }
                 if let Some(cents) = view.workspace_credit_cents {
                     p { "Workspace Credit: {format_usd(cents)}" }
                     a { href: "/portal/profile#workspace-credit", "Top up Workspace Credit" }
-                }
-                if let Some(cents) = view.allowance_remaining_cents {
-                    p { id: "daily-chat-allowance", "Daily Chat Allowance remaining: {format_usd(cents)}" }
                 }
                 if view.chats.is_empty() {
                     p { class: "empty", "You have no chats yet." }
@@ -224,17 +208,19 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
     let firm = store::firms::firm_id_for_brand_key(&db, brand.as_str())
         .await
         .map_err(server_error)?;
+    let client = store::persons::find_by_id(&db, person)
+        .await
+        .map_err(server_error)?
+        .is_some_and(|person| person.role == store::persons::Role::Client);
+    if !client {
+        FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
+        return Ok(ChatView::default());
+    }
     let chats = store::assistant_chat::list_for(&pg, person, firm)
         .await
         .map_err(server_error)?;
-    let role = store::persons::find_by_id(&db, person)
-        .await
-        .map_err(server_error)?
-        .map(|person| person.role);
     let mut panel = connector_settings().await;
-    if let Some(role) = role {
-        panel.load(&pg, person, firm, role, &chats).await?;
-    }
+    panel.load(&pg, person, firm, &chats).await?;
     let mut view = ChatView {
         found: true,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
@@ -262,7 +248,7 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
                 ..view
             });
         };
-        view.active = Some(label(chat, role == Some(store::persons::Role::Client)));
+        view.active = Some(label(chat));
         view.read_only = chat.firm_id.is_none();
         view.turns = turns
             .into_iter()
@@ -281,10 +267,9 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
 }
 
 #[cfg(feature = "server")]
-fn label(chat: &store::assistant_chat::AssistantChat, client: bool) -> ChatLabel {
-    let base = if client { "/portal/chat" } else { PATH };
+fn label(chat: &store::assistant_chat::AssistantChat) -> ChatLabel {
     ChatLabel {
-        href: format!("{base}/{}", chat.id),
+        href: format!("{PATH}/{}", chat.id),
         expires_at: chat.expires_at.to_rfc3339(),
         deletion_label: crate::public_chrome::marketing_copy("assistant_chat.deletes_on")
             .replace("{date}", &chat.expires_at.format("%B %-d, %Y").to_string()),
@@ -295,7 +280,7 @@ fn label(chat: &store::assistant_chat::AssistantChat, client: bool) -> ChatLabel
     }
 }
 
-/// `/app/chat` and `/app/chat/{id}`, inside the app shell so the workspace sidebar stays on screen.
+/// `/portal/chat` and `/portal/chat/{id}`, inside the app shell so the workspace sidebar stays on screen.
 #[component]
 pub fn AssistantChat() -> Element {
     let resource = use_server_future(load_assistant_chat)?;
@@ -317,7 +302,7 @@ pub fn AssistantChat() -> Element {
             } else {
                 div { id: "assistant-chat",
                     h1 { "Chat not found" }
-                    p { a { href: if view.panel.workspace_credit_cents.is_some() { "/portal/chat" } else { PATH }, "Back to your chats" } }
+                    p { a { href: PATH, "Back to your chats" } }
                 }
             }
         }

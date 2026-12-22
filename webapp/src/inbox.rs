@@ -24,7 +24,8 @@ pub const INBOX_THREAD_PATH: &str = "/app/inbox/{conversation_id}";
 pub const PROJECT_INBOX_PATH: &str = "/app/projects/{project_code}/inbox";
 /// The firm reading pane's server-function endpoint, mounted only on the
 /// [`INBOX_PATH`] router, under `/app/inbox`'s firm-role admission.
-pub const INBOX_PANE_ENDPOINT: &str = "/app/inbox/pane";
+/// The composer's Draft with AI request; the portal answers it with proposed reply text and stores nothing.
+pub const ASSISTANT_REPLY_PATH: &str = "/app/inbox/{conversation_id}/assistant-reply";
 /// The Project reading pane's server-function endpoint, mounted only on the
 /// [`PROJECT_INBOX_PATH`] router; the store re-checks participation.
 pub const PROJECT_INBOX_PANE_ENDPOINT: &str = "/app/projects/inbox-pane";
@@ -438,6 +439,9 @@ pub struct InboxThreadPage {
     pub can_attribute: bool,
     pub note_action: Option<String>,
     pub reply_action: Option<String>,
+    /// The composer's Draft with AI endpoint: set for a Lawyer, Admin, or Owner who may reply here.
+    #[serde(default)]
+    pub assistant_reply_action: Option<String>,
     /// Where an Owner or Admin posts the email of the Person who owns this
     /// text's number; absent once a Person is linked or for other channels.
     #[serde(default)]
@@ -1445,18 +1449,6 @@ pub async fn owner_inbox_thread() -> Result<InboxThreadPage, ServerFnError> {
     Ok(page)
 }
 
-/// The reading pane's fetch: one firm-inbox conversation by id, the same
-/// firm-person authorization and shape as the thread route.
-#[server(prefix = "", endpoint = "app/inbox/pane")]
-pub async fn inbox_conversation(conversation_id: String) -> Result<InboxThreadPage, ServerFnError> {
-    firm_thread_page(
-        conversation_id
-            .parse()
-            .map_err(|_| ServerFnError::new("missing conversation"))?,
-    )
-    .await
-}
-
 #[cfg(feature = "server")]
 fn contact_href(role: ViewerRole, contact: Option<&store::inbox::ContactLink>) -> Option<String> {
     contact
@@ -1642,6 +1634,7 @@ fn firm_thread_project_options(projects: &[store::inbox::ProjectChoice]) -> Vec<
 }
 
 #[cfg(feature = "server")]
+#[allow(clippy::too_many_lines)] // One literal names every field of the thread page.
 async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage, ServerFnError> {
     let role = crate::admin_listing::require_firm_person().await?;
     let application_store = application_store().await;
@@ -1651,6 +1644,8 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
     let detail = store::inbox::intake_detail(&application_store, actor, conversation_id)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?;
+    let (reply_action, assistant_reply_action, link_phone_action) =
+        reply_doors(&detail, role, conversation_id);
     let (logo, tokens_href, firm_name) = chrome().await;
     let mut messages = firm_messages_with_attachments(
         &application_store,
@@ -1726,10 +1721,9 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
         assign_action: Some(format!("/app/inbox/{conversation_id}/assign")),
         can_attribute: matches!(role, ViewerRole::Lawyer | ViewerRole::Clerk),
         note_action: None,
-        reply_action: (detail.can_social_reply || detail.can_sms_reply)
-            .then(|| format!("/app/inbox/{conversation_id}/replies")),
-        link_phone_action: (detail.can_sms_reply && detail.contact.is_none())
-            .then(|| format!("/app/inbox/{conversation_id}/contact")),
+        reply_action,
+        assistant_reply_action,
+        link_phone_action,
         trash_action: trash_action(role, conversation_id),
         trashed: detail.conversation.trashed_at.is_some(),
         csrf_token: csrf_token().await,
@@ -1741,6 +1735,23 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
         tokens_href,
         firm_name,
     })
+}
+
+/// The thread's reply, AI draft, and phone-link actions, each present only where the viewer may use it.
+#[cfg(feature = "server")]
+fn reply_doors(
+    detail: &store::inbox::IntakeDetail,
+    role: ViewerRole,
+    id: uuid::Uuid,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let can_reply = detail.can_social_reply || detail.can_sms_reply || detail.can_matter_reply;
+    (
+        can_reply.then(|| format!("/app/inbox/{id}/replies")),
+        (can_reply && role.is_lawyer_tier())
+            .then(|| ASSISTANT_REPLY_PATH.replace("{conversation_id}", &id.to_string())),
+        (detail.can_sms_reply && detail.contact.is_none())
+            .then(|| format!("/app/inbox/{id}/contact")),
+    )
 }
 
 #[cfg(feature = "server")]
@@ -2022,6 +2033,7 @@ async fn project_thread_page(
         reply_action: thread
             .can_send
             .then(|| format!("/app/projects/{project_code}/inbox/{conversation_id}/replies")),
+        assistant_reply_action: None,
         link_phone_action: None,
         trash_action: trash_action(role, conversation_id),
         trashed,
@@ -2042,20 +2054,21 @@ pub fn OwnerInbox() -> Element {
         Some(Err(_)) => return rsx! { main { id: "inbox", p { "Failed to load the inbox." } } },
         None => return rsx! { main { id: "inbox", p { "Loading…" } } },
     };
-    rsx! { InboxWorkspace { page } }
+    rsx! { InboxChat { page, thread: None } }
 }
 
+/// `/app/inbox/{id}`: the same workspace as `/app/inbox`, with this conversation open beside the list.
 #[component]
 pub fn OwnerInboxThread() -> Element {
+    let list = use_server_future(owner_inbox_page)?;
     let resource = use_server_future(owner_inbox_thread)?;
-    let page = match &*resource.read() {
-        Some(Ok(page)) => page.clone(),
-        Some(Err(_)) => {
-            return rsx! { main { id: "inbox-thread", p { "Failed to load the conversation." } } };
-        }
-        None => return rsx! { main { id: "inbox-thread", p { "Loading…" } } },
+    let (Some(list), Some(thread)) = (&*list.read(), &*resource.read()) else {
+        return rsx! { main { id: "inbox-thread", p { "Loading…" } } };
     };
-    inbox_thread_body(&page)
+    let (Ok(page), Ok(thread)) = (list, thread) else {
+        return rsx! { main { id: "inbox-thread", p { "Failed to load the conversation." } } };
+    };
+    rsx! { InboxChat { page: page.clone(), thread: Some(thread.clone()) } }
 }
 
 #[component]
@@ -2084,8 +2097,8 @@ pub fn ProjectInboxThread() -> Element {
     inbox_thread_body(&page)
 }
 
-/// The inbox workspace, laid out like a mail client: the folder rail on the
-/// left, and to its right the conversation list. Selecting a row opens the
+/// One Project's inbox workspace, laid out like a mail client: the folder rail
+/// on the left, and to its right the conversation list. Selecting a row opens the
 /// conversation in a modal dialog. Selection is a client signal — the
 /// deep-link thread route stays for clients without hydration.
 #[component]
@@ -2095,17 +2108,12 @@ fn InboxWorkspace(page: InboxPage) -> Element {
     // filtered rows in their rendered order for the lifetime of this page.
     let rows = use_signal(|| vec![None::<Rc<MountedData>>; page.rows.len()]);
     let opener = use_signal(|| None::<usize>);
-    let active = if page.project_code.is_some() {
-        "Projects"
-    } else {
-        "Inbox"
-    };
     rsx! {
         document::Title { "{page.title} · Navigator" }
         document::Meta { name: "description", content: "Firm and project conversations." }
         crate::redesign::Shell {
             destinations: page.shell.counts.destinations(page.role, None, false),
-            active,
+            active: "Projects",
             logo: page.logo.clone(),
             person: page.shell.person.clone(),
             firms: crate::redesign::ShellFirms { firms: page.shell.firms.clone(), selected: None, path: page.base_href.clone() },
@@ -2129,6 +2137,237 @@ fn InboxWorkspace(page: InboxPage) -> Element {
             }
         }
     }
+}
+
+/// The Firm Inbox as one conversation workspace, laid out like a chat client: views and conversations down the left,
+/// the open conversation and its composer in the main column. `/app/inbox` opens with nothing selected; each
+/// conversation has its own address, `/app/inbox/{id}`, which keeps the list's filters.
+#[component]
+fn InboxChat(page: InboxPage, thread: Option<InboxThreadPage>) -> Element {
+    let current = thread
+        .as_ref()
+        .and_then(|thread| thread.workspace_conversation.clone());
+    let title = thread
+        .as_ref()
+        .map_or_else(|| page.title.clone(), |thread| thread.title.clone());
+    let reply = thread
+        .as_ref()
+        .is_some_and(|thread| thread.reply_action.is_some());
+    // The thread reads the same `?error=` flash, so the open conversation shows it once.
+    let mut list = page.clone();
+    if thread.is_some() {
+        list.error = None;
+    }
+    rsx! {
+        document::Title { "{title} · Navigator" }
+        document::Meta { name: "description", content: "Conversations with clients and everyone else who writes to the firm." }
+        crate::redesign::Shell {
+            destinations: page.shell.counts.destinations(page.role, None, false),
+            active: "Inbox",
+            logo: page.logo.clone(),
+            person: page.shell.person.clone(),
+            firms: crate::redesign::ShellFirms { firms: page.shell.firms.clone(), selected: None, path: page.base_href.clone() },
+            alerts: page.shell.counts.overdue(),
+            div { id: "inbox", class: "inbox-redesign inbox-chat",
+                crate::keyboard::PageShortcuts { shortcuts: crate::keyboard::inbox_shortcuts(false, reply) }
+                aside { class: "inbox-chat__side", aria_label: "Inbox",
+                    { inbox_head(&list) }
+                    { mailbox_navigation(&list) }
+                    { inbox_rail(&list) }
+                    ConversationList { page: list.clone(), current }
+                }
+                if let Some(thread) = thread.as_ref() {
+                    section { id: "inbox-thread", class: "inbox-chat__main", aria_label: "Conversation",
+                        { chat_thread(thread) }
+                    }
+                } else {
+                    section { class: "inbox-chat__main inbox-chat__main--empty", aria_label: "Conversation",
+                        h2 { "Choose a conversation" }
+                        p { class: "muted",
+                            "Clients and everyone else who writes to the firm — by email, text, or social post — arrive in this list. Open one to read it and reply."
+                        }
+                    }
+                }
+                { compose_dialog(&page) }
+            }
+        }
+    }
+}
+
+/// The left column's conversations: one link each, newest first, the open one marked as the current page. Arrow keys
+/// move between them; Enter opens one.
+#[component]
+fn ConversationList(page: InboxPage, current: Option<String>) -> Element {
+    let rows = use_signal(|| vec![None::<Rc<MountedData>>; page.rows.len()]);
+    let total = page.rows.len();
+    let filters = Filters::of(&page);
+    let items = page.rows.iter().enumerate().map(|(index, row)| {
+        let open = current.as_deref() == Some(row.id.as_str());
+        let class = match (open, row.unread) {
+            (true, _) => "inbox-chat__row inbox-chat__row--open",
+            (false, true) => "inbox-chat__row inbox-chat__row--unread",
+            (false, false) => "inbox-chat__row",
+        };
+        let href = filters.href(&row.href);
+        let mut rows = rows;
+        rsx! {
+            li { key: "{row.id}",
+                a {
+                    id: "inbox-row-{row.id}",
+                    class: "{class}",
+                    href: "{href}",
+                    aria_current: open.then_some("page"),
+                    onmounted: move |event| rows.write()[index] = Some(event.data()),
+                    onkeydown: move |event| {
+                        if !event.modifiers().is_empty() {
+                            return;
+                        }
+                        if let Some(target) = conversation_target(&event.key(), index, total) {
+                            event.prevent_default();
+                            focus_element(rows.peek()[target].clone());
+                        }
+                    },
+                    span { class: "inbox-chat__who",
+                        {channel_icon(&row.channel)}
+                        span { class: "nav-visually-hidden", "{channel_name(&row.channel)}: " }
+                        b { "{row.sender}" }
+                        if row.unread {
+                            span { class: "nav-visually-hidden", ", unread" }
+                        }
+                        time { datetime: "{row.updated_iso}", title: "{row.updated}", "{row.updated_short}" }
+                    }
+                    span { class: "inbox-chat__subject", "{row.subject}" }
+                    if let Some(preview) = row.preview.as_ref() {
+                        span { class: "inbox-chat__preview", "{preview}" }
+                    }
+                    span { class: "inbox-chat__tags",
+                        span { class: "tag grey inbox-table__tag", "{row.assignee}" }
+                        if triage_tone(&row.next_action) != "grey" {
+                            span { class: "tag {triage_tone(&row.next_action)} inbox-table__tag", "{row.next_action}" }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    rsx! {
+        if let Some(error) = page.error.clone() {
+            div { class: "callout warn", role: "alert", "{error}" }
+        }
+        nav { class: "inbox-chat__list", aria_label: "Conversations",
+            if page.rows.is_empty() {
+                p { class: "empty", "No conversations yet." }
+            } else {
+                p { id: "inbox-keyboard-help", class: "nav-visually-hidden",
+                    "Use the arrow keys to move between conversations and Enter to open one."
+                }
+                ul { "aria-describedby": "inbox-keyboard-help", {items} }
+            }
+        }
+        if page.total_rows > 0 {
+            {inbox_pagination(&page)}
+        }
+    }
+}
+
+/// The open conversation in the main column: who it is with, its actions and details, the messages as a chat
+/// transcript, then the composer.
+fn chat_thread(page: &InboxThreadPage) -> Element {
+    let messages = page
+        .messages
+        .iter()
+        .map(|message| inbox_message_article(message, page));
+    let brand = page.brand_key.as_deref().unwrap_or("unbranded");
+    rsx! {
+        header { class: "inbox-chat__head",
+            div {
+                h1 { "{page.title}" }
+                p { class: "muted",
+                    if let Some(href) = page.contact_href.as_ref() {
+                        a { class: "nav-link", href: "{href}", "{page.sender}" }
+                    } else {
+                        b { "{page.sender}" }
+                    }
+                    " · {channel_name(&page.channel)} · "
+                    if let Some(href) = page.project_href.as_ref() {
+                        a { class: "nav-link", href: "{href}", "{page.assignee}" }
+                    } else {
+                        "{page.assignee}"
+                    }
+                }
+            }
+            span { class: "tag {triage_tone(&page.next_action)}", "{page.next_action}" }
+        }
+        if let Some(error) = page.error.clone() {
+            div { class: "callout warn", role: "alert", "{error}" }
+        }
+        { action_bar(page) }
+        details { class: "inbox-chat__details",
+            summary { "Details, filing, and assignment" }
+            div { class: "stack",
+                ul { class: "inbox-chips", "aria-label": "Conversation facts",
+                    li { class: "inbox-chip", {channel_icon(&page.channel)} "{channel_name(&page.channel)}" }
+                    li { class: "inbox-chip", "{brand}" }
+                    li { class: "inbox-chip", "{page.delivery}" }
+                    { contact_chip(page) }
+                }
+                { facts_list(page) }
+                { work_controls(page) }
+                { assign_control(page, true) }
+                { trash_control(page) }
+                { link_phone_control(page) }
+            }
+        }
+        if page.bodies_visible {
+            div { id: "inbox-messages", class: "inbox-chat__transcript", role: "log", aria_label: "Messages", {messages} }
+        } else {
+            p { id: "inbox-bodies-hidden", class: "muted",
+                "Message bodies stay on the project. Assign or reassign from Details."
+            }
+        }
+        if let Some(target) = reply_target(page) {
+            crate::inbox_composer::Composer { target }
+        } else if page.gmail_draft.is_none() {
+            p { class: "small muted inbox-chat__no-reply",
+                "Replies require an assigned matter and active Lawyer or Clerk participation. Owner and the firm administrator may reply to texts and supported social interactions."
+            }
+        }
+    }
+}
+
+/// Where and to whom the composer's Reply Review sends, when this person may reply here.
+fn reply_target(page: &InboxThreadPage) -> Option<crate::inbox_composer::ReplyTarget> {
+    let action = page.reply_action.clone()?;
+    let social = matches!(
+        page.channel.as_str(),
+        "facebook" | "instagram" | "threads" | "youtube" | "tiktok"
+    );
+    let private = page.interaction_type == "direct_message"
+        || page.messages.iter().any(|message| {
+            message.direction == "inbound" && message.visibility.as_deref() == Some("private")
+        });
+    let mut audiences = Vec::new();
+    if social && !private {
+        audiences.push(("public".to_string(), "Public reply".to_string()));
+    }
+    if social && matches!(page.channel.as_str(), "facebook" | "instagram") {
+        audiences.push(("private".to_string(), "Private reply".to_string()));
+    }
+    if social && audiences.is_empty() {
+        return None;
+    }
+    Some(crate::inbox_composer::ReplyTarget {
+        action,
+        csrf: page.csrf_token.clone(),
+        recipient: page.sender.clone(),
+        channel: match page.channel.as_str() {
+            "sms" => "text message".to_string(),
+            "email" => "email".to_string(),
+            other => channel_name(other).to_string(),
+        },
+        audiences,
+        assistant: page.assistant_reply_action.clone(),
+    })
 }
 
 /// The prototype's page head (`inboxView`): the title and what the page is, Calls and texts, the triage review
@@ -2761,17 +3000,12 @@ fn InboxPaneThread(conversation_id: String, project_code: Option<String>) -> Ele
     view
 }
 
-/// The reading pane's fetch: the Project-scoped server function when the
-/// workspace lists one Project's inbox, else the firm-wide one.
+/// The reading pane's fetch through the Project-scoped server function.
 async fn pane_conversation(
     project_code: Option<String>,
     conversation_id: String,
 ) -> Result<InboxThreadPage, ServerFnError> {
-    if let Some(project_code) = project_code {
-        project_inbox_conversation(project_code, conversation_id).await
-    } else {
-        inbox_conversation(conversation_id).await
-    }
+    project_inbox_conversation(project_code.unwrap_or_default(), conversation_id).await
 }
 
 /// The reading pane's transcript: the subject, the conversation's facts as
@@ -3906,9 +4140,14 @@ mod tests {
         }
     }
 
-    /// The workspace as a browser would receive it, selection unset.
+    /// The workspace as a browser would receive it, nothing selected: the Firm Inbox's chat layout, or one Project's
+    /// mail-client list.
     fn list_html(page: &InboxPage) -> String {
-        dioxus_ssr::render_element(rsx! { InboxWorkspace { page: page.clone() } })
+        if page.project_code.is_some() {
+            dioxus_ssr::render_element(rsx! { InboxWorkspace { page: page.clone() } })
+        } else {
+            dioxus_ssr::render_element(rsx! { InboxChat { page: page.clone(), thread: None } })
+        }
     }
 
     fn thread(page: &InboxThreadPage) -> String {
@@ -4061,6 +4300,7 @@ mod tests {
             can_attribute: true,
             note_action: None,
             reply_action: None,
+            assistant_reply_action: None,
             contact_href: None,
             link_phone_action: None,
             trash_action: Some("/app/inbox/c1/trash".into()),
@@ -4155,8 +4395,10 @@ mod tests {
     }
 
     #[test]
-    fn the_reading_dialog_is_a_closed_modal_until_a_row_is_selected() {
-        let html = list_html(&page(ViewerRole::Owner, Vec::new()));
+    fn the_project_reading_dialog_is_a_closed_modal_until_a_row_is_selected() {
+        let mut project = page(ViewerRole::Lawyer, Vec::new());
+        project.project_code = Some("alpha".into());
+        let html = list_html(&project);
         let dialog = &html[html
             .find("<dialog id=\"inbox-pane\"")
             .expect("a reading dialog")..];
@@ -4572,15 +4814,16 @@ mod tests {
                 person: None,
             }],
         ));
-        assert!(html.contains("<table"), "{html}");
-        assert!(html.contains("inbox-table__row--unread"), "{html}");
+        assert!(html.contains("inbox-chat__row--unread"), "{html}");
+        assert!(html.contains("Choose a conversation"), "{html}");
         for cell in [
             "Pat Client",
             "Question",
             "sms",
             "Unassigned",
             "Oct 11, 04:06 UTC",
-            "Unread",
+            ", unread",
+            "Assign to a project",
         ] {
             assert!(html.contains(cell), "{cell}: {html}");
         }

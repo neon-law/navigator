@@ -251,7 +251,7 @@ pub fn court_date_shortcuts(supervised: bool) -> Vec<Shortcut> {
 /// note or reply form can appear.
 #[must_use]
 pub fn inbox_shortcuts(note: bool, reply: bool) -> Vec<Shortcut> {
-    let rows = "#inbox .inbox-table__subject a".to_string();
+    let rows = "#inbox .inbox-table__subject a, #inbox .inbox-chat__row".to_string();
     let control = |selector: &str| {
         format!(
             "dialog[open] [aria-label='Conversation actions'] {selector}, \
@@ -268,7 +268,7 @@ pub fn inbox_shortcuts(note: bool, reply: bool) -> Vec<Shortcut> {
             "o",
             "Open the selected conversation",
             Action::Click,
-            "#inbox .inbox-table__subject a:focus".into(),
+            "#inbox .inbox-table__subject a:focus, #inbox .inbox-chat__row:focus".into(),
         ),
         Shortcut::on(
             "e",
@@ -294,7 +294,14 @@ pub fn inbox_shortcuts(note: bool, reply: bool) -> Vec<Shortcut> {
             field("/notes"),
         )
     }))
-    .chain(reply.then(|| Shortcut::on("r", "Write a reply", Action::Focus, field("/replies"))))
+    .chain(reply.then(|| {
+        Shortcut::on(
+            "r",
+            "Write a reply",
+            Action::Focus,
+            format!("#inbox-composer textarea, {}", field("/replies")),
+        )
+    }))
     .collect()
 }
 
@@ -564,7 +571,7 @@ mod tests {
         );
         let json = declarations_json(&shortcuts[..1]);
         assert!(
-            json.contains(r##""action":"focus_next","target":"#inbox .inbox-table__subject a""##),
+            json.contains(r##""action":"focus_next","target":"#inbox .inbox-table__subject a, #inbox .inbox-chat__row""##),
             "{json}"
         );
     }

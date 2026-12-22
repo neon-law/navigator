@@ -1090,6 +1090,7 @@ pub struct ProjectChoice {
     pub description: Option<String>,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent facts: body visibility and one reply door per channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IntakeDetail {
     pub contact: Option<ContactLink>,
@@ -1098,6 +1099,8 @@ pub struct IntakeDetail {
     pub bodies_visible: bool,
     pub can_social_reply: bool,
     pub can_sms_reply: bool,
+    /// A participating Lawyer or Clerk may answer this assigned email thread from the Firm Inbox.
+    pub can_matter_reply: bool,
     pub projects: Vec<ProjectChoice>,
     pub next_action: String,
 }
@@ -1112,6 +1115,14 @@ pub struct ThreadView {
     pub can_note: bool,
     pub can_send: bool,
     pub can_attribute: bool,
+}
+
+/// A client's own conversation: its inbound messages and the firm's sent
+/// replies, oldest first. See [`client_thread`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClientThread {
+    pub conversation: Conversation,
+    pub messages: Vec<Message>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -2719,6 +2730,23 @@ pub async fn for_person_on_projects(
     crate::postgres::inbox::for_person_on_projects_on(&pg, person, projects).await
 }
 
+/// One of `person`'s own conversations on the already scoped `projects`,
+/// with only what the client sent and what the firm sent them; `None` when it
+/// is not theirs to read. Like [`for_person_on_projects`], the caller resolves
+/// the client lens first. The firm's unread marker is left alone.
+///
+/// # Errors
+///
+/// Propagates any database error.
+pub async fn client_thread(
+    person: Uuid,
+    projects: &[Uuid],
+    conversation_id: Uuid,
+) -> Result<Option<ClientThread>, InboxError> {
+    let pg = inbox_authority().await?;
+    crate::postgres::inbox::client_thread_on(&pg, person, projects, conversation_id).await
+}
+
 /// Whether a participating Lawyer or Clerk may relay this email thread now.
 ///
 /// The check reads the person row and the current participation, so a
@@ -3854,6 +3882,43 @@ let world = world(&db).await;
             .await
             .unwrap();
         ingested.conversation_id
+    }
+
+    #[tokio::test]
+    async fn the_firm_thread_offers_an_email_reply_only_to_a_participating_lawyer_or_clerk() {
+        #[rustfmt::skip]
+        with_native_inbox_fixture!(db, pg, {
+        let world = world(&db).await;
+        let ingested = ingest_inbound(
+            &db,
+            &inbound(world.firm, channel::EMAIL, "support", "matter-reply-1", "client@example.com"),
+        )
+        .await
+        .unwrap();
+        let unassigned = intake_detail(&db, world.lawyer, ingested.conversation_id)
+            .await
+            .unwrap();
+        assert!(!unassigned.can_matter_reply);
+        assign(&db, world.owner, ingested.conversation_id, world.project)
+            .await
+            .unwrap();
+        for (actor, expected) in [
+            (world.lawyer, true),
+            (world.owner, false),
+            (world.admin, false),
+        ] {
+            let detail = intake_detail(&db, actor, ingested.conversation_id).await.unwrap();
+            assert_eq!(detail.can_matter_reply, expected, "{actor}");
+        }
+        let lawyer = intake_detail(&db, world.lawyer, ingested.conversation_id)
+            .await
+            .unwrap();
+        assert_eq!(lawyer.next_action, "Send a reply");
+        assert!(!intake_detail(&db, world.lawyer, assigned_sms(&db, &world).await)
+            .await
+            .unwrap()
+            .can_matter_reply);
+        });
     }
 
     #[tokio::test]

@@ -1484,16 +1484,15 @@ pub fn bootstrap_with_forgejo_oidc(
         state.auth.clone(),
         state.application_store.clone(),
     );
-    // Assistant Chat renders inside the app shell; its forms post to `assistant_chat::routes`.
+    // A client's Assistant Chat renders inside the portal shell; its forms post to `assistant_chat::routes`.
     let dioxus_assistant_chat = [
         webapp::assistant_chat::PATH,
         webapp::assistant_chat::CHAT_PATH,
     ]
     .into_iter()
-    .flat_map(|path| [path.to_owned(), path.replacen("/app/", "/portal/", 1)])
     .map(|path| {
         dioxus_app::csrf_page_router(
-            &path,
+            path,
             webapp::assistant_chat::AssistantChat,
             state.application_store.clone(),
             state.sessions.clone(),
@@ -2078,10 +2077,11 @@ pub fn bootstrap_with_forgejo_oidc(
         state.auth.clone(),
     );
     // The client workspace: one page component, mounted at each of its nine
-    // addresses; the address picks the page.
+    // addresses and the Inbox's thread addresses; the address picks the page.
     let client_workspace: Vec<Router> = webapp::client_workspace::ClientPage::ALL
         .into_iter()
         .flat_map(|page| [page.path().to_owned(), page.preview_path()])
+        .chain(webapp::client_workspace::THREAD_ROUTES.map(str::to_owned))
         .map(|path| {
             dioxus_app::csrf_page_router(
                 &path,
@@ -2770,6 +2770,10 @@ pub fn bootstrap_with_forgejo_oidc(
             ),
         );
     }
+    // Lawyers converse with clients, and draft with the assistant, in the Inbox.
+    router = router
+        .route("/app/chat", get(retired_chat))
+        .route("/app/chat/{id}", get(retired_chat));
     for chat in dioxus_assistant_chat {
         router = router.merge(
             session_boundary(chat, &boundary_sessions, &boundary_auth).route_layer(
@@ -2948,6 +2952,11 @@ pub fn bootstrap_with_forgejo_oidc(
                 .on_response(record_http_response_status),
         )
         .layer(SetRequestIdLayer::new(X_REQUEST_ID, MakeRequestUuid)))
+}
+
+/// `/app/chat` → `/app/inbox`: a lawyer's chats with clients, and the assistant's drafts, live in the Inbox.
+async fn retired_chat() -> axum::response::Redirect {
+    axum::response::Redirect::permanent(webapp::inbox::INBOX_PATH)
 }
 
 /// `true` when `path` is the retired Portal subtree —

@@ -655,6 +655,11 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
 .client-rows .meta { color: var(--ink-3); font-size: 12.5px; }
 .client-rows li.overdue .meta, .client-rows li.unread b { color: var(--accent); font-weight: 650; }
 .client-booking .btn { display: inline-flex; }
+.client-messages { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; }
+.client-messages li { max-width: 72ch; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); }
+.client-messages li.mine { justify-self: end; background: var(--accent-soft); }
+.client-messages .meta { margin: 0 0 4px; color: var(--ink-3); font-size: 12.5px; }
+.client-messages .body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 860px) {
   .shell.client-shell { grid-template-columns: minmax(0, 1fr); }
   .client-shell .sidebar { position: static; height: auto; transform: none; width: auto; }
@@ -670,3 +675,56 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
 .inbox-actionbar__menu > summary { list-style: none; cursor: pointer; }
 .inbox-actionbar__menu > summary::-webkit-details-marker { display: none; }
 .inbox-actionbar__panel { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; display: grid; gap: 6px; padding: 8px; min-width: 10rem; }
+/* The Firm Inbox as a chat workspace: views and conversations on the left, the open conversation in the main column. */
+.inbox-chat { display: grid; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.inbox-chat__side { display: flex; flex-direction: column; gap: 10px; position: sticky; top: 12px; max-height: calc(100dvh - 24px); overflow-y: auto; }
+.inbox-chat__side .page-head { margin-bottom: 0; }
+.inbox-chat__list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.inbox-chat__row { display: grid; gap: 2px; padding: 9px 10px; border-radius: 9px; color: var(--ink-2); text-decoration: none; }
+.inbox-chat__row:hover { background: var(--hover); color: var(--ink); }
+.inbox-chat__row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.inbox-chat__row--open { background: var(--accent-soft, var(--hover)); color: var(--ink); }
+.inbox-chat__row--unread .inbox-chat__subject { font-weight: 650; color: var(--ink); }
+.inbox-chat__who { display: flex; align-items: center; gap: 4px; font-size: 13px; min-width: 0; }
+.inbox-chat__who b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-chat__who time { margin-left: auto; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.inbox-chat__subject, .inbox-chat__preview { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-chat__preview { color: var(--ink-3); }
+.inbox-chat__main { display: flex; flex-direction: column; gap: 14px; min-width: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); padding: 18px 20px; min-height: calc(100dvh - 48px); }
+.inbox-chat__main--empty { justify-content: center; align-items: center; text-align: center; color: var(--ink-2); }
+.inbox-chat__main--empty p { max-width: 42ch; }
+.inbox-chat__head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.inbox-chat__head h1 { margin: 0 0 4px; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+.inbox-chat__head p { margin: 0; }
+.inbox-chat__details summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
+.inbox-chat__details[open] > .stack { margin-top: 10px; }
+.inbox-chat__transcript { display: flex; flex-direction: column; gap: 12px; flex: 1; }
+.inbox-chat__transcript .inbox-message { max-width: 78%; align-self: flex-start; background: var(--surface-2, var(--surface)); }
+.inbox-chat__transcript .inbox-message--outbound { align-self: flex-end; background: var(--accent-soft, var(--hover)); }
+.inbox-chat__transcript .inbox-message--internal { align-self: center; max-width: 92%; border-style: dashed; }
+/* The composer stays at the foot of the conversation, like a chat box. */
+.inbox-composer, .inbox-review { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-1); }
+.inbox-composer__top { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; font-weight: 550; }
+.inbox-composer__foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.inbox-composer__foot p { margin: 0; }
+.inbox-composer__error { margin: 0; color: var(--danger, #b42318); font-size: 13px; }
+.nav-switch { all: unset; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--ink-2); }
+.nav-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 99px; }
+.nav-switch__track { position: relative; width: 32px; height: 18px; border-radius: 99px; background: var(--rule); transition: background .15s; }
+.nav-switch__thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: var(--shadow-1); transition: transform .15s; }
+.nav-switch[aria-checked="true"] { color: var(--ink); }
+.nav-switch[aria-checked="true"] .nav-switch__track { background: var(--accent); }
+.nav-switch[aria-checked="true"] .nav-switch__thumb { transform: translateX(14px); }
+/* The Reply Review reads as a separate, safe place: nothing in it has left Navigator until Send. */
+.inbox-review { border: 2px solid var(--amber, #b54708); }
+.inbox-review__banner { padding: 10px 12px; border-radius: 8px; background: var(--amber-soft, #fffaeb); }
+.inbox-review__banner h2 { margin: 0 0 4px; font-size: 15px; font-weight: 650; }
+.inbox-review__banner p { margin: 0; font-size: 13px; }
+.inbox-review label { font-size: 13px; font-weight: 550; }
+.inbox-review__actions { display: flex; justify-content: flex-end; gap: 8px; }
+@media (max-width: 900px) {
+  .inbox-chat { grid-template-columns: minmax(0, 1fr); }
+  .inbox-chat__side { position: static; max-height: none; }
+  .inbox-chat__transcript .inbox-message { max-width: 100%; }
+}
+.inbox-chat__tags { display: flex; flex-wrap: wrap; gap: 4px; }
