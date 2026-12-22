@@ -71,6 +71,12 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<Delivery> {
     land_selected(&root, &pointers).await
 }
 
+/// Confirm that a Project has a repository to receive a Pointer removal.
+pub(crate) async fn prepare_removals(root: &Path) -> Result<()> {
+    let root = require_checkout(root)?;
+    refresh_source(&root).await
+}
+
 /// Land only the confirmed removals, even if sync repaired other files locally.
 pub(crate) async fn land_removals(
     root: &Path,

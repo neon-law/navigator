@@ -3002,12 +3002,12 @@ async fn reconcile_project_with_removals(
         }
     }
 
+    if removals.is_some() && steps.iter().any(|(_, step)| *step == Step::Delete) {
+        crate::projects::pointer_land::prepare_removals(root).await?;
+    }
     for (plan, step) in &steps {
         if *step != Step::Delete {
             continue;
-        }
-        if removals.is_some() {
-            crate::projects::pointer_land::require_checkout(root)?;
         }
         let commit = plan.removed_in.as_deref().unwrap_or_default();
         match client
