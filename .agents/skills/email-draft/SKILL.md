@@ -1,10 +1,10 @@
 ---
 name: email-draft
 description: >
-  How to write an email in the lawyer's Gmail: a client update, a reply in a thread, a cover email for a document, or
-  any message written on the lawyer's behalf. Trigger whenever creating or updating a Gmail draft or reply. Covers the
-  ending (no sign-off, because Gmail adds the signature), structure, threading, and attachments. The lawyer's own voice
-  is a Firm fact in the Firm's companion skill.
+  How to write an email for the lawyer: a client update, a reply in a thread, a cover email for a document, or any
+  message written on the lawyer's behalf. Trigger whenever creating or updating a draft or reply. Covers the ending (no
+  sign-off, because Gmail adds the signature), structure, threading, and attachments. The lawyer's own voice is a Firm
+  fact in the Firm's companion skill. Read `navigator mail route` before choosing Gmail or Outlook.
 ---
 
 # Writing email for the lawyer

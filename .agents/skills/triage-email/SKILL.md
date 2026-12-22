@@ -60,11 +60,11 @@ checkout.
    through the Project's court date review (`navigator project deadline review`), with its authority and source. Record
    work to do, including verifying an unconfirmed date, as a Task with `navigator project task create --project <code>
    --title <title> --due-on <date> --host <host>` and an assignee when known. Check the Project's existing Deadlines and
-   Tasks first and update a matching row instead of adding another. Prepare each needed reply or outreach as an unsent
-   Gmail draft through the connector, threaded to the message it answers. Each draft does one thing: one request,
-   answer, or notice for one purpose. Split a reply that would carry several purposes into separate drafts. Never send.
-   When a message needs nothing more, record that in its note. Read back each Task, Deadline, and draft, and record
-   their IDs in the ledger.
+   Tasks first and update a matching row instead of adding another. Read `navigator mail route --project <code> --host
+   <host>` and prepare each needed reply or outreach as an unsent draft on that route's `draft_surface`, threaded to the
+   message it answers. Each draft does one thing: one request, answer, or notice for one purpose. Split a reply that
+   would carry several purposes into separate drafts. Never send. When a message needs nothing more, record that in its
+   note. Read back each Task, Deadline, and draft, and record their IDs in the ledger.
 6. **Archive the filed message.** Once filing is verified, including a message found already on file, use the Gmail
    connector's `unlabel_message` to remove only `INBOX` from each verified message ID. Archiving needs no separate
    request. Recheck the enrolled account and route before the archive. Read back each message's labels before recording
