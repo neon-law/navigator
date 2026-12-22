@@ -4,6 +4,7 @@ title: "Superior Court Case Information Cover Sheet, Domestic"
 respondent_type: person
 jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/documents/Domestic%20Case%20Cover%20Sheet%20Superior%20Court_202605.pdf
+last_downloaded_at: 2026-12-21T22:34:57Z
 revision: 2026-05
 confidential: true
 public_preview: false

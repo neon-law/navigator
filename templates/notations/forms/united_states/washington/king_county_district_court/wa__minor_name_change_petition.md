@@ -4,6 +4,7 @@ title: Petition for Minor Child Name Change
 respondent_type: person
 jurisdiction: WA
 origin_url: https://kingcounty.gov/en/court/district-court/courts-jails-legal-system/name-changes
+last_downloaded_at: 2026-12-21T21:52:38Z
 confidential: true
 output: form
 form: wa__minor_name_change_petition

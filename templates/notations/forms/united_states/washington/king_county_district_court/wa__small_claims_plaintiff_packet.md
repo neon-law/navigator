@@ -4,6 +4,7 @@ title: Small Claims Packet — Plaintiff
 respondent_type: person
 jurisdiction: WA
 origin_url: https://kingcounty.gov/en/court/district-court/courts-jails-legal-system/small-claims
+last_downloaded_at: 2026-12-21T21:52:41Z
 confidential: true
 output: form
 form: wa__small_claims_plaintiff_packet

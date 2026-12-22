@@ -4,6 +4,7 @@ title: Family Court Cover Sheet (Clark County)
 respondent_type: person
 jurisdiction: NV
 origin_url: "https://www.clarkcountycourts.us/res/clerk/civil-criminal-library/Legal_Forms2/PDF/\
+last_downloaded_at: 2026-12-21T22:35:21Z
   District%20Court%20Family%20Cover%20Sheet.pdf"
 revision: 2019-03
 confidential: true

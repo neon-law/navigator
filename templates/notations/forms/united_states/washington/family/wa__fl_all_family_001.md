@@ -4,6 +4,7 @@ title: "Confidential Information (CIF)"
 respondent_type: person
 jurisdiction: WA
 origin_url: https://www.courts.wa.gov/forms/documents/FL%20All%20Family%20001%20Confidential%20Info%20Form_2026_01.pdf
+last_downloaded_at: 2026-12-21T22:35:10Z
 revision: 2026-01
 confidential: true
 public_preview: false

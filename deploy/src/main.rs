@@ -2851,6 +2851,10 @@ enum FormsAction {
     Fields {
         /// Form code, e.g. `nv__llc_formation`.
         code: String,
+        /// Print a Markdown table of where each answer lands — page and
+        /// lower-left x/y in PDF points — for the notation's body.
+        #[arg(long)]
+        positions: bool,
         /// Source bucket. Defaults to `NAVIGATOR_ASSETS_BUCKET`.
         #[arg(long, env = "NAVIGATOR_ASSETS_BUCKET")]
         bucket: Option<String>,
@@ -3080,9 +3084,11 @@ fn run() -> ExitCode {
                 forms,
                 sources,
             } => forms_sync::run_sync(bucket.as_deref(), &forms, sources.as_deref()),
-            FormsAction::Fields { code, bucket } => {
-                forms_sync::run_fields(&code, bucket.as_deref())
-            }
+            FormsAction::Fields {
+                code,
+                bucket,
+                positions,
+            } => forms_sync::run_fields(&code, bucket.as_deref(), positions),
             FormsAction::ReAuthor {
                 code,
                 bucket,
