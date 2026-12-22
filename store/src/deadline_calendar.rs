@@ -370,7 +370,7 @@ async fn reconcile_rows(
     {
         project_calendar::deadline_guests(project, calendar_id, calendar).await
     } else {
-        Ok(BTreeMap::new())
+        Ok(project_calendar::GuestRoster::default())
     };
     for deadline in rows
         .iter()
@@ -402,7 +402,23 @@ async fn reconcile_rows(
         );
         let guests = if upcoming && deadline.status == project_deadlines::STATUS_OPEN {
             match &roster {
-                Ok(roster) => invitations.guests(existing.map(|stored| stored.id.as_str()), roster),
+                Ok(roster) => {
+                    let invited = cloud::calendar::event_project_guests(
+                        &invitations,
+                        existing.map(|stored| stored.id.as_str()),
+                        &roster.eligible,
+                        existing.map(|stored| &stored.private_properties),
+                        &roster.assigned,
+                    );
+                    for (person, reason) in &roster.gaps {
+                        if invited.contains_key(person) && !roster.eligible.contains_key(person) {
+                            report
+                                .failures
+                                .push(format!("deadline {}: {reason}", deadline.id));
+                        }
+                    }
+                    invited
+                }
                 Err(error) => {
                     live.insert(id);
                     report
@@ -456,7 +472,7 @@ async fn reconcile_rows(
             event.set_project_guests(
                 guests
                     .iter()
-                    .map(|(person, email)| (person.simple(), *email)),
+                    .map(|(person, email)| (person.simple(), email.as_str())),
             );
             if deadline.status != project_deadlines::STATUS_OPEN {
                 event.close_project_guests();
@@ -546,7 +562,10 @@ async fn reconcile_rows(
         calendar,
         crate::task_calendar::TaskTarget {
             calendar_id,
-            guests: roster.as_ref().ok().map(|roster| (&invitations, roster)),
+            guests: roster
+                .as_ref()
+                .ok()
+                .map(|roster| (&invitations, &roster.eligible, &roster.assigned)),
             zone,
         },
         project.id,
@@ -1216,6 +1235,7 @@ async fn ensure_calendar(
             ProjectCalendarError::NotFound => MirrorError::NotFound,
             ProjectCalendarError::Command(command) => MirrorError::Db(command.to_string()),
             ProjectCalendarError::Db(message) => MirrorError::Db(message),
+            ProjectCalendarError::IneligibleGuest { reason, .. } => MirrorError::Db(reason),
         })
 }
 
@@ -2058,6 +2078,222 @@ mod tests {
             assert!(guests(&saved(&first_id, all_day.id)).is_empty());
 
         }).await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn an_assigned_guest_who_becomes_ineligible_stays_on_an_open_deadline() {
+        use crate::firms::{self, FirmEdit, FirmMembership, NewPersonFirmRole};
+        use crate::participation::{
+            add_participant, remove_participant, AddParticipantCommand, DriActor, DriRequest,
+        };
+        use crate::persons::{self, NewPerson, Role};
+
+        crate::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (project_id, firm_id) = crate::test_support::seed_calendar_project().await;
+            firms::set_calendar_owner(
+                &db,
+                Role::Owner,
+                None,
+                firm_id,
+                cloud::calendar::FAKE_CALENDAR_OWNER,
+            )
+            .await
+            .unwrap();
+            let lawyer = persons::create(
+                &db,
+                &NewPerson::with_role("dri", "lawyer@firm-b.test", Role::Lawyer),
+            )
+            .await
+            .unwrap();
+            persons::set_email_confirmed(&db, lawyer.id, true)
+                .await
+                .unwrap();
+            firms::add_membership(
+                &db,
+                &NewPersonFirmRole {
+                    person_id: lawyer.id,
+                    firm_id,
+                    membership: FirmMembership::Lawyer,
+                    is_dri: false,
+                },
+            )
+            .await
+            .unwrap();
+            let assignment = add_participant(
+                &db,
+                &AddParticipantCommand {
+                    project_id,
+                    person_id: lawyer.id,
+                    dri: DriRequest::Unchanged,
+                    actor: DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+            firms::update(
+                &db,
+                Role::Owner,
+                None,
+                firm_id,
+                &FirmEdit {
+                    approved_email_domain: Some("firm-b.test".into()),
+                    ..FirmEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            super::project_calendar::set_invite_participants(&pg, project_id, true)
+                .await
+                .unwrap();
+            let hearing = previously_published(
+                &db,
+                &NewDeadline {
+                    due_at: "2099-11-02T17:00:00-08:00".into(),
+                    title: Some("Hearing".into()),
+                    ..sample(project_id)
+                },
+            )
+            .await;
+            let calendar = FakeCalendar::default();
+            super::project_calendar::ensure(&db, project_id, &calendar)
+                .await
+                .unwrap();
+            let calendar_id = super::find_project(&db, project_id)
+                .await
+                .unwrap()
+                .calendar_id
+                .unwrap();
+            reconcile(
+                &db,
+                &calendar,
+                project_id,
+                Some("https://firm.example.test"),
+                false,
+            )
+            .await
+            .unwrap();
+            super::project_calendar::sync_membership(&db, project_id, &calendar)
+                .await
+                .unwrap();
+            let guests = |event: &cloud::calendar::StoredEvent| {
+                event
+                    .private_properties
+                    .iter()
+                    .filter(|(key, _)| key.starts_with("nv_invited_"))
+                    .map(|(_, email)| email.clone())
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let saved = || {
+                calendar
+                    .events(&calendar_id)
+                    .into_iter()
+                    .find(|event| {
+                        event.private_properties.get(DEADLINE_ID_KEY)
+                            == Some(&hearing.id.to_string())
+                    })
+                    .unwrap()
+            };
+            assert!(guests(&saved()).contains("lawyer@firm-b.test"));
+
+            sqlx::query("UPDATE person SET email = $2, email_confirmed = false WHERE id = $1")
+                .bind(lawyer.id)
+                .bind("lawyer@calendar.test")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let report = reconcile(
+                &db,
+                &calendar,
+                project_id,
+                Some("https://firm.example.test"),
+                false,
+            )
+            .await
+            .unwrap();
+            super::project_calendar::sync_membership(&db, project_id, &calendar)
+                .await
+                .unwrap();
+            assert!(
+                guests(&saved()).contains("lawyer@firm-b.test"),
+                "open hearing guests: {:?}",
+                guests(&saved())
+            );
+            assert!(
+                report
+                    .failures
+                    .iter()
+                    .any(|line| line.contains("unverified_address")
+                        || line.contains("outside_firm_workspace")),
+                "{:?}",
+                report.failures
+            );
+
+            sqlx::query("UPDATE person SET email = $2, email_confirmed = true WHERE id = $1")
+                .bind(lawyer.id)
+                .bind("lawyer@calendar.test")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            reconcile(
+                &db,
+                &calendar,
+                project_id,
+                Some("https://firm.example.test"),
+                false,
+            )
+            .await
+            .unwrap();
+            super::project_calendar::sync_membership(&db, project_id, &calendar)
+                .await
+                .unwrap();
+            assert!(guests(&saved()).contains("lawyer@calendar.test"));
+
+            sqlx::query("UPDATE person SET email = $2, email_confirmed = true WHERE id = $1")
+                .bind(lawyer.id)
+                .bind("lawyer@other.test")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            reconcile(
+                &db,
+                &calendar,
+                project_id,
+                Some("https://firm.example.test"),
+                false,
+            )
+            .await
+            .unwrap();
+            super::project_calendar::sync_membership(&db, project_id, &calendar)
+                .await
+                .unwrap();
+            assert!(
+                guests(&saved()).contains("lawyer@calendar.test")
+                    || guests(&saved()).contains("lawyer@other.test"),
+                "ineligible assigned guest stays: {:?}",
+                guests(&saved())
+            );
+
+            remove_participant(&db, project_id, assignment.id, DriActor::System)
+                .await
+                .unwrap();
+            reconcile(
+                &db,
+                &calendar,
+                project_id,
+                Some("https://firm.example.test"),
+                false,
+            )
+            .await
+            .unwrap();
+            super::project_calendar::sync_membership(&db, project_id, &calendar)
+                .await
+                .unwrap();
+            assert!(guests(&saved()).is_empty(), "{:?}", guests(&saved()));
+        })
+        .await;
     }
 
     /// A court date published before the review gate was introduced.

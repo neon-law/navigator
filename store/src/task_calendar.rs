@@ -123,6 +123,7 @@ pub async fn set_on_calendar(
 pub type TaskGuests<'a> = (
     &'a cloud::calendar::ProjectGuestPolicy,
     &'a BTreeMap<Uuid, String>,
+    &'a std::collections::BTreeSet<Uuid>,
 );
 
 /// The matter calendar the task events live on, and who is invited to them.
@@ -142,10 +143,20 @@ fn invite(
     guests: Option<TaskGuests<'_>>,
 ) {
     match guests {
-        Some((policy, roster)) => {
-            let invited = policy.guests(existing.map(|stored| stored.id.as_str()), roster);
+        Some((policy, roster, assigned)) => {
+            let invited = cloud::calendar::event_project_guests(
+                policy,
+                existing.map(|stored| stored.id.as_str()),
+                roster,
+                existing.map(|stored| &stored.private_properties),
+                assigned,
+            );
             if !invited.is_empty() {
-                event.set_project_guests(invited);
+                event.set_project_guests(
+                    invited
+                        .iter()
+                        .map(|(id, email)| (id.simple(), email.as_str())),
+                );
             }
         }
         None => {
@@ -713,7 +724,7 @@ mod tests {
                 reconcile(
                     &pg,
                     &calendar,
-                    TaskTarget { calendar_id: &calendar_id, guests: Some((&policy, &roster)), zone: chrono_tz::America::Los_Angeles },
+                    TaskTarget { calendar_id: &calendar_id, guests: Some((&policy, &roster, &roster.keys().copied().collect())), zone: chrono_tz::America::Los_Angeles },
                     project_id,
                     "calendar-test",
                     dry_run,

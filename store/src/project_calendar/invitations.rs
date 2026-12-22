@@ -1,10 +1,11 @@
 //! Project defaults and explicit choices scoped to an event on the recorded calendar.
 use super::{
-    eligible_roster, load_rosters, sync_db, CalendarPurpose, Project, ProjectCalendarError,
+    eligible_roster, firm_approved_email_domain, load_rosters, sync_db, CalendarPurpose,
+    GuestRoster, Project, ProjectCalendarError,
 };
 use crate::postgres::PostgresDb;
 use cloud::calendar::ProjectGuestPolicy;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 pub async fn invitation_policy(
@@ -83,21 +84,49 @@ pub async fn set_invite_participants(
     Ok(())
 }
 
-pub async fn invitation_candidates(
+pub(crate) async fn invitation_guest_roster(
     db: &PostgresDb,
     project: &Project,
-) -> Result<BTreeMap<Uuid, String>, ProjectCalendarError> {
+) -> Result<GuestRoster, ProjectCalendarError> {
     let Some(firm) = project.firm_id else {
-        return Ok(BTreeMap::new());
+        return Ok(GuestRoster::default());
     };
     let Some(owner) = crate::firms::calendar_owner(firm).await.map_err(sync_db)? else {
-        return Ok(BTreeMap::new());
+        return Ok(GuestRoster::default());
     };
     let rows = load_rosters(db, &[project.id])
         .await?
         .remove(&project.id)
         .unwrap_or_default();
-    Ok(eligible_roster(rows, &owner, CalendarPurpose::Access)?.0)
+    let assigned = rows.iter().map(|row| row.0).collect::<BTreeSet<_>>();
+    let approved = firm_approved_email_domain(db, firm).await?;
+    let (eligible, report) =
+        eligible_roster(rows, &owner, approved.as_deref(), CalendarPurpose::Access)?;
+    let gaps = report
+        .into_iter()
+        .filter(|row| row.access != "pending" && row.access != "verified")
+        .map(|row| (row.person_id, row.access))
+        .collect();
+    Ok(GuestRoster {
+        eligible,
+        assigned,
+        gaps,
+    })
+}
+
+pub async fn invitation_candidates(
+    db: &PostgresDb,
+    project: &Project,
+) -> Result<BTreeMap<Uuid, String>, ProjectCalendarError> {
+    Ok(invitation_guest_roster(db, project).await?.eligible)
+}
+
+/// Firm-side participants who cannot receive a Project Calendar invitation, with the closed gap slug.
+pub async fn invitation_gaps(
+    db: &PostgresDb,
+    project: &Project,
+) -> Result<BTreeMap<Uuid, String>, ProjectCalendarError> {
+    Ok(invitation_guest_roster(db, project).await?.gaps)
 }
 
 pub async fn set_guest_override(
@@ -114,9 +143,20 @@ pub async fn set_guest_override(
         let mut participants = participants.to_vec();
         participants.sort_unstable();
         participants.dedup();
-        let eligible = invitation_candidates(db, project).await?;
-        if participants.iter().any(|id| !eligible.contains_key(id)) {
-            return Err(sync_db("Choose eligible Project participants"));
+        let roster = invitation_guest_roster(db, project).await?;
+        if let Some(id) = participants
+            .iter()
+            .find(|id| !roster.eligible.contains_key(id))
+        {
+            let reason = roster
+                .gaps
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| "outside_firm_workspace".into());
+            return Err(ProjectCalendarError::IneligibleGuest {
+                person_id: *id,
+                reason,
+            });
         }
         sqlx::query("INSERT INTO project_calendar_guest_override(project_id, calendar_id, event_id, person_ids)
             VALUES ($1,$2,$3,$4) ON CONFLICT (project_id, calendar_id, event_id) DO UPDATE SET person_ids = EXCLUDED.person_ids
