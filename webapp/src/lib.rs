@@ -253,3 +253,57 @@ pub mod billing_dashboard;
 pub mod billing_entry;
 pub mod billing_expenses;
 pub mod billing_pages;
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use dioxus::prelude::*;
+
+    /// Render the root for a request carrying `injected`, the way a portal router mounts it.
+    fn render_app(injected: axum::http::Extensions) -> String {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(crate::public_chrome::in_public_request(
+            move |extensions| extensions.extend(injected),
+            async {
+                let mut dom = VirtualDom::new(super::App);
+                dom.rebuild_in_place();
+                dom.wait_for_suspense().await;
+                dioxus_ssr::render(&dom)
+            },
+        ))
+    }
+
+    #[test]
+    fn the_root_renders_the_page_its_router_injected() {
+        let mut world = axum::http::Extensions::new();
+        world.insert(crate::world_page::InjectedWorld(
+            crate::world_page::WorldContent {
+                page_title: "Synthetic world".to_owned(),
+                ..Default::default()
+            },
+        ));
+        let html = render_app(world);
+        assert!(html.contains("<h1>Synthetic world</h1>"), "{html}");
+
+        let mut preview = axum::http::Extensions::new();
+        preview.insert(crate::notation_preview::InjectedNotationPreview {
+            content: crate::notation_preview::NotationPreviewContent {
+                title: "Synthetic notation".to_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let html = render_app(preview);
+        assert!(html.contains("Synthetic notation"), "{html}");
+
+        let mut draft = axum::http::Extensions::new();
+        draft.insert(crate::notation_draft::InjectedNotationDraft::default());
+        let html = render_app(draft);
+        assert!(html.contains("Draft not found"), "{html}");
+
+        let html = render_app(axum::http::Extensions::new());
+        assert!(html.contains(r#"<main id="dioxus-demo">"#), "{html}");
+    }
+}

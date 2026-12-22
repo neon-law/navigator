@@ -301,7 +301,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lawyer_with_no_confirmed_charges_sees_an_empty_schedule() {
+    async fn a_lawyers_schedule_is_empty_until_a_confirmed_charge_posts() {
         use store::persons::Role;
         use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
 
@@ -326,6 +326,31 @@ mod tests {
             let missing = load(&db, None, Role::Admin, firm_id).await;
             assert!(!missing.unavailable);
             assert!(missing.matters.is_empty());
+
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(store::test_support::MemoryStorage::default());
+            let expense = store::project_costs::HandExpense {
+                key: Uuid::now_v7(),
+                occurred_on: chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+                payee: "Example County Clerk",
+                category: ExpenseCategory::CourtFilingFee,
+                description: "Synthetic filing fee",
+                amount_cents: 27_000,
+                filename: "receipt.pdf",
+                content_type: "application/pdf",
+                bytes: b"%PDF-1.4 synthetic receipt",
+            };
+            store::project_costs::create_hand_entered(
+                &db, &storage, &pg, project.id, lawyer_id, &expense,
+            )
+            .await
+            .unwrap();
+            let charged = load(&db, Some(lawyer_id), Role::Admin, firm_id).await;
+            assert_eq!(charged.matters.len(), 1);
+            assert_eq!(charged.matters[0].code, project.code);
+            assert_eq!(charged.matters[0].groups[0].total, "$270.00");
+            assert!(charged.matters[0].groups[0].costs[0].receipt_id.is_some());
         })
         .await;
     }

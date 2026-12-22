@@ -248,4 +248,27 @@ mod tests {
             BODY
         );
     }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn the_page_resolves_the_injected_document_under_the_requests_brand() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.provide_root_context(InjectedLegal(LegalContent {
+            title: "Privacy Policy".to_string(),
+            description: String::new(),
+            body_html: "<p>Body.</p>".to_string(),
+        }));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let page = crate::public_chrome::in_public_request(|_| {}, get_legal_page());
+        let view = dom
+            .in_scope(ScopeId::ROOT, || runtime.block_on(page))
+            .expect("the injected document resolves");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert_eq!(view.head_title, "Example Firm | Privacy Policy");
+        assert_eq!(view.content.description, "Privacy Policy for Example Firm.");
+        assert_eq!(view.content.body_html, "<p>Body.</p>");
+    }
 }

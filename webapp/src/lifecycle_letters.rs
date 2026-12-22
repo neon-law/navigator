@@ -332,5 +332,38 @@ mod tests {
             assert!(envelope.href.ends_with("/env-9"));
             assert!(cards(&assets, false, false)[0].envelope.is_none());
         }
+
+        #[test]
+        fn a_generated_letter_carries_its_runs_envelope_as_the_provider_reads_it() {
+            let notation_id = uuid::Uuid::now_v7();
+            let mut generated = asset("letter.pdf", "document", "internal", 1);
+            generated.storage_key = store::notations::document_pdf_storage_key(notation_id);
+            let runs = [crate::sections::engagement::OnboardingRun {
+                notation_id,
+                title: "Engagement letter".into(),
+                state: "END".into(),
+            }];
+            let envelope_id = uuid::Uuid::now_v7();
+            let run_envelopes = HashMap::from([(notation_id, envelope_id.to_string())]);
+            let observed: store::project_envelopes::ExternalEnvelope =
+                serde_json::from_value(serde_json::json!({
+                    "envelopeId": envelope_id, "status": "completed", "completedDateTime": null,
+                    "signers": [{
+                        "name": "Pat Client", "email": "pat@example.test",
+                        "status": "completed", "signedDateTime": null,
+                    }],
+                }))
+                .unwrap();
+            let facts = super::super::SigningFacts {
+                run_envelopes: &run_envelopes,
+                envelopes: std::slice::from_ref(&observed),
+            };
+            let cards =
+                super::super::letters("X", &[generated], &runs, &facts, true, false, |_| None);
+            let envelope = cards[0].envelope.as_ref().unwrap();
+            assert_eq!(envelope.id, envelope_id.to_string());
+            assert_eq!(envelope.status, "completed");
+            assert_eq!(envelope.signers, ["Pat Client (completed)"]);
+        }
     }
 }

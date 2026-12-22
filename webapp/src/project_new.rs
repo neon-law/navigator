@@ -979,4 +979,66 @@ mod tests {
             assert!(html.contains(text), "missing {text}: {html}");
         }
     }
+
+    /// A client is shown no form at all; a lawyer's conflict check names the contact and the matter it is on.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_form_is_withheld_from_a_client_and_checks_conflicts_for_a_lawyer() {
+        use crate::workspace_agenda::server_harness::serve;
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "project-new").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Conflict matter").await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let client = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Sample Contact",
+                    "sample.contact@example.com",
+                    store::persons::Role::Client,
+                ),
+            )
+            .await
+            .unwrap();
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                client.id,
+                store::projects::DriSide::Client,
+            )
+            .await
+            .unwrap();
+            let load = |role: ViewerRole, query: &'static str| {
+                serve(
+                    role,
+                    Some(lawyer),
+                    query,
+                    db.clone(),
+                    super::get_project_new_form(),
+                )
+            };
+            let hidden = load(ViewerRole::Client, "").await.unwrap();
+            assert!(!hidden.found);
+            assert!(hidden.entities.is_empty() && hidden.csrf_token.is_empty());
+            let checked = load(ViewerRole::Admin, "conflict=sample").await.unwrap();
+            assert!(checked.found);
+            assert_eq!(checked.csrf_token, "synthetic-csrf");
+            assert_eq!(checked.conflict_hits.len(), 1);
+            assert_eq!(checked.conflict_hits[0].name, "Sample Contact");
+            assert_eq!(checked.conflict_hits[0].code, matter.code);
+            let blank = load(ViewerRole::Admin, "conflict=%20").await.unwrap();
+            assert!(blank.found && blank.conflict_hits.is_empty());
+        })
+        .await;
+    }
 }
