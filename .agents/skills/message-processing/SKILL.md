@@ -27,8 +27,9 @@ Archiving is the last step of every message an agent files or finds already on f
 1. Archive once the filing reads back: the Communication, the internal document, and its dated pointer on the
    Project's `main`. `navigator mail parse --land` reports when a Gmail thread is ready. For a message already on file,
    read back the existing filing first.
-2. Use the Gmail connector. Remove only the `INBOX` label from the filed message with `unlabel_message`. Use
-   `unlabel_thread` only when every non-draft message in the thread is filed. Never trash, delete, or mark as spam.
+2. Follow the provider from `navigator mail route`. For Gmail, use the Gmail connector: remove only the `INBOX` label
+   from the filed message with `unlabel_message`. Use `unlabel_thread` only when every non-draft message in the thread
+   is filed. For Outlook, archive in the designated mailbox. Never trash, delete, or mark as spam.
 3. Read the labels back. Record the message as archived only after the readback shows `INBOX` gone.
 4. Leave a message in the inbox only for a stated reason: its Project or filing is unverified, the filing failed, it
    awaits the lawyer's routing decision, or the lawyer asked to keep it there. Report each one with its reason and next

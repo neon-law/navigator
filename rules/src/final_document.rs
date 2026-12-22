@@ -6,6 +6,8 @@
 //!
 //! - an unanswered `{{placeholder}}` — the fact belongs to a questionnaire
 //!   state, which the refusal names;
+//! - an empty `{{#for row in schedule__…}}` loop — the schedule has no rows,
+//!   and the refusal names that state;
 //! - a bracketed drafting marker such as `[INSERT DATE]` or `[Client name]`;
 //! - a fill-in blank (`____`) outside a signature block;
 //! - a drafting note: `TODO`, `TK`, or `XX`;
@@ -91,6 +93,9 @@ const SERVICE_SECTIONS: [&str; 2] = ["certificate of service", "proof of service
 pub enum Marker {
     /// An unanswered `{{placeholder}}`; the string is its questionnaire state.
     Placeholder(String),
+    /// A `{{#for …}}` loop whose schedule has no rows; the string is its
+    /// questionnaire state.
+    EmptyLoop(String),
     /// A bracketed drafting marker, brackets included.
     Bracket(String),
     /// A fill-in blank outside a signature block.
@@ -120,6 +125,10 @@ impl fmt::Display for Finding {
             Marker::Placeholder(state) => write!(
                 f,
                 "line {line}: `{{{{{state}}}}}` is unanswered; answer the `{state}` questionnaire state"
+            ),
+            Marker::EmptyLoop(state) => write!(
+                f,
+                "line {line}: `{{{{#for … in {state}}}}}` has no rows; answer the `{state}` questionnaire state"
             ),
             Marker::Bracket(text) => write!(
                 f,
@@ -171,6 +180,7 @@ fn collect(text: &str, placeholders: bool) -> Vec<Finding> {
     let mut in_signature_block = false;
     let mut in_service = false;
     let mut in_comment = false;
+    let mut loop_vars: Vec<String> = Vec::new();
     for (index, source) in text.lines().enumerate() {
         let line = index + 1;
         if !placeholders && !in_fence && types_signer_box(source) {
@@ -201,14 +211,22 @@ fn collect(text: &str, placeholders: bool) -> Vec<Finding> {
 
         let (prose, tokens) = split_placeholders(raw);
         let signing_line = in_signature_block || SIGNING_LABELS.iter().any(|l| lower.contains(l));
-        let unanswered: Vec<String> = if placeholders {
-            tokens
-                .iter()
-                .filter_map(|token| unanswered_state(token))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let mut unanswered = Vec::new();
+        if placeholders {
+            for token in &tokens {
+                if let Some((var, state)) = empty_loop(token) {
+                    loop_vars.push(var);
+                    found.push(Finding {
+                        line,
+                        marker: Marker::EmptyLoop(state),
+                    });
+                } else if token == "/for" {
+                    loop_vars.pop();
+                } else if let Some(state) = unanswered_state(token, &loop_vars) {
+                    unanswered.push(state);
+                }
+            }
+        }
         let blank = !signing_line && has_blank(&prose);
         if in_service && (blank || !unanswered.is_empty()) {
             found.push(Finding {
@@ -331,16 +349,28 @@ fn split_placeholders(line: &str) -> (String, Vec<String>) {
 }
 
 /// The questionnaire state an unanswered token names, or `None` for a
-/// signing anchor or a control token.
-fn unanswered_state(token: &str) -> Option<String> {
+/// signing anchor, a control token, or a field of the current loop row.
+fn unanswered_state(token: &str, loop_vars: &[String]) -> Option<String> {
     if token.starts_with(['#', '/', '!']) || token.is_empty() {
         return None;
     }
     let (state, field) = token.split_once('.').unwrap_or((token, ""));
-    if SIGNING_FIELDS.contains(&field) {
+    if SIGNING_FIELDS.contains(&field) || loop_vars.iter().any(|var| var == state) {
         return None;
     }
     Some(state.to_string())
+}
+
+/// The loop variable and schedule state of a leftover `{{#for …}}` header.
+fn empty_loop(token: &str) -> Option<(String, String)> {
+    let rest = token.strip_prefix("#for ")?;
+    let (var, state) = rest.split_once(" in ")?;
+    let var = var.trim();
+    let state = state.trim();
+    if var.is_empty() || state.is_empty() {
+        return None;
+    }
+    Some((var.to_string(), state.to_string()))
 }
 
 fn drafting_brackets(line: &str) -> Vec<String> {
@@ -400,6 +430,25 @@ mod tests {
         let text = "# Engagement\n\nThe Client is Example Co. See [the glossary](https://example.com).\n\n\
                     This holding was affirmed in [2024] UKSC 1 and quoted [sic].\n\n---\n\n___\n";
         assert_eq!(scan(text), Vec::new());
+    }
+
+    #[test]
+    fn an_empty_schedule_loop_names_its_questionnaire_state() {
+        let found = scan(
+            "The party designates the following items:\n\n\
+             {{#for row in schedule__items}}\n\n- {{row.label}}.\n\n{{/for}}\n",
+        );
+        assert_eq!(
+            found,
+            vec![Finding {
+                line: 3,
+                marker: Marker::EmptyLoop("schedule__items".to_string()),
+            }]
+        );
+        assert!(found[0]
+            .to_string()
+            .contains("answer the `schedule__items` questionnaire state"));
+        assert!(scan("- Alpha.\n- Beta.\n").is_empty());
     }
 
     #[test]
@@ -561,6 +610,10 @@ mod tests {
             (
                 Marker::SignerBox,
                 "is written by the render, not the template",
+            ),
+            (
+                Marker::EmptyLoop("schedule__items".to_string()),
+                "has no rows; answer the `schedule__items` questionnaire state",
             ),
         ];
         for (marker, expected) in cases {

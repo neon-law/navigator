@@ -379,17 +379,7 @@ pub(crate) async fn save_invitations(
     };
     let mode = form.get("mode").map(String::as_str);
     if mode == Some("show") {
-        let Ok(policy) = store::project_calendar::invitation_policy(&pg, &project).await else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        };
-        let Ok(participants) = store::project_calendar::invitation_candidates(&pg, &project).await
-        else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        };
-        return axum::Json(
-            serde_json::json!({"policy":policy,"eligible":participants,"calendar":project.calendar_id}),
-        )
-        .into_response();
+        return show_invitations(&pg, &project).await;
     }
     let Ok(_guard) = crate::integrations_api::calendar_lock(project.id).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -424,12 +414,8 @@ pub(crate) async fn save_invitations(
         }
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
-    if result.is_err() {
-        return (
-            StatusCode::CONFLICT,
-            "Could not save participant invitations. Reload the calendar and try again.",
-        )
-            .into_response();
+    if let Err(error) = result {
+        return invitation_conflict(&error);
     }
     match form
         .get("return_to")
@@ -438,6 +424,49 @@ pub(crate) async fn save_invitations(
         Some(destination) => Redirect::to(destination).into_response(),
         None => axum::Json(serde_json::json!({"saved":true})).into_response(),
     }
+}
+
+async fn show_invitations(
+    pg: &store::postgres::PostgresDb,
+    project: &store::projects::Project,
+) -> Response {
+    let Ok(policy) = store::project_calendar::invitation_policy(pg, project).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Ok(participants) = store::project_calendar::invitation_candidates(pg, project).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Ok(ineligible) = store::project_calendar::invitation_gaps(pg, project).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    axum::Json(serde_json::json!({
+        "policy": policy,
+        "eligible": participants,
+        "ineligible": ineligible,
+        "calendar": project.calendar_id
+    }))
+    .into_response()
+}
+
+fn invitation_conflict(error: &store::project_calendar::ProjectCalendarError) -> Response {
+    let (reason, person_id) = match error {
+        store::project_calendar::ProjectCalendarError::IneligibleGuest { person_id, reason } => {
+            (reason.as_str(), Some(*person_id))
+        }
+        _ => (
+            "Could not save participant invitations. Reload the calendar and try again.",
+            None,
+        ),
+    };
+    (
+        StatusCode::CONFLICT,
+        axum::Json(serde_json::json!({
+            "error": reason,
+            "message": reason,
+            "person_id": person_id
+        })),
+    )
+        .into_response()
 }
 
 /// `POST /app/api/calendars/events` — the signed-in attorney's primary calendar or a Project Calendar.
