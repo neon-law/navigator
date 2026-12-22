@@ -1325,6 +1325,24 @@ fn commit_then_remove_pointer(root: &Path, slug: &str, pointer: &serde_json::Val
     head_commit(root)
 }
 
+/// Give a deletion fixture a published removal, so sync has no review to open.
+async fn publish_removal(fixture: &Checkout) {
+    let root = fixture.root.path();
+    let origin = root.join(".git/fixture-origin");
+    let origin = origin.to_str().unwrap();
+    git_in(root, &["init", "--quiet", "--bare", origin]);
+    git_in(root, &["remote", "add", "origin", origin]);
+    git_in(root, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+    Mock::given(method("GET"))
+        .and(path(format!("/app/api/projects/{}", fixture.project_id)))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": "acme", "status": "open", "brand": "neon",
+            "repository_remotes": {"origin": origin}
+        })))
+        .mount(&fixture.server)
+        .await;
+}
+
 async fn mount_soft_delete(server: &MockServer, project_id: Uuid, asset_id: Uuid, status: u16) {
     Mock::given(method("POST"))
         .and(path(format!(
@@ -1388,6 +1406,10 @@ async fn project_sync_never_deletes_without_yes_delete() {
             "{args:?} must not delete"
         );
     }
+
+    let (output, _, _) = fx.sync(&["--yes-delete"]).await;
+    assert!(!output.status.success());
+    assert!(delete_posts(&writes(&fx.server).await).is_empty());
 }
 
 /// A chain with no pointer-removal history is still live input to sync. The
@@ -1438,6 +1460,8 @@ async fn scoped_sync_detects_deletion_only_under_the_selected_path() {
         "drafts/outside.pdf",
         &committed_pointer(outside_id, FILED, 1, None, "internal"),
     );
+
+    publish_removal(&fx).await;
 
     let (output, stdout, stderr) = fx
         .sync(&["--only", "documents/memos", "--yes-delete"])
@@ -1497,6 +1521,8 @@ async fn project_sync_soft_deletes_with_the_removing_commit_and_then_stays_quiet
     );
     write(fx.root.path(), "documents/memos/gone.pdf", FILED);
 
+    publish_removal(&fx).await;
+
     let (output, stdout, stderr) = fx.sync(&["--yes-delete"]).await;
 
     assert!(output.status.success(), "{stdout}{stderr}");
@@ -1555,6 +1581,8 @@ async fn project_sync_writes_the_pointer_back_after_a_restore() {
         "memos/gone.pdf",
         &committed_pointer(id, FILED, 1, None, "internal"),
     );
+    publish_removal(&fx).await;
+
     let (deleted, stdout, _) = fx.sync(&["--yes-delete"]).await;
     assert!(deleted.status.success(), "{stdout}");
     assert_eq!(delete_posts(&writes(&fx.server).await).len(), 1);
@@ -1590,6 +1618,8 @@ async fn project_sync_reports_a_refused_deletion_and_asks_again_next_time() {
         "memos/gone.pdf",
         &committed_pointer(id, FILED, 1, None, "internal"),
     );
+
+    publish_removal(&fx).await;
 
     let (output, _, stderr) = fx.sync(&["--yes-delete"]).await;
 

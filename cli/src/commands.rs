@@ -1912,6 +1912,8 @@ pub enum ProjectsCmd {
         /// A live row with no slug is `navigator site document slug`. A missing
         /// storage object is `navigator site document repair`. Uploading a
         /// staged file is `navigator project sync`.
+        /// A matching live reslug moves its Pointer locally. A soft-deleted
+        /// chain needs a deliberate restore or Pointer removal.
         #[arg(long)]
         check: bool,
         /// Read only the tracked Pointers changed since the merge base with this ref.
