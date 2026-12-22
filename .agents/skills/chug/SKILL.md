@@ -12,22 +12,38 @@ local work while restoring access. Ask for any required user action while that w
 access changes and resume from the saved state. If the user requests read-only Linear access, skip all Linear writes,
 including reconciliation notes and the audit report.
 
-1. **Inventory.** Fetch `origin/main`. Record every open PR, drafts and other bases included, with its changed paths
-   and linked issues, and every active worktree with its branch.
+A run is one continuous turn, from inventory through a merged PR to re-triage. Ending the turn can suspend a cloud run
+and strand its workers, so work in progress, waiting workers, pending CI, and a finished step are never reasons to end
+it. Send progress as an interim message and make the next tool call in the same turn. Wait for workers with the
+harness's blocking wait; when it has none, implement the issues one at a time in this session. End the turn only under
+step 9's conditions.
+
+1. **Inventory.** Fetch `origin/main`. Resume an open batch PR from an earlier chug run at step 5. Record every open PR,
+   drafts and other bases included, with its changed paths and linked issues, and every active worktree with its branch.
 2. **Triage.** Follow [triage-projects](../triage-projects/SKILL.md) for `LAW` and Engineering, in its order. Linear
    trails `main`, so judge each candidate from its latest comment, `git log origin/main --grep=<ID>`, and the current
    source. Record one verdict per issue: ready, shipped, partly shipped with the remaining scope, or blocked with the
    decision and its owner.
-3. **Select.** Take five ready issues whose paths miss every open PR and active worktree.
+3. **Select.** Take five ready issues. Every path an issue's acceptance criteria need must miss every open PR and active
+   worktree.
 4. **Implement.** Give each issue a subagent in its own worktree from `origin/main`, three at a time; this skill
-   authorizes the delegation. Each follows [implement-issue](../implement-issue/SKILL.md) and returns its verdict or one
-   signed commit with test evidence, ending `Closes <ID>` when it meets every acceptance criterion and `Refs <ID>`
-   otherwise. Replace a shipped or blocked issue with the next ready one until five commits pass or the queue runs dry.
-5. **Publish.** Cherry-pick the commits, signed, onto one branch. On a lawyer machine, run the
-   [confidentiality check](../../../docs/public-contributor-safety.md#check-before-sharing) against each Firm host and
-   `navigator validate`, then open one PR with [create-pr](../create-pr/SKILL.md) that carries every trailer.
+   authorizes the delegation. Each follows [implement-issue](../implement-issue/SKILL.md) up to its PR, which this skill
+   opens for the batch, and returns its verdict or one signed commit with test evidence, ending `Closes <ID>` when it
+   meets every acceptance criterion and `Refs <ID>` otherwise. Replace a shipped or blocked issue with the next ready
+   one until five commits pass or the queue runs dry.
+5. **Publish.** Start with the first commit a worker returns, while the others run. On a lawyer machine, run the
+   [confidentiality check](../../../docs/public-contributor-safety.md#check-before-sharing) against each Firm host
+   before every commit, push, and PR edit.
+   - Cherry-pick the commit, signed, onto one batch branch from `origin/main`, push it, and open a draft PR with
+     [create-pr](../create-pr/SKILL.md). A draft holds auto-merge and skips the Rust CI lanes, and it keeps finished
+     work on GitHub if the run is interrupted.
+   - Cherry-pick and push each later commit as it arrives, and add its trailer to the PR body. Leave workers on their
+     starting commit when `main` advances; the batch branch absorbs the change.
+   - When every worker has returned, recheck the open PRs for the same issues and paths, rebase the branch once on
+     `origin/main`, run `navigator validate`, push, and mark the PR ready with `gh pr ready`. Publish the commits that
+     passed, even when there are fewer than five. Drop a worker that fails or stalls and report its issue in step 9.
 6. **Merge.** Follow the [PR merge loop](../../../docs/agent-workflows.md#follow-a-pr-to-merge) until the merge commit
-   is on `main`. Fix each failure on the same PR.
+   is on `main`, polling in this turn. Fix each failure on the same PR.
 7. **Update Linear.** After the merge, read each linked issue's latest comment, then:
    - `Closes`: comment the merge commit; mark it complete when its acceptance criteria hold on `main`.
    - `Refs`: comment the merge commit and the scope that remains.
