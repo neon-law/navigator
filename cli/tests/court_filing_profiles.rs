@@ -135,6 +135,7 @@ fn report_uncataloged_court_filing_skills() {
         ("king-county-wa-efiling", "king_county_superior_court"),
         ("las-vegas-justice-court-filing", "las_vegas_justice_court"),
         ("los-angeles-superior-efiling", "los_angeles_superior_court"),
+        ("pierce-county-wa-efiling", "pierce_county_superior_court"),
         ("washoe-county-nv-efiling", "second_judicial_district_court"),
     ] {
         let catalog = skills.iter().find(|row| row.name == skill);

@@ -37,7 +37,7 @@ crate.from_cargo(
         "//:features/Cargo.toml",
         "//gateway:Cargo.toml",
         "//forms:Cargo.toml",
-        "//:lsp/Cargo.toml",
+        "//lsp:Cargo.toml",
         "//live-inquiry:Cargo.toml",
         "//pdf:Cargo.toml",
         "//document-text:Cargo.toml",
