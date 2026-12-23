@@ -287,10 +287,10 @@ Only the pointer belongs in Git. A repeated exact citation with matching bytes r
 bytes under that citation require review.
 
 The two folders split [`AuthorityClass`](../rules/src/citation.rs): `documents/cases/` holds `case_law` alone, and
-`documents/rules/` holds every other class — `statute`, `regulation`, `administrative`, and `secondary`. The sidecar's
-declared `class` must agree with the folder it is staged under; a mismatch (a statute staged under `cases/`, or case law
-staged under `rules/`) is reported and never filed, naming the folder the capture actually belongs under. A capture with
-no sidecar is reported the same way.
+`documents/rules/` holds every other class — `statute`, `court_rule`, `regulation`, `administrative`, and `secondary`.
+The sidecar's declared `class` must agree with the folder it is staged under; a mismatch (a statute staged under
+`cases/`, or case law staged under `rules/`) is reported and never filed, naming the folder the capture actually belongs
+under. A capture with no sidecar is reported the same way.
 
 Every pointer `project sync` writes, whatever the route, keeps `current_version.created_at` as an RFC 3339 UTC
 timestamp; `navigator project gate --check` fails a pointer that lacks one.

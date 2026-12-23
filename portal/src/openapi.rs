@@ -2481,7 +2481,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/authorities": {
           "post": {
             "summary": "Create (or find) the global Authority for a citation, archiving its artifact",
-            "description": "Global legal reference data (#890): a case, statute, regulation, administrative proceeding, or secondary source, shared across every matter rather than scoped to one. `archive_base64` is ingested as a bare content asset (content-addressed, deduped by SHA-256) and the resulting asset id is recorded as `archived_asset_id`. Find-or-create on `citation`: repeating an already-recorded citation returns the existing row untouched, including its original archive — the second call's bytes are still ingested as an asset (so the request is never rejected for carrying them) but never replace the first row's archive or metadata. Authorization: Lawyer tier only, the same gate as every other `/app/api` authoring door.",
+            "description": "Global legal reference data (#890): a case, statute, court rule, regulation, administrative proceeding, or secondary source, shared across every matter rather than scoped to one. `archive_base64` is ingested as a bare content asset (content-addressed, deduped by SHA-256) and the resulting asset id is recorded as `archived_asset_id`. Find-or-create on `citation`: repeating an already-recorded citation returns the existing row untouched, including its original archive — the second call's bytes are still ingested as an asset (so the request is never rejected for carrying them) but never replace the first row's archive or metadata. Authorization: Lawyer tier only, the same gate as every other `/app/api` authoring door.",
             "requestBody": {
               "required": true,
               "content": { "application/json": {
@@ -2489,7 +2489,7 @@ fn canonical_document(base: &str) -> Value {
                   "type": "object",
                   "required": ["class", "citation", "title", "archive_base64"],
                   "properties": {
-                    "class": { "type": "string", "enum": ["case_law", "statute", "regulation", "administrative", "secondary"] },
+                    "class": { "type": "string", "enum": ["case_law", "statute", "court_rule", "regulation", "administrative", "secondary"] },
                     "citation": { "type": "string" },
                     "title": { "type": "string" },
                     "short_cite": { "type": "string" },
@@ -9947,6 +9947,25 @@ mod tests {
         let validate = document()["components"]["schemas"]["ValidateRequest"]["properties"].clone();
         assert!(validate.get("template_code").is_none());
         assert!(validate.get("draft_code").is_none());
+    }
+
+    #[test]
+    fn the_authority_class_enum_lists_every_authority_class() {
+        let schema = &document()["paths"]["/app/api/authorities"]["post"]["requestBody"]["content"]
+            ["application/json"]["schema"]["properties"]["class"]["enum"];
+        let mut documented: Vec<&str> = schema
+            .as_array()
+            .expect("class enum")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        let mut classes: Vec<&str> = rules::citation::AuthorityClass::ALL
+            .iter()
+            .map(|class| class.as_str())
+            .collect();
+        documented.sort_unstable();
+        classes.sort_unstable();
+        assert_eq!(documented, classes);
     }
 
     #[test]

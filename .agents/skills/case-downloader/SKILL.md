@@ -37,7 +37,7 @@ Stage each original under the Git-ignored `documents/`, in the folder that names
 | Class | Folder |
 | -- | -- |
 | `case_law` | `documents/cases/` |
-| `statute`, `regulation`, `administrative`, `secondary` | `documents/rules/` |
+| `statute`, `court_rule`, `regulation`, `administrative`, `secondary` | `documents/rules/` |
 
 The sidecar is `<file>.authority.yaml`:
 

@@ -4670,6 +4670,7 @@ mod tests {
         assert!(authority_class_belongs_in_folder("case_law", "cases"));
         assert!(!authority_class_belongs_in_folder("statute", "cases"));
         assert!(authority_class_belongs_in_folder("statute", "rules"));
+        assert!(authority_class_belongs_in_folder("court_rule", "rules"));
         assert!(authority_class_belongs_in_folder("regulation", "rules"));
         assert!(authority_class_belongs_in_folder("administrative", "rules"));
         assert!(authority_class_belongs_in_folder("secondary", "rules"));
