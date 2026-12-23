@@ -294,11 +294,11 @@ mod tests {
         assert!(refused.is_err());
         let out = normalize(&[
             ("custom_datetime__client_birth_date", "spring 1990"),
-            ("people__children", r#"[{"name":"Sample Child"}]"#),
-            ("people__children.0.given", "Example"),
+            ("people__children", r#"[{"name":"Kit Doe"}]"#),
+            ("people__children.0.given", "Sam"),
         ]);
         assert_eq!(out["custom_datetime__client_birth_date"], "spring 1990");
-        assert_eq!(out["people__children.0.given"], "Example");
-        assert_eq!(out["people__children.0.family"], "Child");
+        assert_eq!(out["people__children.0.given"], "Sam");
+        assert_eq!(out["people__children.0.family"], "Doe");
     }
 }

@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn a_stipulation_closes_with_its_signatories_and_completed_order() {
         let rendered = stipulation(
-            "signatories:\n  - {name: Sample Contact, firm: Sample Firm, signed_on: 2030-01-02}\norder: IT IS SO ORDERED.\n",
+            "signatories:\n  - {name: Sample Contact LLC, firm: Sample Firm, signed_on: 2030-01-02}\norder: IT IS SO ORDERED.\n",
         )
         .unwrap();
         assert!(rendered.contains("| Sample Firm"));
@@ -376,7 +376,7 @@ mod tests {
         let row = |rest: &str| format!("signatories:\n  - {{firm: Sample Firm, {rest}}}\n");
         assert!(refused(&row("name: ' ', signed_on: 2030-01-02")).contains("single-line name"));
         assert!(refused(&row(
-            "name: Sample Contact, signed_on: 2030-01-02, signature: /s/ Sample Client"
+            "name: sample signer, signed_on: 2030-01-02, signature: /s/ another signer"
         ))
         .contains("must match /s/"));
     }
