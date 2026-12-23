@@ -57,6 +57,7 @@ async fn canonical_native_owners_and_deleted_project_audit_restore_with_real_sdk
         for pool in [&forge,&forge_target] {sqlx::raw_sql(FORGE_SCHEMA).execute(pool).await.unwrap();}
         sqlx::query("INSERT INTO forge.repository VALUES(1,'synthetic',true,decode('00ff','hex'),'{\"native\":true}'::jsonb)")
             .execute(&forge).await.unwrap();
+        seed_age_role(fixture.postgres().pool()).await;
         roundtrip(fixture.postgres(),&options,&mut owned,&forge,&forge_target,&port.to_string(),2).await;
     }).catch_unwind().await;
     let mut cleanup_failed = false;
@@ -635,6 +636,9 @@ async fn roundtrip(
     )
     .await;
     if repeat == 2 {
+        let PreparedTarget { pending, .. } =
+            prepare_target(options, owned, port, domain, &paired, &storage).await;
+        rejects_shifted_age_labels(source_pg, &pending, &storage, base).await;
         rejects_mutations_during_pool_drain(options, owned, port, domain, &paired, &storage, base)
             .await;
     }
@@ -694,6 +698,78 @@ async fn roundtrip(
         ))
         .await;
     }
+}
+
+async fn seed_age_role(pool: &PgPool) {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "LOAD 'age'; SET LOCAL search_path = ag_catalog, public;
+         SELECT * FROM cypher('navigator_graph', $$
+            CREATE (:Person {id: 'synthetic-person'})
+                -[:HAS_ROLE {role: 'synthetic'}]->(:Entity {id: 'synthetic-entity'})
+         $$) AS (value agtype)",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn rejects_shifted_age_labels(
+    source: &PostgresDb,
+    pending: &store::postgres::native_origin::recovery::PendingRecovery,
+    storage: &dyn StorageService,
+    base: &str,
+) {
+    let target = pending.postgres().pool();
+    // Recreate the same named relations in a different order using AGE's DDL.
+    let mut tx = target.begin().await.unwrap();
+    sqlx::raw_sql(
+        "LOAD 'age'; SET LOCAL search_path = ag_catalog, public;
+         SELECT drop_label('navigator_graph', 'HAS_ROLE', false);
+         SELECT drop_label('navigator_graph', 'RELATIONSHIP', false);
+         SELECT create_elabel('navigator_graph', 'RELATIONSHIP');
+         SELECT create_elabel('navigator_graph', 'HAS_ROLE')",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let role_label = "SELECT l.id::integer FROM ag_catalog.ag_label l
+        JOIN ag_catalog.ag_graph g ON g.graphid = l.graph
+        WHERE g.name = 'navigator_graph' AND l.name = 'HAS_ROLE'";
+    let source_label: i32 = sqlx::query_scalar(role_label)
+        .fetch_one(source.pool())
+        .await
+        .unwrap();
+    let target_label: i32 = sqlx::query_scalar(role_label)
+        .fetch_one(target)
+        .await
+        .unwrap();
+    assert_ne!(source_label, target_label);
+
+    let role_rows = "SELECT count(*) FROM ONLY navigator_graph.\"HAS_ROLE\"";
+    let source_rows: i64 = sqlx::query_scalar(role_rows)
+        .fetch_one(source.pool())
+        .await
+        .unwrap();
+    assert!(source_rows > 0, "the archive must contain an AGE edge");
+    let error = archives::recovery::rehydrate(pending, storage, base)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("AGE label identifiers differ"),
+        "{error:#}"
+    );
+    let target_rows: i64 = sqlx::query_scalar(role_rows)
+        .fetch_one(target)
+        .await
+        .unwrap();
+    assert_eq!(target_rows, 0);
+    assert!(matches!(
+        store::postgres::native_origin::admits(pending.postgres()).await,
+        Err(store::postgres::native_origin::OriginError::Recovery)
+    ));
 }
 
 async fn export_native_pair(
