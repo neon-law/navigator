@@ -22,26 +22,24 @@ metadata:
 
 # File into a Los Angeles Superior Court unlimited civil case
 
-Sources, checked 2026-11-11: the court's [efiling page][efiling]; the [First Amended General Order re Mandatory
-Electronic Filing for
-Civil](https://lascpubstorage.blob.core.windows.net/cpw/LIBOPSCivil-36-1stAmendedGeneralOrderMandatoryEfilingCivil.pdf)
-(2019-GEN-014-00, 2019-05-03; "General Order"); the [Civil Efiling FAQ][faq] (rev. 2024-05-24; "FAQ"); [Local Rules ch.
-3](https://www.lacourt.ca.gov/courtrules/currentcourtrulespdf/chap3.pdf) (eff. 2022-01-01); the [2026 Civil Fee
-Schedule](https://lascpubstorage.blob.core.windows.net/cpw/LIBSVCExecutiveSupport-414-2026FeeSchedule050626.pdf) (eff.
-2026-05-06); California Rules of Court [2.251][r2251], [2.257][r2257] and [3.1110][r31110]. The court is moving from
-`lacourt.org` to `lacourt.ca.gov`; old links redirect or 404. If a screen or rule differs, follow the court and update
-this skill.
+Sources checked on 2026-11-11 include the [First Amended General Order][general-order] (2019-GEN-014-00), the court's
+[Civil Efiling FAQ][faq] (rev. 2024-05-24), the [fee schedule][fees] (effective 2026-05-06), and California Rules of
+Court [2.251][r2251], [2.257][r2257], and [3.1110][r31110].
+
+The [court's case number matrix][case-numbers], [civil e-filing resource page][efiling], [Local Rules chapter 3][lasc3]
+(effective 2026-07-01), and [Code of Civil Procedure section 1010.6][ccp10106] were checked on 2026-12-23.
 
 ## 1. Settle where it goes
 
-- **Court**: Superior Court of California, County of Los Angeles, Civil Division. `CV` in `25STCVNNNNN` marks civil;
-  what the year and `ST` positions encode is unconfirmed (check the case summary, §8).
+- **Court.** Superior Court of California, County of Los Angeles, Civil Division. In `YYSTCVNNNNN`, `YY` is the year,
+  `ST` is the courthouse code, and `CV` identifies unlimited civil. See the [case number matrix][case-numbers] for the
+  courthouse and confirm the current assignment in the case summary (§8).
 - **Mandatory?**: **Yes.** Represented parties must e-file in unlimited civil since 2019-01-02 (General Order preamble
   and ¶2(b); CRC 2.253(b); Local Rule 3.4(a); FAQ 3). Exemption is by court order on forms EFS-007/EFS-008 (FAQ 3).
 - **Route**: An **approved EFSP**. The court accepts no direct e-filing and no fax filing (FAQ 7-10). Any listed EFSP
   may be used and changed at any time (FAQ 11, 13).
-- **EFSP list**: [Approved EFSPs - Civil](https://www.lacourt.ca.gov/apps/efiling-providers/ecourts) (renders only in a
-  browser). Pick one that offers electronic service (§5) and card or e-check payment (FAQ 16, 57).
+- **EFSP list.** Open **Approved Electronic Filing Service Providers** on the [court's e-filing page][efiling] to view
+  the current civil directory. Check the provider's electronic service and payment options (FAQ 16, 57).
 - **Account**: The signing lawyer's own EFSP account. Which EFSP the Firm uses is a Firm fact: read it from the Firm's
   own skill, or ask the lawyer. The agent never signs in or handles the password.
 - **Complex cases**: A separate general order and document-name list apply (FAQ 72). Not covered here.
@@ -105,15 +103,17 @@ if it has one.
 
 ## 5. Service
 
-- **E-filing serves no one.** The court does not serve for a party (FAQ 56); serve through the EFSP or directly
+- **Service is separate from filing.** Serve through the EFSP or directly
   (CRC 2.251(f)(1); FAQ 57).
-- **Consent.** Because e-filing is mandatory, a party that e-files has agreed to accept electronic service at its
-  electronic service address (FAQ 59; CRC 2.251(c)(3)). A self-represented or exempt party must consent affirmatively
-  (CRC 2.251(b)); otherwise serve by mail or hand.
-- Electronic service is complete as provided in [CCP
-  1010.6](https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=1010.6) (Cal. Rules
-  of Court, rule 2.251(i)). The two-court-day extension for e-service and its current subdivision are **unconfirmed**
-  (leginfo sat behind a challenge page on 2026-11-11); read 1010.6 before counting a response date.
+- **Recipients.** Under [CCP 1010.6(b)(2)–(3)][ccp10106], represented parties who have appeared must accept electronic
+  service of eligible papers. Confirm counsel's electronic service address before first use. An unrepresented party must
+  expressly consent under subdivision (c) before receiving electronic service. Check for a filed consent notice or
+  opt-in with the court or EFSP. Check whether a statute, rule, or case order requires another method.
+- **Service date and extension.** Subdivisions (a)(3)(A) and (a)(4) govern completion and the deemed service date.
+  Service on a noncourt day takes the next court day's date. Subject to specific exceptions, (a)(3)(B)–(C) adds two
+  court days to a statutory or rule-based notice period or deadline to act or respond after electronic service. The
+  extension excludes notices of intention to seek a new trial or to vacate judgment under section 663a, and notices of
+  appeal.
 - **Proof of service**: e-service is proved under CCP 1013b (CRC 2.251(j)(1)), and the proof must be e-filed (FAQ 46).
   Proof of e-service of moving papers is due at least five court days before the hearing (CRC 2.251(j)(2)).
 
@@ -145,10 +145,10 @@ EFSP emails (remove `INBOX`) only after the stamped copy is filed; never archive
 
 ## 7. Timing
 
-- **Midnight rule.** A document received before midnight on a court day is filed that day if accepted; one received on
-  a non-court day is filed the next court day (Local Rule 3.4(c); General Order ¶7(a)(i); FAQ 20; both cite CCP
-  1010.6(b)(3) and CRC 2.253(b)(6)). The current statute text was not read directly; confirm the subdivision on leginfo.
-  E-filing does not change any "last day to file" (FAQ 22).
+- **Midnight rule.** [CCP 1010.6(e)(3)][ccp10106], [CRC 2.253(b)(6)][r2253], and [Local Rule 3.4(g)][lasc3] govern.
+  If accepted, a filing the court receives electronically before midnight on a court day takes that day's filing date. A
+  filing received on a noncourt day takes the next court day's date. Check the acceptance confirmation for the official
+  filing date. File by any specified cutoff on the due date (Local Rule 3.4(g)).
 - **Ex parte**: application e-filed by 10:00 a.m. the court day before the hearing; opposition by 8:30 a.m. on the
   hearing day, with a printed courtesy copy that day (General Order ¶8; FAQ 48). The applicant must appear (FAQ 49).
 - A failed transmission not the filer's fault can be fixed by motion to deem it timely (General Order ¶7(a)(ii)).
@@ -226,9 +226,17 @@ unsent for the lawyer.
 [ra010]: <https://selfhelp.courts.ca.gov/jcc-form/RA-010>
 [pos050]: <https://selfhelp.courts.ca.gov/jcc-form/POS-050>
 
-[efiling]: <https://www.lacourt.org/division/efiling/efiling2.aspx>
+[efiling]: <https://www.lacourt.ca.gov/pages/lp/efiling/tp/getting-started-with-efiling-ef>
+[general-order]:
+  <https://lascpubstorage.blob.core.windows.net/cpw/LIBOPSCivil-36-1stAmendedGeneralOrderMandatoryEfilingCivil.pdf>
+[fees]: <https://lascpubstorage.blob.core.windows.net/cpw/LIBSVCExecutiveSupport-414-2026FeeSchedule050626.pdf>
+[case-numbers]: <https://www.lacourt.org/division/civil/pdf/civilcasenumbermatrix.pdf>
+[lasc3]:
+  <https://lascpubstorage.blob.core.windows.net/cts-webgrouppublic/LIBSVCJES/CourtRules/Master/LascCourtRules_CH3.pdf>
+[ccp10106]: <https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CCP&sectionNum=1010.6>
 [faq]: <https://lascpubstorage.blob.core.windows.net/cpw/LIBOPSCivil-33-CivilEfilingFAQ.pdf>
 [r2251]: <https://courts.ca.gov/cms/rules/index.cfm?title=two&linkid=rule2%5F251>
+[r2253]: <https://courts.ca.gov/cms/rules/index/two/rule2_253>
 [r2257]: <https://courts.ca.gov/cms/rules/index.cfm?title=two&linkid=rule2%5F257>
 [r31110]: <https://courts.ca.gov/cms/rules/index.cfm?title=three&linkid=rule3%5F1110>
 [access]: <https://www.lacourt.ca.gov/pages/lp/access-a-case/tp/find-case-information/cp/os-civil-case-access>
