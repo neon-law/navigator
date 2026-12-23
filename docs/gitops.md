@@ -672,8 +672,10 @@ gate installs it from there. If the archive jobs stop running, the mirror has no
 everywhere while nothing in this repository goes red — which is exactly the kind of failure worth stating in prose,
 because no test here will catch it.
 
-**The Linux archive job runs on `ubuntu-24.04`; the macOS job runs on `macos-latest`.** The `navigator`,
-`navigator-lsp`, and `scorpio` macOS archives build on the standard `macos-latest` runner, which is free for this public
+**The Linux archive job runs on `ubuntu-24.04`; the macOS job runs on `blacksmith-6vcpu-macos-latest`.** The `navigator`
+and `navigator-lsp` macOS archives gate the Release and the rollout, and GitHub cancels a hosted macOS job it cannot
+place within 15 minutes, so they build on Blacksmith's M4 runner at $0.08 a minute, about eight warm minutes a release.
+The weekly `scorpio` macOS archive builds on the standard `macos-latest` runner, which is free for this public
 repository. Compiling `portal` runs out of memory on both standard runners, so the Linux `hudson` archive runs on
 `blacksmith-8vcpu-ubuntu-2404` (32 GB baseline) and the macOS one on `blacksmith-6vcpu-macos-latest` (M4, 24 GB).
 
@@ -782,8 +784,9 @@ and accessibility suites against local KIND before the bump, and the bump's push
 integration suite before tagging, publishing, and shipping.
 
 A `kind-ci/<topic>` push runs the same build and KIND integration jobs on demand. The release decision runs on every
-push to `main`. When `SLACK_WEBHOOK_URL` is configured, `notify-failure` reports failed pushes to `main`. `ci.yml`
-validates YAML and Markdown on every PR and runs the Rust and release preflight checks for Rust changes.
+push to `main`. When `SLACK_WEBHOOK_URL` is configured, `notify-failure` reports pushes to `main` where a job failed or
+GitHub cancelled one. `ci.yml` validates YAML and Markdown on every PR and runs the Rust and release preflight checks
+for Rust changes.
 
 See [registry image retention](#keyless-pushes-to-artifact-registry) for the seven-day expiry.
 
