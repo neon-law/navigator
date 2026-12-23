@@ -256,7 +256,6 @@ fn releases_build_and_attach_a_macos_cli_archive() {
 
     for required in [
         "release-cli-build-macos:",
-        "runs-on: macos-latest",
         "install -m 0755 target/release/navigator dist/navigator-macos/navigator",
         "install -m 0644 LICENSE dist/navigator-macos/LICENSE",
         "scripts/bundle-mac-app.sh dist/navigator-macos",
@@ -271,6 +270,11 @@ fn releases_build_and_attach_a_macos_cli_archive() {
     }
 
     let macos_job = deploy_job("release-cli-build-macos");
+    // The Release and the rollout wait on both macOS archives, and GitHub
+    // cancels a hosted macOS job it cannot place, so neither builds there.
+    for job in ["release-cli-build-macos", "release-lsp-build-macos"] {
+        assert_eq!(deploy_job(job)["runs-on"], "blacksmith-6vcpu-macos-latest");
+    }
     let proof = job_step(
         &macos_job,
         "prove the macOS CLI exposes the release workflow",
@@ -446,6 +450,14 @@ fn the_macos_build_checks_out_the_commit_it_claims() {
 /// one archive instead of two.
 #[test]
 fn a_failed_cli_build_pages_engineering() {
+    // A job no runner picked up ends `cancelled`, which `failure()` never sees.
+    let condition = deploy_job("notify-failure")["if"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(condition.contains("contains(needs.*.result, 'failure')"));
+    assert!(condition.contains("contains(needs.*.result, 'cancelled')"));
+    assert!(condition.contains("!cancelled()"));
     let needs = job_needs("notify-failure");
     for required in ["release-cli-build-linux", "release-cli-build-macos"] {
         assert!(

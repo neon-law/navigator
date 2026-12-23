@@ -1981,7 +1981,11 @@ jobs:
     # `publishable`.
     needs: [integration, release-version, release-tag]
     if: needs.release-version.outputs.publishable == 'true'
-    runs-on: macos-latest
+    # Blacksmith's arm64 M4 runner, not `macos-latest`: this archive gates the
+    # Release and the rollout, and GitHub cancels a hosted macOS job it cannot
+    # place within 15 minutes when its arm64 fleet is short (run 51274876907).
+    # A warm build is about seven minutes at $0.08 a minute.
+    runs-on: blacksmith-6vcpu-macos-latest
     # The third archive, and the one that closes a live hole rather than adding
     # a convenience: `.github/actions/gate` ALREADY maps a macOS runner to
     # `platform=macos` and downloads `navigator-<tag>-macos.tar.gz`. Until this
@@ -1989,8 +1993,8 @@ jobs:
     # macOS runner failed on a download 404 — the same class of breakage the
     # Linux job's comment describes, one platform over.
     #
-    # `macos-latest` is arm64, and so is this archive. That is the whole macOS
-    # fleet GitHub hosts and every Mac sold since 2020; an Intel Mac needs a
+    # The runner is arm64, and so is this archive. That is every Mac sold
+    # since 2020; an Intel Mac needs a
     # `x86_64-apple-darwin` cross-build lipo'd in, which is a second full
     # release compile on the slowest runner class and is deliberately not
     # bought here. State it rather than let someone infer "macOS" means
@@ -2364,7 +2368,9 @@ jobs:
     name: build macOS navigator-lsp release archive
     needs: [integration, release-version, release-tag]
     if: needs.release-version.outputs.publishable == 'true'
-    runs-on: macos-latest
+    # Blacksmith for the reason `release-cli-build-macos` gives: the Release
+    # waits on this archive. A warm build is about a minute.
+    runs-on: blacksmith-6vcpu-macos-latest
     # The editor language server, built apart from every CLI so its archive
     # never waits on a CLI compile. Desktop editors are its only consumer, so
     # the Linux build stays glibc.
@@ -3914,9 +3920,10 @@ jobs:
   # ---------- Failure guard: alert #navigator ----------
   # Fires whenever ANY of release-version / build / integration / the publish-*
   # jobs / the CLI lane / notify fails
-  # (failure() is true if any needed job — or its upstream — failed, even when
-  # later jobs were skipped as a result; a job that merely skipped is not a
-  # failure and does not page). Posts to
+  # or is cancelled by GitHub (a job no runner picked up ends `cancelled`, which
+  # `failure()` does not see, so the condition reads the needed results; a job
+  # that merely skipped does not page, and neither does a run a person
+  # cancelled). Posts to
   # #navigator via the prod ops incoming webhook (SLACK_WEBHOOK_URL, a GitHub
   # Actions secret) and tags Nick when that webhook is configured —
   # the @-mention is what separates this paging alert from the un-tagged
@@ -3972,7 +3979,11 @@ jobs:
     # This is the automatic Slack signal that a release broke when the optional
     # webhook is configured. GitHub's run conclusion remains the source of truth
     # either way; see docs/gitops.md § "What detects a broken pipeline".
-    if: failure() && github.event_name == 'push' && github.ref_name == 'main'
+    if: >-
+      !cancelled()
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+      && github.event_name == 'push'
+      && github.ref_name == 'main'
     runs-on: ubuntu-24.04
     # A single webhook POST — cap it so a hung request can't keep the run open.
     timeout-minutes: 10
@@ -3990,7 +4001,7 @@ jobs:
               echo "::notice::SLACK_WEBHOOK_URL is unset — skipping the failure alert"
               exit 0
           fi
-          failed_jobs="$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' <<< "${JOB_RESULTS}")"
+          failed_jobs="$(jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(", ")' <<< "${JOB_RESULTS}")"
           TEXT=":x: Neon Law Navigator ${TAG} release jobs failed: ${failed_jobs:-unavailable}. ${SLACK_OPS_MENTION} Please investigate.
           Run: ${RUN_URL}"
           PAYLOAD=$(jq -n --arg text "${TEXT}" '{ text: $text }')
