@@ -55,7 +55,7 @@ pub struct Cli {
 #[allow(clippy::large_enum_variant)] // parsed once per process
 enum Command {
     /// Open the Navigator app on macOS.
-    #[cfg(target_os = "macos")]
+    #[cfg_attr(not(target_os = "macos"), command(hide = true))]
     Desktop,
     /// Search, read, draft and file correspondence; never send email.
     Mail {
@@ -817,7 +817,6 @@ fn dispatch(cli: Cli) -> ExitCode {
         return ExitCode::from(2);
     };
     match command {
-        #[cfg(target_os = "macos")]
         Command::Desktop => run_desktop(),
         Command::Mail { action } => runtime().block_on(crate::mail::run(action)),
         Command::Inbox { action } => runtime().block_on(crate::inbox::run(action)),
@@ -918,6 +917,12 @@ fn run_desktop() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_desktop() -> ExitCode {
+    eprintln!("Navigator.app runs on macOS.");
+    ExitCode::from(2)
 }
 
 #[cfg(target_os = "macos")]
@@ -9127,14 +9132,19 @@ mod gate_helpers_tests {
         }
     }
 
+    #[test]
+    fn desktop_is_a_recognized_command_on_every_platform() {
+        let cli = Cli::try_parse_from(["navigator", "desktop"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Desktop)));
+        assert!(Cli::try_parse_from(["navigator", "desktop", "/some/folder"]).is_err());
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(dispatch(cli), ExitCode::from(2));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn desktop_launches_the_installed_app_with_one_optional_workspace_setting() {
         use std::ffi::OsStr;
-        let cli = Cli::try_parse_from(["navigator", "desktop"]).unwrap();
-        assert!(matches!(cli.command, Some(Command::Desktop)));
-        assert!(Cli::try_parse_from(["navigator", "desktop", "/some/folder"]).is_err());
-
         let bundle = Path::new("/Applications/Navigator.app");
         let installed = desktop_launcher(
             Some(&bundle.join("Contents/Resources/bin/navigator")),
