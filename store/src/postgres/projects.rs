@@ -35,6 +35,8 @@ pub enum ProjectError {
     FirmScopeChanged,
     #[error("the concurrent Project could not be found")]
     WriteReturnedNothing,
+    #[error("Firm-side assignments require a primary email on the Firm’s approved domain.")]
+    UnapprovedEmailDomain,
     #[error("PostgreSQL Project operation failed")]
     Query(#[from] sqlx::Error),
 }
@@ -48,6 +50,7 @@ fn write_error(error: sqlx::Error) -> ProjectError {
             Some("project_firm_id_fkey") => return ProjectError::NoSuchFirm,
             Some("project_firm_brand_fk") => return ProjectError::FirmBrandChanged,
             Some("project_jurisdiction_id_fkey") => return ProjectError::NoSuchJurisdiction,
+            Some("firm_approved_email_domain") => return ProjectError::UnapprovedEmailDomain,
             _ if database.is_unique_violation() => return ProjectError::CodeTaken,
             _ => {}
         }
@@ -649,7 +652,8 @@ pub(crate) async fn open_on(
     .bind(Uuid::new_v4())
     .bind(open.client)
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(write_error)?;
     crate::project_slack_deliveries::initialize_fresh(&mut tx, project.id).await?;
     tx.commit().await?;
     Ok(project)

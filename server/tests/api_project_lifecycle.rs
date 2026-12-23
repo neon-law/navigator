@@ -1840,3 +1840,96 @@ async fn assert_deadline_batch_includes_only_participating_projects(
     }
     assert!(hearing.get(inaccessible.to_string().as_str()).is_none());
 }
+
+/// A Firm approved for one email domain refuses a Project open by a lawyer on
+/// another, naming the rule and the command that changes it; the same request
+/// opens the Project once the approved domain matches.
+#[tokio::test]
+async fn project_open_names_the_approved_domain_rule_until_the_domain_matches() {
+    let Some(fixture) = Fixture::new(None).await else {
+        return;
+    };
+    let pool = fixture.pg.pool();
+    let firm = Uuid::now_v7();
+    let brand = views::brand::brand_key().as_str();
+    sqlx::query("INSERT INTO firm(id,name,status,slug,approved_email_domain) VALUES ($1,'Synthetic Firm','active','firm-a','firm-a.test')")
+        .bind(firm).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO brand(id,name,brand_key) VALUES ($1,'Request Brand',$2) ON CONFLICT DO NOTHING")
+        .bind(Uuid::now_v7()).bind(brand).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO firm_brand(firm_id,brand_key) VALUES ($1,$2)")
+        .bind(firm)
+        .bind(brand)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE person SET email='sample-lawyer@firm-b.test' WHERE id=$1")
+        .bind(fixture.lawyer)
+        .execute(pool)
+        .await
+        .unwrap();
+    let entity: Uuid = sqlx::query_scalar("SELECT entity_id FROM project WHERE id=$1")
+        .bind(fixture.project)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let open = serde_json::json!({
+        "name": "Sample Matter", "code": "sample-matter", "client_id": fixture.client,
+        "entity_id": entity, "attestation": true,
+    });
+
+    let refused = fixture
+        .post("/app/api/projects", fixture.lawyer, open.clone())
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let refused = json(refused).await;
+    assert_eq!(refused["error"], "invalid_request");
+    let message = refused["message"].as_str().unwrap();
+    assert!(message.contains("approved email domain"), "{message}");
+    assert!(
+        message.contains(
+            "navigator site firm approved-email-domain <firm-slug> <domain> --host <host>"
+        ),
+        "{message}"
+    );
+    let opened: i64 = sqlx::query_scalar("SELECT count(*) FROM project WHERE code='sample-matter'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(opened, 0);
+
+    let owner = |method: &str, path: String, body: Body| {
+        let mut session = portal::session::SessionData::fresh("synthetic", Role::Owner);
+        session.person_id = Some(fixture.owner);
+        let token = SessionStore::new(portal::test_support::TEST_SESSION_KEY).encode(&session);
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap();
+        PostgresDb::with_test_db(fixture.pg.clone(), fixture.app.clone().oneshot(request))
+    };
+    let domain = serde_json::json!({ "approved_email_domain": "firm-b.test" }).to_string();
+    let saved = owner("PATCH", format!("/app/api/firms/{firm}"), domain.into())
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    let directory = owner("GET", "/app/api/firms".into(), Body::empty())
+        .await
+        .unwrap();
+    let directory = json(directory).await;
+    let listed = directory
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["slug"] == "firm-a")
+        .unwrap();
+    assert_eq!(listed["approved_email_domain"], "firm-b.test");
+
+    let opened = fixture
+        .post("/app/api/projects", fixture.lawyer, open)
+        .await;
+    assert_eq!(opened.status(), StatusCode::CREATED);
+    assert_eq!(json(opened).await["code"], "sample-matter");
+}

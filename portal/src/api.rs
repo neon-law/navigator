@@ -8704,6 +8704,7 @@ async fn list_firms(
             name: firm.name,
             slug: firm.slug,
             brands,
+            approved_email_domain: firm.approved_email_domain,
         });
     }
     Ok(Json(entries))
@@ -8711,6 +8712,8 @@ async fn list_firms(
 
 #[derive(Debug, Serialize)]
 struct FirmDirectoryEntry {
+    /// The primary email domain new firm-side assignments require, when set.
+    approved_email_domain: Option<String>,
     brands: Vec<String>,
     id: Uuid,
     name: String,

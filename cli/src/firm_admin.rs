@@ -25,6 +25,8 @@ struct Firm {
     name: String,
     slug: String,
     brands: Vec<String>,
+    #[serde(default)]
+    approved_email_domain: Option<String>,
 }
 
 /// One administrative action against a deployment.
@@ -56,9 +58,10 @@ pub enum Action<'a> {
         slug: &'a str,
         key: Option<&'a str>,
     },
+    /// Set the Firm's approved email domain, or read it with `None`.
     ApprovedEmailDomain {
         slug: &'a str,
-        domain: &'a str,
+        domain: Option<&'a str>,
     },
     Delete {
         slug: &'a str,
@@ -418,6 +421,35 @@ impl Site {
     }
 }
 
+/// One warning for each Firm visible to the caller whose approved email domain excludes `email`.
+/// A caller who cannot read the Firm directory gets none.
+pub(crate) async fn approved_domain_warnings(base: &str, token: &str, email: &str) -> Vec<String> {
+    let site = Site {
+        http: reqwest::Client::new(),
+        base: base.to_string(),
+        token: token.to_string(),
+    };
+    let domain = email
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    site.firms()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|firm| {
+            let approved = firm.approved_email_domain.filter(|approved| *approved != domain)?;
+            Some(format!(
+                "warning: {email} is outside the approved email domain {approved} of {slug}; new Firm-side \
+                 assignments there, including opening a Project, are refused until an Owner runs \
+                 `navigator site firm approved-email-domain {slug} {domain}`",
+                slug = firm.slug
+            ))
+        })
+        .collect()
+}
+
 fn listing(firms: &[Firm]) -> String {
     firms
         .iter()
@@ -496,6 +528,12 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
         }
         Action::ApprovedEmailDomain { slug, domain } => {
             let firm = site.firm(slug).await?;
+            let Some(domain) = domain else {
+                return Ok(match firm.approved_email_domain {
+                    Some(domain) => format!("{}: approved email domain is {domain}", firm.slug),
+                    None => format!("{}: no approved email domain", firm.slug),
+                });
+            };
             let body = serde_json::json!({ "approved_email_domain": domain });
             let path = format!("/app/api/firms/{}", firm.id);
             let response = site
@@ -644,7 +682,7 @@ mod tests {
             .and(path("/app/api/firms"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 { "id": SOURCE, "name": "Example Duplicate", "slug": "example-duplicate",
-                  "brands": ["example-brand"] },
+                  "brands": ["example-brand"], "approved_email_domain": "example.com" },
                 { "id": TARGET, "name": "Example Survivor", "slug": "example-survivor",
                   "brands": [] }
             ])))
@@ -1264,6 +1302,45 @@ mod tests {
         let domain = |domain| firm_args(["approved-email-domain", "example-duplicate", domain]);
         assert_eq!(domain(" Example.COM ").await, ExitCode::SUCCESS);
         assert_eq!(domain("example.org").await, ExitCode::FAILURE);
+        assert_eq!(
+            firm_args(["approved-email-domain", "example-duplicate"]).await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_email_domain_is_read_back_and_warns_about_an_address_outside_it() {
+        let server = directory().await;
+        let uri = server.uri();
+        let read = |slug| {
+            run_at(
+                &uri,
+                "t",
+                Action::ApprovedEmailDomain { slug, domain: None },
+            )
+        };
+        assert_eq!(
+            read("example-duplicate").await.unwrap(),
+            "example-duplicate: approved email domain is example.com"
+        );
+        assert_eq!(
+            read("example-survivor").await.unwrap(),
+            "example-survivor: no approved email domain"
+        );
+        let warnings = |email| super::approved_domain_warnings(&uri, "t", email);
+        assert_eq!(
+            warnings("sample-lawyer@firm-b.test").await,
+            ["warning: sample-lawyer@firm-b.test is outside the approved email domain example.com of \
+              example-duplicate; new Firm-side assignments there, including opening a Project, are \
+              refused until an Owner runs `navigator site firm approved-email-domain example-duplicate \
+              firm-b.test`"]
+        );
+        assert!(warnings("sample-lawyer@Example.COM").await.is_empty());
+        assert!(
+            super::approved_domain_warnings("http://127.0.0.1:1", "t", "a@firm-b.test")
+                .await
+                .is_empty()
+        );
     }
 
     async fn firm_args<const N: usize>(args: [&str; N]) -> std::process::ExitCode {
@@ -1655,12 +1732,12 @@ pub enum SiteFirmCmd {
         #[command(flatten)]
         host: HostOpt,
     },
-    /// Set the primary email domain required for new firm-side assignments at this Firm (Owner).
+    /// Set the primary email domain required for new firm-side assignments at this Firm (Owner), or print it.
     ApprovedEmailDomain {
         /// The Firm's slug, as `navigator site firm list` prints it.
         slug: String,
-        /// An email domain such as example.com.
-        domain: String,
+        /// An email domain such as example.com. Omit it to print the current domain.
+        domain: Option<String>,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -1898,12 +1975,12 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
             .await
         }
         SiteFirmCmd::ApprovedEmailDomain { slug, domain, host } => {
-            let domain = domain.trim().to_ascii_lowercase();
+            let domain = domain.map(|domain| domain.trim().to_ascii_lowercase());
             run(
                 host.host.as_deref(),
                 Action::ApprovedEmailDomain {
                     slug: &slug,
-                    domain: &domain,
+                    domain: domain.as_deref(),
                 },
             )
             .await

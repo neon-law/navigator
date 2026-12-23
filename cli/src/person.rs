@@ -37,6 +37,7 @@ pub enum PersonCmd {
     },
     /// Correct the primary email on an existing Person and verify the saved address. An address
     /// the Person already holds as a secondary becomes the primary; the old primary stays a secondary.
+    /// Warns when a Firm the caller administers approves a different email domain.
     SetEmail {
         person_id: uuid::Uuid,
         #[arg(long)]
@@ -198,10 +199,15 @@ async fn set_email(host: Option<&str>, person_id: uuid::Uuid, email: &str) -> Ex
                     .is_some_and(|saved| saved.eq_ignore_ascii_case(email.trim())),
             "the server did not confirm that Person's primary email"
         );
-        println!(
-            "{person_id} {}",
-            person["email"].as_str().unwrap_or_default()
-        );
+        let saved = person["email"].as_str().unwrap_or_default();
+        println!("{person_id} {saved}");
+        if person["role"] != "client" {
+            for warning in
+                crate::firm_admin::approved_domain_warnings(&session.0, &session.1, saved).await
+            {
+                eprintln!("{warning}");
+            }
+        }
         Ok(())
     }
     .await;
@@ -651,6 +657,15 @@ mod tests {
             &format!("/app/api/people/{person}"),
             200,
             json!({ "id": person, "email": "New@Example.test" }),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/firms",
+            200,
+            json!([{ "id": other, "name": "Sample Firm", "slug": "firm-a", "brands": [],
+                     "approved_email_domain": "firm-a.test" }]),
         )
         .await;
         answer(

@@ -1428,6 +1428,7 @@ fn canonical_document(base: &str) -> Value {
                   "id": { "type": "string", "format": "uuid" },
                   "name": { "type": "string" },
                   "brands": { "type": "array", "items": { "type": "string" } },
+                  "approved_email_domain": { "type": ["string", "null"], "description": "The primary email domain new firm-side assignments require; null when the Firm sets none." },
                   "slug": { "type": "string", "description": "The Firm's immutable slug, which names its Forgejo organization." }
                 } } }
               } } },
