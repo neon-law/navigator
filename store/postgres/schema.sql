@@ -9237,3 +9237,7 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+-- Migration: 20261223030000_message_correspondence_facts.sql
+-- Dates and case numbers read from an inbound email when it is ingested.
+ALTER TABLE message ADD COLUMN correspondence_facts JSONB;

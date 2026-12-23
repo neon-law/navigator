@@ -61,7 +61,8 @@ const CONVERSATION_COLUMNS: &str = "id, firm_id, brand_key, interaction_type, pr
 /// this slice serves; the mirror's whole-row parity still compares it.
 const MESSAGE_COLUMNS: &str = "id, conversation_id, parent_message_id, visibility, direction, \
     body, author_person_id, provider_message_id, provider_ref, delivery_state, purpose, \
-    attachment_asset_id, raw_storage_key, communication_id, occurred_at, inserted_at, updated_at, gmail_archived_at";
+    attachment_asset_id, raw_storage_key, communication_id, occurred_at, inserted_at, updated_at, gmail_archived_at, \
+    correspondence_facts";
 
 pub(crate) async fn require_mailbox_access_on(
     pg: &PostgresDb,
@@ -179,6 +180,9 @@ fn message(row: &sqlx::postgres::PgRow) -> Result<Message, sqlx::Error> {
         occurred_at: row.try_get("occurred_at")?,
         inserted_at: row.try_get("inserted_at")?,
         updated_at: row.try_get("updated_at")?,
+        correspondence_facts: row
+            .try_get::<Option<sqlx::types::Json<_>>, _>("correspondence_facts")?
+            .map(|facts| facts.0),
     })
 }
 
@@ -214,6 +218,8 @@ struct MessageInsert<'a> {
     attachment_asset_id: Option<Uuid>,
     raw_storage_key: Option<&'a str>,
     occurred_at: &'a str,
+    /// What an inbound email says about dates and cases, read once at ingest.
+    correspondence_facts: Option<model::correspondence::CorrespondenceFacts>,
 }
 
 async fn insert_message(
@@ -226,9 +232,9 @@ async fn insert_message(
         "INSERT INTO message (id, conversation_id, parent_message_id, visibility, direction, body, \
          author_person_id, provider_message_id, provider_ref, delivery_state, purpose, \
          attachment_asset_id, raw_storage_key, communication_id, occurred_at, alert_state, \
-         alert_channel_id, alert_timestamp, inserted_at, updated_at) \
+         alert_channel_id, alert_timestamp, inserted_at, updated_at, correspondence_facts) \
          VALUES ($1, $2, NULL, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $14, NULL, NULL, \
-         now(), now())",
+         now(), now(), $15)",
     )
     .bind(id)
     .bind(insert.conversation_id)
@@ -244,6 +250,7 @@ async fn insert_message(
     .bind(insert.raw_storage_key.map(str::to_string))
     .bind(insert.occurred_at)
     .bind(alert_state)
+    .bind(insert.correspondence_facts.as_ref().map(sqlx::types::Json))
     .execute(executor)
     .await
     .map_err(db_error)?;
@@ -564,6 +571,11 @@ async fn ingest_on(
                 .map(|attachment| attachment.asset_id),
             raw_storage_key: inbound.raw_storage_key,
             occurred_at: inbound.occurred_at,
+            correspondence_facts: (direction_value == direction::INBOUND
+                && inbound.channel == channel::EMAIL)
+                .then(|| {
+                    model::correspondence::read(&model::correspondence::strip_quoted(inbound.body))
+                }),
         },
     )
     .await?;
@@ -840,6 +852,7 @@ async fn insert_fi_history_in(
             attachment_asset_id: None,
             raw_storage_key: None,
             occurred_at: inbound.occurred_at,
+            correspondence_facts: None,
         },
     )
     .await
@@ -1306,6 +1319,7 @@ async fn create_message_on(
             attachment_asset_id,
             raw_storage_key: None,
             occurred_at,
+            correspondence_facts: None,
         },
     )
     .await

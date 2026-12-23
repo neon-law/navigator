@@ -166,6 +166,7 @@ mod tests {
             occurred_at: "2026-12-01T10:00:00Z".into(),
             inserted_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            correspondence_facts: None,
         }
     }
 

@@ -10,6 +10,10 @@ a Project.
 
 Code: `store::inbox::Message`.
 
+An inbound email Message stores the dates and case numbers it names, read once when it is ingested. A date preceded by
+deadline or setting wording is marked as one. Quoted history and the Firm's own Messages are not read. The stored facts
+are evidence for review; they create no Deadline.
+
 New inbound Messages retain their Slack notice state and receipt on the original record. A pending notice is recovered
 by the scheduled reconciler. The worker reserves it before sending, stores the Slack channel and timestamp after
 confirmation, and keeps an ambiguous send unknown until a correlated history receipt confirms it. An unknown notice is

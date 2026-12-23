@@ -523,7 +523,8 @@ async fn a_group_relay_keeps_its_author_and_a_teammates_reply_is_outgoing() {
              X-Original-From: Synthetic Client <client@strict.example.test>\r\n\
              To: {group}\r\nDate: Thu, 01 Jan 2026 12:00:00 +0000\r\n\
              Message-ID: <question@strict.example.test>\r\n\
-             Subject: Synthetic question\r\n\r\nSynthetic question body.\r\n"
+             Subject: Synthetic question\r\n\r\n\
+             The response in Case No. A-24-123456-D is due January 5, 2027.\r\n"
         );
         assert_eq!(send(relayed, "").await, StatusCode::ACCEPTED);
         let review = store::inbox_triage::list_for_review(&db, actor)
@@ -562,6 +563,18 @@ async fn a_group_relay_keeps_its_author_and_a_teammates_reply_is_outgoing() {
         assert_eq!(detail.messages.len(), 2);
         assert_eq!(detail.messages[1].direction, inbox::direction::OUTBOUND);
         assert_eq!(detail.messages[1].author_person_id, Some(actor));
+        // The inbound email keeps what it said about dates and cases; the
+        // Firm's own reply is not read.
+        let facts = detail.messages[0].correspondence_facts.as_ref().unwrap();
+        assert_eq!(facts.case_numbers, ["A-24-123456-D"]);
+        assert_eq!(
+            facts.dates,
+            [store::correspondence::DetectedDate {
+                date: chrono::NaiveDate::from_ymd_opt(2027, 1, 5).unwrap(),
+                deadline: true,
+            }]
+        );
+        assert!(detail.messages[1].correspondence_facts.is_none());
         assert_eq!(
             detail.conversation.external_address,
             "client@strict.example.test"

@@ -873,6 +873,9 @@ pub struct Message {
     pub occurred_at: String,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The dates and case numbers an inbound email named, read at ingest.
+    /// Absent on other Messages and on mail ingested before the column.
+    pub correspondence_facts: Option<model::correspondence::CorrespondenceFacts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
