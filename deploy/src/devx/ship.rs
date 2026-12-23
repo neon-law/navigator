@@ -9257,28 +9257,22 @@ mod tests {
         let manifests = kustomize_build(&rendered.path().join(GKE_KUSTOMIZE_SUBPATH))
             .expect("rendered GKE manifests build");
 
-        assert_eq!(
-            certificate_domains(&manifest_doc(
-                &manifests,
-                "ManagedCertificate",
-                "navigator-web"
-            )),
-            vec!["navigator.example.invalid"]
-        );
+        for (name, host) in [
+            ("navigator-web", "navigator.example.invalid"),
+            (
+                "navigator-web-delete-your-debt",
+                views::brand::DOMAIN_SALE_HOST,
+            ),
+        ] {
+            let certificate = manifest_doc(&manifests, "ManagedCertificate", name);
+            assert_eq!(certificate_domains(&certificate), [host], "{name}");
+        }
         let firm_name =
             firm_certificate_name(&firm_certificate_hosts("navigator.example.invalid", false));
         let firm_certificate = manifest_doc(&manifests, "ManagedCertificate", &firm_name);
         let firm_domains = certificate_domains(&firm_certificate);
         assert!(firm_domains.contains(&"navigator.example.invalid"));
         assert!(firm_domains.contains(&views::brand::DOMAIN_SALE_HOST));
-        assert_eq!(
-            certificate_domains(&manifest_doc(
-                &manifests,
-                "ManagedCertificate",
-                "navigator-web-delete-your-debt"
-            )),
-            [views::brand::DOMAIN_SALE_HOST]
-        );
         let mut certificate_names = vec!["navigator-web".to_string(), firm_name.clone()];
         for key in released_keys() {
             if *key == views::brand::BrandKey::default() {
