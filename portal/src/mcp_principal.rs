@@ -104,7 +104,7 @@ pub async fn require_admitted_person(
     let client = person.role == store::persons::Role::Client;
     match path {
         crate::mcp_oauth::CLIENT_PATH if !client => return StatusCode::FORBIDDEN.into_response(),
-        crate::mcp_oauth::STAFF_PATH | crate::mcp_oauth::LEGACY_PATH if client => {
+        crate::mcp_oauth::FIRM_PATH | crate::mcp_oauth::LEGACY_PATH if client => {
             return StatusCode::FORBIDDEN.into_response();
         }
         _ => {}

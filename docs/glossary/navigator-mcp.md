@@ -10,7 +10,7 @@ Navigator MCP exposes one tool catalog through A2A and MCP so clients can drive 
   free-form messages to tools when configured.
 - **Client MCP** uses JSON-RPC at `/portal/mcp` on the client's Brand host. It requires authentication and scopes
   tool calls and Projects to the client. See [Connect Navigator to ChatGPT](../connect-navigator-to-chatgpt.md).
-- **Firm MCP** uses JSON-RPC at `/app/mcp` on the Firm tailnet. It checks the staff Person's MCP access and scopes
+- **Firm MCP** uses JSON-RPC at `/app/mcp` on the Firm tailnet. It checks the Person's MCP access and scopes
   Firm credentials to the Firm and Brand. See [the access boundary](../app-access-boundary.md).
 
 A2A routing can use an [LLM](llm.md) or a rules engine through the same interface.

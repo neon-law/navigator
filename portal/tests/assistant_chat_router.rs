@@ -81,7 +81,7 @@ async fn a_lawyers_chat_is_the_inbox_and_client_preview_keeps_chats_private() {
         .await;
         assert!(client_page.contains(&clients_chat));
         assert!(client_page.contains("Workspace Credit"));
-        assert!(client_page.contains("Use Navigator in Claude"));
+        assert!(client_page.contains("/portal/mcp"));
         assert!(client_page.contains("Use Navigator in ChatGPT"));
         let preview = format!("/app/client/chat?as=client-dri&of={}", project.code);
         let response = send(&router, &sessions, &lawyer_session, &preview, None).await;

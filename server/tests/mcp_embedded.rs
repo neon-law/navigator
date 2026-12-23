@@ -124,7 +124,7 @@ async fn client_mcp_advertises_its_own_oauth_resource() {
 }
 
 #[tokio::test]
-async fn client_and_staff_sessions_use_only_their_mcp_endpoint() {
+async fn client_and_firm_sessions_use_only_their_mcp_endpoint() {
     use store::persons::{NewPerson, Role};
     store::test_support::with_postgres(async {
         let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;

@@ -49,7 +49,7 @@ reissuing links. Require completion of the live inventory and reissues before at
   `ship/staging-e2e/` and show the upload outcome in the Actions summary.
 - **MCP**. Move client registrations to `/portal/mcp` and reconnect for the new OAuth resource. Use `navigator sync`
   to update project-local Firm registrations to `/app/mcp`. Update the Firm OAuth resource for each Brand and verify an
-  approved private path for each staff connector. A staff connector tests sign-in from its actual runtime.
+  approved private path for each Firm connector. Test sign-in from the connector’s runtime.
 - **Callbacks and webhooks**. Keep provider callbacks on their existing public endpoints. Verify OIDC login and host
   handoff, DocuSign return and Connect delivery, Stripe, mail, SMS, Calendar, Forgejo and social callbacks used on the
   row. Update Slack's Interactivity Request URL to `/integrations/slack/interactivity` during reconciliation. Exercise

@@ -298,8 +298,8 @@ The anonymous allowlist is explicit, small, and pinned by `portal/tests/router_c
   `/docs/{slug}`, `/app/docs`, and `/app/docs/{slug}` paths are anonymous permanent redirects to it.
 
 The public `POST /portal/mcp` connection offers protocol discovery. Client tool calls require a credential and use the
-Brand and participation checks of the Portal. Firm calls use `/app/mcp` on the tailnet and check the staff Person’s
-role, MCP access and Project scope.
+Brand and participation checks of the Portal. Firm calls use `/app/mcp` on the tailnet and check the Person’s role, MCP
+access and Project scope.
 
 The A2A agent card is *not* on that list. The whole API surface, its documentation, and the card itself live under the
 private `/app/api` prefix and require a session, so A2A discovery is not self-service: a client cannot read the card to

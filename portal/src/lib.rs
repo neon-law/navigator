@@ -1713,7 +1713,7 @@ pub fn bootstrap_with_forgejo_oidc(
             crate::rate_limit::enforce,
         ))
     };
-    let staff_mcp = rate_limited(mcp_layered(mcp_state.clone()).route_layer(
+    let firm_endpoint = rate_limited(mcp_layered(mcp_state.clone()).route_layer(
         axum::middleware::from_fn_with_state(mcp_oauth.clone(), mcp_oauth::require_bearer),
     ));
     let discoverable_mcp = rate_limited(mcp_layered(mcp_state.clone()).route_layer(
@@ -1725,7 +1725,7 @@ pub fn bootstrap_with_forgejo_oidc(
             Router::new()
                 .route(
                     "/.well-known/oauth-protected-resource/app/mcp",
-                    get(mcp_oauth::staff_metadata),
+                    get(mcp_oauth::firm_endpoint_metadata),
                 )
                 .route(
                     "/.well-known/oauth-protected-resource/portal/mcp",
@@ -1733,11 +1733,11 @@ pub fn bootstrap_with_forgejo_oidc(
                 )
                 .route(
                     "/.well-known/oauth-protected-resource",
-                    get(mcp_oauth::staff_metadata),
+                    get(mcp_oauth::firm_endpoint_metadata),
                 )
                 .with_state(mcp_oauth.clone()),
         )
-        .nest("/app", staff_mcp)
+        .nest("/app", firm_endpoint)
         .nest("/portal", discoverable_mcp.clone());
     let firm_mcp = discoverable_mcp.merge(
         Router::new()

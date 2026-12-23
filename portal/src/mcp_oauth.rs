@@ -20,7 +20,7 @@ use crate::{
 };
 
 pub(crate) const CLIENT_PATH: &str = "/portal/mcp";
-pub(crate) const STAFF_PATH: &str = "/app/mcp";
+pub(crate) const FIRM_PATH: &str = "/app/mcp";
 pub(crate) const LEGACY_PATH: &str = "/mcp";
 
 const CLIENT: &str = "navigator-chatgpt";
@@ -41,7 +41,7 @@ impl OAuth {
         Self {
             app: app.clone(),
             issuer: issuer.into(),
-            resource: format!("{issuer}{STAFF_PATH}"),
+            resource: format!("{issuer}{FIRM_PATH}"),
         }
     }
     pub(crate) fn protected_resource(&self, prefer_firm: bool) -> serde_json::Value {
@@ -59,7 +59,7 @@ impl OAuth {
     }
 
     fn authorization_resource(&self, headers: &HeaderMap, resource: &str) -> bool {
-        [CLIENT_PATH, STAFF_PATH].into_iter().any(|path| {
+        [CLIENT_PATH, FIRM_PATH].into_iter().any(|path| {
             bound_resource(self, headers, path).is_some_and(|(expected, _)| expected == resource)
         })
     }
@@ -335,7 +335,7 @@ async fn authorize(
     let issuer = q
         .resource
         .trim_end_matches(CLIENT_PATH)
-        .trim_end_matches(STAFF_PATH);
+        .trim_end_matches(FIRM_PATH);
     if user.csrf_token != form.csrf
         || !store::mcp_authorization_codes::allowed(person)
             .await
@@ -476,7 +476,7 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
         .get::<OriginalUri>()
         .map_or_else(|| req.uri().path(), |uri| uri.0.path());
     let path = if path == "/app/api/mcp/rpc" {
-        STAFF_PATH
+        FIRM_PATH
     } else {
         path
     };
@@ -594,13 +594,16 @@ pub(crate) async fn client_metadata(State(oauth): State<OAuth>, headers: HeaderM
     .into_response()
 }
 
-pub(crate) async fn staff_metadata(State(oauth): State<OAuth>, headers: HeaderMap) -> Response {
-    let Some((resource, _)) = bound_resource(&oauth, &headers, STAFF_PATH) else {
+pub(crate) async fn firm_endpoint_metadata(
+    State(oauth): State<OAuth>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((resource, _)) = bound_resource(&oauth, &headers, FIRM_PATH) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut metadata = oauth.protected_resource(true);
     let issuers = oauth.app.auth.mcp_issuer();
-    let local = resource.trim_end_matches(STAFF_PATH);
+    let local = resource.trim_end_matches(FIRM_PATH);
     metadata["authorization_servers"] = match issuers {
         Some(firm) => json!([firm, local]),
         None => json!([local]),
@@ -625,7 +628,7 @@ fn resource_challenge(oauth: &OAuth, request: &Request) -> axum::http::HeaderVal
         .unwrap_or_else(|| axum::http::HeaderValue::from_static("Bearer"))
 }
 
-/// The staff endpoint advertises its resource metadata on every missing or refused bearer.
+/// The Firm endpoint advertises its resource metadata on every missing or refused bearer.
 pub(crate) async fn require_bearer(
     State(oauth): State<OAuth>,
     request: Request,
@@ -734,7 +737,7 @@ async fn attach_firm_access(
                 .iter()
                 .copied()
                 .filter(|key| key.is_live() && brands.iter().any(|brand| brand == key.as_str()))
-                .map(|key| format!("https://{}{STAFF_PATH}", key.environment_host(staging)))
+                .map(|key| format!("https://{}{FIRM_PATH}", key.environment_host(staging)))
                 .collect();
             hosts.dedup();
             return Err((
@@ -1572,7 +1575,7 @@ mod grant_tests {
             if let Some(host) = host {
                 headers.insert(header::HOST, host.parse().unwrap());
             }
-            bound_resource(oauth, &headers, if root { LEGACY_PATH } else { STAFF_PATH })
+            bound_resource(oauth, &headers, if root { LEGACY_PATH } else { FIRM_PATH })
                 .map(|(resource, _)| resource)
         };
         let shared = Some(format!("{HOST}/mcp"));
