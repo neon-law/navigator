@@ -194,8 +194,9 @@ pub async fn stage_mailbox_review(
     let message_row = crate::inbox::message_by_id(db, message)
         .await?
         .ok_or(InboxError::NotFound)?;
-    let facts =
-        model::correspondence::read(&model::correspondence::strip_quoted(&message_row.body));
+    let facts = message_row.correspondence_facts.unwrap_or_else(|| {
+        model::correspondence::read(&model::correspondence::strip_quoted(&message_row.body))
+    });
     let case_projects = case_projects_for_review(firm, &facts.case_numbers).await?;
     let (suggested_project_id, reason) = match (case_projects.as_slice(), sender_match) {
         ([case_project], MatchOutcome::Assigned { project_id } | MatchOutcome::Proposed { project_id })

@@ -8,6 +8,7 @@
 //! Deadline on its own.
 
 use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
 
 /// Strip quoted reply history and trailing signatures from an email body —
 /// cut at the first Gmail-style attribution line, the first quoted (`>`)
@@ -31,7 +32,7 @@ pub fn strip_quoted(body: &str) -> String {
 }
 
 /// One calendar date a message names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DetectedDate {
     pub date: NaiveDate,
     /// Whether the words just before the date read as a deadline or a
@@ -40,7 +41,7 @@ pub struct DetectedDate {
 }
 
 /// What [`read`] found, each list deduplicated in first-seen order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CorrespondenceFacts {
     pub dates: Vec<DetectedDate>,
     pub case_numbers: Vec<String>,

@@ -63,6 +63,32 @@ pub(crate) async fn archive_inbound_inbox_mail(
     Ok(Some(key))
 }
 
+/// The author of a message a Google Group relayed. A Group rewrites `From` to
+/// its own address when the author's domain publishes a strict DMARC policy,
+/// and names the author in `X-Original-From`, `Reply-To`, or
+/// `X-Original-Sender`. Those headers count only when `From` is the Group's
+/// own address, so a message that kept its `From` keeps it as the author.
+pub(crate) fn group_author(raw: &[u8], from: &str, group_address: &str) -> String {
+    let from = extract_addr(from);
+    if !from.eq_ignore_ascii_case(group_address) {
+        return from;
+    }
+    let Some(message) = mail_parser::MessageParser::default().parse(raw) else {
+        return from;
+    };
+    ["X-Original-From", "Reply-To", "X-Original-Sender"]
+        .into_iter()
+        .find_map(|name| {
+            let header = message
+                .headers()
+                .iter()
+                .find(|header| header.raw_name().eq_ignore_ascii_case(name))?;
+            let author = extract_addr(&String::from_utf8_lossy(header.raw_value()));
+            (author.contains('@') && !author.eq_ignore_ascii_case(group_address)).then_some(author)
+        })
+        .unwrap_or(from)
+}
+
 /// Admit the original from a dedicated endpoint before any general Firm routing.
 pub(crate) async fn ingest_shared_mailbox(
     db: &store::application_store::ApplicationStore,
@@ -76,7 +102,33 @@ pub(crate) async fn ingest_shared_mailbox(
     let message_id = provider_message_id(email);
     let occurred_at = crate::inbound_email::date_from_raw(&email.raw)
         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-    let sender = extract_addr(&email.from);
+    let sender = group_author(&email.raw, &email.from, &mailbox.address);
+    // A teammate writing through the Group is the Firm's own outgoing mail.
+    // Only a DKIM pass for the author's domain earns that reading; any other
+    // message claiming a teammate's address stays inbound and is reviewed.
+    let author = if sender.rsplit_once('@').is_some_and(|(_, domain)| {
+        crate::email_threads::dkim_passes_for_domain(&email.dkim, domain)
+    }) {
+        store::inbox::mailboxes::firm_author(db, mailbox, &sender)
+            .await
+            .map_err(|error| error.to_string())?
+    } else {
+        None
+    };
+    let counterparty = if author.is_some() {
+        email
+            .to
+            .split(',')
+            .map(extract_addr)
+            .find(|address| {
+                address.contains('@')
+                    && !address.eq_ignore_ascii_case(&mailbox.address)
+                    && !address.eq_ignore_ascii_case(&sender)
+            })
+            .unwrap_or_else(|| mailbox.address.clone())
+    } else {
+        sender.clone()
+    };
     let ingested = store::inbox::ingest_mailbox(
         db,
         &store::inbox::IngestInbound {
@@ -92,7 +144,7 @@ pub(crate) async fn ingest_shared_mailbox(
             provider_account: &mailbox.address,
             provider_message_id: &message_id,
             provider_thread_ref: None,
-            external_address: &sender,
+            external_address: &counterparty,
             external_name: None,
             subject: Some(&email.subject),
             body: &email.text,
@@ -105,11 +157,14 @@ pub(crate) async fn ingest_shared_mailbox(
             occurred_at: &occurred_at,
         },
         mailbox.id,
-        None,
+        author,
         &keys.references,
     )
     .await
     .map_err(|error| error.to_string())?;
+    if author.is_some() {
+        return Ok(());
+    }
     store::inbox_triage::stage_mailbox_review(db, mailbox.firm_id, ingested.message_id, &sender)
         .await
         .map_err(|error| error.to_string())
@@ -1226,6 +1281,48 @@ fn sms_authorized(headers: &HeaderMap, body: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_relay_names_the_original_author_only_when_the_group_rewrote_from() {
+        let group = "shared@example.test";
+        let relayed = |headers: &str| format!("{headers}Subject: Synthetic\r\n\r\nBody\r\n");
+        let rewritten = "'Synthetic Sender' via Shared <Shared@example.test>";
+
+        let original_from = relayed(
+            "X-Original-From: Synthetic Sender <author@strict.example>\r\n\
+             Reply-To: shared@example.test\r\nX-Original-Sender: bounce@strict.example\r\n",
+        );
+        assert_eq!(
+            group_author(original_from.as_bytes(), rewritten, group),
+            "author@strict.example"
+        );
+
+        let reply_to = relayed("Reply-To: Synthetic Sender <author@strict.example>\r\n");
+        assert_eq!(
+            group_author(reply_to.as_bytes(), rewritten, group),
+            "author@strict.example"
+        );
+
+        let sender_only = relayed("X-Original-Sender: author@strict.example\r\n");
+        assert_eq!(
+            group_author(sender_only.as_bytes(), rewritten, group),
+            "author@strict.example"
+        );
+
+        // A Group set to reply to itself names no author; the Group address stays.
+        let reply_to_group = relayed("Reply-To: shared@example.test\r\n");
+        assert_eq!(
+            group_author(reply_to_group.as_bytes(), rewritten, group),
+            "Shared@example.test"
+        );
+
+        // A message that kept its From cannot borrow another author's identity.
+        let spoofed = relayed("X-Original-From: victim@strict.example\r\n");
+        assert_eq!(
+            group_author(spoofed.as_bytes(), "Outside <outside@example.test>", group),
+            "outside@example.test"
+        );
+    }
     use axum::extract::{Path, State};
     use axum::http::StatusCode;
 
