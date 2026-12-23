@@ -43,7 +43,6 @@ pub(crate) struct ChatPanelData {
     pub(crate) chats: Vec<ChatLabel>,
     csrf: String,
     pub(crate) mcp_url: String,
-    pub(crate) claude_client_id: String,
     workspace_credit_cents: Option<i64>,
 }
 
@@ -68,8 +67,7 @@ pub(crate) async fn connector_settings() -> ChatPanelData {
     let origin = views::brand::request_base_url(host.as_deref())
         .unwrap_or_else(|| "https://www.neonlaw.com".to_owned());
     ChatPanelData {
-        mcp_url: format!("{}/app/mcp", origin.trim_end_matches('/')),
-        claude_client_id: std::env::var("NAVIGATOR_MCP_CLAUDE_CLIENT_ID").unwrap_or_default(),
+        mcp_url: format!("{}/portal/mcp", origin.trim_end_matches('/')),
         ..ChatPanelData::default()
     }
 }
@@ -108,7 +106,7 @@ impl ChatPanelData {
 }
 
 pub(crate) fn chat_panel(view: &ChatPanelData, preview: bool, active: Option<&str>) -> Element {
-    use crate::client_workspace::{CHATGPT_GUIDE_HREF, CLAUDE_GUIDE_HREF};
+    use crate::client_workspace::CHATGPT_GUIDE_HREF;
     use crate::portal_project_detail::format_usd;
     rsx! {
         nav { class: "card", aria_label: "Your Assistant Chats",
@@ -137,23 +135,6 @@ pub(crate) fn chat_panel(view: &ChatPanelData, preview: bool, active: Option<&st
                     }
                 }
             }
-        }
-        section { class: "card", id: "connect-claude",
-            h2 { "Use Navigator in Claude" }
-            p { "Your Firm turns on Navigator access for you first." }
-            ol {
-                li { "Open Claude's " b { "Settings" } ", choose " b { "Connectors" } ", and click " b { "Add custom connector" } "." }
-                li { "Name it Navigator and enter " code { "{view.mcp_url}" } " as the remote MCP server URL." }
-                li {
-                    "Under " b { "Advanced settings" } ", use "
-                    if view.claude_client_id.is_empty() { "the OAuth Client ID from your Firm" }
-                    else { code { "{view.claude_client_id}" } }
-                    ". Leave the secret blank and click " b { "Add" } "."
-                }
-                li { "Click " b { "Connect" } ", sign in to Navigator, and review the access before allowing it." }
-                li { "Turn on Navigator in the tools menu of a new chat." }
-            }
-            a { href: CLAUDE_GUIDE_HREF, "Claude setup guide" }
         }
         section { class: "card", id: "connect-chatgpt",
             h2 { "Use Navigator in ChatGPT" }

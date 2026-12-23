@@ -6,17 +6,17 @@ Jujutsu (`jj`) manages local changes and publishes them to the Project's Git for
 ## Connect to Navigator from chat
 
 For public Template discovery, add a custom **Streamable HTTP** MCP server in your assistant and enter
-`https://www.neonlaw.com/app/mcp`. Ask “List Navigator’s public Templates.” You can browse without signing in.
+`https://www.neonlaw.com/portal/mcp`. Ask “List Navigator’s public Templates.” You can browse without signing in.
 
 Follow the [ChatGPT setup and Nevada LLC walkthrough](connect-navigator-to-chatgpt.md) for a first request.
 
 To register the public catalog in Codex, run:
 
 ```sh
-codex mcp add navigator-public --url https://www.neonlaw.com/app/mcp
+codex mcp add navigator-public --url https://www.neonlaw.com/portal/mcp
 ```
 
-For signed-in tools, configure your client's secret store to send your deployment's short-lived access token as an HTTPS
+For Firm tools, connect to the tailnet and configure your client to send your short-lived access token as an HTTPS
 bearer credential. In Codex, supply the token through its launch environment as `NAVIGATOR_MCP_TOKEN`, then run:
 
 ```sh

@@ -1,0 +1,46 @@
+name: forge-access
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 13 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  public-network:
+    if: >-
+      github.repository == vars.DEPLOY_EXPECTED_REPOSITORY &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.FORGE_ACCESS_CHECK_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prove production refuses and staging admits public traffic
+        env:
+          FORGE_PROD_ORIGIN: ${{ secrets.FORGE_PROD_ORIGIN }}
+          FORGE_PROD_PROBE_REPO: ${{ secrets.FORGE_PROD_PROBE_REPO }}
+          FORGE_PROD_SSH_PORT: ${{ vars.FORGE_PROD_SSH_PORT }}
+          FORGE_STAGING_ORIGIN: ${{ secrets.FORGE_STAGING_ORIGIN }}
+          FORGE_STAGING_PROBE_REPO: ${{ secrets.FORGE_STAGING_PROBE_REPO }}
+          FORGE_STAGING_SSH_PORT: ${{ vars.FORGE_STAGING_SSH_PORT }}
+          FORGE_TAILNET_RUNNER_LABEL: ${{ vars.FORGE_TAILNET_RUNNER_LABEL }}
+        run: |
+          : "${FORGE_TAILNET_RUNNER_LABEL:?Configure the approved tailnet runner label}"
+          bash .github/scripts/forge-access.sh production deny "$FORGE_PROD_ORIGIN" "$FORGE_PROD_PROBE_REPO" "${FORGE_PROD_SSH_PORT:-22}"
+          bash .github/scripts/forge-access.sh staging allow "$FORGE_STAGING_ORIGIN" "$FORGE_STAGING_PROBE_REPO" "${FORGE_STAGING_SSH_PORT:-22}"
+
+  tailnet:
+    needs: public-network
+    runs-on: ${{ vars.FORGE_TAILNET_RUNNER_LABEL || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prove production admits enrolled traffic
+        env:
+          FORGE_PROD_ORIGIN: ${{ secrets.FORGE_PROD_ORIGIN }}
+          FORGE_PROD_PROBE_REPO: ${{ secrets.FORGE_PROD_PROBE_REPO }}
+          FORGE_PROD_SSH_PORT: ${{ vars.FORGE_PROD_SSH_PORT }}
+        run: bash .github/scripts/forge-access.sh production allow "$FORGE_PROD_ORIGIN" "$FORGE_PROD_PROBE_REPO" "${FORGE_PROD_SSH_PORT:-22}"

@@ -19,6 +19,10 @@ use crate::{
     AppState,
 };
 
+pub(crate) const CLIENT_PATH: &str = "/portal/mcp";
+pub(crate) const FIRM_PATH: &str = "/app/mcp";
+pub(crate) const LEGACY_PATH: &str = "/mcp";
+
 const CLIENT: &str = "navigator-chatgpt";
 const REDIRECT: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
 const SCOPE: &str = "navigator.formation";
@@ -37,7 +41,7 @@ impl OAuth {
         Self {
             app: app.clone(),
             issuer: issuer.into(),
-            resource: format!("{issuer}/app/mcp"),
+            resource: format!("{issuer}{FIRM_PATH}"),
         }
     }
     pub(crate) fn protected_resource(&self, prefer_firm: bool) -> serde_json::Value {
@@ -52,6 +56,12 @@ impl OAuth {
         }
         json!({"resource":self.resource,"authorization_servers":issuers,
             "bearer_methods_supported":["header"],"resource_name":"Navigator","scopes_supported":scopes})
+    }
+
+    fn authorization_resource(&self, headers: &HeaderMap, resource: &str) -> bool {
+        [CLIENT_PATH, FIRM_PATH].into_iter().any(|path| {
+            bound_resource(self, headers, path).is_some_and(|(expected, _)| expected == resource)
+        })
     }
 
     pub(crate) fn routes(&self) -> Router {
@@ -110,14 +120,23 @@ fn openai_challenge_router(host: Option<&str>, token: Option<String>) -> Router 
     )
 }
 
-async fn metadata(State(o): State<OAuth>) -> Json<serde_json::Value> {
-    Json(
-        json!({"issuer":o.issuer,"authorization_endpoint":format!("{}/auth/mcp/authorize",o.issuer),
-    "token_endpoint":format!("{}/auth/mcp/token",o.issuer),"scopes_supported":[SCOPE],
-    "response_types_supported":["code"],"grant_types_supported":["authorization_code"],
-    "code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],
-    "authorization_response_iss_parameter_supported":true}),
-    )
+async fn metadata(State(o): State<OAuth>, headers: HeaderMap) -> Response {
+    let Some((resource, _)) = bound_resource(&o, &headers, CLIENT_PATH) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let issuer = resource.trim_end_matches(CLIENT_PATH);
+    Json(json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/auth/mcp/authorize"),
+        "token_endpoint": format!("{issuer}/auth/mcp/token"),
+        "scopes_supported": [SCOPE],
+        "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code"],
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["none"],
+        "authorization_response_iss_parameter_supported": true
+    }))
+    .into_response()
 }
 
 #[cfg(test)]
@@ -189,10 +208,10 @@ struct Authorization {
 }
 
 impl Authorization {
-    fn valid(&self, o: &OAuth) -> bool {
+    fn valid(&self, o: &OAuth, headers: &HeaderMap) -> bool {
         self.client_id == CLIENT
             && self.redirect_uri == REDIRECT
-            && self.resource == o.resource
+            && o.authorization_resource(headers, &self.resource)
             && self.scope.as_deref().unwrap_or(SCOPE) == SCOPE
             && self.response_type == "code"
             && self.code_challenge_method == "S256"
@@ -206,9 +225,10 @@ async fn consent(
     State(o): State<OAuth>,
     cookies: Cookies,
     OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
     Query(q): Query<Authorization>,
 ) -> Response {
-    if !q.valid(&o) {
+    if !q.valid(&o, &headers) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let Some(user) = o.browser(&cookies).await else {
@@ -223,6 +243,9 @@ async fn consent(
         ))
         .into_response();
     };
+    if !role_matches_resource(user.role, &q.resource) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let Some(id) = user.person_id else {
         return StatusCode::FORBIDDEN.into_response();
     };
@@ -293,18 +316,26 @@ struct Consent {
 async fn authorize(
     State(o): State<OAuth>,
     cookies: Cookies,
+    headers: HeaderMap,
     Query(q): Query<Authorization>,
     Form(form): Form<Consent>,
 ) -> Response {
-    if !q.valid(&o) {
+    if !q.valid(&o, &headers) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let Some(user) = o.browser(&cookies).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    if !role_matches_resource(user.role, &q.resource) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let Some(person) = user.person_id else {
         return StatusCode::FORBIDDEN.into_response();
     };
+    let issuer = q
+        .resource
+        .trim_end_matches(CLIENT_PATH)
+        .trim_end_matches(FIRM_PATH);
     if user.csrf_token != form.csrf
         || !store::mcp_authorization_codes::allowed(person)
             .await
@@ -318,7 +349,7 @@ async fn authorize(
             [
                 ("error", "access_denied"),
                 ("state", &q.state),
-                ("iss", &o.issuer),
+                ("iss", issuer),
             ],
         )
         .expect("registered URL");
@@ -352,7 +383,7 @@ async fn authorize(
         user.authenticated_at_micros,
         project,
         &code,
-        &o.resource,
+        &q.resource,
         &q.code_challenge,
     )
     .await
@@ -363,7 +394,7 @@ async fn authorize(
     tracing::info!(target:"audit",event="mcp.consent",person_id=%person,project_id=?project,scope=SCOPE);
     let callback = reqwest::Url::parse_with_params(
         REDIRECT,
-        [("iss", &o.issuer), ("state", &q.state), ("code", &code)],
+        [("iss", issuer), ("state", &q.state), ("code", &code)],
     )
     .expect("registered URL");
     authorization_navigation(&callback, None)
@@ -389,7 +420,7 @@ struct Token {
     exp: i64,
 }
 
-async fn exchange(State(o): State<OAuth>, Form(q): Form<Exchange>) -> Response {
+async fn exchange(State(o): State<OAuth>, headers: HeaderMap, Form(q): Form<Exchange>) -> Response {
     let invalid = || {
         (
             StatusCode::BAD_REQUEST,
@@ -400,7 +431,7 @@ async fn exchange(State(o): State<OAuth>, Form(q): Form<Exchange>) -> Response {
     if q.client_id != CLIENT
         || q.redirect_uri != REDIRECT
         || q.grant_type != "authorization_code"
-        || q.resource != o.resource
+        || !o.authorization_resource(&headers, &q.resource)
         || !(43..=128).contains(&q.code_verifier.len())
         || !q
             .code_verifier
@@ -418,7 +449,7 @@ async fn exchange(State(o): State<OAuth>, Form(q): Form<Exchange>) -> Response {
         };
     let token = Token {
         scope: SCOPE.into(),
-        aud: o.resource,
+        aud: q.resource,
         project,
         person,
         authenticated_at_micros,
@@ -440,13 +471,22 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
     else {
         return next.run(req).await;
     };
+    let path = req
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or_else(|| req.uri().path(), |uri| uri.0.path());
+    let path = if path == "/app/api/mcp/rpc" {
+        FIRM_PATH
+    } else {
+        path
+    };
     let Some(token) = bearer.strip_prefix(PREFIX) else {
-        let root = req
-            .extensions()
-            .get::<OriginalUri>()
-            .is_some_and(|uri| uri.0.path() == "/mcp")
-            || req.uri().path() == "/mcp" && req.extensions().get::<OriginalUri>().is_none();
-        if let Some((resource, brand)) = firm_resource(&o, req.headers(), root) {
+        if path == CLIENT_PATH {
+            // The client catalog has its own OAuth audience. First-party CLI
+            // sessions still resolve through the normal signed-session layer.
+            return next.run(req).await;
+        }
+        if let Some((resource, brand)) = bound_resource(&o, req.headers(), path) {
             if let Some(access) = o.app.auth.firm_access(bearer, &resource) {
                 if let Err(response) = attach_firm_access(&o, &mut req, access, brand).await {
                     return response;
@@ -455,12 +495,15 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
         }
         return next.run(req).await;
     };
+    let Some((resource, _)) = bound_resource(&o, req.headers(), path) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
     let Some(token) = o
         .app
         .sessions
         .decode_signed_bytes(token)
         .and_then(|b| serde_json::from_slice::<Token>(&b).ok())
-        .filter(|t| t.exp > now_unix_secs() && t.scope == SCOPE && t.aud == o.resource)
+        .filter(|t| t.exp > now_unix_secs() && t.scope == SCOPE && t.aud == resource)
     else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -469,6 +512,9 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    if !role_matches_resource(person.role, &resource) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     match store::persons::session_is_current(
         &o.app.application_store,
         person.id,
@@ -500,14 +546,18 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
     next.run(req).await
 }
 
-fn firm_resource(
+fn role_matches_resource(role: store::persons::Role, resource: &str) -> bool {
+    let client = role == store::persons::Role::Client;
+    client == resource.ends_with(CLIENT_PATH)
+}
+
+fn bound_resource(
     oauth: &OAuth,
     headers: &HeaderMap,
-    root: bool,
+    path: &str,
 ) -> Option<(String, Option<views::brand::BrandKey>)> {
-    let path = if root { "/mcp" } else { "/app/mcp" };
     let Some(host) = headers.get(header::HOST) else {
-        return (!root).then(|| (oauth.resource.clone(), None));
+        return (path != LEGACY_PATH).then(|| (format!("{}{path}", oauth.issuer), None));
     };
     let authority = host.to_str().ok()?.parse::<Authority>().ok()?;
     let issuer = url::Url::parse(&oauth.issuer).ok()?;
@@ -530,8 +580,79 @@ fn firm_resource(
     Some((format!("https://{host}{path}"), Some(brand)))
 }
 
+pub(crate) async fn client_metadata(State(oauth): State<OAuth>, headers: HeaderMap) -> Response {
+    let Some((resource, _)) = bound_resource(&oauth, &headers, CLIENT_PATH) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    Json(json!({
+        "resource": resource,
+        "authorization_servers": [resource.trim_end_matches(CLIENT_PATH)],
+        "bearer_methods_supported": ["header"],
+        "resource_name": "Navigator Client",
+        "scopes_supported": [SCOPE]
+    }))
+    .into_response()
+}
+
+pub(crate) async fn firm_endpoint_metadata(
+    State(oauth): State<OAuth>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((resource, _)) = bound_resource(&oauth, &headers, FIRM_PATH) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut metadata = oauth.protected_resource(true);
+    let issuers = oauth.app.auth.mcp_issuer();
+    let local = resource.trim_end_matches(FIRM_PATH);
+    metadata["authorization_servers"] = match issuers {
+        Some(firm) => json!([firm, local]),
+        None => json!([local]),
+    };
+    metadata["resource"] = json!(resource);
+    Json(metadata).into_response()
+}
+
+fn resource_challenge(oauth: &OAuth, request: &Request) -> axum::http::HeaderValue {
+    let path = request
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or_else(|| request.uri().path(), |uri| uri.0.path());
+    bound_resource(oauth, request.headers(), path)
+        .and_then(|(resource, _)| {
+            let origin = resource.strip_suffix(path)?;
+            axum::http::HeaderValue::from_str(&format!(
+                "Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource{path}\""
+            ))
+            .ok()
+        })
+        .unwrap_or_else(|| axum::http::HeaderValue::from_static("Bearer"))
+}
+
+/// The Firm endpoint advertises its resource metadata on every missing or refused bearer.
+pub(crate) async fn require_bearer(
+    State(oauth): State<OAuth>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.method() != axum::http::Method::POST {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let challenge = resource_challenge(&oauth, &request);
+    let mut response = if request.headers().contains_key(header::AUTHORIZATION) {
+        next.run(request).await
+    } else {
+        StatusCode::UNAUTHORIZED.into_response()
+    };
+    if response.status() == StatusCode::UNAUTHORIZED {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, challenge);
+    }
+    response
+}
+
 pub(crate) async fn firm_metadata(State(oauth): State<OAuth>, headers: HeaderMap) -> Response {
-    let Some((resource, _)) = firm_resource(&oauth, &headers, true) else {
+    let Some((resource, _)) = bound_resource(&oauth, &headers, LEGACY_PATH) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut metadata = oauth.protected_resource(true);
@@ -544,14 +665,7 @@ pub(crate) async fn connector_discovery(
     request: Request,
     next: Next,
 ) -> Response {
-    let challenge = firm_resource(&oauth, request.headers(), true)
-        .and_then(|(resource, _)| resource.strip_suffix("/mcp").map(str::to_owned))
-        .and_then(|origin| {
-            axum::http::HeaderValue::from_str(&format!(
-                "Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource/mcp\""
-            ))
-            .ok()
-        });
+    let challenge = resource_challenge(&oauth, &request);
     let mut response = if request.method() != axum::http::Method::POST
         || request.headers().contains_key(header::AUTHORIZATION)
     {
@@ -566,10 +680,9 @@ pub(crate) async fn connector_discovery(
         mcp::server::public_discovery(body).into_response()
     };
     if response.status() == StatusCode::UNAUTHORIZED {
-        response.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            challenge.unwrap_or_else(|| axum::http::HeaderValue::from_static("Bearer")),
-        );
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, challenge);
     }
     response
 }
@@ -624,7 +737,7 @@ async fn attach_firm_access(
                 .iter()
                 .copied()
                 .filter(|key| key.is_live() && brands.iter().any(|brand| brand == key.as_str()))
-                .map(|key| format!("https://{}/mcp", key.environment_host(staging)))
+                .map(|key| format!("https://{}{FIRM_PATH}", key.environment_host(staging)))
                 .collect();
             hosts.dedup();
             return Err((
@@ -1462,7 +1575,8 @@ mod grant_tests {
             if let Some(host) = host {
                 headers.insert(header::HOST, host.parse().unwrap());
             }
-            firm_resource(oauth, &headers, root).map(|(resource, _)| resource)
+            bound_resource(oauth, &headers, if root { LEGACY_PATH } else { FIRM_PATH })
+                .map(|(resource, _)| resource)
         };
         let shared = Some(format!("{HOST}/mcp"));
         assert_eq!(named(&oauth, Some("app.example.test:8443"), true), None);

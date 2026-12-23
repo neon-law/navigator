@@ -43,6 +43,13 @@ For each installation, the Deployment Operator must:
 
 ### Tailnet access on GKE
 
+The [Forge access workflow](../.github/workflows/forge-access.yml) checks production from both the public network and an
+enrolled runner. It also checks staging from the public network. The probes cover the sign-in page, a synthetic
+repository's HTTPS Git endpoint, and the SSH handshake. Configure the origin and synthetic repository for each
+environment in the workflow's repository secrets. Set the approved `FORGE_TAILNET_RUNNER_LABEL` and each SSH port if it
+differs from 22. Dispatch the workflow from `main` before enabling its daily run with `FORGE_ACCESS_CHECK_ENABLED`. Use
+an actual runner checkout and a synthetic push to verify credentials and CI during a cutover.
+
 To restrict the Forgejo host, configure `NAVIGATOR_FORGEJO_ARMOR_POLICY` with a global backend Cloud Armor policy and
 `NAVIGATOR_FORGEJO_EGRESS_IPS` with its exact allowed source addresses. Use the tailnet's verified fixed egress and any
 verified fixed egress used by Navigator and Forgejo Actions runners. Navigator, the runners, and the backup jobs reach

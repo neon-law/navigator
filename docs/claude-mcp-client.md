@@ -10,12 +10,13 @@ Configure a client that can send the deployment’s bearer credential in the HTT
 it expires. The server checks the Person’s MCP access and returns the tools available to the connection. [ChatGPT
 setup](connect-navigator-to-chatgpt.md) uses Navigator sign-in and OAuth consent.
 
-## Claude on Android and iOS
+## Hosted Claude connectors
 
-In Claude on the web, open **Customize → Connectors** and add a custom connector. Enter your installation's public HTTPS
-URL ending in `/app/mcp`. Select sign-in, the installation's Rauthy authorization server, and **Use your own OAuth
-client**. Enter the client ID and, for a confidential registration, its secret in Claude's OAuth settings. Sign in as
-the Navigator Person authorized for the Firm. Enable the connector in the mobile conversation.
+Use a hosted connector with an approved path to the Firm tailnet. In Claude, open **Customize → Connectors** and add a
+custom connector. Enter your Brand's HTTPS URL ending in `/app/mcp`. Select the installation's Rauthy authorization
+server and **Use your own OAuth client**. Enter the client ID and, for a confidential registration, its secret in
+Claude's OAuth settings. Sign in as the Navigator Person authorized for the Firm. Enable the connector in the mobile
+conversation.
 [Setup](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 
 The connector lists the signed-in lawyer's participating Projects in the selected Firm. It can create a contact, open a
@@ -68,9 +69,9 @@ before suggesting a Template or taking action.
 ## Signed-in tools
 
 Ask for your Projects, deadlines, or other tools available to your account. The server verifies the caller and applies
-the tool's role and Project rules. Invited clients can save their own formation drafts. Firm administration requires a
-lawyer-tier Person. Navigator records the actor's ID, role, tool, and tier decision. Actions that require explicit
-lawyer approval take place in Navigator.
+the tool's role and Project rules. Clients use [Client MCP](connect-navigator-to-chatgpt.md) for their formation drafts.
+Firm administration requires a lawyer-tier Person. Navigator records the actor's ID, role, tool, and tier decision.
+Actions that require explicit lawyer approval take place in Navigator.
 
 Which lens depends on the tier, and the two answer different questions, so they return different shapes. The `lens`
 field on the response says which one came back.

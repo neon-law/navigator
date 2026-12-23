@@ -253,15 +253,16 @@ pub async fn resolve_brand_and_enforce_host(
         .headers()
         .get(header::HOST)
         .and_then(|v| v.to_str().ok());
-    if raw_host.is_some_and(|host| {
-        cfg.slack_callback_host
-            .as_deref()
-            .is_some_and(|callback_host| host.eq_ignore_ascii_case(callback_host))
-    }) {
-        if req.method() == Method::POST && req.uri().path() == crate::slack_interactivity::PATH {
+    if let Some(callback_host) = cfg.slack_callback_host.as_deref() {
+        let on_callback_host =
+            raw_host.is_some_and(|host| host.eq_ignore_ascii_case(callback_host));
+        let callback_path = req.uri().path() == crate::slack_interactivity::PATH;
+        if on_callback_host && callback_path && req.method() == Method::POST {
             return next.run(req).await;
         }
-        return StatusCode::NOT_FOUND.into_response();
+        if on_callback_host || callback_path {
+            return StatusCode::NOT_FOUND.into_response();
+        }
     }
     // Health probes reach a pod or backend IP and therefore cannot promise
     // the public Host header. Redirecting them would mark every backend
@@ -465,10 +466,16 @@ mod tests {
             (
                 callback_host,
                 Method::POST,
-                "/app/api/slack/interactivity/other",
+                "/integrations/slack/interactivity/other",
                 StatusCode::NOT_FOUND,
             ),
             (callback_host, Method::GET, "/", StatusCode::NOT_FOUND),
+            (
+                "www.example.test",
+                Method::POST,
+                callback,
+                StatusCode::NOT_FOUND,
+            ),
             (
                 "other.example.test",
                 Method::POST,

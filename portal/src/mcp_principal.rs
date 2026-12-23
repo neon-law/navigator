@@ -21,7 +21,7 @@
 //! put there — often a user id, not an email — so we still don't pretend
 //! it's trusted email, and no `Principal` is inserted.
 
-use axum::extract::Request;
+use axum::extract::{OriginalUri, Request};
 use axum::middleware::Next;
 use axum::response::Response;
 
@@ -96,6 +96,18 @@ pub async fn require_admitted_person(
         .is_some_and(|id| id != person.id)
     {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let path = req
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or_else(|| req.uri().path(), |uri| uri.0.path());
+    let client = person.role == store::persons::Role::Client;
+    match path {
+        crate::mcp_oauth::CLIENT_PATH if !client => return StatusCode::FORBIDDEN.into_response(),
+        crate::mcp_oauth::FIRM_PATH | crate::mcp_oauth::LEGACY_PATH if client => {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        _ => {}
     }
     match store::mcp_authorization_codes::allowed(person.id).await {
         Ok(true) => {}

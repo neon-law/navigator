@@ -3,7 +3,9 @@
 Clients sign in at `/portal` and open their Projects under `/portal/projects` on the Project's Brand host. Navigator
 checks the session, Brand, Project participation, document visibility, and action permission. The firm workspace and its
 APIs use `/app`. The Firm's tailnet policy controls who can use the fixed egress. Navigator still authenticates and
-authorizes each request after Cloud Armor admits its source.
+authorizes each request after Cloud Armor admits its source. The same edge applies to Clerk, Lawyer, Admin and Owner.
+Client MCP at `/portal/mcp` uses the public backend and requires a client credential valid on that Brand. Firm MCP at
+`/app/mcp` uses the protected MCP backend. The legacy Firm MCP path `/mcp` uses that same protected backend.
 
 ## Reissue client links
 
@@ -45,12 +47,13 @@ reissuing links. Require completion of the live inventory and reissues before at
   Armor unset, then dispatch `staging-jev-e2e.yml` on `main` with `require-trusted-runner=true` to exercise the E2E OIDC
   exchange and staging API. Trusted runs record raw evidence in the private staging ship log sink under
   `ship/staging-e2e/` and show the upload outcome in the Actions summary.
-- **Hosted MCP**. Inventory active ChatGPT, Claude and Gemini registrations with the integration owners. Verify an
-  approved private path for each required caller before enforcing. The MCP Ingress route carries the same Cloud Armor
-  policy and MCP still validates its own credentials and Person access.
+- **MCP**. Move client registrations to `/portal/mcp` and reconnect for the new OAuth resource. Use `navigator sync`
+  to update project-local Firm registrations to `/app/mcp`. Update the Firm OAuth resource for each Brand and verify an
+  approved private path for each Firm connector. Test sign-in from the connector’s runtime.
 - **Callbacks and webhooks**. Keep provider callbacks on their existing public endpoints. Verify OIDC login and host
   handoff, DocuSign return and Connect delivery, Stripe, mail, SMS, Calendar, Forgejo and social callbacks used on the
-  row. Exercise provider signature and replay checks with synthetic events.
+  row. Update Slack's Interactivity Request URL to `/integrations/slack/interactivity` during reconciliation. Exercise
+  provider signature and replay checks with synthetic events.
 
 ## Staging and production
 
@@ -71,17 +74,20 @@ reissuing links. Require completion of the live inventory and reissues before at
    addresses in the row's published record with `hudson ops deployments set`. `ops ship` checks the policy rules against
    those addresses before applying the Ingress.
 4. Reconcile staging. Inspect the load-balancer URL map, backend services, and NEGs. Confirm each rendered Brand
-   host routes `/app` and `/app/*` to the firm backend and both MCP patterns to the dedicated MCP backend. Check CDN is
-   disabled and the policy is attached to both. Confirm the public backend serves `/portal` and the public site.
+   host routes `/app` and `/app/*` to the firm backend and `/app/mcp` and `/mcp` with their descendants to the dedicated
+   MCP backend. Check CDN is disabled and the policy is attached to both. Confirm the public backend serves `/portal`,
+   `/portal/mcp`, and the public site.
 5. Record each Brand host's off-tailnet HTTPS result for the exact path, trailing slash, child, and MCP paths. Exercise
    raw requests for encoded characters, repeated slashes and dot segments. Any normalization redirect must land on a
    protected route. Probe the load balancer by IP with the correct Host and TLS name, an unmatched Host, and every
    separately exposed origin. Confirm the pod and service ports lack an external path. Verify spoofed forwarding headers
    leave the decision unchanged.
 6. Repeat from an enrolled employee device. Check that an anonymous firm request still requires sign-in and that a
-   valid session opens the workspace. Compare the observed source on the load balancer to the reserved egress in the
-   private inventory. Use synthetic clients off-tailnet to follow login, matter, conversation, review, intake, document
-   and invoice flows. Inspect browser requests for `/app` calls and check cross-Project and firm-action refusals.
+   valid session opens the workspace. Exercise Clerk, Lawyer, Admin and Owner sessions on and off the tailnet. Compare
+   the observed source on the load balancer to the reserved egress in the private inventory. Use synthetic clients
+   off-tailnet to follow login, matter, conversation, review, intake, document and invoice flows. Inspect browser
+   requests for `/app` calls. On Client MCP, check the tool list, a permitted Project read, a different Brand, and a
+   Firm tool refusal. Verify client and Firm OAuth credentials fail on the other MCP resource.
 7. Repeat the machine and callback checks with the policy attached. Isolate the outage to the staging test path and
    drill recovery using the Firm's independent operator access. Verify public and client service during the outage and
    that employee access returns through a verified egress address. With two connectors, take the primary offline and

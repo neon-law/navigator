@@ -1091,7 +1091,9 @@ fn sync_firm_connector(
     }) else {
         return Ok(());
     };
-    let url = format!("{}/mcp", url.origin().ascii_serialization());
+    let origin = url.origin().ascii_serialization();
+    let url = format!("{origin}/app/mcp");
+    let previous_url = format!("{origin}/mcp");
     let config_dir = checkout.join(".codex");
     let config = config_dir.join("config.toml");
     if checkout.join(".git").exists()
@@ -1147,35 +1149,48 @@ fn sync_firm_connector(
         ));
         return Ok(());
     };
-    if let Some(existing) = servers.get("navigator_firm") {
-        if existing
-            .as_table_like()
+    if let Some(existing) = servers.get_mut("navigator_firm") {
+        let entry = existing.as_table_like_mut();
+        let existing_url = entry
+            .as_ref()
             .and_then(|entry| entry.get("url"))
-            .and_then(Item::as_str)
-            != Some(url.as_str())
-        {
-            report.missing.push(format!(
-                "{}: existing Navigator connector points to a different site",
-                checkout.display()
-            ));
+            .and_then(Item::as_str);
+        match existing_url {
+            Some(current) if current == url => return Ok(()),
+            Some(current) if current == previous_url => {
+                entry
+                    .expect("the legacy URL came from a table")
+                    .insert("url", value(url));
+            }
+            _ => {
+                report.missing.push(format!(
+                    "{}: existing Navigator connector points to a different site",
+                    checkout.display()
+                ));
+                return Ok(());
+            }
         }
-        return Ok(());
+    } else {
+        let mut connector = Table::new();
+        connector.insert("url", value(url));
+        servers.insert("navigator_firm", Item::Table(connector));
     }
-    let mut connector = Table::new();
-    connector.insert("url", value(url));
-    servers.insert("navigator_firm", Item::Table(connector));
     report.changes.push(format!(
         "Register the Firm MCP connector in {}",
         config.display()
     ));
-    if !dry_run {
-        std::fs::create_dir_all(config_dir)?;
-        let mut temp = tempfile::NamedTempFile::new_in(
-            config.parent().context("connector config has a parent")?,
-        )?;
-        temp.write_all(document.to_string().as_bytes())?;
-        temp.persist(config)?;
+    persist_connector_config(&config, &document, dry_run)
+}
+
+fn persist_connector_config(config: &Path, document: &DocumentMut, dry_run: bool) -> Result<()> {
+    if dry_run {
+        return Ok(());
     }
+    let directory = config.parent().context("connector config has a parent")?;
+    std::fs::create_dir_all(directory)?;
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    temp.write_all(document.to_string().as_bytes())?;
+    temp.persist(config)?;
     Ok(())
 }
 
@@ -1211,7 +1226,7 @@ mod firm_connector_tests {
         .unwrap();
         let written = std::fs::read_to_string(&config).unwrap();
         assert!(written.contains(original));
-        assert!(written.contains("https://firm.example.test/mcp"));
+        assert!(written.contains("https://firm.example.test/app/mcp"));
         assert!(!written.contains("token"));
         sync_firm_connector(
             root.path(),
@@ -1243,10 +1258,40 @@ mod firm_connector_tests {
             "{written}"
         );
         assert!(
-            written.contains("https://firm.example.test/mcp"),
+            written.contains("https://firm.example.test/app/mcp"),
             "{written}"
         );
         assert_eq!(report.changes.len(), 1);
+    }
+
+    #[test]
+    fn connector_sync_moves_the_legacy_url_on_the_same_brand() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(".codex");
+        std::fs::create_dir(&directory).unwrap();
+        let config = directory.join("config.toml");
+        std::fs::write(
+            &config,
+            r#"[mcp_servers.navigator_firm]
+url = "https://firm.example.test/mcp"
+enabled = false
+"#,
+        )
+        .unwrap();
+        let mut report = Report::default();
+        sync_firm_connector(
+            root.path(),
+            "https://firm.example.test",
+            false,
+            false,
+            &mut report,
+        )
+        .unwrap();
+        let updated = std::fs::read_to_string(config).unwrap();
+        assert!(updated.contains("https://firm.example.test/app/mcp"));
+        assert!(updated.contains("enabled = false"));
+        assert_eq!(report.changes.len(), 1);
+        assert!(report.missing.is_empty());
     }
 
     #[test]

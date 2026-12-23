@@ -1311,7 +1311,7 @@ fn web_ingress_rules(
     let mut rules = String::new();
     if let Some(host) = slack_host {
         let _ = write!(rules,
-            "    - host: {host}\n      http:\n        paths:\n          - path: /app/api/slack/interactivity\n            pathType: Exact\n            backend:\n              service:\n                name: navigator-web\n                port:\n                  number: 80\n"
+            "    - host: {host}\n      http:\n        paths:\n          - path: /integrations/slack/interactivity\n            pathType: Exact\n            backend:\n              service:\n                name: navigator-web\n                port:\n                  number: 80\n"
         );
     }
     for host in std::iter::once(public_host).chain(brand_hosts.iter().copied()) {
@@ -1321,6 +1321,8 @@ fn web_ingress_rules(
             ingress_web_path(&mut rules, "/app/mcp/*", "navigator-web-mcp");
         }
         if protected {
+            ingress_web_path(&mut rules, "/mcp", "navigator-web-mcp");
+            ingress_web_path(&mut rules, "/mcp/*", "navigator-web-mcp");
             ingress_web_path(&mut rules, "/app", "navigator-web-app");
             ingress_web_path(&mut rules, "/app/*", "navigator-web-app");
         }
@@ -8149,6 +8151,8 @@ mod tests {
                     [
                         ("/app/mcp", "navigator-web-mcp"),
                         ("/app/mcp/*", "navigator-web-mcp"),
+                        ("/mcp", "navigator-web-mcp"),
+                        ("/mcp/*", "navigator-web-mcp"),
                         ("/app", "navigator-web-app"),
                         ("/app/*", "navigator-web-app"),
                         ("/*", "navigator-web"),
@@ -8237,7 +8241,7 @@ mod tests {
         );
         let callback = rules[0]["http"]["paths"].as_sequence().unwrap();
         assert_eq!(callback.len(), 1);
-        assert_eq!(callback[0]["path"], "/app/api/slack/interactivity");
+        assert_eq!(callback[0]["path"], "/integrations/slack/interactivity");
         assert_eq!(callback[0]["pathType"], "Exact");
         assert_eq!(callback[0]["backend"]["service"]["name"], "navigator-web");
         assert!(rules[1]["http"]["paths"]

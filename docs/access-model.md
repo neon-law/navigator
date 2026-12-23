@@ -297,9 +297,9 @@ The anonymous allowlist is explicit, small, and pinned by `portal/tests/router_c
   the ontology of software anyone can clone, so a login door in front of it guarded nothing. The retired `/docs`,
   `/docs/{slug}`, `/app/docs`, and `/app/docs/{slug}` paths are anonymous permanent redirects to it.
 
-The public `POST /app/mcp` connection offers Template discovery. A request with an Authorization header enters the
-bearer-only policy stack. A first-party session or a verified Google access token supplies the caller identity. Private
-tool calls use the caller’s role and Project scope.
+The public `POST /portal/mcp` connection offers protocol discovery. Client tool calls require a credential and use the
+Brand and participation checks of the Portal. Firm calls use `/app/mcp` on the tailnet and check the Person’s role, MCP
+access and Project scope.
 
 The A2A agent card is *not* on that list. The whole API surface, its documentation, and the card itself live under the
 private `/app/api` prefix and require a session, so A2A discovery is not self-service: a client cannot read the card to

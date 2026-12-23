@@ -25,6 +25,14 @@ async fn state_with(auth: AuthConfig) -> AppState {
     }
 }
 
+fn mcp_endpoint_for_role(role: store::persons::Role) -> &'static str {
+    if role == store::persons::Role::Client {
+        "/portal/mcp"
+    } else {
+        "/app/mcp"
+    }
+}
+
 fn mcp_request(body: &Value, bearer: Option<&str>) -> Request<Body> {
     mcp_request_at("/app/mcp", body, bearer)
 }
@@ -68,6 +76,105 @@ async fn every_mcp_request_requires_a_bearer() {
                 .contains_key(axum::http::header::WWW_AUTHENTICATE));
         }
     }
+}
+
+#[tokio::test]
+async fn client_mcp_advertises_its_own_oauth_resource() {
+    let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
+    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+    let discovery = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let response = app
+        .clone()
+        .oneshot(mcp_request_at("/portal/mcp", &discovery, None))
+        .await
+        .unwrap();
+    let tools = body_json(response).await["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(tools.iter().any(|tool| tool["name"] == "list_templates"));
+    assert!(tools.iter().all(|tool| tool["name"] != "create_person"));
+
+    let request =
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_projects"}});
+    let response = app
+        .clone()
+        .oneshot(mcp_request_at("/portal/mcp", &request, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(response.headers()[axum::http::header::WWW_AUTHENTICATE]
+        .to_str()
+        .unwrap()
+        .ends_with("/.well-known/oauth-protected-resource/portal/mcp\""));
+
+    let response = app
+        .oneshot(
+            Request::get("/.well-known/oauth-protected-resource/portal/mcp")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body_json(response).await["resource"]
+        .as_str()
+        .unwrap()
+        .ends_with("/portal/mcp"));
+}
+
+#[tokio::test]
+async fn client_and_firm_sessions_use_only_their_mcp_endpoint() {
+    use store::persons::{NewPerson, Role};
+    store::test_support::with_postgres(async {
+        let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
+        let app = server::neon_router(
+            state.clone(),
+            std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
+        );
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        for role in [
+            Role::Client,
+            Role::Clerk,
+            Role::Lawyer,
+            Role::Admin,
+            Role::Owner,
+        ] {
+            let email = format!("{}-mcp@example.test", role.as_str());
+            let person = store::persons::create(
+                &state.application_store,
+                &NewPerson::with_role(&email, &email, role),
+            )
+            .await
+            .unwrap();
+            store::mcp_authorization_codes::set_access(person.id, true)
+                .await
+                .unwrap();
+            let mut session = portal::SessionData::fresh(&email, role);
+            session.person_id = Some(person.id);
+            session.email = Some(email);
+            session.source = portal::SessionSource::Cli;
+            let token = state.sessions.encode(&session);
+            for (path, client_surface) in [("/portal/mcp", true), ("/app/mcp", false)] {
+                let response = app
+                    .clone()
+                    .oneshot(mcp_request_at(path, &body, Some(&token)))
+                    .await
+                    .unwrap();
+                let allowed = (role == Role::Client) == client_surface;
+                assert_eq!(
+                    response.status(),
+                    if allowed {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::FORBIDDEN
+                    },
+                    "{role:?} on {path}"
+                );
+            }
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -194,7 +301,8 @@ async fn signed_http_writes_record_the_person_and_decision() {
             session.email = Some(email.clone());
             session.source = portal::SessionSource::Cli;
             let token = state.sessions.encode(&session);
-            let response = app.clone().oneshot(mcp_request(&json!({
+            let path = mcp_endpoint_for_role(role);
+            let response = app.clone().oneshot(mcp_request_at(path, &json!({
                 "jsonrpc":"2.0", "id":1, "method":"tools/call",
                 "params":{"name":tool,"arguments":{"name":"Sample Contact","email":"fixture-contact@example.test"}}
             }), Some(&token))).await.unwrap();
@@ -288,9 +396,10 @@ async fn connect_chatgpt(
     project: Option<uuid::Uuid>,
 ) -> String {
     let get = |path: &str| Request::builder().uri(path).body(Body::empty()).unwrap();
+    let path = mcp_endpoint_for_role(session.role);
     let metadata = app
         .clone()
-        .oneshot(get("/.well-known/oauth-protected-resource/app/mcp"))
+        .oneshot(get(&format!("/.well-known/oauth-protected-resource{path}")))
         .await
         .unwrap();
     assert_eq!(metadata.status(), StatusCode::OK);
@@ -527,6 +636,18 @@ async fn formation_journey() {
         cookies.push(cookie);
         people.push(person.id);
     }
+    for path in ["/app/mcp", "/mcp"] {
+        let response = app
+            .clone()
+            .oneshot(mcp_request_at(
+                path,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+                Some(&tokens[0]),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
     let mut expired = state.sessions.decode(&cookies[0]).unwrap();
     expired.exp = 0;
     let expired_cookie = state.sessions.encode(&expired);
@@ -550,7 +671,8 @@ async fn formation_journey() {
         .unwrap();
     let revoked = app
         .clone()
-        .oneshot(mcp_request(
+        .oneshot(mcp_request_at(
+            "/portal/mcp",
             &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
             Some(&tokens[0]),
         ))
@@ -563,7 +685,8 @@ async fn formation_journey() {
             .unwrap();
     }
     let response = app
-        .oneshot(mcp_request(
+        .oneshot(mcp_request_at(
+            "/portal/mcp",
             &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
             Some(&tokens[1]),
         ))
@@ -573,10 +696,29 @@ async fn formation_journey() {
 }
 
 async fn formation_call(app: &axum::Router, token: &str, name: &str, arguments: Value) -> Value {
+    call_tool_at(app, "/app/mcp", token, name, arguments).await
+}
+
+async fn client_formation_call(
+    app: &axum::Router,
+    token: &str,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    call_tool_at(app, "/portal/mcp", token, name, arguments).await
+}
+
+async fn call_tool_at(
+    app: &axum::Router,
+    path: &str,
+    token: &str,
+    name: &str,
+    arguments: Value,
+) -> Value {
     let rpc = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}});
     let response = app
         .clone()
-        .oneshot(mcp_request(&rpc, Some(token)))
+        .oneshot(mcp_request_at(path, &rpc, Some(token)))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -589,13 +731,13 @@ async fn personal_questionnaire(
     cookies: &[String],
     refused_cookies: &[(&str, StatusCode)],
 ) {
-    let mut result = formation_call(app, &tokens[0], "start_formation", json!({})).await;
+    let mut result = client_formation_call(app, &tokens[0], "start_formation", json!({})).await;
     let id = result["structuredContent"]["notation_id"]
         .as_str()
         .unwrap_or_else(|| panic!("expected a draft: {result}"))
         .to_owned();
     assert_eq!(
-        formation_call(
+        client_formation_call(
             app,
             &tokens[1],
             "resume_formation",
@@ -605,8 +747,8 @@ async fn personal_questionnaire(
         true
     );
     assert_eq!(
-        formation_call(app, &tokens[0], "start_formation", json!({})).await["structuredContent"]
-            ["notation_id"],
+        client_formation_call(app, &tokens[0], "start_formation", json!({})).await
+            ["structuredContent"]["notation_id"],
         id
     );
     for (code, value) in [
@@ -620,7 +762,7 @@ async fn personal_questionnaire(
         ),
         ("custom_datetime__formation_date", "2026-11-29"),
     ] {
-        let resumed = formation_call(
+        let resumed = client_formation_call(
             app,
             &tokens[0],
             "resume_formation",
@@ -631,7 +773,7 @@ async fn personal_questionnaire(
             resumed["structuredContent"]["question_code"], code,
             "{resumed}"
         );
-        result = formation_call(
+        result = client_formation_call(
             app,
             &tokens[0],
             "answer_formation",
@@ -640,7 +782,7 @@ async fn personal_questionnaire(
         .await;
         assert_ne!(result["isError"], true, "{result}");
     }
-    let replay = formation_call(
+    let replay = client_formation_call(
         app,
         &tokens[0],
         "answer_formation",
@@ -664,7 +806,7 @@ async fn verify_private_notation_handoff(
     cookies: &[String],
     refused_cookies: &[(&str, StatusCode)],
 ) {
-    let projects = formation_call(app, &tokens[0], "list_projects", json!({})).await;
+    let projects = client_formation_call(app, &tokens[0], "list_projects", json!({})).await;
     let project_id = &projects["structuredContent"]["projects"][0]["id"];
     assert!(project_id.is_string(), "{projects}");
     let args = json!({
@@ -672,10 +814,10 @@ async fn verify_private_notation_handoff(
         "target": {"notation_id":notation_id}
     });
     assert_eq!(
-        formation_call(app, &tokens[1], "notation_handoff", args.clone()).await["isError"],
+        client_formation_call(app, &tokens[1], "notation_handoff", args.clone()).await["isError"],
         true
     );
-    let handoff = formation_call(app, &tokens[0], "notation_handoff", args).await;
+    let handoff = client_formation_call(app, &tokens[0], "notation_handoff", args).await;
     let handoff_uri = handoff["structuredContent"]["url"]
         .as_str()
         .unwrap_or_else(|| panic!("expected a handoff URL: {handoff}"))
@@ -833,7 +975,7 @@ async fn client_project_questionnaire(
         .expect("client Project draft");
     let args = json!({"project_id":project.id,"notation_id":notation,"question_code":"person__client","value":"Example Organizer"});
     assert_eq!(
-        formation_call(app, other_token, "answer_formation", args.clone()).await["isError"],
+        client_formation_call(app, other_token, "answer_formation", args.clone()).await["isError"],
         true
     );
     let saved = formation_call(app, &token, "answer_formation", args).await;
@@ -855,9 +997,12 @@ async fn verify_template_handoff(
         "project_id": project_id,
         "target": {"template_code":"mutual_nda"}
     });
-    for token in [unscoped_token, outsider_token] {
+    for (path, token) in [
+        ("/app/mcp", unscoped_token),
+        ("/portal/mcp", outsider_token),
+    ] {
         assert_eq!(
-            formation_call(app, token, "notation_handoff", args.clone()).await["isError"],
+            call_tool_at(app, path, token, "notation_handoff", args.clone()).await["isError"],
             true
         );
     }
