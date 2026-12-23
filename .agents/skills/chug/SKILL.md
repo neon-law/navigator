@@ -32,8 +32,8 @@ step 9's conditions.
    meets every acceptance criterion and `Refs <ID>` otherwise. Replace a shipped or blocked issue with the next ready
    one until five commits pass or the queue runs dry.
 5. **Publish.** Start with the first commit a worker returns, while the others run. On a lawyer machine, run the
-   [confidentiality check](../../../docs/public-contributor-safety.md#check-before-sharing) against each Firm host
-   before every commit, push, and PR edit.
+   [confidentiality check](../../../docs/public-contributor-safety.md#check-before-sharing) before every commit, push,
+   and PR edit.
    - Cherry-pick the commit, signed, onto one batch branch from `origin/main`, push it, and open a draft PR with
      [create-pr](../create-pr/SKILL.md). A draft holds auto-merge and skips the Rust CI lanes, and it keeps finished
      work on GitHub if the run is interrupted.

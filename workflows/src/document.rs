@@ -69,6 +69,37 @@ pub enum DocumentPayload {
     },
 }
 
+impl DocumentPayload {
+    /// Render the document bytes. An AcroForm payload uses its verified blank.
+    ///
+    /// # Errors
+    /// Returns an error if the PDF, form, or letterhead cannot render.
+    pub fn render(&self, blank_form: &[u8]) -> Result<Vec<u8>, DocumentError> {
+        match self {
+            Self::Typst {
+                typst_source,
+                letterhead_logo_base64,
+                ..
+            } => render_typst(typst_source, letterhead_logo_base64.as_deref()),
+            Self::Acroform {
+                fields,
+                addendum_typst,
+                letterhead_logo_base64,
+                ..
+            } => {
+                let filled = pdf::fill_acroform(blank_form, fields)?;
+                let flattened = pdf::flatten(&filled)?;
+                if let Some(source) = addendum_typst {
+                    let addendum = render_typst(source, letterhead_logo_base64.as_deref())?;
+                    Ok(pdf::append_document(&flattened, &addendum)?)
+                } else {
+                    Ok(flattened)
+                }
+            }
+        }
+    }
+}
+
 fn render_typst(
     source: &str,
     letterhead_logo_base64: Option<&str>,
@@ -171,42 +202,15 @@ pub async fn dispatch_generate_pdf(
     notation_id: uuid::Uuid,
     payload: &DocumentPayload,
 ) -> Result<Option<String>, DocumentError> {
-    let (bytes, storage_key) = match payload {
-        DocumentPayload::Typst {
-            storage_key,
-            typst_source,
-            letterhead_logo_base64,
-        } => (
-            render_typst(typst_source, letterhead_logo_base64.as_deref())?,
-            storage_key.as_str(),
-        ),
+    let (storage_key, blank_form) = match payload {
+        DocumentPayload::Typst { storage_key, .. } => (storage_key, Vec::new()),
         DocumentPayload::Acroform {
             storage_key,
             blank_form_key,
-            fields,
-            addendum_typst,
-            letterhead_logo_base64,
-        } => {
-            let blank = storage.get(blank_form_key).await?.bytes;
-            let filled = pdf::fill_acroform(&blank, fields)?;
-            // Flatten to static content before persisting: this fill sits
-            // past lawyer_review, so nothing downstream may re-edit the
-            // approved values on their way to a government office.
-            let flattened = pdf::flatten(&filled)?;
-            let bytes = match addendum_typst {
-                Some(source) => {
-                    // The rendered body — engagement terms, signature
-                    // blocks — follows the state's own form, so the
-                    // packet sent for signature carries what the client
-                    // actually signs.
-                    let addendum = render_typst(source, letterhead_logo_base64.as_deref())?;
-                    pdf::append_document(&flattened, &addendum)?
-                }
-                None => flattened,
-            };
-            (bytes, storage_key.as_str())
-        }
+            ..
+        } => (storage_key, storage.get(blank_form_key).await?.bytes),
     };
+    let bytes = payload.render(&blank_form)?;
     // Resolve the notation's project and its pinned template's declared
     // kind BEFORE persisting any bytes. A legacy template with no declared
     // kind surfaces as [`DocumentError::MissingKind`], a terminal failure
