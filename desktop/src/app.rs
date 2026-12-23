@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use desktop::{site, ProjectState, Status, Watch};
+use desktop::{files::FileView, site, ProjectState, Status, Watch};
 use dioxus::desktop::tao::event::Event;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
@@ -112,6 +112,7 @@ async fn sign_in(host: String) -> Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
     Files,
+    Mail,
     Chats,
     Sync,
 }
@@ -120,23 +121,42 @@ enum Pane {
 fn App() -> Element {
     let host = use_signal(saved_site);
     let mut pane = use_signal(|| Pane::Files);
+    let mut mail_opened = use_signal(|| false);
     rsx! {
         style { {STYLE} }
         main { class: "app-shell",
             header { class: "toolbar",
                 h1 { "Navigator" }
                 nav { aria_label: "Navigator views",
-                    for (view, label) in [(Pane::Files, "Files"), (Pane::Chats, "Chats"), (Pane::Sync, "Sync")] {
+                    for (view, label) in [(Pane::Files, "Files"), (Pane::Mail, "Mail"), (Pane::Chats, "Chats"), (Pane::Sync, "Sync")] {
                         button {
                             key: "{label}",
                             aria_pressed: pane() == view,
-                            onclick: move |_| pane.set(view),
+                            onclick: move |_| {
+                                if view == Pane::Mail {
+                                    mail_opened.set(true);
+                                }
+                                pane.set(view);
+                            },
                             "{label}"
                         }
                     }
                 }
             }
-            section { class: "app-pane", aria_label: "Files", hidden: pane() != Pane::Files, files::Files {} }
+            section {
+                class: "app-pane",
+                aria_label: "Files",
+                hidden: pane() != Pane::Files,
+                files::Browse { view: FileView::Files }
+            }
+            if mail_opened() {
+                section {
+                    class: "app-pane",
+                    aria_label: "Mail",
+                    hidden: pane() != Pane::Mail,
+                    files::Browse { view: FileView::Mail }
+                }
+            }
             section { class: "app-pane", aria_label: "Chats", hidden: pane() != Pane::Chats, chats::Chats {} }
             section { class: "app-pane sync-pane", aria_label: "Sync", hidden: pane() != Pane::Sync,
                 match host() {

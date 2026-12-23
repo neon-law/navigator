@@ -1434,9 +1434,10 @@ Project watch in its **Sync** view and needs `jj` and `git` for sync. `scripts/b
 with the CLI and app icon inside it.
 
 The **Files** view opens only `~/Navigator` or the single folder selected by `NAVIGATOR_WORKSPACE_ROOT`. To browse the
-local Google Drive backup, quit the app and run `NAVIGATOR_WORKSPACE_ROOT="/path/to/backup" navigator desktop`. Expand
-folders and select a file to preview UTF-8 text up to 256 KiB. The preview is read-only and skips symbolic links. Use
-the green window button to enter macOS full screen.
+local Google Drive backup, quit the app and run `NAVIGATOR_WORKSPACE_ROOT="/path/to/backup" navigator desktop`. Each
+checkout shows its `documents/` folder, `README.md`, and `drafts/` folder. The **Mail** view shows the checkout's saved
+mail separately, including copies still under `documents/mail/`. Both views skip symbolic links and offer read-only
+previews for UTF-8 text up to 256 KiB. Use the green window button to enter macOS full screen.
 
 Switch to **Chats** and back without losing the selected file, the expanded folders, or the conversation. Chats use
 local demo replies and last until the app quits. The chat reads the messages you type and has no access to your files.

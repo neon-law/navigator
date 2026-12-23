@@ -1,11 +1,11 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use desktop::files::{root_path, Entry, Workspace, ROOT_ENV};
+use desktop::files::{root_path, Entry, FileView, Workspace, ROOT_ENV};
 use dioxus::prelude::*;
 
 #[component]
-pub(super) fn Files() -> Element {
+pub(super) fn Browse(view: FileView) -> Element {
     let configured = std::env::var_os(ROOT_ENV).map(PathBuf::from);
     let root = use_hook(|| {
         std::env::home_dir()
@@ -23,7 +23,7 @@ pub(super) fn Files() -> Element {
 
     rsx! {
         match &*workspace.read() {
-            Some(Ok(opened)) => rsx! { Browser { workspace: opened.clone(), label } },
+            Some(Ok(opened)) => rsx! { Browser { workspace: opened.clone(), label, view } },
             Some(Err(error)) => rsx! {
                 div { class: "panel-message", role: "status",
                     h2 { "Workspace unavailable" }
@@ -39,15 +39,19 @@ pub(super) fn Files() -> Element {
 }
 
 #[component]
-fn Browser(workspace: Workspace, label: Option<String>) -> Element {
+fn Browser(workspace: Workspace, label: Option<String>, view: FileView) -> Element {
     let selected = use_signal(|| None::<PathBuf>);
     let mut refresh = use_signal(|| 0_u64);
-    use_context_provider(|| workspace);
+    use_context_provider(|| (workspace, view));
+    let heading = match view {
+        FileView::Files => "Files",
+        FileView::Mail => "Mail",
+    };
     rsx! {
         div { class: "workbench",
             aside { class: "sidebar",
                 div { class: "sidebar-heading",
-                    h2 { "Files" }
+                    h2 { "{heading}" }
                     button { class: "sidebar-action", onclick: move |_| refresh += 1, "Refresh" }
                 }
                 if let Some(label) = label { p { class: "root-label", title: "{label}", "{label}" } }
@@ -69,15 +73,20 @@ fn Browser(workspace: Workspace, label: Option<String>) -> Element {
 
 #[component]
 fn FileTree(path: PathBuf, selected: Signal<Option<PathBuf>>) -> Element {
-    let workspace = use_context::<Workspace>();
+    let (workspace, view) = use_context::<(Workspace, FileView)>();
+    let empty = match (path.as_os_str().is_empty(), view) {
+        (true, FileView::Files) => "No Project files",
+        (true, FileView::Mail) => "No saved mail",
+        (false, _) => "Empty folder",
+    };
     let mut entries = use_resource(move || {
         let workspace = workspace.clone();
         let path = path.clone();
-        async move { read_disk(move || workspace.entries(&path)).await }
+        async move { read_disk(move || workspace.entries(view, &path)).await }
     });
     rsx! {
         match &*entries.read() {
-            Some(Ok(items)) if items.is_empty() => rsx! { p { class: "tree-note", "Empty folder" } },
+            Some(Ok(items)) if items.is_empty() => rsx! { p { class: "tree-note", "{empty}" } },
             Some(Ok(items)) => rsx! {
                 ul { class: "file-tree",
                     for entry in items {
@@ -128,12 +137,12 @@ fn FileRow(entry: Entry, mut selected: Signal<Option<PathBuf>>) -> Element {
 
 #[component]
 fn Preview(path: PathBuf) -> Element {
-    let workspace = use_context::<Workspace>();
+    let (workspace, view) = use_context::<(Workspace, FileView)>();
     let requested = path.clone();
     let text = use_resource(move || {
         let workspace = workspace.clone();
         let path = requested.clone();
-        async move { read_disk(move || workspace.preview(&path)).await }
+        async move { read_disk(move || workspace.preview(view, &path)).await }
     });
     let title = path.display();
     let filename = path
