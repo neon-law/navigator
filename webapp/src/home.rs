@@ -687,8 +687,6 @@ fn HomePageBody(
                     signed_in: chrome.utility.iter().any(|link| link.href == "/auth/logout"),
                 }
                 if let Some(photo) = content.photo.clone() { HomePhotograph { photo } }
-            } else if chrome.tokens_href == crate::brand_style::brand_tokens_href("delete-your-debt") {
-                DebtHome { content: content.clone() }
                 if let Some(photo) = content.photo.clone() { HomePhotograph { photo } }
             } else {
             // The page opens on the question. No photograph above it and no
@@ -806,36 +804,6 @@ fn HomeLeadSection(
                 p { class: "home-lead__intro", "{intro}" }
             }
             LeadCaptureForm { copy, context }
-        }
-    }
-}
-
-/// The debt-relief introduction pairs the next step with the meeting options.
-/// All words and destinations come from the brand's home catalog.
-#[component]
-fn DebtHome(content: HomeContent) -> Element {
-    rsx! {
-        div { class: "debt-home",
-            section { class: "debt-home__intro",
-                div { class: "home-statement",
-                    h1 { class: "home-statement__heading", "{content.heading}" }
-                    p { class: "home-statement__lead", "{content.lead}" }
-                    div { class: "home-statement__actions",
-                        HeroCall { content: content.clone() }
-                        a {
-                            class: "{content.cta_class()} home-statement__cta",
-                            href: "{content.contact_href}",
-                            "{content.contact_label}"
-                        }
-                    }
-                }
-                if let Some(service) = content.service.clone() {
-                    aside { class: "debt-home__conversation",
-                        ServiceProse { service }
-                    }
-                }
-            }
-            PracticeLinks { heading: content.practices_heading.clone(), practices: content.practices.clone() }
         }
     }
 }

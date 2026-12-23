@@ -55,7 +55,6 @@ Neon Law (`neon/`):
 | `neon/locales/en/neon/legal-aid.yaml` | `/legal-aid` hosted offer, workshops, and self-hosting |
 | `neon/locales/en/neon/notations.yaml` | `/notations/about` format story |
 | `neon/locales/en/guieb-shook/team.yaml` | `/team` and profiles on guiebshook.com |
-| `neon/locales/en/neon/gateway-delete-your-debt.yaml` | `/delete-your-debt` — Neon-only gateway to DeleteYourDebt.com |
 
 The shared catalog sits beside the brand directories rather than inside one, because it is shared across brands:
 
@@ -106,12 +105,6 @@ service directory](https://manifestlaw.com/), with visa descriptions checked aga
 immigration](https://travel.state.gov/content/travel/en/us-visas/immigrate/employment-based-immigrant-visas.html)
 guides. Gold Card work begins with review of current availability and rules. Former-officer reviews and pro bono
 programs require confirmation of Abhaya's own offering before they can be advertised.
-
-DeleteYourDebt.com introduces PandA Law's debt-relief work in Nevada, Washington, New York, and California. Its primary
-action opens [PandA Law's contact page](https://www.pandalawfirm.com/contact/). The team works across the country and
-offers in-person meetings in Brooklyn. Guieb & Shook P.C. remains the site's operator; the written engagement identifies
-the lawyers, scope, and fees. The homepage, services catalog, Neon gateway, and brand descriptions share this scope and
-make no outcome promise. The two-column homepage uses Public Sans and the registered green palette.
 
 Neon's `team.yaml` lists Nick Shook and Waleed Amer, each linked to a short individual profile with a LinkedIn link. The
 `profiles` map keys each biography by its public route. Profiles do not repeat the directory heading or copy a full
@@ -303,5 +296,4 @@ Recording a DeleteYourData removal request does not promise compliance or preven
 
 See [`gate.md`](gate.md) for `Y002` and [`gitops.md`](gitops.md) for the conditional rust job.
 
-Abhaya lists immigration pathways and fees on its homepage. DeleteYourDebt lists the states it serves and the meeting
-options on its homepage. Both hosts redirect `/services` to `/`.
+Abhaya lists immigration pathways and fees on its homepage and redirects `/services` to `/`.

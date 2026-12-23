@@ -1092,18 +1092,14 @@ where
     }
 }
 
-/// One additional brand host this deployment's environment serves.
+/// A production host and its dedicated certificate, if any.
 struct AdditionalBrandBinding {
-    key: BrandKey,
+    certificate: Option<String>,
     host: &'static str,
 }
 
-/// Every host this deployment's environment serves for a brand other than
-/// the default (`views::brand::BrandKey::default()`), derived from the
-/// compiled registry rather than a hand-maintained coordinate — so a brand
-/// added to `BrandKey` gets a cert and an Ingress rule with no second list to
-/// keep in sync. A staging row serves only its public host; production serves
-/// every other registered production host besides its own public host.
+/// Production adds the other registered brand hosts and the standalone sale host.
+/// Staging serves only its public host.
 fn additional_brand_hosts(public_host: &str, staging: bool) -> Vec<&'static str> {
     additional_brand_bindings(public_host, staging)
         .into_iter()
@@ -1117,9 +1113,17 @@ fn additional_brand_bindings(public_host: &str, staging: bool) -> Vec<Additional
     }
     views::brand::release_brand_hosts()
         .into_iter()
-        .filter(|(_, host)| !host.eq_ignore_ascii_case(public_host))
         .filter(|(_, host)| !views::brand::is_staging_host(host))
-        .map(|(key, host)| AdditionalBrandBinding { key, host })
+        .map(|(key, host)| AdditionalBrandBinding {
+            certificate: has_own_certificate(key).then(|| brand_certificate_name(key)),
+            host,
+        })
+        // Keep the existing DNS target and certificate for the standalone sale page.
+        .chain([AdditionalBrandBinding {
+            certificate: Some("navigator-web-delete-your-debt".into()),
+            host: views::brand::DOMAIN_SALE_HOST,
+        }])
+        .filter(|binding| !binding.host.eq_ignore_ascii_case(public_host))
         .collect()
 }
 
@@ -1252,18 +1256,14 @@ fn brand_managed_certificate_yaml(
         &firm_certificate_name(&firm_hosts),
         &firm_hosts,
     ))
-    .chain(
-        bindings
-            .iter()
-            .filter(|binding| has_own_certificate(binding.key))
-            .map(|binding| {
-                managed_certificate_document(
-                    namespace,
-                    &brand_certificate_name(binding.key),
-                    &[binding.host.to_string()],
-                )
-            }),
-    )
+    .chain(bindings.iter().filter_map(|binding| {
+        let name = binding.certificate.as_deref()?;
+        Some(managed_certificate_document(
+            namespace,
+            name,
+            &[binding.host.to_string()],
+        ))
+    }))
     .chain(slack_callback.map(|(host, certificate)| {
         managed_certificate_document(namespace, certificate, &[host.to_string()])
     }))
@@ -1285,8 +1285,7 @@ fn managed_certificates_annotation(
     names.extend(
         bindings
             .iter()
-            .filter(|binding| has_own_certificate(binding.key))
-            .map(|binding| brand_certificate_name(binding.key)),
+            .filter_map(|binding| binding.certificate.clone()),
     );
     if let Some(certificate) = slack_certificate {
         names.push(certificate.to_string());
@@ -8847,11 +8846,11 @@ mod tests {
             additional_brand_hosts("navigator.example.invalid", false),
             vec![
                 "www.deleteyourdata.com",
-                "www.deleteyourdebt.com",
                 "www.vestaestateplanning.com",
                 "www.abhayaimmigration.com",
                 "www.daybridgedivorce.com",
                 "www.guiebshook.com",
+                "www.deleteyourdebt.com",
             ],
             "a production deployment renders each managed production host"
         );
@@ -8954,6 +8953,10 @@ mod tests {
             // exactly the held-out brands: rendered but refused at the
             // router, never a registered host the router would admit.
             for host in &rendered {
+                if *host == views::brand::DOMAIN_SALE_HOST {
+                    assert!(views::brand::registered_brand_key(host).is_none());
+                    continue;
+                }
                 let key = views::brand::registered_brand_key(host)
                     .expect("every rendered host is registered");
                 assert_eq!(
@@ -9028,6 +9031,9 @@ mod tests {
                 .filter(|key| has_own_certificate(*key))
                 .map(brand_certificate_name),
         );
+        if !staging && public_host != views::brand::DOMAIN_SALE_HOST {
+            names.push("navigator-web-delete-your-debt".into());
+        }
         names.push("navigator-forgejo".to_string());
         names.push(firm_certificate_name(&firm_certificate_hosts(
             public_host,
@@ -9264,6 +9270,15 @@ mod tests {
         let firm_certificate = manifest_doc(&manifests, "ManagedCertificate", &firm_name);
         let firm_domains = certificate_domains(&firm_certificate);
         assert!(firm_domains.contains(&"navigator.example.invalid"));
+        assert!(firm_domains.contains(&views::brand::DOMAIN_SALE_HOST));
+        assert_eq!(
+            certificate_domains(&manifest_doc(
+                &manifests,
+                "ManagedCertificate",
+                "navigator-web-delete-your-debt"
+            )),
+            [views::brand::DOMAIN_SALE_HOST]
+        );
         let mut certificate_names = vec!["navigator-web".to_string(), firm_name.clone()];
         for key in released_keys() {
             if *key == views::brand::BrandKey::default() {
@@ -9323,6 +9338,7 @@ mod tests {
             .iter()
             .filter_map(|rule| rule.get("host").and_then(serde_yaml::Value::as_str))
             .collect();
+        assert!(hosts.contains(&views::brand::DOMAIN_SALE_HOST));
         for key in released_keys() {
             if *key == views::brand::BrandKey::default() {
                 continue;

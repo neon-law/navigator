@@ -65,18 +65,9 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/navigator",
     "/legal-aid",
     "/lawyers",
-    // The Neon-hosted gateway to the DeleteYourDebt.com practice. Neon-only —
-    // 404s on every other registered brand host; see
-    // `views::brand::BrandKey::publishes_firm_path`.
-    "/delete-your-debt",
-    // The Neon-hosted gateway to the DeleteYourData.com practice. Same
-    // Neon-only shape as `/delete-your-debt` above.
+    // Practice gateways publish only on Neon.
     "/delete-your-data",
-    // The Neon-hosted gateway to the Vesta Estate Planning practice. Same
-    // Neon-only shape as `/delete-your-debt` above.
     "/estate-planning",
-    // The Neon-hosted gateway to the Daybridge Divorce practice. Same
-    // Neon-only shape as `/delete-your-debt` above.
     "/divorce",
     "/notations",
     "/notations/about",
@@ -159,13 +150,12 @@ pub fn sitemap_for(
     match key {
         // These brands publish their offer on the homepage and keep office
         // details and testimonials on their own pages.
-        BrandKey::DeleteYourData
-        | BrandKey::Daybridge
-        | BrandKey::Abhaya
-        | BrandKey::DeleteYourDebt => ["/", "/contact", "/testimonials"]
-            .iter()
-            .map(|path| (*path).to_string())
-            .collect(),
+        BrandKey::DeleteYourData | BrandKey::Daybridge | BrandKey::Abhaya => {
+            ["/", "/contact", "/testimonials"]
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect()
+        }
         BrandKey::Vesta => [
             "/",
             "/contact",
@@ -195,7 +185,6 @@ pub fn sitemap_for(
                 "/",
                 "/legal-aid",
                 "/lawyers",
-                "/delete-your-debt",
                 "/delete-your-data",
                 "/estate-planning",
                 "/divorce",
@@ -271,10 +260,9 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
         // Each practice brand indexes the two pages it serves, from its own
         // compiled `Branding` — the descriptions are the brand's own words,
         // never another brand's.
-        key @ (BrandKey::Vesta
-        | BrandKey::Abhaya
-        | BrandKey::DeleteYourDebt
-        | BrandKey::Daybridge) => practice_brand_llms_txt(key),
+        key @ (BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge) => {
+            practice_brand_llms_txt(key)
+        }
         BrandKey::GuiebShook => {
             let mut index = practice_brand_llms_txt(BrandKey::GuiebShook);
             index.pages.push(indexed_page(
@@ -358,13 +346,6 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
             "Lawyers",
             "/lawyers",
             &locales::lawyers(&views::brand::DEFAULT_BRANDING).meta_description,
-        ),
-        indexed_page(
-            "Debt relief with PandA Law",
-            "/delete-your-debt",
-            "Neon's gateway page naming DeleteYourDebt.com as \
-             a way to work with PandA Law on debt relief in Nevada, Washington, New York, \
-             and California, with in-person meetings in Brooklyn. No result is promised.",
         ),
         indexed_page(
             "Privacy and data removal",

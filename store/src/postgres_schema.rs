@@ -1654,6 +1654,7 @@ mod tests {
             ("20261223023100_deadline_history_authority.sql", include_str!("../postgres/migrations/20261223023100_deadline_history_authority.sql")),
             ("20261223030000_message_correspondence_facts.sql", include_str!("../postgres/migrations/20261223030000_message_correspondence_facts.sql")),
             ("20261223041743_firm_shared_folder.sql", include_str!("../postgres/migrations/20261223041743_firm_shared_folder.sql")),
+            ("20261223234000_retire_domain.sql", include_str!("../postgres/migrations/20261223234000_retire_domain.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

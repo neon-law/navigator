@@ -2764,7 +2764,7 @@ enum FontFamilyArg {
     SourceSerif4,
     /// Abhaya Immigration's face.
     Mukta,
-    /// DeleteYourDebt.com's face.
+    /// Public Sans, a catalog face.
     PublicSans,
     /// Libre Franklin, a catalog face.
     LibreFranklin,

@@ -582,9 +582,6 @@ static VESTA_HEAD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 static ABHAYA_HEAD: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| bucket_font_head("Mukta", "mukta/Mukta"));
 
-static DELETE_YOUR_DEBT_HEAD: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| bucket_font_head("Public Sans", "public-sans/PublicSans"));
-
 static DAYBRIDGE_HEAD: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| bucket_font_head("Source Serif 4", "source-serif-4/SourceSerif4"));
 
@@ -605,7 +602,6 @@ pub fn font_head(key: views::brand::BrandKey) -> &'static str {
         views::brand::BrandKey::GuiebShook => &GUIEB_SHOOK_HEAD,
         views::brand::BrandKey::Vesta => &VESTA_HEAD,
         views::brand::BrandKey::Abhaya => &ABHAYA_HEAD,
-        views::brand::BrandKey::DeleteYourDebt => &DELETE_YOUR_DEBT_HEAD,
         views::brand::BrandKey::Daybridge => &DAYBRIDGE_HEAD,
     }
 }

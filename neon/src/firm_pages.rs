@@ -1699,41 +1699,19 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
-    // `/delete-your-debt` — Neon's own gateway to the DeleteYourDebt.com
-    // practice. Neon-only, like `/legal-aid`: no `with_branded` injection,
-    // because `views::brand::BrandKey::publishes_firm_path`'s Neon arm
-    // already admits this path (it is not one of the three retired-page
-    // exclusions) while every other brand's arm is its own finite allow-list
-    // that does not name it, so `reject_unpublished_firm_path` 404s it on
-    // every other host without any further gating here.
-    routers.push(dioxus_app::marketing_page_router(
-        "/delete-your-debt",
-        firm_copy::delete_your_debt_gateway(branding),
-        state.sessions.clone(),
-        portal::secure_cookies(state),
-    ));
-    // `/delete-your-data` — Neon's own gateway to the DeleteYourData.com
-    // practice. Same admission shape as `/delete-your-debt` immediately
-    // above: Neon's `publishes_firm_path` arm admits it by not excluding it,
-    // and every other brand's own finite allow-list does not name it, so
-    // `reject_unpublished_firm_path` 404s it everywhere else with no further
-    // gating here.
+    // Only Neon publishes these practice gateways.
     routers.push(dioxus_app::marketing_page_router(
         "/delete-your-data",
         firm_copy::delete_your_data_gateway(branding),
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
-    // `/estate-planning` — Neon's own gateway to the Vesta Estate Planning
-    // practice. Same admission shape as `/delete-your-debt` above.
     routers.push(dioxus_app::marketing_page_router(
         "/estate-planning",
         firm_copy::estate_planning_gateway(branding),
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
-    // `/divorce` — Neon's own gateway to the Daybridge Divorce practice.
-    // Same admission shape as `/delete-your-debt` above.
     routers.push(dioxus_app::marketing_page_router(
         "/divorce",
         firm_copy::divorce_gateway(branding),
@@ -1890,7 +1868,7 @@ async fn retired_services(req: Request) -> Response {
             .uri()
             .query()
             .map_or_else(|| "/".to_string(), |query| format!("/?{query}")),
-        BrandKey::Neon | BrandKey::DeleteYourDebt => "/".to_string(),
+        BrandKey::Neon => "/".to_string(),
         BrandKey::DeleteYourData => {
             return (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response();
         }
@@ -1933,7 +1911,7 @@ fn resolve_firm_contact_content(
              Attorney advertisement. Nothing here is legal advice without a signed retainer for \
              an active project."
         ),
-        BrandKey::DeleteYourDebt | BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge => {
+        BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge => {
             format!(
                 "Reach {firm_name}, a practice of {legal_entity}, about legal services. \
              Attorney advertisement. Nothing here is legal advice without a signed retainer for \
@@ -1958,12 +1936,7 @@ fn resolve_firm_contact_content(
         phone_label: "Phone".to_string(),
         firm_email: branding.firm_email.to_string(),
         booking_href: branding.consultation_url.to_string(),
-        booking_label: if branding.brand_key == BrandKey::DeleteYourDebt {
-            "Contact PandA Law"
-        } else {
-            "Book Consultation"
-        }
-        .to_string(),
+        booking_label: "Book Consultation".to_string(),
         firm_phone: branding.published_phone().to_string(),
         lead_capture: locales::lead_capture(branding),
     }
@@ -2008,11 +1981,9 @@ pub(crate) fn resolve_firm_home_content(
             content.signup = None;
             content
         }
-        BrandKey::DeleteYourData
-        | BrandKey::Vesta
-        | BrandKey::Abhaya
-        | BrandKey::DeleteYourDebt
-        | BrandKey::Daybridge => locales::home_for_host(branding),
+        BrandKey::DeleteYourData | BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge => {
+            locales::home_for_host(branding)
+        }
     }
 }
 

@@ -286,7 +286,6 @@ async fn retired_services_redirects_to_the_brand_homepage() {
         ("www.neonlaw.com", "/"),
         ("www.guiebshook.com", "/#practice"),
         ("www.abhayaimmigration.com", "/"),
-        ("www.deleteyourdebt.com", "/"),
     ] {
         let response = get(host, "/services").await.unwrap();
         assert_eq!(response.status(), 301, "{host}");

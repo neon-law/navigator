@@ -3306,13 +3306,6 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
         primary_hex: "#b91c1c",
     },
     CompiledBrand {
-        key: "delete-your-debt",
-        website_url: "https://www.deleteyourdebt.com",
-        name: "DeleteYourDebt.com",
-        typeface: "public-sans",
-        primary_hex: "#1F6F4A",
-    },
-    CompiledBrand {
         key: "vesta",
         website_url: "https://www.vestaestateplanning.com",
         name: "Vesta Estate Planning",

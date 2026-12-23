@@ -1596,7 +1596,6 @@ assets retain their upstream notice review separately; the synthetic PDF needs e
 | logo.svg | B10 | Unverified | R; U | Owner/release/counsel |
 | logo.png | B12 | Unverified | R; U | Owner/release/counsel |
 | logo.svg | B13 | Unverified | R; U | Owner/release/counsel |
-| logo.svg | B14 | Unverified | R; U | Owner/release/counsel |
 | vesta.png | B21 | Unverified | R; U | Owner/release/counsel |
 | vesta.svg | B22 | Unverified | R; U | Owner/release/counsel |
 | favicon.svg | B23 | Unverified | R; U | Owner/release/counsel |
@@ -1622,8 +1621,6 @@ B10: [logo.svg](../../server/public/brand/daybridge/logo.svg)
 B12: [logo.png](../../server/public/brand/delete-your-data/logo.png)
 
 B13: [logo.svg](../../server/public/brand/delete-your-data/logo.svg)
-
-B14: [logo.svg](../../server/public/brand/delete-your-debt/logo.svg)
 
 B21: [vesta.png](../../server/public/brand/vesta.png)
 
