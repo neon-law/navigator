@@ -109,7 +109,17 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
         Some(MatterTab::Tasks) => open_tasks,
         _ => 0,
     };
-    let lead = view.lawyer_dris.join(", ");
+    let leads = view.lawyer_dris.iter().enumerate().map(|(i, name)| {
+        let photo = view.lawyer_dri_avatars.get(i).cloned().flatten();
+        rsx! {
+            if let Some(src) = photo {
+                img { class: "avatar sm", src: "{src}", alt: "", title: "{name}", width: "24", height: "24", style: "object-fit:cover" }
+            } else {
+                span { class: "avatar sm", title: "{name}", "{initials(name)}" }
+            }
+            " {name} "
+        }
+    });
     let timer_here = view
         .running_timer
         .as_ref()
@@ -125,12 +135,8 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
                         span { class: "code", "{code}" }
                         {status_tag(&view.status)}
                         if let Some(entity) = &view.entity_name { span { "{entity}" } }
-                        if !lead.is_empty() {
-                            span { style: "white-space:nowrap",
-                                "· Lead "
-                                span { class: "avatar sm", title: "{lead}", "{initials(&lead)}" }
-                                " {lead}"
-                            }
+                        if !view.lawyer_dris.is_empty() {
+                            span { style: "white-space:nowrap", "· Lead " {leads} }
                         }
                         if view.missing_offboarding_letter { span { class: "tag red", "Missing offboarding letter" } }
                     }
@@ -1654,6 +1660,13 @@ mod tests {
             "a full strip offers no fourth pin: {html}"
         );
         assert!(html.contains("/timer/start"), "{html}");
+        assert!(html.contains(">NL<"), "initials without a photo: {html}");
+        view.lawyer_dri_avatars = vec![Some("/app/people/abc/avatar".into())];
+        let html = dioxus_ssr::render_element(matter_head(&view, "/app/projects/m"));
+        assert!(
+            html.contains(r#"src="/app/people/abc/avatar""#) && !html.contains(">NL<"),
+            "the lead's photo replaces the initials: {html}"
+        );
         assert_eq!(status_tag_text("closed"), "Closed");
         assert_eq!(status_tag_text("on-hold"), "on-hold");
     }

@@ -275,6 +275,9 @@ pub struct LawyerDetailView {
     /// Everyone accountable on each side, by name. Empty on the lawyer side is
     /// the unassigned matter the oversight lens exists to flag.
     pub lawyer_dris: Vec<String>,
+    /// Each lawyer DRI's profile photo (`/app/people/{id}/avatar`), in `lawyer_dris` order; `None` shows initials.
+    #[serde(default)]
+    pub lawyer_dri_avatars: Vec<Option<String>>,
     pub client_dris: Vec<String>,
     /// `true` when the reader is one of this matter's lawyer DRIs, which is what
     /// entitles them to govern the lawyer side from this page. The server
@@ -479,18 +482,25 @@ pub struct LawyerDetailView {
 async fn dri_names(
     application_store: &store::application_store::ApplicationStore,
     person_ids: &[uuid::Uuid],
-) -> Result<Vec<String>, ServerFnError> {
+) -> Result<(Vec<String>, Vec<Option<String>>), ServerFnError> {
     if person_ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
-    let mut names: Vec<String> = store::persons::find_by_ids(application_store, person_ids)
-        .await
-        .map_err(server_error)?
-        .into_iter()
-        .map(|person| person.name)
-        .collect();
-    names.sort();
-    Ok(names)
+    let mut people: Vec<(String, Option<String>)> =
+        store::persons::find_by_ids(application_store, person_ids)
+            .await
+            .map_err(server_error)?
+            .into_iter()
+            .map(|person| {
+                let avatar = person
+                    .profile_image_url
+                    .as_ref()
+                    .map(|_| format!("/app/people/{}/avatar", person.id));
+                (person.name, avatar)
+            })
+            .collect();
+    people.sort();
+    Ok(people.into_iter().unzip())
 }
 
 /// Resolve the browser link and activity for the same Project source.
@@ -1005,8 +1015,8 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     // than from their tier: a lawyer who is not a DRI on this matter does not
     // govern its lawyer side.
     let viewer_is_lawyer_dri = person_id.is_some_and(|me| lawyer_dri_ids.contains(&me));
-    let lawyer_dris = dri_names(&application_store, &lawyer_dri_ids).await?;
-    let client_dris = dri_names(&application_store, &client_dri_ids).await?;
+    let (lawyer_dris, lawyer_dri_avatars) = dri_names(&application_store, &lawyer_dri_ids).await?;
+    let (client_dris, _) = dri_names(&application_store, &client_dri_ids).await?;
     let testimonial = if role.is_admin_tier() {
         match client_dri_ids.first().copied() {
             Some(client_id) => {
@@ -1369,6 +1379,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         missing_offboarding_letter,
         letters,
         lawyer_dris,
+        lawyer_dri_avatars,
         client_dris,
         viewer_is_lawyer_dri,
         resources: crate::project_resources::ProjectResourcesView {
