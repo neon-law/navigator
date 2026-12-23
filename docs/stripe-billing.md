@@ -22,7 +22,9 @@ straight to Operating is an exception: a firm lawyer on the matter asks for it (
 the Billing tab), and an [Invoice Destination Approval](glossary/invoice-destination-approval.md) records the lawyer and
 the reason. An advance, a deposit, or an unearned flat fee never collects into Operating. A matter with no route is
 refused, and a missing route never moves money to Operating. A configured destination with an unavailable credential
-blocks the draft. The matter's **Details** card shows its jurisdiction and the IOLTA its invoices collect into.
+blocks the draft. Billing a California Project Cost through trust requires the Firm's California IOLTA. The review names
+California IOLTA when the route is ready and explains how to unblock trust billing when the route is unavailable. The
+matter's **Details** card shows its jurisdiction and the IOLTA its invoices collect into.
 
 Nevada, California, and Washington each have their own Stripe account in the Firm's Stripe organization. Their route
 sets `dedicated: true` (deployed Nevada routes may still spell it `dedicated_nevada`) and bills with that account's own
