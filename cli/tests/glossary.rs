@@ -58,6 +58,17 @@ fn navigator(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
+fn glossary_authority_names_court_rule_as_a_class() {
+    let out = navigator(&["glossary", "show", "Authority"]);
+    assert!(out.status.success(), "exit status: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("court rule"),
+        "Authority must name a court rule as a class: {stdout}"
+    );
+}
+
+#[test]
 fn glossary_requires_a_subcommand() {
     let out = navigator(&["glossary"]);
     assert!(!out.status.success(), "expected non-zero exit");

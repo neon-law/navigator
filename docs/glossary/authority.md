@@ -1,13 +1,13 @@
 ---
 title: "Authority"
 description: >-
-  An Authority is a case, statute, regulation, administrative proceeding, or secondary source held as global reference
-  data.
+  An Authority is a case, statute, court rule, regulation, administrative proceeding, or secondary source held as global
+  reference data.
 ---
 
-One case, statute, regulation, administrative proceeding, or secondary source, held as **global reference data**: its
-citation, title, publisher, canonical URL, and an archived artifact that survives link rot. It is **not case-shaped**; a
-statute is a first-class Authority.
+One case, statute, court rule, regulation, administrative proceeding, or secondary source, held as **global reference
+data**: its citation, title, publisher, canonical URL, and an archived artifact that survives link rot. It is **not
+case-shaped**; a statute is a first-class Authority.
 
 Code: `store::authorities::Authority`, `store::authorities::AuthorityUse`, `store::authorities::record`,
 `rules::citation::Disposition`.

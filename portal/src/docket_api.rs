@@ -63,6 +63,13 @@ pub(crate) struct LinkDocumentRequest {
     slug: Option<String>,
 }
 
+/// `PATCH /app/api/projects/{id}/docket/{entry_id}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RetitleRequest {
+    title: String,
+}
+
 /// `POST /app/api/projects/{id}/docket/{entry_id}/supersede`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -652,6 +659,31 @@ pub(crate) async fn link_document(
         .map_err(map_case)?;
     let newly_linked = prior.document_asset_id != Some(document);
     respond_linked(&state, id, StatusCode::OK, row, newly_linked).await
+}
+
+/// `PATCH /app/api/projects/{id}/docket/{entry_id}`
+///
+/// A replayed court notice finds an entry with no number by its title, so
+/// only a numbered entry is retitled.
+pub(crate) async fn retitle_entry(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((id, entry_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<RetitleRequest>,
+) -> Result<Response, ApiError> {
+    require_participant(&state, session.person_id, session.role, id).await?;
+    let actor = session.person_id.ok_or(ApiError::Forbidden)?;
+    let entry = entry_on_project(&state, id, entry_id).await?;
+    let title = non_blank(&input.title, "title")?;
+    if entry.entry_number.is_none() {
+        return Err(ApiError::DocketInvalid(
+            "record the court's entry number before retitling this entry".into(),
+        ));
+    }
+    let row = store::cases::retitle(&state.application_store, entry_id, &title, actor)
+        .await
+        .map_err(map_case)?;
+    Ok(Json(row).into_response())
 }
 
 /// `POST /app/api/projects/{id}/docket/{entry_id}/supersede`

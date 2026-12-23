@@ -281,7 +281,7 @@ fn random_refactor_skill_grounds_a_file_against_stdlib_and_repo() {
         "Test Organization",
         "instrument-coverage",
         "coverage floor",
-        "fail-under-lines",
+        "required_line_coverage",
     ] {
         assert!(
             skill.contains(required),

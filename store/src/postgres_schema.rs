@@ -1648,7 +1648,8 @@ mod tests {
             ("20261219150000_inbox_draft_submission.sql", include_str!("../postgres/migrations/20261219150000_inbox_draft_submission.sql")),
             ("20261219233000_claim_member_birth_date_event.sql", include_str!("../postgres/migrations/20261219233000_claim_member_birth_date_event.sql")),
             ("20261222140000_answer_expires_at.sql", include_str!("../postgres/migrations/20261222140000_answer_expires_at.sql")),
-            ("20261222190000_firm_shared_folder.sql", include_str!("../postgres/migrations/20261222190000_firm_shared_folder.sql")),
+            ("20261222220000_notation_prior_versions.sql", include_str!("../postgres/migrations/20261222220000_notation_prior_versions.sql")),
+            ("20261222230000_firm_shared_folder.sql", include_str!("../postgres/migrations/20261222230000_firm_shared_folder.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

@@ -443,7 +443,7 @@ impl Calculation {
     pub fn authority_class(&self) -> Option<&'static str> {
         match self.authority_kind {
             AuthorityKind::CaseLaw => Some("case_law"),
-            AuthorityKind::CourtRule => Some("regulation"),
+            AuthorityKind::CourtRule => Some("court_rule"),
             AuthorityKind::Statute => Some("statute"),
             _ => None,
         }
@@ -736,7 +736,7 @@ mod tests {
         );
         assert_eq!(
             calculation(AuthorityKind::CourtRule).authority_class(),
-            Some("regulation")
+            Some("court_rule")
         );
         assert_eq!(
             calculation(AuthorityKind::Statute).authority_class(),

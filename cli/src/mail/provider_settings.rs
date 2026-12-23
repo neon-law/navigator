@@ -82,6 +82,15 @@ pub(super) async fn read_for(base: &str, token: &str, project: Option<Uuid>) -> 
     Ok(response.setting)
 }
 
+/// The authorized Project mail route agents and Project status read.
+pub(crate) async fn project_route(
+    base: &str,
+    token: &str,
+    project: Uuid,
+) -> Result<serde_json::Value> {
+    Ok(read_for(base, token, Some(project)).await?.route_summary())
+}
+
 /// Refresh an informational checkout snapshot from the live, authorized Project.
 pub(crate) async fn sync_project_route(
     checkout: &Path,

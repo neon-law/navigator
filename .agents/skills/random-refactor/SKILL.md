@@ -76,8 +76,8 @@ take exactly one action and keep the covering test green.
   `cargo run -p cli --quiet -- project gate`. A deletion lands only with coverage re-verified; the floor never drops.
   The only number that may *raise* the floor is the latest CI Lines TOTAL after `Coverage for the required source
   scope` (`coverage floor`, [rustc instrument-coverage](https://doc.rust-lang.org/rustc/instrument-coverage.html)), not
-  the expanded workspace table and not Regions: move `--fail-under-lines`, `AGENTS.md`, `docs/agent-workflows.md`, and
-  `docs/oss-install.md` together when that print leaves 0.3pt headroom. Never from a local `llvm-cov`.
+  the expanded workspace table and not Regions: move `required_line_coverage`, `AGENTS.md`, `docs/agent-workflows.md`,
+  and `docs/oss-install.md` together when that print leaves 0.3pt headroom. Never from a local `llvm-cov`.
 - **Teaching-surface drift only:** fix the doc, comment, or test. Do not rewrite workshop spoken words.
 
 Open the change through [`create-pr`](../create-pr/SKILL.md): the report, minus anything private, is the PR body.

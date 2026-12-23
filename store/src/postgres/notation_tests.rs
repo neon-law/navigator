@@ -929,3 +929,202 @@ async fn retired_notation_keeps_history_and_releases_its_template_for_replacemen
     .await;
     pg.pool().close().await;
 }
+
+/// A second template row for the same document code, as a revised Draft writes it.
+async fn revised_template(pg: &crate::postgres::PostgresDb, template: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO template (id,code,title,respondent_type,kind,is_current,inserted_at,updated_at)
+         SELECT $2,code,title,respondent_type,kind,false,now(),now() FROM template WHERE id=$1
+         RETURNING id",
+    )
+    .bind(template)
+    .bind(Uuid::now_v7())
+    .fetch_one(pg.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn opening_a_new_version_ends_the_one_it_replaces() {
+    use crate::answers::{self, NewAnswer};
+    use crate::notations::{self, NewNotation};
+
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let (person, first, question) = workflow_fixture(&pg).await;
+    let (other_person, ..) = workflow_fixture(&pg).await;
+    crate::postgres::fixtures::activate_family(&pg, Family::Notation).await;
+    let db = crate::application_store::ApplicationStore::uninitialized();
+    with_test_db(pg.clone(), async {
+        let opened = notations::find_by_id(&db, first).await.unwrap().unwrap();
+        let project = opened.project_id;
+        let find = async |id| notations::find_by_id(&db, id).await.unwrap().unwrap();
+        let answer = async |id, value: &str| {
+            let new = NewAnswer::new(question, person, answers::primitive(value))
+                .in_notation(id, "custom_text__caption");
+            answers::record(&db, &new).await.unwrap();
+        };
+        answer(first, "earlier").await;
+
+        // Another respondent's copy of the same document is its own document.
+        notations::create(
+            &db,
+            &NewNotation::new(opened.template_id, other_person, project, "BEGIN"),
+        )
+        .await
+        .unwrap();
+        assert!(find(first).await.superseded_at.is_none());
+        assert_eq!(notations::replacement(&db, first).await.unwrap(), None);
+
+        let revised = revised_template(&pg, opened.template_id).await;
+        let second = notations::create(&db, &NewNotation::new(revised, person, project, "BEGIN"))
+            .await
+            .unwrap();
+        let ended = find(first).await;
+        assert_eq!(ended.end_state(None), Some("cancelled"));
+        assert_eq!(ended.state, "BEGIN", "the run keeps where it stopped");
+        assert_eq!(second.end_state(None), None);
+        assert_eq!(
+            notations::replacement(&db, first).await.unwrap(),
+            Some(second.id)
+        );
+
+        answer(second.id, "latest").await;
+        let shown = answers::current_for_project(&db, project).await.unwrap();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].value, "latest");
+        let own = answers::current_for_respondent(&db, project, person)
+            .await
+            .unwrap();
+        assert_eq!(own, shown);
+        let history = answers::current_for_notation(&db, project, first)
+            .await
+            .unwrap();
+        assert_eq!(history[0].value, "earlier", "its own review page keeps it");
+
+        let current = notations::current_by_projects(&db, &[project])
+            .await
+            .unwrap();
+        assert_eq!(current.len(), 2, "one per respondent");
+        assert_eq!(current[0].id, second.id, "newest first");
+        assert!(current.iter().all(|notation| notation.id != first));
+        assert_eq!(
+            notations::list_by_project(&db, project)
+                .await
+                .unwrap()
+                .len(),
+            3,
+            "history stays readable"
+        );
+    })
+    .await;
+    pg.pool().close().await;
+}
+
+#[tokio::test]
+async fn a_replaced_version_out_for_signature_ends_with_its_envelope() {
+    use crate::notations::{self, NewNotation};
+    use crate::signatures::{self, SignatureProvider::DocuSign, SignatureState};
+
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let (person, first, _) = workflow_fixture(&pg).await;
+    crate::postgres::fixtures::activate_application(&pg).await;
+    let db = crate::application_store::ApplicationStore::uninitialized();
+    crate::postgres::PostgresDb::with_test_db(pg.clone(), async {
+        let opened = notations::find_by_id(&db, first).await.unwrap().unwrap();
+        let project = opened.project_id;
+        let open = async || {
+            notations::create(
+                &db,
+                &NewNotation::new(opened.template_id, person, project, "BEGIN"),
+            )
+            .await
+            .unwrap()
+            .id
+        };
+        let find = async |id| notations::find_by_id(&db, id).await.unwrap().unwrap();
+
+        let envelope = Uuid::now_v7().to_string();
+        signatures::record_request(&db, first, DocuSign, &envelope)
+            .await
+            .unwrap();
+        let second = open().await;
+        assert!(
+            find(first).await.superseded_at.is_none(),
+            "only a lawyer voids an envelope"
+        );
+        let shown = notations::current_by_projects(&db, &[project])
+            .await
+            .unwrap();
+        assert_eq!(shown.len(), 2, "an open envelope stays visible");
+
+        assert!(signatures::stamp_voided(&db, DocuSign, &envelope)
+            .await
+            .unwrap());
+        assert_eq!(
+            find(first).await.end_state(Some(SignatureState::Voided)),
+            Some("voided")
+        );
+
+        // A signed document binds: opening another never ends it.
+        let signed = Uuid::now_v7().to_string();
+        signatures::record_request(&db, second, DocuSign, &signed)
+            .await
+            .unwrap();
+        signatures::stamp_signed(&db, DocuSign, &signed, "2026-12-01T00:00:00Z")
+            .await
+            .unwrap();
+        open().await;
+        assert!(find(second).await.superseded_at.is_none());
+
+        // The last version, voided with nothing after it, still shows.
+        let last = open().await;
+        notations::supersede(&db, last).await.unwrap();
+        assert_eq!(notations::replacement(&db, last).await.unwrap(), None);
+        assert!(notations::current_by_projects(&db, &[project])
+            .await
+            .unwrap()
+            .iter()
+            .any(|notation| notation.id == last));
+    })
+    .await;
+    pg.pool().close().await;
+}
+
+/// Versions opened before the rule existed are still open; the migration ends
+/// them once and leaves a finished one alone.
+#[tokio::test]
+async fn the_migration_ends_versions_replaced_before_the_rule() {
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let (_, oldest, _) = workflow_fixture(&pg).await;
+    let copy = async |state: &str| -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO notation(id, template_id, person_id, project_id, state, inserted_at)
+             SELECT $2, template_id, person_id, project_id, $3, clock_timestamp()
+             FROM notation WHERE id = $1 RETURNING id",
+        )
+        .bind(oldest)
+        .bind(Uuid::now_v7())
+        .bind(state)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap()
+    };
+    let finished = copy("END").await;
+    let newest = copy("lawyer_review").await;
+
+    let migration =
+        include_str!("../../postgres/migrations/20261222220000_notation_prior_versions.sql");
+    let backfill = &migration[migration.find("DO $$").unwrap()..];
+    sqlx::raw_sql(backfill).execute(pg.pool()).await.unwrap();
+
+    let ended: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM notation WHERE superseded_at IS NOT NULL")
+            .fetch_all(pg.pool())
+            .await
+            .unwrap();
+    assert_eq!(ended, [oldest], "not {finished} or {newest}");
+    pg.pool().close().await;
+}

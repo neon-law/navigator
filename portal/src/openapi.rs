@@ -5170,6 +5170,27 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/docket/{entry_id}": {
+          "patch": {
+            "summary": "Retitle a docket entry",
+            "description": "Change a numbered Docket Entry's title and return the written row. The entry number, document, and dates stay as they are. An entry whose number is pending is refused. Authorization: lawyer tier and a participation row.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "entry_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["title"], "additionalProperties": false,
+              "properties": { "title": { "type": "string" } }
+            } } } },
+            "responses": {
+              "200": { "description": "The stored docket entry", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "400": { "description": "The title is blank or the entry number is pending", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "The session is not lawyer tier", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such entry, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
         "/app/api/projects/{id}/docket/{entry_id}/link-document": {
           "post": {
             "summary": "Link a filed document to a docket entry",

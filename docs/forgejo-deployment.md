@@ -133,7 +133,9 @@ Forgejo Actions can exchange a signed ID token for a short-lived, read-only Navi
   `navigator project gate --ci` requests the exact URL in `navigator.yaml`’s `project.host`, the firm's host. A
   deployment configured with its canonical audience also accepts the exact audience for each admitted Brand host it
   serves. The requested Brand must match the live Project, and the token must be signed for that request host. Before
-  publishing a staging review, Navigator checks that same audience through `/auth/ci/forgejo/audience`.
+  publishing a staging review, Navigator checks that same audience through `/auth/ci/forgejo/audience`. Changing the
+  deployment's public host requires changing this value too. `hudson ops ship` asks the live site after each roll and
+  warns when they differ.
 - `NAVIGATOR_FORGEJO_ACTIONS_OIDC_WORKFLOW`: the trusted gate path. Set it to `.forgejo/workflows/gate.yml`, the
   gate `navigator project scaffold` writes for every Project.
 - `NAVIGATOR_FORGEJO_ACTIONS_OIDC_CD_WORKFLOW` (optional, ConfigMap key `cd_workflow`): the trusted CD path. Set it to

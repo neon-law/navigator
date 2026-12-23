@@ -113,7 +113,7 @@ mod server {
 
     fn unresolved(finding: &Finding, form: &Questionnaire, answered: &BTreeSet<&str>) -> bool {
         match &finding.marker {
-            Marker::Placeholder(state) => {
+            Marker::Placeholder(state) | Marker::EmptyLoop(state) => {
                 form.states.contains_key(state) && !answered.contains(state.as_str())
             }
             _ => true,
@@ -121,7 +121,7 @@ mod server {
     }
 
     fn describe(finding: &Finding, form: &Questionnaire) -> (String, String) {
-        if let Marker::Placeholder(state) = &finding.marker {
+        if let Marker::Placeholder(state) | Marker::EmptyLoop(state) = &finding.marker {
             let prompt_key = questionnaire_key(&form.prompts, state);
             let audience_key = questionnaire_key(&form.audiences, state);
             return (

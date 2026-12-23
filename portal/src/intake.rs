@@ -58,11 +58,11 @@ pub(crate) async fn pending_client_intake_for_project(
         return Ok(None);
     }
 
-    let notations = store::notations::list_by_project(application_store, project_id)
+    let notations = store::notations::current_by_projects(application_store, &[project_id])
         .await
         .map_err(|e| e.to_string())?;
-    for notation in notations {
-        if is_past_intake(&notation.state) {
+    for notation in notations.into_iter().rev() {
+        if notation.superseded_at.is_some() || is_past_intake(&notation.state) {
             continue;
         }
         let step = match notation_session::client_intake_step(

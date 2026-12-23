@@ -45,7 +45,10 @@ fn filed_date(raw: &str) -> String {
 
 /// A moment as the calendar prints it: `22 Dec 26, 10 AM PT (1 PM ET)`.
 #[cfg(feature = "server")]
-fn timed_date(at: chrono::DateTime<chrono::Utc>, zone: store::projects::CalendarZone) -> String {
+pub(crate) fn timed_date(
+    at: chrono::DateTime<chrono::Utc>,
+    zone: store::projects::CalendarZone,
+) -> String {
     let local = at.with_timezone(&zone);
     format!(
         "{}, {}",

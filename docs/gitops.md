@@ -27,9 +27,9 @@ Navigator is at [`neon-law/navigator`](https://github.com/neon-law/navigator) on
 sets `GH_HOST`, or repoints `NAVIGATOR_GITHUB_API_BASE`: `gh` and every Action default to the right place.
 
 Standard GitHub-hosted runners are free for public repositories. Coordination jobs, auto-merge, CodeQL, Dependabot, the
-KIND quickstart, the content gate, the CLI release archives, and the release ships use `ubuntu-24.04`. The database-free
-CLI glossary check and native KIND integration use `ubuntu-24.04`. The Rust coverage suite and buildx image builds
-retain Blacksmith for their disk and memory requirements. The Marketplace is available.
+KIND quickstart, the content gate, lint, the CLI release archives, and the release ships use `ubuntu-24.04`. The
+database-free CLI glossary check and native KIND integration use `ubuntu-24.04`. The Rust coverage suite and buildx
+image builds retain Blacksmith for their disk and memory requirements. The Marketplace is available.
 
 The Bazel cache workflow builds the `navigator` CLI and PostgreSQL-backed libraries and tests `geotime` on Blacksmith.
 One job populates the repository cache. A second job starts on a fresh runner with uploads disabled and checks for
@@ -190,8 +190,9 @@ reconcile that never converges is a reconcile whose drift report means nothing.
 
 #### One required check, named `ci` everywhere
 
-Every administered repository reports the required check as `ci`. Navigator's `ci` job aggregates the Rust suite and the
-browser gate, which run in parallel. Other repositories may aggregate several jobs into the same required check.
+Every administered repository reports the required check as `ci`. Navigator's `ci` job aggregates the static checks,
+lint, the Rust suite, and the browser gate, which run in parallel. Other repositories may aggregate several jobs into
+the same required check.
 
 The indirection exists because the alternative fails silently. A required status check is matched by string, so renaming
 the job renames its check run while the ruleset goes on waiting for the old spelling. Nothing turns red; pull requests
@@ -373,11 +374,11 @@ gh pr view <n> --json statusCheckRollup \
 
 ### PR flow — `ci.yml`
 
-Pull requests to `main` run one `ci` job. It validates content and scans for private data and secrets. On ready pull
-requests that change the application, database schema, or Rust tooling, the same job runs formatting, Clippy, and the
-workspace tests with coverage. The PostgreSQL fixture exercises authorization and storage behavior. Infrastructure
-persistence and Forgejo KIND checks run after relevant changes reach `main` or on manual dispatch. Code scanning reports
-its own findings.
+Pull requests to `main` report one required `ci` check over parallel jobs. `checks` validates content and scans for
+private data and secrets. On ready pull requests that change the application, database schema, or Rust tooling, `lint`
+runs formatting and Clippy, and `rust` runs the workspace tests with coverage. The PostgreSQL fixture exercises
+authorization and storage behavior. Infrastructure persistence and Forgejo KIND checks run after relevant changes reach
+`main` or on manual dispatch. Code scanning reports its own findings.
 
 ### One workflow owns publishing — `deploy.yml`
 
@@ -939,7 +940,7 @@ job in `deploy.yml` can mutate a cluster. `cli/tests/deploy_workflow.rs` asserts
 the two publish jobs exchange a credential.
 
 Every roll target is a directory in this repository's `deployments/` tree: `<deployment>` and `<deployment>`, each a
-`config.toml` of plaintext coordinates and a `secrets.enc.yaml` of SOPS ciphertext. `ci.yml`'s `rust` job runs
+`config.toml` of plaintext coordinates and a `secrets.enc.yaml` of SOPS ciphertext. `ci.yml`'s `checks` job runs
 `scripts/validate-sops-inventory.sh` and `hudson ops deployments` against the external tree before each pull request;
 both read key names only.
 

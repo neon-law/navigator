@@ -314,6 +314,32 @@ Start a retainer walk from `/app/lawyer/retainers/new` and step through a few qu
 list names every question up front, not just the current one, and that the governing-law question at the end offers its
 three choices as cards.
 
+### Revise a document and read its Answers
+
+A document can go through several versions before it is signed. Navigator shows the newest one and ends the one it
+replaces.
+
+| What happens to the earlier version | How it ends |
+| --- | --- |
+| It was never sent for signature | Cancelled when the new version opens |
+| It is out for signature | Voided when a lawyer voids its envelope |
+| It was signed, or its workflow finished | It stands, beside the new version |
+
+Two Notations are versions of one document when they share the matter, the Template code, and the respondent. A matter
+has one onboarding letter, so any two onboarding letters are versions of each other.
+
+The matter's **Answers** tab is one table. Its Notation column names the document each Answer belongs to, and Recorded
+reads on the matter's clock, such as `3 Dec 26, 10 AM PT (1 PM ET)`.
+
+---
+
+Use a synthetic Draft. Open a Notation from it and answer two questions. Change a sentence in the Draft, publish it, and
+open the Notation again. Read the Answers tab: the earlier version's rows are gone, and the new version offers the
+earlier values for confirmation. Open the new version's run page and find the earlier one under Attempts, marked
+cancelled. Ask the room why the code never voids an envelope by itself: voiding emails every recipient, so a lawyer
+decides. A legal engineer reads the rule in the `notation_replacement` function in `store/postgres/schema.sql` and its
+tests in `store/src/postgres/notation_tests.rs`.
+
 ### The other notations on a matter
 
 After the engagement is on file, the matter accumulates the work itself. Those later notations are not unique. A

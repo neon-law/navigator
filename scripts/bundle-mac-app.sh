@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Navigator.app with the navigator CLI inside it.
+# Build the Mac app bundle, with the command line tool inside it.
 #
 #   scripts/bundle-mac-app.sh [output-directory]
 #

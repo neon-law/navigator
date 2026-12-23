@@ -6062,9 +6062,12 @@ pub struct ProjectNotationRow {
     pub signature_request_id: Option<String>,
     #[serde(default)]
     pub signature_state: Option<String>,
-    /// The onboarding run was superseded and no longer holds the matter.
+    /// The run was superseded and no longer holds the matter.
     #[serde(default)]
     pub superseded: bool,
+    /// How a superseded run ended: `voided` or `cancelled`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_state: Option<String>,
     pub last_transition_at: Option<String>,
     /// Whether the run's render no longer matches what the Project publishes:
     /// its Draft changed on main, or it was rendered on another Brand's
@@ -7044,10 +7047,11 @@ fn print_notation_board(rows: &[ProjectNotationRow]) {
             "SIGNATURE REQUEST".to_string(),
             "LAST".to_string(),
             "STALE".to_string(),
+            "ENDED".to_string(),
         ]));
     for row in rows {
         let unopened = row.unopened_label();
-        let mut cells = Vec::with_capacity(states.len() + 6);
+        let mut cells = Vec::with_capacity(states.len() + 7);
         for state in &states {
             if !row.workflow_states.contains(state) {
                 cells.push("—".to_string());
@@ -7090,6 +7094,7 @@ fn print_notation_board(rows: &[ProjectNotationRow]) {
         } else {
             "—".to_string()
         });
+        cells.push(row.end_state.clone().unwrap_or_else(|| "—".to_string()));
         table.add_row(cells);
     }
     println!("{table}");

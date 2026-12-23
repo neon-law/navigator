@@ -84,19 +84,9 @@ pub async fn participant_calendar_access(
     let Some(owner) = owner else {
         return Ok(row);
     };
-    let mut rosters = load_rosters(&db, &[assignment.project_id]).await?;
-    let (desired, evidence) = eligible_roster(
-        rosters.remove(&assignment.project_id).unwrap_or_default(),
-        &owner,
-        CalendarPurpose::Access,
-    )?;
-    row.eligibility = evidence
-        .into_iter()
-        .find(|evidence| evidence.person_id == person_id)
-        .map_or_else(
-            || "assignment_not_eligible".into(),
-            |evidence| evidence.access,
-        );
+    let (desired, eligibility) =
+        assignment_eligibility(&db, firm_id, assignment.project_id, person_id, &owner).await?;
+    row.eligibility = eligibility;
     let Some(email) = desired.get(&person_id) else {
         return Ok(row);
     };
@@ -169,6 +159,31 @@ pub async fn participant_calendar_access(
         "no_direct_acl"
     };
     Ok(row)
+}
+
+async fn assignment_eligibility(
+    db: &PostgresDb,
+    firm_id: Uuid,
+    project_id: Uuid,
+    person_id: Uuid,
+    owner: &str,
+) -> Result<(std::collections::BTreeMap<Uuid, String>, String), ProjectCalendarError> {
+    let mut rosters = load_rosters(db, &[project_id]).await?;
+    let approved = super::firm_approved_email_domain(db, firm_id).await?;
+    let (desired, evidence) = eligible_roster(
+        rosters.remove(&project_id).unwrap_or_default(),
+        owner,
+        approved.as_deref(),
+        CalendarPurpose::Access,
+    )?;
+    let eligibility = evidence
+        .into_iter()
+        .find(|evidence| evidence.person_id == person_id)
+        .map_or_else(
+            || "assignment_not_eligible".into(),
+            |evidence| evidence.access,
+        );
+    Ok((desired, eligibility))
 }
 
 async fn current_assignment(

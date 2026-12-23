@@ -75,6 +75,10 @@ fn site_help_discovers_authority_filing() {
             "authority create help must name {flag}: {help}"
         );
     }
+    assert!(
+        help.contains("court_rule"),
+        "authority create help must name court_rule: {help}"
+    );
 }
 
 #[tokio::test]
