@@ -26,6 +26,7 @@ pub mod dbos_engine;
 pub mod deadline_action;
 pub mod dispatch;
 pub mod document;
+pub mod document_models;
 pub mod dri_digest;
 pub mod email;
 pub mod email_summary;

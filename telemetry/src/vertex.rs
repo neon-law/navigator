@@ -22,6 +22,7 @@ pub const GEN_AI_ATTRIBUTE_KEYS: &[&str] = &[
 pub enum Operation {
     Chat,
     GenerateContent,
+    Embeddings,
 }
 
 impl Operation {
@@ -29,6 +30,7 @@ impl Operation {
         match self {
             Self::Chat => "chat",
             Self::GenerateContent => "generate_content",
+            Self::Embeddings => "embeddings",
         }
     }
 }
@@ -70,6 +72,7 @@ fn model_label(model: &str) -> &'static str {
         "claude-sonnet-5-5",
         "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
+        "gemini-embedding-001",
     ]
     .into_iter()
     .find(|known| *known == model)

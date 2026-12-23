@@ -21,7 +21,10 @@ use crate::{
     remote,
 };
 
-async fn coordinates(host: Option<&str>, project: Option<&str>) -> Result<(String, String, Uuid)> {
+pub(super) async fn coordinates(
+    host: Option<&str>,
+    project: Option<&str>,
+) -> Result<(String, String, Uuid)> {
     let local = manifest::read(Path::new("."));
     let project = project
         .or_else(|| local.as_ref().and_then(|m| m.project.as_deref()))

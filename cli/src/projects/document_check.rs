@@ -811,12 +811,33 @@ pub async fn check_with(
         )?;
     }
     report_unclaimed_pointers(dir, &session, &locals, &claimed, &unread, &mut errors).await;
+    warnings.extend(unfiled_attachments(dir, &integrity.assets)?);
     report_git_ignored_pointers(dir, &fixes, &mut errors)?;
     Ok(Outcome {
         errors,
         fixes,
         warnings,
     })
+}
+
+/// Saved mail whose attachments the Project does not hold. `mail/` is
+/// Git-ignored, so only a lawyer's checkout has any, and `mail parse
+/// --no-attachments` leaves them there on purpose: a warning, never a failure.
+fn unfiled_attachments(dir: &Path, assets: &[IntegrityAsset]) -> Result<Vec<CheckFailure>> {
+    let held = assets.iter().map(|asset| asset.sha256.clone()).collect();
+    crate::mail::backfill::unfiled(&dir.join("mail"), &held)?
+        .into_iter()
+        .map(|message| {
+            Ok(CheckFailure {
+                location: slash_path(message.path.strip_prefix(dir)?)?,
+                message: format!(
+                    "{} attachment(s) not filed: {}. Run `navigator mail backfill`",
+                    message.attachments.len(),
+                    message.attachments.join(", ")
+                ),
+            })
+        })
+        .collect()
 }
 
 /// A Pointer Git will not commit is an error even when its bytes match the
@@ -1415,6 +1436,22 @@ fn reconcile_slug(
             let relative = relative.clone();
             let absolute = absolute.clone();
             apply_fix(write, &absolute, &relative, REWRITE, &desired, fixes)?;
+            claimed.insert(key);
+        }
+        // The site reads a scan on its own schedule, so its transcript can
+        // arrive after the commit under check. It is no drift in that commit.
+        None if storage_ok
+            && !write
+            && assets
+                .get(&desired.current_version.asset_id)
+                .is_some_and(|asset| {
+                    asset.kind.as_deref() == Some("transcript") && asset.derived_from.is_some()
+                }) =>
+        {
+            warnings.push(CheckFailure {
+                location: pointer_relative(&key),
+                message: "the site filed this transcript after the checkout; run `navigator project sync` to record its pointer".into(),
+            });
             claimed.insert(key);
         }
         None if storage_ok => {
@@ -2503,6 +2540,69 @@ mod tests {
             "created_at": "2026-09-05T12:00:00Z", "visibility": "internal"
         });
         row
+    }
+
+    #[tokio::test]
+    async fn a_generated_transcript_and_unfiled_mail_warn_without_failing_ci() {
+        let server = MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let (scan, text) = (Uuid::now_v7(), Uuid::now_v7());
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = asset(scan, Some("Emails/m/2026.01.02_scan.pdf"), true, None);
+        source["sha256"] = serde_json::json!(SHA);
+        source["operative"] = serde_json::json!(true);
+        source["version"] = serde_json::json!(1);
+        let slug = "transcripts/2026.01.02_scan.transcript.md";
+        let mut transcript = asset(text, Some(slug), true, None);
+        transcript["kind"] = serde_json::json!("transcript");
+        transcript["derived_from"] =
+            serde_json::json!({"document_id": scan, "version": 1, "sha256": SHA});
+        let mut assets = vec![transcript];
+        assets.push(source);
+        mount_integrity(&server, project_id, serde_json::json!({ "assets": assets })).await;
+        mount_revisions_named(
+            &server,
+            project_id,
+            slug,
+            text,
+            SHA,
+            "2026.01.02_scan.transcript.md",
+        )
+        .await;
+        mount_revisions_named(
+            &server,
+            project_id,
+            "Emails/m/2026.01.02_scan.pdf",
+            scan,
+            SHA,
+            "2026.01.02_scan.pdf",
+        )
+        .await;
+        std::fs::create_dir(dir.path().join("mail")).unwrap();
+        std::fs::write(
+            dir.path().join("mail/note.eml"),
+            "From: a@example.test\r\nDate: Thu, 09 Oct 2025 00:03:00 +0100\r\n\
+             Content-Type: application/pdf; name=\"lease.pdf\"\r\n\
+             Content-Disposition: attachment; filename=\"lease.pdf\"\r\n\r\n%PDF-lease\r\n",
+        )
+        .unwrap();
+
+        let outcome = check(dir.path(), &client(&server, project_id), false, false)
+            .await
+            .unwrap();
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        // Only the scan itself still needs its pointer.
+        assert_eq!(outcome.fixes.len(), 1, "{:?}", outcome.fixes);
+        let locations: Vec<_> = outcome
+            .warnings
+            .iter()
+            .map(|w| w.location.as_str())
+            .collect();
+        assert_eq!(
+            locations,
+            [format!("blobs/{slug}.yaml").as_str(), "mail/note.eml"]
+        );
+        assert!(outcome.warnings[1].message.contains("lease.pdf"));
     }
 
     #[tokio::test]

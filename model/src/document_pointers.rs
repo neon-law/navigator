@@ -1443,6 +1443,7 @@ mod tests {
             p.evidence = Some(crate::documents::Evidence {
                 dated_at: None,
                 source: Some("an email".into()),
+                attachment: None,
                 confidence: None,
                 supports: vec![" ".into()],
             });
@@ -1457,6 +1458,7 @@ mod tests {
             p.evidence = Some(crate::documents::Evidence {
                 dated_at: None,
                 source: Some(" ".into()),
+                attachment: None,
                 confidence: None,
                 supports: Vec::new(),
             });

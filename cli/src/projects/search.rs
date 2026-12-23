@@ -880,6 +880,19 @@ mod tests {
     }
 
     #[test]
+    fn a_word_only_in_a_scan_is_found_in_its_transcript() {
+        let transcript = document_text::ocr::transcript_slug("mail/lease.pdf").unwrap();
+        let text = "## Page 2\n\nThe tenant may keep a vehicle in the garage.\n";
+        let root = project(&[(&format!("documents/{transcript}"), text.as_bytes())]);
+        let report = search("garage", root.path(), false, 0, false).unwrap();
+        assert_eq!(report.hits.len(), 1);
+        assert_eq!(
+            report.hits[0].path,
+            "documents/transcripts/lease.transcript.md"
+        );
+    }
+
+    #[test]
     fn an_undecodable_file_is_reported_with_its_reason() {
         let root = project(&[
             ("documents/a.json", b"{not json"),

@@ -79,6 +79,7 @@ impl EvidenceArgs {
         any.then_some(model::documents::Evidence {
             dated_at: self.dated_at,
             source: self.source,
+            attachment: None,
             confidence: self.confidence,
             supports: self.supports,
         })

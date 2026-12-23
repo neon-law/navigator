@@ -5,6 +5,7 @@ mod billing_digest;
 mod ceo_digest;
 mod deadline_mirror;
 mod deadline_proposal;
+mod document_index;
 mod dri_digest;
 mod effects;
 mod executors;

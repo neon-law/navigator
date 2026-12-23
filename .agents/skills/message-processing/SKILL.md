@@ -9,13 +9,18 @@ description: File an original email, verify its Project document pointer, and ar
    provider. For Gmail, save the connector's original from that mailbox. For Outlook, use the designated mailbox's
    Download as EML or `navigator mail save <message-id>`. Put the bytes under the checkout's ignored `mail/`.
 2. Run `navigator mail parse mail/<dated-name>.eml`. For a saved copy without Gmail thread metadata, supply a verified
-   `--gmail-thread-id` when available. The Communication links to the original document.
-3. Review the dated pointer under `blobs/mail/`. Check the evidence source and keep visibility internal unless the
+   `--gmail-thread-id` when available. The Communication links to the original document. Each attachment is filed as its
+   own internal document, and a file already on the Project is linked instead of filed twice. Use
+   `navigator mail backfill --dry-run` for messages saved earlier.
+3. Before opening an attachment, run `navigator project index --json` for its summary, or
+   `navigator project search --semantic '<question>'` for the page that answers a question. A new document appears
+   within a few minutes.
+4. Review the dated pointers under `blobs/mail/`. Check the evidence source and keep visibility internal unless the
    lawyer explicitly chooses to share the complete original with the client.
-4. Run `navigator project gate` and include the pointer in the Project pull request. Keep the raw message under the
+5. Run `navigator project gate` and include the pointers in the Project pull request. Keep the raw message under the
    ignored `mail/` directory. Other authorized checkouts retrieve the bytes with `navigator project sync` under
    `documents/Mail (Correspondence)/`.
-5. Archive the message. Follow **Archive the message** below. Processing is unfinished while the message is still in
+6. Archive the message. Follow **Archive the message** below. Processing is unfinished while the message is still in
    the inbox.
 
 Prepare any outgoing email as a draft for lawyer review.

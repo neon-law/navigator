@@ -1,4 +1,4 @@
-//! Local, per-page OCR for Project PDF documents.
+//! Local, per-page OCR for a Project's scans and photos.
 //!
 //! Source bytes remain in memory/temp storage and are sent to no OCR provider.
 //! Poppler renders page images; Tesseract's OSD selects page orientation, and a
@@ -13,6 +13,9 @@ use std::process::Command;
 use anyhow::{anyhow, Context, Result};
 use image::{GrayImage, Luma};
 
+/// What a transcript says of a page the reader found no words on.
+pub const NO_TEXT: &str = "[No text recognized on this page.]";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OcrText {
     text: String,
@@ -20,16 +23,71 @@ struct OcrText {
     confidence: u64,
 }
 
+/// The most pixels one page is read at. Tabloid at 300 dots per inch fits, and
+/// a plat or a phone photo is scaled down to it: several copies of the page are
+/// in memory at once.
+const MAX_PIXELS: f64 = 20_000_000.0;
+
 /// OCR a PDF one rendered page at a time, correcting each page's orientation.
+///
+/// # Errors
+/// When Poppler or Tesseract is missing, or the PDF cannot be rendered.
 pub fn transcribe_pdf(bytes: &[u8]) -> Result<String> {
     transcribe_pdf_with(bytes, OsStr::new("pdftoppm"), OsStr::new("tesseract"))
 }
 
-fn transcribe_pdf_with(bytes: &[u8], pdftoppm: &OsStr, tesseract: &OsStr) -> Result<String> {
-    let pages = lopdf::Document::load_mem(bytes)
+/// OCR one photo or scanned image as a single page.
+///
+/// # Errors
+/// When Tesseract is missing or cannot read the image.
+pub fn transcribe_image(bytes: &[u8]) -> Result<String> {
+    transcribe_image_with(bytes, OsStr::new("tesseract"))
+}
+
+fn transcribe_image_with(bytes: &[u8], tesseract: &OsStr) -> Result<String> {
+    let scratch = tempfile::tempdir().context("create private OCR scratch directory")?;
+    let input = scratch.path().join("source");
+    std::fs::write(&input, bytes).context("write source image to private OCR scratch directory")?;
+    let best = if let Ok(image) = image::load_from_memory(bytes) {
+        let image = within_limit(image);
+        let input = scratch.path().join("page.png");
+        image.save(&input).context("write the page image")?;
+        read_page(&image, &input, scratch.path(), tesseract)?
+    } else {
+        // Tesseract reads formats this crate does not decode, such as TIFF.
+        // Mode 1 finds the orientation itself.
+        recognize(&input, "1", tesseract)?
+    };
+    let mut transcript = String::new();
+    push_page(&mut transcript, 1, &best);
+    Ok(transcript)
+}
+
+/// The slug a scan's transcript is filed under.
+///
+/// # Errors
+/// When the slug has no filename stem.
+pub fn transcript_slug(source_slug: &str) -> Result<String> {
+    let stem = Path::new(source_slug)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .context("source document has no filename stem")?;
+    Ok(format!("transcripts/{stem}.transcript.md"))
+}
+
+/// How many pages a PDF has, without rendering one.
+///
+/// # Errors
+/// When the bytes are not a readable PDF.
+pub fn pdf_pages(bytes: &[u8]) -> Result<usize> {
+    Ok(lopdf::Document::load_mem(bytes)
         .context("read source PDF page count")?
         .get_pages()
-        .len();
+        .len())
+}
+
+fn transcribe_pdf_with(bytes: &[u8], pdftoppm: &OsStr, tesseract: &OsStr) -> Result<String> {
+    let pages = pdf_pages(bytes)?;
     if pages == 0 {
         return Err(anyhow!("source PDF has no pages"));
     }
@@ -48,7 +106,8 @@ fn transcribe_pdf_with(bytes: &[u8], pdftoppm: &OsStr, tesseract: &OsStr) -> Res
                     "-l",
                     &page_number.to_string(),
                 ])
-                .args(["-singlefile", "-png", "-r", "300"])
+                .args(["-singlefile", "-png", "-r"])
+                .arg(resolution(&input, page_number).to_string())
                 .arg(&input)
                 .arg(&page),
             "render PDF page (install Poppler's pdftoppm)",
@@ -56,38 +115,116 @@ fn transcribe_pdf_with(bytes: &[u8], pdftoppm: &OsStr, tesseract: &OsStr) -> Res
         let image_path = page.with_extension("png");
         let image = image::open(&image_path)
             .with_context(|| format!("open rendered page {page_number}"))?;
-        let suggested = orientation_with(&image_path, tesseract).unwrap_or(0);
-        let mut rotations = vec![suggested, (suggested + 180) % 360];
-        let mut best = best_orientation_with(&image, &rotations, scratch.path(), tesseract)?;
-        if best.recognized_words < 3 {
-            rotations = vec![0, 90, 180, 270];
-            best = best_orientation_with(&image, &rotations, scratch.path(), tesseract)?;
-        }
+        let best = read_page(&image, &image_path, scratch.path(), tesseract)?;
         if best.recognized_words < 3 {
             eprintln!(
                 "Page {page_number} has fewer than three high-confidence words. Ask for a full-resolution original before relying on the transcript."
             );
         }
-        let _ = writeln!(transcript, "## Page {page_number}\n");
-        if best.text.trim().is_empty() {
-            transcript.push_str("[No text recognized on this page.]\n\n");
-        } else {
-            transcript.push_str(best.text.trim());
-            transcript.push_str("\n\n");
-        }
+        push_page(&mut transcript, page_number, &best);
+        let _ = std::fs::remove_file(&image_path);
     }
     Ok(transcript)
 }
 
+/// Dots per inch for one page: 300, or less when the page is too large for it.
+fn resolution(pdf: &Path, page: usize) -> u32 {
+    let page = page.to_string();
+    let report = crate::process::output(
+        Command::new("pdfinfo")
+            .args(["-f", &page, "-l", &page])
+            .arg(pdf),
+    )
+    .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    .unwrap_or_default();
+    resolution_from_report(&report)
+}
+
+fn resolution_from_report(report: &str) -> u32 {
+    let points = report
+        .lines()
+        .find(|line| line.starts_with("Page") && line.contains(" size:"))
+        .map(|line| {
+            line.split_whitespace()
+                .filter_map(|word| word.parse::<f64>().ok())
+                .collect::<Vec<_>>()
+        });
+    let Some([.., width, height]) = points.as_deref() else {
+        return 300;
+    };
+    let most = (MAX_PIXELS * 72.0 * 72.0 / (width * height).max(1.0)).sqrt();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let most = most as u32;
+    most.clamp(1, 300)
+}
+
+/// The image, scaled down when it holds more than [`MAX_PIXELS`].
+fn within_limit(image: image::DynamicImage) -> image::DynamicImage {
+    let (width, height) = (f64::from(image.width()), f64::from(image.height()));
+    let scale = (MAX_PIXELS / (width * height)).sqrt();
+    if scale >= 1.0 {
+        return image;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let side = |length: f64| (length * scale) as u32;
+    image.resize(
+        side(width),
+        side(height),
+        image::imageops::FilterType::Triangle,
+    )
+}
+
+/// Read one page at the orientation Tesseract suggests, and at every
+/// orientation when that finds almost nothing.
+fn read_page(
+    image: &image::DynamicImage,
+    path: &Path,
+    scratch: &Path,
+    tesseract: &OsStr,
+) -> Result<OcrText> {
+    let suggested = orientation_with(path, tesseract).unwrap_or(0);
+    let rotations = [suggested, (suggested + 180) % 360];
+    let best = best_orientation_with(image, &rotations, scratch, tesseract)?;
+    if best.recognized_words >= 3 {
+        return Ok(best);
+    }
+    best_orientation_with(image, &[0, 90, 180, 270], scratch, tesseract)
+}
+
+fn push_page(transcript: &mut String, number: usize, page: &OcrText) {
+    let text = match page.text.trim() {
+        "" => NO_TEXT,
+        text => text,
+    };
+    let _ = write!(
+        transcript,
+        "{}\n\n{text}\n\n",
+        crate::pages::heading(number)
+    );
+}
+
+fn recognize(image: &Path, mode: &str, tesseract: &OsStr) -> Result<OcrText> {
+    let output = crate::process::output(
+        Command::new(tesseract)
+            .arg(image)
+            .arg("stdout")
+            .args(["--psm", mode, "tsv"]),
+    )
+    .context("OCR page (install Tesseract with the eng language data)")?;
+    if !output.status.success() {
+        return Err(anyhow!("Tesseract failed while recognizing a page"));
+    }
+    Ok(parse_tsv(&String::from_utf8_lossy(&output.stdout)))
+}
+
 fn orientation_with(image: &Path, tesseract: &OsStr) -> Result<u32> {
-    let output = Command::new(tesseract)
-        .arg(image)
-        .arg("stdout")
-        .args(["--psm", "0"])
-        .output()
-        .context(
-            "detect page orientation (install Tesseract with the eng and osd language data)",
-        )?;
+    let output = crate::process::output(
+        Command::new(tesseract)
+            .arg(image)
+            .arg("stdout")
+            .args(["--psm", "0"]),
+    )
+    .context("detect page orientation (install Tesseract with the eng and osd language data)")?;
     if !output.status.success() {
         return Err(anyhow!("Tesseract could not detect page orientation"));
     }
@@ -127,16 +264,7 @@ fn best_orientation_with(
         deskew(&rotated)
             .save(&candidate)
             .with_context(|| format!("write deskewed page image for orientation {rotation}"))?;
-        let output = Command::new(tesseract)
-            .arg(&candidate)
-            .arg("stdout")
-            .args(["--psm", "3", "tsv"])
-            .output()
-            .context("OCR page (install Tesseract with the eng language data)")?;
-        if !output.status.success() {
-            return Err(anyhow!("Tesseract failed while recognizing a page"));
-        }
-        let recognized = parse_tsv(&String::from_utf8_lossy(&output.stdout));
+        let recognized = recognize(&candidate, "3", tesseract)?;
         if (recognized.recognized_words, recognized.confidence)
             > (best.recognized_words, best.confidence)
         {
@@ -316,7 +444,7 @@ fn confidence_points(score: f32) -> u64 {
 }
 
 fn run_command(command: &mut Command, context: &str) -> Result<()> {
-    let output = command.output().with_context(|| context.to_string())?;
+    let output = crate::process::output(command).with_context(|| context.to_string())?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr)
             .lines()
@@ -335,6 +463,7 @@ mod tests {
         orientation_with, parse_tsv, projection_score, rotate_grayscale, rounded_image_coordinate,
         run_command, transcribe_pdf, transcribe_pdf_with,
     };
+    use super::{resolution_from_report, within_limit};
     use image::{DynamicImage, GrayImage, Luma};
     use std::process::Command;
 
@@ -508,7 +637,7 @@ mod tests {
                 tsv.trim_end()
             ),
         );
-        let pdf = include_bytes!("../testdata/synthetic-initial-case-assessment.pdf");
+        let pdf = include_bytes!("../../cli/testdata/synthetic-initial-case-assessment.pdf");
 
         let transcript =
             transcribe_pdf_with(pdf, pdftoppm.as_os_str(), tesseract.as_os_str()).unwrap();
@@ -542,7 +671,7 @@ mod tests {
             "tesseract",
             "#!/bin/sh\nif [ \"$4\" = 0 ]; then printf 'Rotate: 0\\n'; else printf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext\\n'; fi\n",
         );
-        let pdf = include_bytes!("../testdata/synthetic-initial-case-assessment.pdf");
+        let pdf = include_bytes!("../../cli/testdata/synthetic-initial-case-assessment.pdf");
 
         let transcript =
             transcribe_pdf_with(pdf, pdftoppm.as_os_str(), tesseract.as_os_str()).unwrap();
@@ -602,5 +731,21 @@ mod tests {
     fn a_word_without_a_numeric_score_is_skipped() {
         let row = "5\t1\t1\t1\t1\t1\t0\t0\t0\t0\tunscored\tWord\n";
         assert_eq!(parse_tsv(row).text, "");
+    }
+
+    #[test]
+    fn an_oversized_page_is_read_at_a_lower_resolution() {
+        let page =
+            |size: &str| resolution_from_report(&format!("Pages: 3\nPage    2 size:  {size}\n"));
+        assert_eq!(page("612 x 792 pts (letter)"), 300);
+        assert_eq!(page("792 x 1224 pts"), 300);
+        assert_eq!(page("2592 x 3456 pts"), 107);
+        assert_eq!(resolution_from_report(""), 300);
+        let photo = within_limit(image::DynamicImage::new_luma8(8_000, 6_000));
+        assert!(photo.width() * photo.height() <= 20_000_000 && photo.width() > 5_000);
+        assert_eq!(
+            within_limit(image::DynamicImage::new_luma8(80, 60)).width(),
+            80
+        );
     }
 }

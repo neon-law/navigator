@@ -1649,6 +1649,7 @@ mod tests {
             ("20261219233000_claim_member_birth_date_event.sql", include_str!("../postgres/migrations/20261219233000_claim_member_birth_date_event.sql")),
             ("20261222140000_answer_expires_at.sql", include_str!("../postgres/migrations/20261222140000_answer_expires_at.sql")),
             ("20261222220000_notation_prior_versions.sql", include_str!("../postgres/migrations/20261222220000_notation_prior_versions.sql")),
+            ("20261222230000_create_document_index.sql", include_str!("../postgres/migrations/20261222230000_create_document_index.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

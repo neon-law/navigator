@@ -102,6 +102,7 @@ fn mail_help_exposes_only_draft_only_actions() {
         command_names(&output),
         vec![
             "attachments",
+            "backfill",
             "disposition-report",
             "draft",
             "drafts",
@@ -258,6 +259,7 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "find",
             "gate",
             "import-source",
+            "index",
             "invite",
             "invoice",
             "labels",

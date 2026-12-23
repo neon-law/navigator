@@ -353,13 +353,14 @@ jobs:
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           swap-storage: false
-      - name: install lld and poppler-utils
+      - name: install lld, poppler-utils, and tesseract-ocr
         if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         run: |
           sudo apt-get update
-          sudo apt-get install -y lld poppler-utils
+          sudo apt-get install -y lld poppler-utils tesseract-ocr
           ld.lld --version
           pdftotext -v 2>&1 | head -1
+          tesseract --version 2>&1 | head -1
       - name: place the build directory on the largest disk
         if: github.event_name != 'pull_request' || (steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false)
         id: place

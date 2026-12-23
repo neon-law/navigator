@@ -62,6 +62,7 @@ COPY forms             forms
 COPY lsp               lsp
 COPY live-inquiry      live-inquiry
 COPY pdf               pdf
+COPY document-text     document-text
 COPY templates templates
 COPY archives          archives
 COPY import            import

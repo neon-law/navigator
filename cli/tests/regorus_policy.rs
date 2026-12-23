@@ -575,9 +575,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // A lawyer previews one client Inbox conversation read-only; `/app/chat` only redirects (GET).
     // The purchase page and its four tests are gone.
     // Retitling a Docket Entry admits Lawyer and denies Clerk, Client, and anonymous.
+    // The document index: any signed-in reader reads and searches it, a lawyer refreshes it, and CI does neither.
     assert_eq!(
         test_names.len(),
-        773,
+        783,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

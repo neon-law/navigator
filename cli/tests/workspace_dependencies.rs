@@ -57,6 +57,7 @@ const WORKSPACE_DEPENDENCIES: &[&str] = &[
     "dioxus-fullstack-core",
     "dioxus-server",
     "dioxus-ssr",
+    "document-text",
     "dotenvy",
     "encoding_rs",
     "ephemeris",

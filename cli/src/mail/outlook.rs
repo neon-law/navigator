@@ -740,6 +740,7 @@ where
             mailbox,
             body_as,
             receipt,
+            no_attachments,
             ..
         } => {
             ensure!(
@@ -756,7 +757,10 @@ where
             }
             let client = connect(binding).await?;
             let message = client.metadata(&reference).await?;
-            let item = prepared_message(&client, &message).await?;
+            let mut item = prepared_message(&client, &message).await?;
+            if no_attachments {
+                item.parsed.leave_attachments()?;
+            }
             let body = if body_as.is_some() {
                 super::receipt_body::Request::File(receipt.as_ref())
             } else {

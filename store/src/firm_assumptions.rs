@@ -160,6 +160,13 @@ pub const MCP_INSTRUCTIONS: &str = "mcp.instructions";
 
 pub const NOTION_MEETINGS_DATABASE_ID: &str = "integrations.notion.meetings_database_id";
 
+/// Where, and by which models, the Firm lets its document text be processed.
+/// See [`crate::document_index::Models`].
+pub const DOCUMENT_MODEL_LOCATION: &str = "documents.model_location";
+pub const DOCUMENT_SUMMARY_MODEL: &str = "documents.summary_model";
+pub const DOCUMENT_EMBEDDING_MODEL: &str = "documents.embedding_model";
+pub const DOCUMENT_EMBEDDING_DIMENSIONS: &str = "documents.embedding_dimensions";
+
 /// Validates a key and its value against the catalog: the pure half of
 /// [`set`], unit-testable without a database.
 fn validate(key: &str, value: &serde_json::Value) -> Result<AssumptionType, FirmAssumptionError> {
@@ -176,6 +183,28 @@ fn validate(key: &str, value: &serde_json::Value) -> Result<AssumptionType, Firm
     {
         return Err(FirmAssumptionError::Invalid(
             "MCP instructions must contain 1–16384 bytes of text",
+        ));
+    }
+    if matches!(
+        key,
+        DOCUMENT_MODEL_LOCATION | DOCUMENT_SUMMARY_MODEL | DOCUMENT_EMBEDDING_MODEL
+    ) && !value.as_str().is_some_and(|name| {
+        name.len() <= 64
+            && name.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-.".contains(&byte)
+            })
+    }) {
+        return Err(FirmAssumptionError::Invalid(
+            "a model or location is lowercase letters, digits, dots, and hyphens",
+        ));
+    }
+    if key == DOCUMENT_EMBEDDING_DIMENSIONS
+        && !value
+            .as_i64()
+            .is_some_and(|dimensions| (1..=3_072).contains(&dimensions))
+    {
+        return Err(FirmAssumptionError::Invalid(
+            "embedding dimensions run from 1 to 3072",
         ));
     }
     if matches!(
@@ -451,6 +480,13 @@ mod tests {
             (NOTION_PROJECTS_DATABASE_ID, AssumptionType::Text),
             (super::NOTION_MEETINGS_DATABASE_ID, AssumptionType::Text),
             (super::MCP_INSTRUCTIONS, AssumptionType::Text),
+            (super::DOCUMENT_MODEL_LOCATION, AssumptionType::Text),
+            (super::DOCUMENT_SUMMARY_MODEL, AssumptionType::Text),
+            (super::DOCUMENT_EMBEDDING_MODEL, AssumptionType::Text),
+            (
+                super::DOCUMENT_EMBEDDING_DIMENSIONS,
+                AssumptionType::Integer,
+            ),
         ];
         for (key, kind) in known {
             let spec = catalog()
@@ -496,6 +532,29 @@ mod tests {
                     FirmAssumptionError::UnknownKey(_) | FirmAssumptionError::TypeMismatch
                 ),
                 "{key} refuses with a typed error, not a panic"
+            );
+        }
+    }
+
+    #[test]
+    fn document_models_are_plain_names_and_can_be_cleared() {
+        for (key, value) in [
+            (super::DOCUMENT_MODEL_LOCATION, json!("us-west4")),
+            (super::DOCUMENT_SUMMARY_MODEL, json!("")),
+            (super::DOCUMENT_EMBEDDING_MODEL, json!("embed-001")),
+            (super::DOCUMENT_EMBEDDING_DIMENSIONS, json!(768)),
+        ] {
+            assert!(validate(key, &value).is_ok(), "{key}");
+        }
+        for (key, value) in [
+            (super::DOCUMENT_MODEL_LOCATION, json!("us/../eu")),
+            (super::DOCUMENT_SUMMARY_MODEL, json!("Model Name")),
+            (super::DOCUMENT_EMBEDDING_DIMENSIONS, json!(0)),
+            (super::DOCUMENT_EMBEDDING_DIMENSIONS, json!(4_096)),
+        ] {
+            assert!(
+                matches!(validate(key, &value), Err(FirmAssumptionError::Invalid(_))),
+                "{key}"
             );
         }
     }

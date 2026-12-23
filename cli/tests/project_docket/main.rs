@@ -6,4 +6,5 @@
 
 mod communication;
 mod docket;
+mod document_index;
 mod service;

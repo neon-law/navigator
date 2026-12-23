@@ -44,6 +44,14 @@ ci_matter_content_denied if {
 
 ci_matter_content_denied if {
     input.session.source == "ci"
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "document-index"
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
     input.session.scope.project_id
     input.path[0] == "app"
     input.path[1] == "api"
@@ -837,6 +845,32 @@ route_allow if {
 	count(input.path) == 7
 	input.path[6] in {"confirm", "return"}
 	input.method == "POST"
+}
+
+# The document index (LAW-777, LAW-778). The read rides the five-segment
+# matter read rule. A search is a read whose question travels in the body, so
+# any signed-in reader may post one; the handler applies the caller's lens. A
+# refresh is lawyer tier.
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "document-index"
+    input.path[5] == "search"
+    count(input.path) == 6
+    input.method == "POST"
+    is_authenticated(input.session)
+}
+
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "document-index"
+    input.path[5] == "refresh"
+    count(input.path) == 6
+    input.method == "POST"
+    is_lawyer(input.session)
 }
 
 # Record a Docket Entry (LAW-133): POST /app/api/projects/{id}/docket, PATCH

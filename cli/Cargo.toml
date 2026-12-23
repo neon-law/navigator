@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 ammonia.workspace = true
+document-text.workspace = true
 pdf.workspace = true
 forms.workspace = true
 model.workspace = true

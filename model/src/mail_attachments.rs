@@ -155,11 +155,31 @@ pub fn is_inline_image(filename: &str, content_type: &str, size: usize) -> bool 
     mail_client_name || size <= INLINE_IMAGE_MAX_BYTES
 }
 
+/// True for an image part the message body displays rather than carries: one
+/// the HTML shows by `cid:`, or one the sender marked inline that also reads
+/// as a logo or signature graphic ([`is_inline_image`]). An image sent as an
+/// attachment is a document however small it is.
+#[must_use]
+pub fn is_shown_in_body(
+    filename: &str,
+    content_type: &str,
+    size: usize,
+    marked_inline: bool,
+    content_id: Option<&str>,
+    html: &str,
+) -> bool {
+    if !content_type.to_ascii_lowercase().starts_with("image/") {
+        return false;
+    }
+    content_id.is_some_and(|id| html.contains(&format!("cid:{id}")))
+        || (marked_inline && is_inline_image(filename, content_type, size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        eml_directory_segment, eml_provenance_id, filename_with_extension, is_inline_image, slug,
-        unnamed_part_filename, INLINE_IMAGE_MAX_BYTES,
+        eml_directory_segment, eml_provenance_id, filename_with_extension, is_inline_image,
+        is_shown_in_body, slug, unnamed_part_filename, INLINE_IMAGE_MAX_BYTES,
     };
     use chrono::NaiveDate;
 
@@ -268,5 +288,39 @@ mod tests {
             10
         ));
         assert!(!is_inline_image("image001.docx", "application/msword", 10));
+    }
+
+    #[test]
+    fn only_images_the_body_displays_are_left_out() {
+        let shown = |name, mime, size, inline, id, html| {
+            is_shown_in_body(name, mime, size, inline, id, html)
+        };
+        let html = "<img src=\"cid:logo-1\">";
+        assert!(shown(
+            "a.png",
+            "image/png",
+            90_000,
+            false,
+            Some("logo-1"),
+            html
+        ));
+        assert!(shown("mark.png", "image/png", 900, true, None, ""));
+        assert!(!shown("mark.png", "image/png", 900, false, None, ""));
+        assert!(!shown(
+            "photo.jpg",
+            "image/jpeg",
+            900_000,
+            true,
+            Some("x"),
+            html
+        ));
+        assert!(!shown(
+            "page.pdf",
+            "application/pdf",
+            900,
+            true,
+            Some("logo-1"),
+            html
+        ));
     }
 }
