@@ -20,6 +20,12 @@
 //! `NAVIGATOR_PAGE_RATE_LIMIT_PER_MIN`). The public site has no edge rate
 //! rule, so a single scraper can otherwise saturate a web pod until the load
 //! balancer finds no healthy backend and answers 502 to everyone.
+//!
+//! The CI-token API under [`crate::ci_auth::API_BASE_PATH`] is not a public
+//! page. Every Forgejo runner reaches the site from one address, so a caller
+//! holding a CI session spends its own Project's budget
+//! (`NAVIGATOR_CI_RATE_LIMIT_PER_MIN`) instead of that address's page budget.
+//! A caller without one is still counted as a page.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -42,6 +48,11 @@ pub const DEFAULT_PER_MINUTE: u32 = 60;
 /// it; a scraper fetching several pages a second does not.
 pub const DEFAULT_PAGES_PER_MINUTE: u32 = 300;
 
+/// Default budget per minute for one Project's CI sessions: several times the
+/// paged reads a gate, a seed run, and a notice make together, and low enough
+/// to stop a workflow that loops.
+pub const DEFAULT_CI_PER_MINUTE: u32 = 600;
+
 /// Buckets kept before stale ones are swept, so a crawl from many addresses
 /// cannot grow the map without bound.
 const SWEEP_AT: usize = 10_000;
@@ -54,7 +65,21 @@ struct Inner {
     enabled: bool,
     max: u32,
     window: Duration,
-    buckets: Mutex<HashMap<IpAddr, Bucket>>,
+    buckets: Mutex<HashMap<Key, Bucket>>,
+}
+
+/// Whose budget a request spends.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Key {
+    Ip(IpAddr),
+    /// The Project code a CI session is scoped to.
+    Project(String),
+}
+
+impl From<IpAddr> for Key {
+    fn from(ip: IpAddr) -> Self {
+        Self::Ip(ip)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +133,14 @@ impl RateLimit {
         )
     }
 
+    /// One Project's CI budget, read from `NAVIGATOR_CI_RATE_LIMIT_PER_MIN`
+    /// with the same rules as [`RateLimit::from_env`] and a default of
+    /// [`DEFAULT_CI_PER_MINUTE`].
+    #[must_use]
+    pub fn ci_from_env() -> Self {
+        Self::from_var("NAVIGATOR_CI_RATE_LIMIT_PER_MIN", DEFAULT_CI_PER_MINUTE)
+    }
+
     fn from_var(name: &str, default: u32) -> Self {
         match std::env::var(name) {
             Ok(raw) => match raw.trim().parse::<u32>() {
@@ -118,10 +151,10 @@ impl RateLimit {
         }
     }
 
-    /// Record a request from `ip` at `now` and report whether it is within
-    /// budget. Taking `now` explicitly keeps the window logic unit-testable
-    /// without sleeping.
-    fn check(&self, ip: IpAddr, now: Instant) -> bool {
+    /// Record a request against `key` at `now` and report whether it is
+    /// within budget. Taking `now` explicitly keeps the window logic
+    /// unit-testable without sleeping.
+    fn check(&self, key: impl Into<Key>, now: Instant) -> bool {
         if !self.0.enabled {
             return true;
         }
@@ -130,7 +163,7 @@ impl RateLimit {
             let window = self.0.window;
             buckets.retain(|_, b| now.duration_since(b.window_start) < window);
         }
-        let bucket = buckets.entry(ip).or_insert(Bucket {
+        let bucket = buckets.entry(key.into()).or_insert(Bucket {
             window_start: now,
             count: 0,
         });
@@ -179,59 +212,111 @@ fn client_ip(req: &Request) -> IpAddr {
     IpAddr::from([0, 0, 0, 0])
 }
 
-/// Paths [`enforce_pages`] counts: everything but the signed-in
-/// application, the endpoints [`enforce`] already guards, static files, and
-/// health probes (the load balancer and kubelet must always get through).
-fn is_public_page(path: &str) -> bool {
-    const EXEMPT: &[&str] = &["/app", "/auth", "/mcp", "/assets", "/wasm", "/public"];
-    let under = |prefix: &str| {
-        path == prefix
-            || path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('/'))
-    };
-    !EXEMPT.iter().any(|prefix| under(prefix)) && !matches!(path, "/health" | "/readyz")
+/// Whether `path` is `prefix` or lies beneath it.
+fn under(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Axum middleware for the whole router: [`enforce`] on public pages only,
-/// with the page budget.
-pub async fn enforce_pages(
-    State(rl): State<RateLimit>,
-    req: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    if is_public_page(req.uri().path()) {
-        enforce(State(rl), req, next).await
-    } else {
-        Ok(next.run(req).await)
+/// Paths [`enforce_pages`] counts against an address: everything but the
+/// signed-in application, the endpoints [`enforce`] already guards, the
+/// CI-token API, static files, and health probes (the load balancer and
+/// kubelet must always get through).
+fn is_public_page(path: &str) -> bool {
+    const EXEMPT: &[&str] = &[
+        "/app",
+        "/auth",
+        "/mcp",
+        "/assets",
+        "/wasm",
+        "/public",
+        crate::ci_auth::API_BASE_PATH,
+    ];
+    !EXEMPT.iter().any(|prefix| under(path, prefix)) && !matches!(path, "/health" | "/readyz")
+}
+
+/// What [`enforce_pages`] needs: the page budget, the CI budget, and the
+/// session key that tells a CI session from a caller with none.
+#[derive(Clone)]
+pub struct PageLimits {
+    pub pages: RateLimit,
+    pub ci: RateLimit,
+    pub sessions: crate::session::SessionStore,
+}
+
+/// The Project code of the unexpired, signed CI session `req` carries. This
+/// only chooses a budget: [`crate::ci_auth::require_scoped_bearer`] still
+/// decides whether the session may reach the route.
+fn ci_project(sessions: &crate::session::SessionStore, req: &Request) -> Option<String> {
+    let data = sessions.decode(crate::auth::bearer_token(req)?)?;
+    if data.source != crate::session::SessionSource::Ci {
+        return None;
+    }
+    Some(match data.scope? {
+        crate::session::SessionScope::Seed(scope) => scope.project_code,
+        crate::session::SessionScope::Document(scope) => scope.project_code,
+    })
+}
+
+/// Axum middleware for the whole router. A public page spends its address's
+/// page budget. A CI-token API call spends its Project's CI budget when it
+/// carries a CI session, and is counted as a page when it does not, so the
+/// exemption opens nothing to a caller without a session.
+pub async fn enforce_pages(State(limits): State<PageLimits>, req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let ci = under(path, crate::ci_auth::API_BASE_PATH)
+        .then(|| ci_project(&limits.sessions, &req))
+        .flatten();
+    let refusal = match ci {
+        Some(project) => limits.ci.refuse(Key::Project(project), &req),
+        None if is_public_page(path) || under(path, crate::ci_auth::API_BASE_PATH) => {
+            limits.pages.refuse(client_ip(&req), &req)
+        }
+        None => None,
+    };
+    match refusal {
+        Some(refusal) => refusal,
+        None => next.run(req).await,
+    }
+}
+
+impl RateLimit {
+    /// Count `req` against `key`: the empty 429 to answer once the budget is
+    /// spent, `None` while it is not or the limiter is disabled. The audit
+    /// event names the address only, never the Project.
+    fn refuse(&self, key: impl Into<Key>, req: &Request) -> Option<Response> {
+        let key = key.into();
+        let budget = match key {
+            Key::Ip(_) => "ip",
+            Key::Project(_) => "ci_project",
+        };
+        if self.check(key, Instant::now()) {
+            return None;
+        }
+        tracing::warn!(
+            target: "audit",
+            event = "rate_limit.exceeded",
+            ip = %client_ip(req),
+            budget,
+            "rate limit: budget exceeded; returning 429",
+        );
+        let mut resp = Response::new(axum::body::Body::empty());
+        *resp.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
+        Some(resp)
     }
 }
 
 /// Axum middleware: 429 once an IP exceeds its budget in the current
 /// window. A pass-through when the limiter is disabled.
-pub async fn enforce(
-    State(rl): State<RateLimit>,
-    req: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    if !rl.0.enabled {
-        return Ok(next.run(req).await);
+pub async fn enforce(State(rl): State<RateLimit>, req: Request, next: Next) -> Response {
+    match rl.refuse(client_ip(&req), &req) {
+        Some(refusal) => refusal,
+        None => next.run(req).await,
     }
-    let ip = client_ip(&req);
-    if rl.check(ip, Instant::now()) {
-        return Ok(next.run(req).await);
-    }
-    tracing::warn!(
-        target: "audit",
-        event = "rate_limit.exceeded",
-        ip = %ip,
-        "rate limit: per-IP budget exceeded; returning 429",
-    );
-    let mut resp = Response::new(axum::body::Body::empty());
-    *resp.status_mut() = StatusCode::TOO_MANY_REQUESTS;
-    resp.headers_mut()
-        .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
-    Ok(resp)
 }
 
 #[cfg(test)]
@@ -253,7 +338,7 @@ mod tests {
         assert!(!RateLimit::pages_from_env().0.enabled);
     }
     use axum::body::Body;
-    use axum::http::{Request, StatusCode};
+    use axum::http::Request;
     use axum::{routing::get, Router};
     use std::net::IpAddr;
     use std::time::{Duration, Instant};
@@ -341,8 +426,18 @@ mod tests {
             "/public/site.css",
             "/health",
             "/readyz",
+            "/integrations/ci",
+            "/integrations/ci/app/api/projects",
         ] {
             assert!(!is_public_page(exempt), "{exempt}");
+        }
+        // Only the CI-token API is exempt: its neighbours are pages.
+        for page in [
+            "/integrations",
+            "/integrations/other",
+            "/integrations/cirque",
+        ] {
+            assert!(is_public_page(page), "{page}");
         }
     }
 
@@ -359,42 +454,156 @@ mod tests {
         assert_eq!(rl.0.buckets.lock().unwrap().len(), 1);
     }
 
+    fn limits(pages: u32, ci: u32) -> super::PageLimits {
+        super::PageLimits {
+            pages: RateLimit::new(pages, Duration::from_mins(1)),
+            ci: RateLimit::new(ci, Duration::from_mins(1)),
+            sessions: crate::SessionStore::new("synthetic-rate-limit-key"),
+        }
+    }
+
+    /// One runner address, as every Forgejo runner shares.
+    fn from_the_runner(path: &str, bearer: Option<&str>) -> Request<Body> {
+        let mut request = Request::get(path).header("x-forwarded-for", "203.0.113.9");
+        if let Some(bearer) = bearer {
+            request = request.header("authorization", format!("Bearer {bearer}"));
+        }
+        request.body(Body::empty()).unwrap()
+    }
+
+    async fn statuses(app: &Router, path: &str, bearer: Option<&str>, n: usize) -> Vec<u16> {
+        let mut statuses = Vec::new();
+        for _ in 0..n {
+            let response = app
+                .clone()
+                .oneshot(from_the_runner(path, bearer))
+                .await
+                .unwrap();
+            statuses.push(response.status().as_u16());
+        }
+        statuses
+    }
+
     #[tokio::test]
     async fn a_scraper_gets_429_on_pages_while_the_application_still_answers() {
-        let rl = RateLimit::new(2, Duration::from_mins(1));
         let app = Router::new()
             .route("/notations", get(|| async { "page" }))
             .route("/app/health", get(|| async { "ok" }))
             .layer(axum::middleware::from_fn_with_state(
-                rl,
+                limits(2, 2),
                 super::enforce_pages,
             ));
-        let request = |path: &str| {
-            Request::get(path)
-                .header("x-forwarded-for", "203.0.113.9")
-                .body(Body::empty())
-                .unwrap()
+        assert_eq!(statuses(&app, "/notations", None, 3).await, [200, 200, 429]);
+        assert_eq!(statuses(&app, "/app/health", None, 1).await, [200]);
+    }
+
+    /// The CI-token API behind its real bearer gate and the page limiter,
+    /// with a page budget of 2 and a CI budget of 4 per Project.
+    fn ci_app() -> (Router, impl Fn(&str, uuid::Uuid) -> String, String) {
+        let limits = limits(2, 4);
+        let sessions = limits.sessions.clone();
+        let route = "/app/api/projects/{id}/documents/revisions";
+        let app = Router::new()
+            .route("/notations", get(|| async { "page" }))
+            .nest(
+                crate::ci_auth::API_BASE_PATH,
+                Router::new()
+                    .route(route, get(|| async { "revisions" }))
+                    .route_layer(axum::middleware::from_fn_with_state(
+                        sessions.clone(),
+                        crate::ci_auth::require_scoped_bearer,
+                    )),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                limits,
+                super::enforce_pages,
+            ));
+        let token = move |code: &str, project_id| {
+            let mut ci = crate::SessionData::fresh("synthetic-ci", store::persons::Role::Lawyer);
+            ci.source = crate::SessionSource::Ci;
+            ci.scope = Some(crate::session::SessionScope::Document(
+                crate::session::DocumentScope {
+                    project_id,
+                    project_code: code.to_owned(),
+                },
+            ));
+            sessions.encode(&ci)
         };
-        let mut statuses = Vec::new();
-        for _ in 0..3 {
-            statuses.push(
-                app.clone()
-                    .oneshot(request("/notations"))
-                    .await
-                    .unwrap()
-                    .status(),
-            );
-        }
+        let base = crate::ci_auth::API_BASE_PATH.to_owned();
+        (app, token, base)
+    }
+
+    fn revisions(base: &str, project_id: uuid::Uuid) -> String {
+        format!("{base}/app/api/projects/{project_id}/documents/revisions")
+    }
+
+    /// ENG-1595: a burst of CI-token reads from the shared runner address
+    /// spends no page budget, and each Project spends only its own CI budget.
+    #[tokio::test]
+    async fn a_ci_burst_spends_its_projects_budget_and_no_page_budget() {
+        let (app, token, base) = ci_app();
+        let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let first_token = token("synthetic-first", first);
+
         assert_eq!(
-            statuses,
-            [
-                StatusCode::OK,
-                StatusCode::OK,
-                StatusCode::TOO_MANY_REQUESTS
-            ]
+            statuses(&app, &revisions(&base, first), Some(&first_token), 5).await,
+            [200, 200, 200, 200, 429],
+            "past the page budget of 2, up to the CI budget of 4"
         );
-        let health = app.oneshot(request("/app/health")).await.unwrap();
-        assert_eq!(health.status(), StatusCode::OK);
+        assert_eq!(
+            statuses(
+                &app,
+                &revisions(&base, second),
+                Some(&token("synthetic-second", second)),
+                1
+            )
+            .await,
+            [200],
+            "another Project on the same address has its own budget"
+        );
+        assert_eq!(
+            statuses(&app, "/notations", None, 3).await,
+            [200, 200, 429],
+            "the burst left the address's page budget untouched"
+        );
+    }
+
+    /// ENG-1595: the exemption is for CI sessions only. A caller with no
+    /// session, a forged one, or a signed session that is not a CI session is
+    /// refused by the bearer gate and counted as a page.
+    #[tokio::test]
+    async fn a_caller_without_a_ci_session_is_refused_and_counted_as_a_page() {
+        let (app, token, base) = ci_app();
+        let project = uuid::Uuid::new_v4();
+        let path = revisions(&base, project);
+        let valid = token("synthetic-first", project);
+        let forged = format!("{valid}x");
+
+        assert_eq!(statuses(&app, &path, None, 1).await, [401]);
+        assert_eq!(statuses(&app, &path, Some(&forged), 2).await, [401, 429]);
+        assert_eq!(
+            statuses(&app, "/notations", None, 1).await,
+            [429],
+            "those refusals spent the address's page budget"
+        );
+        assert_eq!(
+            statuses(&app, &path, Some(&valid), 1).await,
+            [200],
+            "a CI session is still served"
+        );
+    }
+
+    /// A signed lawyer session presented as a bearer is not a CI session: it
+    /// is counted as a page and refused by the bearer gate.
+    #[tokio::test]
+    async fn a_signed_session_that_is_not_ci_keeps_the_page_budget() {
+        let limits = limits(1, 4);
+        let lawyer = limits.sessions.encode(&crate::SessionData::fresh(
+            "synthetic-lawyer",
+            store::persons::Role::Lawyer,
+        ));
+        let request = from_the_runner("/integrations/ci/app/api/projects", Some(&lawyer));
+        assert!(super::ci_project(&limits.sessions, &request).is_none());
     }
 
     #[test]

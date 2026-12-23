@@ -2829,6 +2829,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(outcome.errors.len(), POINTERS, "{:?}", outcome.errors);
+        assert!(outcome.rejects(true), "an inconclusive check fails the job");
         for error in &outcome.errors {
             assert!(
                 error

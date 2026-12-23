@@ -779,7 +779,39 @@ fn rate_limit_wait(
     (waited < RATE_LIMIT_WAITS && wait <= RATE_LIMIT_MAX_WAIT).then_some(wait)
 }
 
-/// Send `request`, waiting out each `429` within [`RATE_LIMIT_WAITS`]. The
+/// Set by the first `429` this process meets. From then on its requests go
+/// one at a time, and none before the wait the site last named, so the reads
+/// that were in flight together do not return as one burst when it ends.
+struct Throttle {
+    one_at_a_time: tokio::sync::Mutex<()>,
+    not_before: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+static THROTTLE: Throttle = Throttle {
+    one_at_a_time: tokio::sync::Mutex::const_new(()),
+    not_before: std::sync::Mutex::new(None),
+};
+
+impl Throttle {
+    fn not_before(&self) -> Option<std::time::Instant> {
+        *self
+            .not_before
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn defer(&self, wait: std::time::Duration) {
+        let until = std::time::Instant::now() + wait;
+        let mut not_before = self
+            .not_before
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *not_before = Some(not_before.map_or(until, |current| current.max(until)));
+    }
+}
+
+/// Send `request`, waiting out each `429` within [`RATE_LIMIT_WAITS`] and
+/// lowering this process to one request at a time after the first. The
 /// site's limiter answers before any handler runs, so repeating a write is
 /// safe. Every other answer and every transport error is the caller's.
 pub(crate) async fn send_within_rate_limit(
@@ -787,7 +819,16 @@ pub(crate) async fn send_within_rate_limit(
     name: &str,
 ) -> std::result::Result<reqwest::Result<reqwest::Response>, RateLimited> {
     let mut waits = 0;
+    let mut turn = None;
     loop {
+        if let Some(until) = THROTTLE.not_before() {
+            if turn.is_none() {
+                turn = Some(THROTTLE.one_at_a_time.lock().await);
+            }
+            // Re-read: the request ahead of this one may have been told to wait longer.
+            let until = THROTTLE.not_before().unwrap_or(until);
+            tokio::time::sleep(until.saturating_duration_since(std::time::Instant::now())).await;
+        }
         // Only a streamed body cannot be repeated, and no caller sends one.
         let Some(attempt) = request.try_clone() else {
             return Ok(request.send().await);
@@ -809,10 +850,10 @@ pub(crate) async fn send_within_rate_limit(
             });
         };
         eprintln!(
-            "rate limited: waiting {}s before repeating {name}",
+            "rate limited: waiting {}s before repeating {name}, then one request at a time",
             wait.as_secs()
         );
-        tokio::time::sleep(wait).await;
+        THROTTLE.defer(wait);
         waits += 1;
     }
 }
@@ -9021,6 +9062,48 @@ mod tests {
             .map(|waited| super::rate_limit_wait(None, waited).unwrap())
             .sum();
         assert!(backoff > secs(60), "{backoff:?}");
+    }
+
+    /// ENG-1595: after a `429`, the reads that were in flight together are
+    /// repeated one at a time, each sent only once the one before it answered.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_rate_limit_lowers_the_process_to_one_request_at_a_time() {
+        const READS: usize = 4;
+        const ANSWER: std::time::Duration = std::time::Duration::from_millis(100);
+        #[derive(Clone, Default)]
+        struct Burst(std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>);
+        impl wiremock::Respond for Burst {
+            fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+                let mut arrivals = self.0.lock().unwrap();
+                arrivals.push(std::time::Instant::now());
+                if arrivals.len() <= READS {
+                    ResponseTemplate::new(429).insert_header("retry-after", "0")
+                } else {
+                    ResponseTemplate::new(200)
+                        .set_delay(ANSWER)
+                        .set_body_json(serde_json::json!({ "kind": "documents", "revisions": [] }))
+                }
+            }
+        }
+        let server = MockServer::start().await;
+        let burst = Burst::default();
+        Mock::given(method("GET"))
+            .respond_with(burst.clone())
+            .mount(&server)
+            .await;
+        let client = DocumentClient::for_check_tests(server.uri(), Uuid::now_v7());
+
+        let reads = futures::future::join_all((0..READS).map(|_| client.list_revisions("will")));
+        for read in reads.await {
+            read.expect("each read is repeated after its 429");
+        }
+
+        let arrivals = burst.0.lock().unwrap();
+        assert_eq!(arrivals.len(), 2 * READS, "each read is sent twice");
+        for pair in arrivals[READS..].windows(2) {
+            let gap = pair[1].duration_since(pair[0]);
+            assert!(gap >= ANSWER * 9 / 10, "repeats overlapped: {gap:?}");
+        }
     }
 
     /// A plain 500 on a revision read recovers — the read is idempotent, so
