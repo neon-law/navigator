@@ -1652,6 +1652,7 @@ mod tests {
             ("20261222230000_create_document_index.sql", include_str!("../postgres/migrations/20261222230000_create_document_index.sql")),
             ("20261223023000_status_conference_category.sql", include_str!("../postgres/migrations/20261223023000_status_conference_category.sql")),
             ("20261223023100_deadline_history_authority.sql", include_str!("../postgres/migrations/20261223023100_deadline_history_authority.sql")),
+            ("20261223041743_firm_shared_folder.sql", include_str!("../postgres/migrations/20261223041743_firm_shared_folder.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

@@ -1159,17 +1159,33 @@ fn every_containerfile_that_stages_rules_also_copies_project_skills() {
 }
 
 /// Static musl trigger and operator images have no musl OpenSSL to link.
-/// Every HTTP and TLS client uses rustls. The lockfile sees the full transitive
-/// graph, so this guard also covers clients outside the image's direct crate.
+/// Every HTTP and TLS client uses rustls. Cargo resolves the whole workspace for
+/// the image target, so this guard also covers clients outside the image's
+/// direct crate. `Cargo.lock` cannot answer this: it lists every platform, and
+/// the macOS window toolkit names `native-tls`, which is Apple's TLS there.
 #[test]
 fn no_crate_links_openssl_so_the_musl_images_can_build() {
-    let graph = lockfile_dependency_graph();
-    let dependents = crates_depending_on(&graph, "openssl-sys");
+    let output = std::process::Command::new(env!("CARGO"))
+        .current_dir(workspace_root())
+        .args(["tree", "--locked", "--workspace", "--prefix", "none"])
+        .args(["--target", "x86_64-unknown-linux-musl"])
+        .output()
+        .expect("run cargo tree");
     assert!(
-        !graph.contains_key("openssl-sys"),
-        "Cargo.lock carries `openssl-sys` (pulled in by {dependents:?}); the static musl \
-         images cannot link it. Turn off the dependency's default `native-tls` and enable \
-         its rustls feature instead"
+        output.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8(output.stdout).expect("cargo tree prints UTF-8");
+    assert!(
+        tree.lines().any(|line| line.starts_with("rustls v")),
+        "the image target resolves no rustls; this guard has lost its subject"
+    );
+    assert!(
+        !tree.lines().any(|line| line.starts_with("openssl-sys v")),
+        "the musl images cannot link `openssl-sys`; find it with `cargo tree --workspace \
+         --target x86_64-unknown-linux-musl -i openssl-sys`, turn off that dependency's \
+         default `native-tls`, and enable its rustls feature instead"
     );
 }
 

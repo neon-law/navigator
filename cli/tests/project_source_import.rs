@@ -103,6 +103,15 @@ async fn mount_handles(
         .await;
 }
 
+/// No Firm names a shared folder, so a Mac keeps the default workspace too.
+async fn mount_no_shared_folders(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/app/api/firm-libraries"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(server)
+        .await;
+}
+
 async fn mount_import(server: &MockServer, project_id: Uuid, response: ResponseTemplate) {
     Mock::given(method("POST"))
         .and(path(format!(
@@ -156,6 +165,7 @@ async fn sync_uses_the_navigator_folder_under_home_from_any_directory() {
         .expect(2)
         .mount(&server)
         .await;
+    mount_no_shared_folders(&server).await;
 
     let sync = || {
         let mut cmd = command(&login);
@@ -443,6 +453,7 @@ async fn resume_imports_before_attempting_the_work_checkout_and_reports_a_retry(
     let credentials = credentials(&login, &host, Some("lawyer@example.com"));
     let project_id = Uuid::now_v7();
     mount_projects(&server, project_id).await;
+    mount_no_shared_folders(&server).await;
     mount_handles(&server, project_id, "client@example.com", None).await;
     let parent = TempDir::new().unwrap();
     let dir = parent.path().join("sample-import");

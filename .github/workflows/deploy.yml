@@ -2143,9 +2143,16 @@ jobs:
         timeout-minutes: 90
         env:
           TAG: ${{ needs.release-version.outputs.tag }}
+          CODESIGN_IDENTITY: ${{ steps.apple-signing.outputs.present == 'true' && secrets.APPLE_DEVELOPER_ID_IDENTITY || '-' }}
+          NAVIGATOR_CLI: target/release/navigator
         run: |
           set -euo pipefail
           mkdir -p dist/navigator-macos
+          # The Mac app embeds the same CLI. The executable also stays at the
+          # archive root, where Project CI, `install.sh`, and Homebrew read it.
+          scripts/bundle-mac-app.sh dist/navigator-macos
+          test "$(env -u NAVIGATOR_RELEASE_TAG \
+              dist/navigator-macos/Navigator.app/Contents/Resources/bin/navigator --version)" = "navigator ${TAG}"
           install -m 0755 target/release/navigator dist/navigator-macos/navigator
           # LICENSE and NOTICE travel with the archive, for the reason the
           # Linux packaging step gives.
@@ -2158,7 +2165,7 @@ jobs:
           # navigator`, which matches nothing if the binary carries a
           # `dist/navigator-macos/` prefix.
           tar -czf "dist/navigator-${TAG}-macos.tar.gz" \
-              -C dist/navigator-macos navigator LICENSE LICENSE-MIT LICENSE-APACHE-2 NOTICE
+              -C dist/navigator-macos navigator Navigator.app LICENSE LICENSE-MIT LICENSE-APACHE-2 NOTICE
           # See the matching Linux step: the sidecar
           # `.github/actions/navigator-install` and `install.sh` verify
           # before extracting.
@@ -2179,8 +2186,8 @@ jobs:
             dist/navigator-${{ needs.release-version.outputs.tag }}-macos.tar.gz
             dist/navigator-${{ needs.release-version.outputs.tag }}-macos.tar.gz.sha256
           if-no-files-found: error
-      # A bare Mach-O cannot be stapled — the .pkg installs the already-signed
-      # binary to /usr/local/bin and is what Gatekeeper checks offline.
+      # The .pkg installs the signed app and links its CLI into
+      # /usr/local/bin. Gatekeeper checks the stapled package offline.
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         if: steps.apple-signing.outputs.present == 'true'
@@ -2196,9 +2203,15 @@ jobs:
           TAG: ${{ needs.release-version.outputs.tag }}
         run: |
           set -euo pipefail
-          mkdir -p dist/navigator-pkgroot/usr/local/bin
-          install -m 0755 target/release/navigator dist/navigator-pkgroot/usr/local/bin/navigator
+          mkdir -p dist/navigator-pkgroot/usr/local/bin dist/navigator-pkgroot/Applications
+          ditto dist/navigator-macos/Navigator.app dist/navigator-pkgroot/Applications/Navigator.app
+          ln -s /Applications/Navigator.app/Contents/Resources/bin/navigator \
+              dist/navigator-pkgroot/usr/local/bin/navigator
+          # Keep the app at /Applications when another copy exists elsewhere.
+          pkgbuild --analyze --root dist/navigator-pkgroot dist/components.plist
+          plutil -replace 0.BundleIsRelocatable -bool NO dist/components.plist
           pkgbuild --root dist/navigator-pkgroot \
+              --component-plist dist/components.plist \
               --identifier com.neonlaw.navigator \
               --version "${TAG}" \
               --install-location / \

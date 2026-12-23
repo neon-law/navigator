@@ -430,6 +430,9 @@ pub struct Location {
     pub repository_url: Option<String>,
     /// Supplemental Firm rules, visible only to the Firm's own team and Owners.
     pub rules_repository_url: Option<String>,
+    /// The Google shared drive that holds the Firm's Project repositories on a
+    /// Mac, visible only to the Firm's own team and Owners.
+    pub shared_folder: Option<String>,
 }
 
 fn forgejo_repository_url(root: &str, organization: &str, name: &str) -> Option<String> {
@@ -488,13 +491,23 @@ pub async fn locations_for_person(
     person_id: Uuid,
     forgejo_root: Option<&str>,
 ) -> Result<Vec<Location>, sqlx::Error> {
-    type LocationRow = (Uuid, String, String, Option<String>, Option<String>);
+    type LocationRow = (
+        Uuid,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
     let rows: Vec<LocationRow> = sqlx::query_as(
         "SELECT f.id, f.name, f.slug, o.organization,
-           CASE WHEN EXISTS (SELECT 1 FROM person_firm_role r WHERE r.firm_id = f.id AND r.person_id = $1)
-                  OR EXISTS (SELECT 1 FROM person p WHERE p.id = $1 AND p.role = 'owner')
-                THEN f.rules_repository END
+           CASE WHEN team.member THEN f.rules_repository END,
+           CASE WHEN team.member THEN d.shared_folder END
          FROM firm f \
+         CROSS JOIN LATERAL (SELECT \
+           EXISTS (SELECT 1 FROM person_firm_role r WHERE r.firm_id = f.id AND r.person_id = $1) \
+           OR EXISTS (SELECT 1 FROM person p WHERE p.id = $1 AND p.role = 'owner') AS member) team \
+         LEFT JOIN firm_drive_settings d ON d.firm_id = f.id \
          LEFT JOIN firm_forgejo_organization o ON o.firm_id = f.id \
          WHERE f.slug IS NOT NULL AND ( \
            EXISTS (SELECT 1 FROM person_firm_role r WHERE r.firm_id = f.id AND r.person_id = $1) \
@@ -511,20 +524,23 @@ pub async fn locations_for_person(
         .filter(|root| !root.is_empty());
     Ok(rows
         .into_iter()
-        .map(|(firm_id, name, slug, organization, rules)| Location {
-            firm_id,
-            name,
-            slug,
-            repository_url: root
-                .zip(organization.as_deref())
-                .map(|(root, organization)| format!("{root}/{organization}/{REPOSITORY}.git")),
-            rules_repository_url: root
-                .zip(organization.as_deref())
-                .zip(rules.as_deref())
-                .and_then(|((root, organization), name)| {
-                    forgejo_repository_url(root, organization, &format!("{name}.git"))
-                }),
-        })
+        .map(
+            |(firm_id, name, slug, organization, rules, shared_folder)| Location {
+                firm_id,
+                name,
+                slug,
+                repository_url: root
+                    .zip(organization.as_deref())
+                    .map(|(root, organization)| format!("{root}/{organization}/{REPOSITORY}.git")),
+                rules_repository_url: root
+                    .zip(organization.as_deref())
+                    .zip(rules.as_deref())
+                    .and_then(|((root, organization), name)| {
+                        forgejo_repository_url(root, organization, &format!("{name}.git"))
+                    }),
+                shared_folder,
+            },
+        )
         .collect())
 }
 
@@ -718,6 +734,8 @@ mod tests {
                ('{firm_a}','renamed-a',1,'synthetic-owner'), ('{firm_b}','renamed-b',2,'synthetic-owner'), \
                ('{firm_c}','renamed-c',3,'synthetic-owner'); \
              UPDATE firm SET rules_repository = 'team-rules' WHERE id IN ('{firm_a}', '{firm_b}', '{firm_c}'); \
+             INSERT INTO firm_drive_settings (firm_id,google_drive,shared_folder) VALUES \
+               ('{firm_a}',false,'Example Team'), ('{firm_c}',false,'Other Team'); \
              INSERT INTO person_firm_role (person_id,firm_id,membership) VALUES ('{member}','{firm_a}','lawyer'); \
              INSERT INTO entity_type (id,name) VALUES ('{entity}','Synthetic Entity Type'); \
              INSERT INTO jurisdiction (id,name) VALUES ('{entity}','Synthetic Jurisdiction'); \
@@ -759,6 +777,7 @@ mod tests {
                 rules_repository_url: Some(
                     "https://forge.example.test/renamed-a/team-rules.git".into()
                 ),
+                shared_folder: Some("Example Team".into()),
             }],
             "a Firm A member never sees Firm B"
         );
@@ -770,6 +789,7 @@ mod tests {
                 slug: "example-c".into(),
                 repository_url: Some("https://forge.example.test/renamed-c/library.git".into()),
                 rules_repository_url: None,
+                shared_folder: None,
             }],
             "a client-side participant receives no rules repository URL"
         );
@@ -788,6 +808,7 @@ mod tests {
                     rules_repository_url: Some(
                         "https://forge.example.test/renamed-a/team-rules.git".into()
                     ),
+                    shared_folder: Some("Example Team".into()),
                 },
                 Location {
                     firm_id: firm_b,
@@ -797,6 +818,7 @@ mod tests {
                     rules_repository_url: Some(
                         "https://forge.example.test/renamed-b/team-rules.git".into()
                     ),
+                    shared_folder: None,
                 },
                 Location {
                     firm_id: firm_c,
@@ -806,6 +828,7 @@ mod tests {
                     rules_repository_url: Some(
                         "https://forge.example.test/renamed-c/team-rules.git".into()
                     ),
+                    shared_folder: Some("Other Team".into()),
                 },
                 Location {
                     firm_id: firm_d,
@@ -813,6 +836,7 @@ mod tests {
                     slug: "example-d".into(),
                     repository_url: None,
                     rules_repository_url: None,
+                    shared_folder: None,
                 },
             ],
             "the deployment-wide Owner sees every Firm, with no membership row"

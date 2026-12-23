@@ -25,6 +25,7 @@ crate.from_cargo(
         "//cli:Cargo.toml",
         "//:deploy/Cargo.toml",
         "//:scorpio/Cargo.toml",
+        "//:desktop/Cargo.toml",
         "//:server/Cargo.toml",
         "//:neon/Cargo.toml",
         "//:webapp/Cargo.toml",

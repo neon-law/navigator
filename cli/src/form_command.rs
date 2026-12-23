@@ -134,11 +134,7 @@ fn project_context(current: &Path, project: &str) -> Result<(String, FormMatter)
                     .is_ok_and(|declaration| declaration.project.as_deref() == Some(project))
             })
         })
-        .unwrap_or(
-            crate::projects::workspace_root::selected(None)?
-                .join(project)
-                .join("navigator.yaml"),
-        );
+        .unwrap_or(crate::projects::workspace_root::checkout(project)?.join("navigator.yaml"));
     let contents =
         std::fs::read_to_string(&manifest).context("read the Project's navigator.yaml")?;
     let declaration =

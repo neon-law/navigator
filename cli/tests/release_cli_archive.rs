@@ -259,7 +259,8 @@ fn releases_build_and_attach_a_macos_cli_archive() {
         "runs-on: macos-latest",
         "install -m 0755 target/release/navigator dist/navigator-macos/navigator",
         "install -m 0644 LICENSE dist/navigator-macos/LICENSE",
-        "-C dist/navigator-macos navigator LICENSE",
+        "scripts/bundle-mac-app.sh dist/navigator-macos",
+        "-C dist/navigator-macos navigator Navigator.app LICENSE",
         "name: navigator-macos-cli",
         "gh release upload \"${TAG}\" dist/navigator-${TAG}-macos.tar.gz",
     ] {
@@ -305,6 +306,8 @@ fn releases_sign_notarize_and_staple_the_macos_cli_when_apple_secrets_are_presen
         "id: apple-signing",
         "security import",
         "codesign --force --options runtime --timestamp --sign",
+        "ditto dist/navigator-macos/Navigator.app dist/navigator-pkgroot/Applications/Navigator.app",
+        "ln -s /Applications/Navigator.app/Contents/Resources/bin/navigator",
         "pkgbuild --root dist/navigator-pkgroot",
         "xcrun notarytool submit",
         "xcrun stapler staple",
@@ -598,7 +601,7 @@ fn every_cli_archive_carries_the_licence_and_the_notice() {
                 "install -m 0644 LICENSE-APACHE-2 dist/navigator-macos/LICENSE-APACHE-2",
                 "install -m 0644 NOTICE dist/navigator-macos/NOTICE",
             ],
-            "-C dist/navigator-macos navigator LICENSE LICENSE-MIT LICENSE-APACHE-2 NOTICE",
+            "-C dist/navigator-macos navigator Navigator.app LICENSE LICENSE-MIT LICENSE-APACHE-2 NOTICE",
         ),
     ] {
         for step in staged {

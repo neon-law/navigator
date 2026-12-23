@@ -3180,6 +3180,8 @@ struct FirmUpdateInput {
     /// `on` or `off` from the Google Drive card.
     #[serde(default)]
     google_drive: Option<String>,
+    /// The shared drive holding Project repositories; blank clears it.
+    shared_folder: Option<String>,
 }
 
 /// Redirect after a single Firm setting save: back to the form, with the refusal named.
@@ -3220,6 +3222,19 @@ async fn firms_update(
         return firm_setting_saved(
             id,
             store::firms::set_rules_repository(
+                &state.application_store,
+                session_data.role,
+                session_data.person_id,
+                id,
+                name,
+            )
+            .await,
+        );
+    }
+    if let Some(name) = input.shared_folder.as_deref() {
+        return firm_setting_saved(
+            id,
+            store::firms::set_shared_folder(
                 &state.application_store,
                 session_data.role,
                 session_data.person_id,

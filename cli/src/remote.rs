@@ -50,13 +50,21 @@ pub fn resolve(host: Option<&str>) -> Result<(String, String)> {
         creds = credentials::load(&default_credentials_path())?;
     }
     let base = resolve_base(host, &creds)?;
-    let cred: &HostCredential = creds
-        .get(&base)
-        .ok_or_else(|| anyhow!("not logged in to {base} — run `navigator site login --host …`"))?;
+    let cred: &HostCredential = creds.get(&base).ok_or_else(|| NotLoggedIn(base.clone()))?;
     if cred.is_expired(now_secs()) {
         return Err(UploadSessionExpired(base).into());
     }
     Ok((base, cred.token.clone()))
+}
+
+/// No stored login for this deployment.
+#[derive(Debug, thiserror::Error)]
+#[error("not logged in to {0} — run `navigator site login --host …`")]
+struct NotLoggedIn(String);
+
+/// Whether signing in would resolve `error`: no stored login, or an expired one.
+pub(crate) fn needs_sign_in(error: &anyhow::Error) -> bool {
+    error.is::<NotLoggedIn>() || error.is::<UploadSessionExpired>()
 }
 
 /// Return only a current login keyed to this manifest host. Validation must
