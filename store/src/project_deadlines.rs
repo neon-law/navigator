@@ -912,7 +912,7 @@ pub fn describe_change(
             out.push("Length changed".into());
         }
         if without_length(before) != without_length(after) {
-            out.push("Hearing details changed".into());
+            out.push("Court date details changed".into());
         }
     }
     if changed("title") {
@@ -926,6 +926,9 @@ pub fn describe_change(
     }
     if changed("owner_person_id") {
         out.push("Owner changed".into());
+    }
+    if changed("authority_kind") || changed("authority") {
+        out.push("Authority changed".into());
     }
     // Rows recorded before effort was tracked carry no effort; their absence is not a change.
     if before.get("effort_minutes").is_some() && changed("effort_minutes") {
@@ -1604,7 +1607,12 @@ async fn update_existing(
     let hearing = match (&patch.hearing, existing.hearing) {
         (Some(changes), Some(current)) => Some(Hearing {
             duration_minutes: changes.duration_minutes.or(current.duration_minutes),
-            location: changes.location.clone().or(current.location),
+            // A blank place clears it.
+            location: changes
+                .location
+                .clone()
+                .or(current.location)
+                .filter(|place| !place.trim().is_empty()),
             timezone: changes.timezone.or(current.timezone),
             attendance: changes.attendance.clone().or(current.attendance),
             appearance: changes.appearance.clone().or(current.appearance),
@@ -2651,6 +2659,17 @@ mod tests {
         .await;
     }
 
+    #[test]
+    fn a_new_authority_reads_as_an_authority_change() {
+        assert_eq!(
+            describe_change(
+                Some(&serde_json::json!({"authority_kind": "internal", "authority": ""})),
+                &serde_json::json!({"authority_kind": "court_order", "authority": "Order"}),
+            ),
+            ["Authority changed"]
+        );
+    }
+
     /// Stretching an appearance on the calendar reads as a new length, not a new date.
     #[test]
     fn a_resized_appearance_reads_as_a_length_change() {
@@ -2671,7 +2690,7 @@ mod tests {
         );
         assert_eq!(
             describe_change(Some(&before), &state("2026-09-17T17:00:00Z", 90, "Room 2")),
-            ["Hearing details changed"]
+            ["Court date details changed"]
         );
         // The first stretch of an appearance that had no details writes blank ones beside its length.
         assert_eq!(

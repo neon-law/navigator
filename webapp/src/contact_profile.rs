@@ -67,7 +67,7 @@ pub fn ContactProfile() -> Element {
         return rsx! {
             main {
                 h1 { "Contact unavailable" }
-                a { href: "/app/contacts", "Back to Contacts" }
+                crate::components::BackBreadcrumb { href: "/app/contacts", label: "Contacts" }
             }
         };
     };
@@ -78,43 +78,45 @@ pub fn ContactProfile() -> Element {
         div {
             id: "workspace-main",
             tabindex: "-1",
-            class: "workspace-agenda nav-theme",
-            a { href: "/app/contacts", "Back to Contacts" }
-            header { class: "page-header",
+            class: "record-page nav-theme",
+            crate::components::BackBreadcrumb { href: "/app/contacts", label: "Contacts" }
+            div { class: "page-head",
                 crate::components::Avatar {
                     name: person.name.clone(),
                     image_url: person.avatar.clone(),
                     size: 64,
                     class: "person-avatar__preview",
                 }
-                h1 { "{person.name}" }
+                div { h1 { "{person.name}" } }
             }
-            if !person.email.is_empty() {
-                a { href: "mailto:{person.email}", "{person.email}" }
-            }
-            h2 { "Phone numbers" }
-            if person.phones.is_empty() {
-                p { "No phone numbers on file." }
-            } else {
-                ul {
-                    for phone in &person.phones {
-                        li {
-                            a { href: "tel:{phone.e164}", "{phone.e164}" }
-                            if !phone.label.is_empty() {
-                                " · {phone.label}"
-                            }
-                            if phone.is_primary {
-                                " · Primary"
+            section { class: "card",
+                div { class: "card-head", h2 { "How to reach them" } }
+                div { class: "card-body",
+                    dl { class: "facts",
+                        dt { "Email" }
+                        dd {
+                            if person.email.is_empty() { "Not recorded" }
+                            else { a { class: "link", href: "mailto:{person.email}", "{person.email}" } }
+                        }
+                        if person.phones.is_empty() {
+                            dt { "Phone" }
+                            dd { "No phone numbers on file." }
+                        }
+                        for phone in &person.phones {
+                            dt { if phone.label.is_empty() { "Phone" } else { "{phone.label}" } }
+                            dd {
+                                a { class: "link", href: "tel:{phone.e164}", "{phone.e164}" }
+                                if phone.is_primary { " · Primary" }
                             }
                         }
                     }
                 }
             }
-            h2 { "Shared matters" }
-            ul {
-                for (code, name) in &person.projects {
-                    li {
-                        a { href: "/app/projects/{code}", "{name}" }
+            section { class: "card",
+                div { class: "card-head", h2 { "Shared matters" } }
+                div { class: "card-body stack",
+                    for (code, name) in &person.projects {
+                        a { class: "link", href: "/app/projects/{code}", "{name}" }
                     }
                 }
             }
