@@ -9,7 +9,22 @@ struct GcpSecret {
 }
 
 pub async fn provision(project: String, secret: String, client_id: &str) -> Result<()> {
-    for value in [&project, &secret] {
+    provision_with(
+        GcpSecret { project, secret },
+        client_id,
+        std::ffi::OsStr::new("gcloud"),
+        cli::mail::provision_oauth_client_secret,
+    )
+    .await
+}
+
+async fn provision_with(
+    source: GcpSecret,
+    client_id: &str,
+    gcloud: &std::ffi::OsStr,
+    keychain: fn(&str, &str) -> Result<()>,
+) -> Result<()> {
+    for value in [&source.project, &source.secret] {
         if value.is_empty()
             || value.starts_with('-')
             || !value
@@ -21,17 +36,13 @@ pub async fn provision(project: String, secret: String, client_id: &str) -> Resu
             ));
         }
     }
-    let source = GcpSecret { project, secret };
-    store_gcp_client_secret(client_id, fetch_gcp_secret(&source), |_, account, value| {
-        cli::mail::provision_oauth_client_secret(account, value)
+    let fetch = fetch_gcp_secret_with(&source, gcloud);
+    store_gcp_client_secret(client_id, fetch, |_, account, value| {
+        keychain(account, value)
     })
     .await?;
     println!("OAuth client secret provisioned in Navigator's Keychain storage.");
     Ok(())
-}
-
-async fn fetch_gcp_secret(source: &GcpSecret) -> Result<String> {
-    fetch_gcp_secret_with(source, std::ffi::OsStr::new("gcloud")).await
 }
 
 async fn fetch_gcp_secret_with(source: &GcpSecret, program: &std::ffi::OsStr) -> Result<String> {
@@ -252,5 +263,31 @@ printf 'synthetic-secret\n'
         })
         .await
         .expect("the timed-out child must exit and be reaped");
+    }
+
+    /// The provisioning command stores what Secret Manager holds under the
+    /// client's own account, and a Keychain refusal is not a success.
+    #[tokio::test]
+    async fn provisioning_stores_the_fetched_value_for_the_named_client() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("fake-gcloud");
+        std::fs::write(&program, "#!/bin/sh\nprintf 'synthetic-value\\n'\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let source = |project: &str| GcpSecret {
+            project: project.into(),
+            secret: "shared-client".into(),
+        };
+        let only_expected: fn(&str, &str) -> Result<()> = |account, value| {
+            anyhow::ensure!(account == "test-client" && value == "synthetic-value");
+            Ok(())
+        };
+        let run = |project, client| {
+            provision_with(source(project), client, program.as_os_str(), only_expected)
+        };
+        run("example-mail", "test-client").await.unwrap();
+        assert!(run("example-mail", "another-client").await.is_err());
+        let refused = run("-example", "test-client").await.unwrap_err();
+        assert!(refused.to_string().contains("resource identifiers"));
     }
 }

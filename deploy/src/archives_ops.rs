@@ -407,6 +407,15 @@ async fn capture_and_verify(
     }
     .await
     .map_err(|_| "configuration_refused")?;
+    capture_config(pg, claim, &config).await
+}
+
+/// Capture the bound configuration, or reopen what an earlier attempt of this claim sealed, then reopen and verify it.
+async fn capture_config(
+    pg: &store::postgres::PostgresDb,
+    claim: &store::archive_receipts::Claim,
+    config: &Config,
+) -> std::result::Result<store::archive_receipts::VerifiedFacts, &'static str> {
     let reuse_local = match &claim.sealed_report {
         Some(report) => Some(
             serde_json::from_value::<operations::Report>(report.clone())
@@ -435,7 +444,7 @@ async fn capture_and_verify(
     store::archive_receipts::record_sealed(pg, claim.id, &sealed)
         .await
         .map_err(|_| "claim_lost")?;
-    let verification = operations::verify::sealed(&report.local, &config)
+    let verification = operations::verify::sealed(&report.local, config)
         .await
         .map_err(|_| "verification_failed")?;
     verification
@@ -1090,5 +1099,98 @@ mod tests {
             };
             assert_eq!(run(command).await, expected);
         }
+    }
+
+    /// Every stage of a claimed capture answers with its own stable code, an
+    /// earlier attempt's sealed generation is reopened instead of captured
+    /// again, and a Navigator-only generation never becomes a receipt.
+    #[tokio::test]
+    async fn a_claimed_capture_seals_once_and_names_the_stage_that_refused_it() {
+        use store::archive_receipts as receipts;
+        store::test_support::with_postgres(async {
+            let (_dir, _, mut config) = configured();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            config.source_identity_sha256 = operations::source_identity(pg.pool()).await.unwrap();
+            config.destinations.clear();
+            let now = chrono::Utc::now();
+            receipts::request_scheduled(&pg, "staging", "26.12.13", now)
+                .await
+                .unwrap();
+            let mut claim = receipts::claim_next(&pg, now).await.unwrap().unwrap();
+            let sealed = || async {
+                sqlx::query_scalar::<_, Option<serde_json::Value>>(
+                    "SELECT sealed_report FROM archive_receipt WHERE id = $1",
+                )
+                .bind(claim.id)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap()
+            };
+
+            // Nowhere to seal it: nothing is recorded.
+            let refused = capture_config(&pg, &claim, &config).await;
+            assert_eq!(refused.unwrap_err(), "capture_failed");
+            assert!(sealed().await.is_none());
+
+            std::fs::create_dir(&config.local_root).unwrap();
+            let unpaired = capture_config(&pg, &claim, &config).await;
+            assert_eq!(unpaired.unwrap_err(), "verification_mismatch");
+            let first = sealed().await.unwrap();
+
+            claim.sealed_report = Some(first.clone());
+            let reopened = capture_config(&pg, &claim, &config).await;
+            assert_eq!(reopened.unwrap_err(), "verification_mismatch");
+            assert_eq!(
+                sealed().await.unwrap()["local"],
+                first["local"],
+                "the second attempt captured nothing new"
+            );
+
+            claim.sealed_report = Some(serde_json::json!({"local": 1}));
+            let unreadable = capture_config(&pg, &claim, &config).await;
+            assert_eq!(unreadable.unwrap_err(), "sealed_report_unreadable");
+
+            claim.sealed_report = None;
+            claim.id = uuid::Uuid::now_v7();
+            let lost = capture_config(&pg, &claim, &config).await;
+            assert_eq!(lost.unwrap_err(), "claim_lost");
+        })
+        .await;
+    }
+
+    /// A paired scope needs the Forgejo reader identity: without it no
+    /// configuration is written.
+    #[tokio::test]
+    async fn a_paired_configuration_is_refused_without_the_forgejo_reader() {
+        store::test_support::with_postgres(async {
+            let dir = tempfile::tempdir().unwrap();
+            let destinations = dir.path().join("destinations.json");
+            std::fs::write(&destinations, "[]").unwrap();
+            let coverage = dir.path().join("coverage.json");
+            std::fs::write(
+                &coverage,
+                include_str!("../../k8s/postgres/archive/coverage.json"),
+            )
+            .unwrap();
+            let config = |coverage, out| ArchivesCmd::Config {
+                local_root: Some(dir.path().to_owned()),
+                object_store: None,
+                destinations: destinations.clone(),
+                source_project_number: None,
+                coverage,
+                registered_navigator_only: false,
+                out,
+            };
+            let paired = dir.path().join("paired.json");
+            assert_eq!(
+                run(config(Some(coverage), paired.clone())).await,
+                ExitCode::FAILURE
+            );
+            assert!(!paired.exists());
+            let alone = dir.path().join("navigator.json");
+            assert_eq!(run(config(None, alone.clone())).await, ExitCode::SUCCESS);
+            assert!(alone.exists(), "only the pairing was refused");
+        })
+        .await;
     }
 }

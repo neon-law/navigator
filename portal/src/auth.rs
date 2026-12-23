@@ -909,6 +909,18 @@ mod tests {
         ] {
             assert_eq!(cfg.clone().with_firm_client(refused).mcp_issuer(), None);
         }
+        let switched_off = AuthConfig::from_jwks_document(
+            true,
+            &keys,
+            Some("navigator"),
+            Some("https://id.example.test"),
+        )
+        .unwrap()
+        .with_firm_client(Some("example-connector"));
+        assert_eq!(switched_off.mcp_issuer(), None);
+        assert!(switched_off
+            .firm_access("not-a-jwt", "https://www.example.test/mcp")
+            .is_none());
         let firm = cfg.with_firm_client(Some("example-connector"));
         assert_eq!(firm.mcp_issuer(), Some("https://id.example.test"));
         assert!(firm

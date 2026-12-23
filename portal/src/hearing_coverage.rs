@@ -225,14 +225,11 @@ pub(crate) async fn load(
                             }
                         }
                         if let Some(row) = calendar_row(project, &event, zone) {
-                            let proposal_index = event.ical_uid.as_deref().and_then(|uid| {
-                                proposed_invites
-                                    .get_mut(uid)
-                                    .and_then(|occurrences| {
-                                        occurrences.remove(&row.starts_at.to_utc())
-                                    })
-                                    .flatten()
-                            });
+                            let proposal_index = proposed_row(
+                                &mut proposed_invites,
+                                event.ical_uid.as_deref(),
+                                row.starts_at.to_utc(),
+                            );
                             if let Some(index) = proposal_index {
                                 rows[index].linked_calendar_event = true;
                             } else {
@@ -336,6 +333,15 @@ pub(crate) fn deadline_row(project: &Project, deadline: &Deadline, zone: Tz) -> 
         details: deadline.hearing.clone(),
         ..Row::default()
     })
+}
+
+/// Take the one proposed row that an invitation's occurrence belongs to.
+fn proposed_row(
+    proposed: &mut HashMap<&str, HashMap<DateTime<Utc>, Option<usize>>>,
+    uid: Option<&str>,
+    starts_at: DateTime<Utc>,
+) -> Option<usize> {
+    proposed.get_mut(uid?)?.remove(&starts_at).flatten()
 }
 
 fn calendar_row(project: &Project, event: &cloud::ProjectCalendarEvent, zone: Tz) -> Option<Row> {
@@ -1062,6 +1068,22 @@ mod tests {
         assert!(!is_court_event("Consultation"));
         assert!(!is_court_event("Pretrial filing"));
         assert!(!is_court_event("Hearing preparation"));
+    }
+
+    /// An invitation joins the one proposal made from it, once. Two proposals
+    /// for the same occurrence stay apart.
+    #[test]
+    fn an_invitation_joins_only_the_single_proposal_for_its_occurrence() {
+        let at = DateTime::<Utc>::from_timestamp(1_796_400_000, 0).unwrap();
+        let later = at + TimeDelta::days(1);
+        let occurrences = HashMap::from([(at, Some(3)), (later, None)]);
+        let mut proposed = HashMap::from([("sample@example.test", occurrences)]);
+        assert_eq!(proposed_row(&mut proposed, None, at), None);
+        assert_eq!(proposed_row(&mut proposed, Some("other"), at), None);
+        let uid = Some("sample@example.test");
+        assert_eq!(proposed_row(&mut proposed, uid, later), None);
+        assert_eq!(proposed_row(&mut proposed, uid, at), Some(3));
+        assert_eq!(proposed_row(&mut proposed, uid, at), None);
     }
 
     fn synthetic_project() -> Project {
@@ -1860,9 +1882,25 @@ mod tests {
                     summary: "Draft the hearing brief".into(),
                     ..event.clone()
                 };
-                for (id, event) in [("court", event), ("mirror", mirror), ("filing", filing)] {
+                let linked = event.clone();
+                for (id, event) in [
+                    ("court", event),
+                    ("mirror", mirror),
+                    ("filing", filing),
+                    ("linked", linked),
+                ] {
                     calendar.put_event(&project_calendar.id, id, event);
                 }
+                // A lawyer's own event linked to the recorded hearing is that hearing.
+                store::calendar_links::record(
+                    &s.pg,
+                    s.project.id,
+                    &project_calendar.id,
+                    "linked",
+                    LinkedItem::Deadline(recorded.id),
+                )
+                .await
+                .unwrap();
 
                 let board = s.board(s.lawyer, Role::Lawyer, Filter::default()).await;
                 assert!(board.unreadable_calendars.is_empty());

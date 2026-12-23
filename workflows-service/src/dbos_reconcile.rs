@@ -214,8 +214,16 @@ pub async fn fire(
 }
 
 pub async fn schedule(workflow: ReconcileWorkflow, stop: CancellationToken) {
+    schedule_by(workflow, Utc::now, stop).await;
+}
+
+async fn schedule_by(
+    workflow: ReconcileWorkflow,
+    clock: impl Fn() -> DateTime<Utc>,
+    stop: CancellationToken,
+) {
     loop {
-        let now = Utc::now();
+        let now = clock();
         let slot = daily_slot(now);
         let wait = if now >= slot {
             let id = workflow_id(slot);
@@ -223,7 +231,7 @@ pub async fn schedule(workflow: ReconcileWorkflow, stop: CancellationToken) {
                 tracing::error!(workflow_id = %id, %error, "DBOS ReconcileInvoices schedule start failed");
                 Duration::from_secs(60)
             } else {
-                (slot + chrono::Duration::days(1) - Utc::now())
+                (slot + chrono::Duration::days(1) - clock())
                     .to_std()
                     .unwrap_or(Duration::from_secs(1))
             }
@@ -383,6 +391,62 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|request| request.url.path() != "/chat.postMessage"));
+        })
+        .await;
+    }
+
+    /// After the daily hour the day's run starts once under its own id, and a
+    /// start the executor refuses leaves the loop stoppable.
+    #[tokio::test]
+    async fn the_schedule_starts_the_day_once_its_hour_has_passed() {
+        struct Quiet(tokio::sync::mpsc::UnboundedSender<()>);
+        #[async_trait::async_trait]
+        impl super::ReconcileRunner for Quiet {
+            async fn run(&self) -> Result<super::ReconcileReport, ReconcileDbosError> {
+                self.0.send(()).unwrap();
+                Err(ReconcileDbosError::Reconcile)
+            }
+        }
+        let noon = || Utc.with_ymd_and_hms(2026, 10, 22, 12, 0, 0).unwrap();
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        super::schedule_by(unlaunched_workflow(), noon, stopped).await;
+
+        store::test_support::with_postgres(async {
+            use sqlx::ConnectOptions as _;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let runtime = dbos::DBOS::new(workflows::dbos_engine::config(
+                url.as_str(),
+                "reconcile-schedule-test",
+            ));
+            let (ran, mut runs) = tokio::sync::mpsc::unbounded_channel();
+            let workflow = super::register(
+                &runtime,
+                super::Context::with_runner(
+                    std::sync::Arc::new(Quiet(ran)),
+                    std::sync::Arc::new(workflows::CapturingSlackBot::new()),
+                    "C_FINANCE".to_owned(),
+                    true,
+                ),
+            )
+            .unwrap();
+            runtime.launch().await.unwrap();
+            let stop = CancellationToken::new();
+            let running = tokio::spawn(super::schedule_by(workflow, noon, stop.clone()));
+            tokio::time::timeout(Duration::from_secs(30), runs.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            stop.cancel();
+            running.await.unwrap();
+            let ids: Vec<String> =
+                sqlx::query_scalar("SELECT workflow_uuid FROM dbos.workflow_status")
+                    .fetch_all(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(ids, ["ReconcileInvoices:2026-10-22"]);
+            runtime.shutdown().await;
         })
         .await;
     }

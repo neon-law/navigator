@@ -3187,15 +3187,18 @@ pub async fn document_upload_directory(
         folder,
         |base| async move {
             eprintln!("Session expired; pausing the batch for sign-in once.");
-            if crate::login::run_login(&base, false).await != ExitCode::SUCCESS {
-                return Err(anyhow!(
-                    "sign-in did not complete; remaining files are unfiled"
-                ));
-            }
-            Ok(())
+            resumes_after(crate::login::run_login(&base, false).await)
         },
     )
     .await
+}
+
+fn resumes_after(sign_in: ExitCode) -> Result<()> {
+    anyhow::ensure!(
+        sign_in == ExitCode::SUCCESS,
+        "sign-in did not complete; remaining files are unfiled"
+    );
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -4689,9 +4692,7 @@ pub async fn matter_delete(host: Option<&str>, project_code: &str, dry_run: bool
             "Project deletion requires an interactive terminal. Use --dry-run to preview."
         );
         delete_pitch(host, project_code, dry_run, || {
-            let mut answer = String::new();
-            stdin.read_line(&mut answer)?;
-            Ok(answer)
+            read_answer(&mut stdin.lock())
         })
         .await
     })
@@ -4706,11 +4707,17 @@ struct PitchDeletionPreview {
     tasks: i64,
 }
 
+fn read_answer(input: &mut dyn std::io::BufRead) -> Result<String> {
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(answer)
+}
+
 async fn delete_pitch(
     host: Option<&str>,
     project_code: &str,
     dry_run: bool,
-    confirm: impl FnOnce() -> std::io::Result<String>,
+    confirm: impl FnOnce() -> Result<String>,
 ) -> Result<()> {
     let (base, token) = resolve(host)?;
     let id = visible_projects_on(&base, &token)
@@ -11527,6 +11534,57 @@ mod tests {
         );
     }
 
+    /// The governing state is sent as its canonical code, and one without a
+    /// code stops the command before anything is created.
+    #[tokio::test]
+    async fn an_onboarding_jurisdiction_is_sent_as_its_canonical_code() {
+        use crate::projects::test_login::{answer, site};
+        let (server, _login) = site(serde_json::json!([])).await;
+        let (client_id, entity_id) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let people = serde_json::json!({
+            "data": [{"id": client_id, "email": "client@example.com", "name": "Sample", "role": "client"}],
+            "links": {}, "meta": {"page": {"size": 50}}
+        });
+        answer(&server, "GET", "/app/api/people", 200, people).await;
+        let entities = serde_json::json!([{"id": entity_id, "name": "Acme LLC"}]);
+        answer(&server, "GET", "/app/api/entities", 200, entities).await;
+        let states = serde_json::json!([
+            {"id": Uuid::from_u128(3), "name": "Nevada", "code": "NV"},
+            {"id": Uuid::from_u128(4), "name": "Uncoded", "code": ""}
+        ]);
+        answer(&server, "GET", "/app/api/jurisdictions", 200, states).await;
+        let refusal = serde_json::json!({"error": "refused"});
+        answer(&server, "POST", "/app/api/projects", 422, refusal).await;
+        let host = server.uri();
+        for state in ["Uncoded", "nevada"] {
+            let exit = super::projects_create_with_checkout(
+                Some(&host),
+                "Acme Formation",
+                "acme-formation",
+                "Sample",
+                "client@example.com",
+                Some("Acme LLC"),
+                None,
+                Some(state),
+                true,
+                None,
+                None,
+                None,
+                crate::projects::setup::WorkspaceMode::Pending,
+            )
+            .await;
+            assert_ne!(exit, ExitCode::SUCCESS);
+        }
+        let requests = server.received_requests().await.unwrap();
+        let sent: Vec<serde_json::Value> = requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .map(|request| request.body_json().unwrap())
+            .collect();
+        assert_eq!(sent.len(), 1, "the uncoded state creates nothing");
+        assert_eq!(sent[0]["onboarding_jurisdiction"], "NV");
+    }
+
     /// Opening a Project finishes by running the same idempotent setup the
     /// `project setup` command runs: one call to the surfaces door and to each
     /// integration door, against the Project that was just created. A
@@ -17470,6 +17528,40 @@ mod tests {
         assert!(dir.path().join("blobs/a.pdf.yaml").is_file());
     }
 
+    /// `--no-checkout` moves the live identity alone, from any folder.
+    #[tokio::test]
+    async fn a_reslug_without_a_checkout_moves_only_the_live_identity() {
+        use crate::projects::{test_forge, test_login};
+        let project = Uuid::from_u128(1);
+        let asset = Uuid::from_u128(2);
+        let (site, _login) =
+            test_login::site(serde_json::json!([{"id": project, "code": "sample"}])).await;
+        test_forge::document(&site, project, asset, "old.pdf", b"synthetic").await;
+        let route = format!("/app/api/projects/{project}/documents/{asset}");
+        let moved = serde_json::json!({
+            "slug": "new.pdf", "previous_slug": "old.pdf", "dry_run": false
+        });
+        test_login::answer(&site, "PATCH", &route, 200, moved).await;
+        let dir = tempfile::tempdir().unwrap();
+        let host = site.uri();
+        let exit = super::document_reslug(
+            Some(&host),
+            "sample",
+            asset,
+            "new.pdf",
+            dir.path(),
+            false,
+            true,
+        )
+        .await;
+        assert_eq!(exit, ExitCode::SUCCESS);
+        let requests = site.received_requests().await.unwrap();
+        let patch = requests.iter().find(|r| r.method.as_str() == "PATCH");
+        let body: serde_json::Value = patch.unwrap().body_json().unwrap();
+        assert_eq!(body["slug"], "new.pdf");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     /// A live reslug, and then a retirement, each land the matching Pointer
     /// change through a review of the Project checkout they ran in.
     #[tokio::test]
@@ -17770,6 +17862,52 @@ mod tests {
             super::envelope_target(dir.path(), None),
             Some(("https://site.example".into(), Some("acme".into())))
         );
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  host: https://site.example\n",
+        )
+        .unwrap();
+        assert_eq!(super::envelope_target(dir.path(), None), None);
+    }
+
+    #[test]
+    fn a_batch_resumes_only_after_a_completed_sign_in() {
+        super::resumes_after(ExitCode::SUCCESS).unwrap();
+        let stopped = super::resumes_after(ExitCode::from(2)).unwrap_err();
+        assert!(stopped.to_string().contains("remaining files are unfiled"));
+    }
+
+    #[test]
+    fn a_confirmation_is_one_line_of_readable_text() {
+        let mut typed = &b"delete sample\nnext line\n"[..];
+        assert_eq!(super::read_answer(&mut typed).unwrap(), "delete sample\n");
+        assert!(super::read_answer(&mut &[0xff_u8, b'\n'][..]).is_err());
+    }
+
+    /// Without git on the path a Project snapshot names the step it could not
+    /// run.
+    #[test]
+    fn a_snapshot_without_git_names_the_failed_step() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_snapshot_without_git_names_the_failed_step"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("PATH", dir.path());
+        let head = super::git_head_commit_sha(dir.path()).unwrap_err();
+        assert!(head.to_string().starts_with("run git rev-parse HEAD in "));
+        let archive = super::git_archive_zip(dir.path(), "HEAD").unwrap_err();
+        assert!(archive.to_string().starts_with("run git archive "));
+    }
+
+    #[test]
+    fn an_empty_draft_refusal_reports_nothing_invented() {
+        let refusal =
+            |body: &str| super::draft_push_refusal(reqwest::StatusCode::UNPROCESSABLE_ENTITY, body);
+        assert!(!refusal(" \n\n").contains('\n'));
+        assert!(refusal("line one\n\nline two\n").contains("line two"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -17817,6 +17955,11 @@ mod tests {
             super::stamp_envelope_on_pointer(dir.path(), host, project, &sent).await;
         }
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+        let broken = dir.path().join("blobs/onboarding/letter.pdf.yaml");
+        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        std::fs::write(&broken, "not: [a pointer").unwrap();
+        super::stamp_envelope_on_pointer(dir.path(), &base, "acme", &envelope(listed, &uuid)).await;
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "not: [a pointer");
     }
 
     /// A Draft published unchanged on origin/main is adopted with its exact
@@ -17996,6 +18139,35 @@ mod tests {
             .await;
         assert_eq!(
             document_transcribe_from(root, &pointer, None).await,
+            ExitCode::from(2)
+        );
+
+        // A reviewed transcript of the scan is filed without reading it again.
+        let text = root.join("review.md");
+        std::fs::write(&text, "Reviewed order text.").unwrap();
+        let collection = format!("/app/api/projects/{project}/documents");
+        Mock::given(method("POST"))
+            .and(path(&collection))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "kind": "transcript",
+                "transcript_quality": "proofread",
+                "description": "Reviewed against the source scan."
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "kind": "transcript", "visibility": "internal", "current_version": version
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            document_transcribe_from(root, &pointer, Some(&text)).await,
+            ExitCode::SUCCESS
+        );
+        // A recording is never machine-read here.
+        let recording = root.join("blobs/call.wav.yaml");
+        std::fs::copy(&pointer, &recording).unwrap();
+        assert_eq!(
+            document_transcribe_from(root, &recording, None).await,
             ExitCode::from(2)
         );
         let other = root.join("blobs/notes.txt.yaml");

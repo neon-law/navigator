@@ -1617,6 +1617,25 @@ mod tests {
         assert!(saved.is_none());
         let details = hearing.expect("hearing");
         assert_eq!(details.prep.expect("prep")[0].title, "Outline");
+
+        // A deposition with no place to attend cannot be proposed.
+        let mut nowhere = Some(Hearing {
+            duration_minutes: NonZeroU32::new(90),
+            ..Hearing::default()
+        });
+        let refused = super::prepare_deposition(
+            super::DepositionOptions {
+                role: Some(DeponentRole::Party),
+                taken_by: Some(TakenBy::Firm),
+                confirm: false,
+                prep_file: None,
+            },
+            &mut nowhere,
+            Some("2026-06-01T15:00:00Z"),
+            Some("deposition"),
+        )
+        .unwrap_err();
+        assert!(refused.to_string().contains("duration and location"));
     }
 
     #[test]
@@ -1876,6 +1895,42 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("unconfirmed"));
         assert!(error.to_string().contains("--replay-key retry"));
+    }
+
+    /// An answer that names no row is not a saved Deadline, and a refusal of
+    /// the retry does not prove that the first request was lost.
+    #[tokio::test]
+    async fn an_unnamed_row_and_a_refused_retry_leave_the_create_unconfirmed() {
+        let server = MockServer::start().await;
+        let project = Uuid::now_v7();
+        let url = format!("{}/app/api/projects/{project}/deadlines", server.uri());
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": ""})))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(409))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let error = super::create_confirmed(
+            &reqwest::Client::new(),
+            &url,
+            "token",
+            project,
+            &json!({"replay_key": "retry", "title": "Synthetic deadline"}),
+            "retry",
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("unconfirmed"));
     }
 
     #[tokio::test]
@@ -2462,6 +2517,18 @@ mod tests {
             ExitCode::FAILURE
         );
         drop(refusal);
+        {
+            let _refusal = Mock::given(method("POST"))
+                .and(path(door))
+                .respond_with(ResponseTemplate::new(422).set_body_json(json!({"error": "other"})))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            assert_eq!(
+                super::sync(Some(&host), Some(CODE), false).await,
+                ExitCode::FAILURE
+            );
+        }
 
         // The write is lost and the fresh preview that would verify it fails.
         let preview = json!({"project_code": CODE, "all": false, "dry_run": true});

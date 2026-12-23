@@ -226,6 +226,30 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
+    /// The two files change together: when the public coordinates cannot be
+    /// saved, the encrypted file goes back to what it was.
+    #[test]
+    fn coordinates_that_cannot_be_saved_restore_the_encrypted_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join(CONFIG_FILE);
+        let original_secret = "EXISTING_SECRET: ENC[ORIGINAL]\n";
+        std::fs::write(&config, "[env]\nEXISTING = \"coordinate\"\n").unwrap();
+        std::fs::write(dir.path().join(SECRETS_FILE), original_secret).unwrap();
+        let key = "NAVIGATOR_META_APP_SECRET".to_string();
+        let refused = stage_values(dir.path(), &[(&key, "synthetic".into())], |path, _, _| {
+            std::fs::write(path, "CHANGED: ENC[STAGED]\n")?;
+            // A directory in the way refuses the final rename.
+            std::fs::remove_file(&config)?;
+            std::fs::create_dir(&config)?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(refused.to_string().ends_with("were rolled back"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(SECRETS_FILE)).unwrap(),
+            original_secret
+        );
+    }
     #[test]
     fn rejects_stale_unknown_and_duplicate_requests() {
         let now = chrono::Utc::now();

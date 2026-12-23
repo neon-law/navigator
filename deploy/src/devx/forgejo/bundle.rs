@@ -14,6 +14,7 @@ use std::path::Path;
 
 use crate::atomic_directory::publish_no_clobber as publish_mirror_no_clobber;
 use anyhow::{ensure, Context, Result};
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -49,24 +50,44 @@ pub(in crate::devx) fn archive(
         .build()?;
     runtime.block_on(async {
         let (writer, reader) = archive_clients().await?;
-        let receipt = if publish_receipt && receipt_path.exists() {
-            let receipt: BundleReceipt = serde_json::from_slice(&std::fs::read(receipt_path)?)?;
-            ensure!(
-                receipt.object == object,
-                "receipt does not name the requested bundle"
-            );
-            let temp = tempfile::tempdir()?;
-            verify_receipt(&receipt, &reader, temp.path()).await?;
-            receipt
-        } else {
-            ensure!(!receipt_path.exists(), "receipt destination already exists");
-            archive_with_storage(mirror, object, receipt_path, &writer, &reader).await?
-        };
-        if publish_receipt {
-            publish(&writer, &reader, &receipt).await?;
-        }
-        Ok(())
+        archive_once(
+            mirror,
+            object,
+            receipt_path,
+            publish_receipt,
+            &writer,
+            &reader,
+        )
+        .await
     })
+}
+
+/// Archive the mirror, or verify the receipt an earlier run left, then publish the receipt when asked.
+async fn archive_once(
+    mirror: &Path,
+    object: &str,
+    receipt_path: &Path,
+    publish_receipt: bool,
+    writer: &dyn cloud::StorageService,
+    reader: &dyn cloud::StorageService,
+) -> Result<()> {
+    let receipt = if publish_receipt && receipt_path.exists() {
+        let receipt: BundleReceipt = serde_json::from_slice(&std::fs::read(receipt_path)?)?;
+        ensure!(
+            receipt.object == object,
+            "receipt does not name the requested bundle"
+        );
+        let temp = tempfile::tempdir()?;
+        verify_receipt(&receipt, reader, temp.path()).await?;
+        receipt
+    } else {
+        ensure!(!receipt_path.exists(), "receipt destination already exists");
+        archive_with_storage(mirror, object, receipt_path, writer, reader).await?
+    };
+    if publish_receipt {
+        publish(writer, reader, &receipt).await?;
+    }
+    Ok(())
 }
 
 async fn archive_with_storage(
@@ -165,7 +186,25 @@ struct GitHubArchive {
     archived: bool,
 }
 
+type ArchivePair = (
+    Box<dyn cloud::StorageService>,
+    Box<dyn cloud::StorageService>,
+);
+
 pub(in crate::devx) fn backfill_closed(host: &str, receipts: &Path) -> Result<()> {
+    backfill_closed_with(host, receipts, &|| Box::pin(open_archive()))
+}
+
+async fn open_archive() -> Result<ArchivePair> {
+    let (writer, reader) = archive_clients().await?;
+    Ok((Box::new(writer), Box::new(reader)))
+}
+
+fn backfill_closed_with(
+    host: &str,
+    receipts: &Path,
+    open_archive: &dyn Fn() -> BoxFuture<'static, Result<ArchivePair>>,
+) -> Result<()> {
     let receipts = receipts
         .canonicalize()
         .context("open private receipt directory")?;
@@ -201,10 +240,10 @@ pub(in crate::devx) fn backfill_closed(host: &str, receipts: &Path) -> Result<()
             let outcome = match matches.as_slice() {
                 [project] if project.repository_url.is_some() => {
                     if archive.is_none() {
-                        archive = Some(archive_clients().await?);
+                        archive = Some(open_archive().await?);
                     }
                     let (writer, reader) = archive.as_ref().context("initialize Git archive identities")?;
-                    backfill_one(&base, project, &receipts, writer, reader).await
+                    backfill_one(&base, project, &receipts, writer.as_ref(), reader.as_ref()).await
                 }
                 [_] => "repository-unrecorded",
                 [] => "project-inaccessible",
@@ -1658,6 +1697,112 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(std::fs::read(report.path()).unwrap(), b"[]");
+    }
+
+    /// The command end to end against stored bytes: archive once and publish,
+    /// verify the saved receipt on a rerun, and never replace a receipt.
+    #[tokio::test]
+    async fn an_archive_is_created_once_and_a_rerun_only_verifies_its_receipt() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let mirror = synthetic_mirror(work.path())?;
+        let receipt = work.path().join("archive.receipt");
+        let storage = MemoryStorage::default();
+        let object = "forgejo/firm/project/object.bundle";
+        let count = || storage.bytes.lock().expect("lock").len();
+
+        archive_once(&mirror, object, &receipt, false, &storage, &storage).await?;
+        assert_eq!(count(), 1, "the bundle alone");
+        let repeated = archive_once(&mirror, object, &receipt, false, &storage, &storage).await;
+        assert_eq!(
+            repeated.unwrap_err().to_string(),
+            "receipt destination already exists"
+        );
+        archive_once(&mirror, object, &receipt, true, &storage, &storage).await?;
+        assert_eq!(count(), 2, "the bundle and its published receipt");
+        archive_once(&mirror, object, &receipt, true, &storage, &storage).await?;
+        assert_eq!(count(), 2, "a rerun uploads nothing");
+
+        let other = "forgejo/firm/project/other.bundle";
+        let foreign = archive_once(&mirror, other, &receipt, true, &storage, &storage).await;
+        assert_eq!(
+            foreign.unwrap_err().to_string(),
+            "receipt does not name the requested bundle"
+        );
+        storage
+            .bytes
+            .lock()
+            .expect("lock")
+            .insert(object.into(), b"changed".to_vec());
+        let changed = archive_once(&mirror, object, &receipt, true, &storage, &storage).await;
+        assert!(changed.is_err());
+        assert_eq!(count(), 2);
+        Ok(())
+    }
+
+    /// The archive opens only for a recorded repository, and a source outside
+    /// GitHub or an archive that will not open exports nothing.
+    #[test]
+    fn a_recorded_repository_opens_the_archive_once_and_a_refused_one_stops_the_run() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let _credentials = runtime.block_on(CREDENTIALS_ENV_LOCK.lock());
+        let receipts = tempfile::tempdir().expect("receipts");
+        private_dir(receipts.path());
+        let closed =
+            |code: &str| serde_json::json!({"code": code, "firm_id": null, "status": "closed"});
+        let recorded = |code: &str| {
+            serde_json::json!({
+                "id": uuid::Uuid::now_v7(), "code": code, "firm_id": null, "status": "closed",
+                "repository_url": "https://forge.example.test/firm/source.git"
+            })
+        };
+        let (server, _login) = runtime.block_on(async {
+            let server = MockServer::start().await;
+            let login = LoginFile::host(&server.uri());
+            for (route, body) in [
+                (
+                    "/app/api/project-lifecycle",
+                    serde_json::json!([closed("sample-one"), closed("sample-two")]),
+                ),
+                (
+                    "/app/api/projects",
+                    serde_json::json!([recorded("sample-one"), recorded("sample-two")]),
+                ),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(route))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(&server)
+                    .await;
+            }
+            (server, login)
+        });
+        let refused = backfill_closed_with(&server.uri(), receipts.path(), &|| {
+            Box::pin(async { anyhow::bail!("archive identity refused") })
+        });
+        assert_eq!(refused.unwrap_err().to_string(), "archive identity refused");
+        assert_eq!(std::fs::read_dir(receipts.path()).unwrap().count(), 0);
+
+        let opened = std::cell::Cell::new(0);
+        let reviewed = backfill_closed_with(&server.uri(), receipts.path(), &|| {
+            opened.set(opened.get() + 1);
+            Box::pin(async {
+                let pair: ArchivePair = (
+                    Box::new(MemoryStorage::default()),
+                    Box::new(MemoryStorage::default()),
+                );
+                Ok(pair)
+            })
+        });
+        assert!(reviewed.unwrap_err().to_string().contains("require review"));
+        assert_eq!(opened.get(), 1);
+        let report = std::fs::read_dir(receipts.path()).unwrap().next();
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(report.unwrap().unwrap().path()).unwrap())
+                .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .all(|row| row["outcome"] == "source-is-not-github"));
     }
 }
 

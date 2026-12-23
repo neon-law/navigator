@@ -355,19 +355,19 @@ mod server {
             assert!(from_lines(vec!["Example".into()]).map.is_none());
         }
 
-        /// A configured loopback geocoder is asked for exactly one structured
-        /// address; an answer naming a different house is not a point.
-        #[tokio::test]
-        async fn a_loopback_geocoder_answer_must_name_the_same_house() {
+        /// Configure a loopback geocoder that answers one search with `house` on Main St.
+        async fn geocoder(house: &str) -> tokio::task::JoinHandle<String> {
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+            let body = format!(
+                r#"[{{"lat":"36","lon":"-115","address":{{"house_number":"{house}","road":"Main St","postcode":"00001","country_code":"us"}}}}]"#
+            );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = vec![0_u8; 4096];
                 let read = socket.read(&mut request).await.unwrap();
-                let body = r#"[{"lat":"36","lon":"-115","address":{"house_number":"14","road":"Main St","postcode":"00001","country_code":"us"}}]"#;
                 let response = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -379,6 +379,14 @@ mod server {
                 "NAVIGATOR_NOMINATIM_URL",
                 format!("http://127.0.0.1:{port}/nominatim/"),
             );
+            server
+        }
+
+        /// A configured loopback geocoder is asked for exactly one structured
+        /// address; an answer naming a different house is not a point.
+        #[tokio::test]
+        async fn a_loopback_geocoder_answer_must_name_the_same_house() {
+            let server = geocoder("14").await;
             assert!(resolve(&address("12 Main St", "00001", "US"))
                 .await
                 .is_none());
@@ -394,6 +402,40 @@ mod server {
             ] {
                 assert!(line.contains(pair), "{pair} missing from {line}");
             }
+        }
+
+        #[tokio::test]
+        async fn a_matching_answer_is_recorded_once_on_the_stored_address() {
+            store::test_support::with_postgres(async {
+                let db = store::test_support::uninitialized_store();
+                let person = store::test_support::dri_person(&db).await;
+                let stored = store::addresses::create(
+                    &db,
+                    &store::addresses::NewAddress {
+                        person_id: Some(person),
+                        entity_id: None,
+                        line1: "12 Main St".into(),
+                        line2: None,
+                        city: "Example City".into(),
+                        region: "NV".into(),
+                        postal_code: "00001".into(),
+                        country: "US".into(),
+                    },
+                )
+                .await
+                .unwrap();
+                let point = AddressPoint::new(-115.0, 36.0);
+                let first = geocoder("12").await;
+                assert_eq!(resolve(&stored).await, point);
+                first.await.unwrap();
+                let saved = store::addresses::find_by_id(&db, stored.id).await.unwrap();
+                assert_eq!(saved.unwrap().point, point);
+                // The row now carries a point, so a stale copy of it records nothing.
+                let second = geocoder("12").await;
+                assert!(resolve(&stored).await.is_none());
+                second.await.unwrap();
+            })
+            .await;
         }
 
         #[test]

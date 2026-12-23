@@ -2,6 +2,7 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{bail, ensure, Context, Result};
@@ -495,6 +496,18 @@ impl From<Unconfirmed> for DestinationOutcome {
     }
 }
 
+/// Opens one destination bucket for create-only writes.
+type OpenTarget = dyn Fn(String) -> futures::future::BoxFuture<'static, Result<Arc<dyn cloud::StorageService>>>
+    + Send
+    + Sync;
+
+/// A destination opened with this process's own ADC, never an operator's gcloud identity.
+fn adc_target(
+    bucket: String,
+) -> futures::future::BoxFuture<'static, Result<Arc<dyn cloud::StorageService>>> {
+    Box::pin(async move { Ok(Arc::new(cloud::GcsStorage::archive_from_adc(bucket).await?) as _) })
+}
+
 /// Used only after the request binds config digest and prepared inventory SHA.
 /// A started marker makes a crash/lost checkpoint explicitly unconfirmed. An
 /// operator retry prepares a NEW destination attempt from the SAME local receipt.
@@ -503,6 +516,7 @@ pub(crate) async fn upload(
     config: &Config,
     destination: usize,
     source_inventory_sha256: &str,
+    open: &OpenTarget,
 ) -> Result<DestinationOutcome> {
     config.validate()?;
     let target = config
@@ -541,10 +555,10 @@ pub(crate) async fn upload(
         }
         Err(error) => return Err(error.into()),
     }
-    let Ok(storage) = cloud::GcsStorage::archive_from_adc(target.bucket.clone()).await else {
+    let Ok(storage) = open(target.bucket.clone()).await else {
         return Ok(bundle.unconfirmed(0).into());
     };
-    Ok(match bundle.upload(&storage).await {
+    Ok(match bundle.upload(storage.as_ref()).await {
         Ok(ack) => ack.into(),
         Err(unknown) => unknown.into(),
     })
@@ -607,10 +621,17 @@ pub struct Report {
 /// Shared CLI operation. DBOS uses the same prepare/destination/upload functions
 /// in separate durable steps and checkpoints their exact receipts between phases.
 pub async fn execute(request: &Request) -> std::result::Result<Report, crate::write_only::Error> {
+    execute_to(request, &adc_target).await
+}
+
+async fn execute_to(
+    request: &Request,
+    open: &OpenTarget,
+) -> std::result::Result<Report, crate::write_only::Error> {
     let result: anyhow::Result<_> = async {
         request.validate()?;
         if request.config.object_store.is_some() {
-            return object_store::execute(request).await;
+            return object_store::execute(request, open).await;
         }
         let pg = if request.reuse_local.is_none() {
             Some(store::postgres::PostgresDb::application().await?)
@@ -629,7 +650,8 @@ pub async fn execute(request: &Request) -> std::result::Result<Report, crate::wr
                 });
                 continue;
             };
-            let outcome = upload(&prepared, &request.config, index, &local.inventory_sha256)
+            let source = &local.inventory_sha256;
+            let outcome = upload(&prepared, &request.config, index, source, open)
                 .await
                 .unwrap_or_else(|_| DestinationOutcome::Refused {
                     inventory_uri: format!("{}/{}", prepared.root_uri, prepared.inventory_key),

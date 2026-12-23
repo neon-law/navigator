@@ -732,4 +732,64 @@ mod tests {
             "https://us-east5-aiplatform.googleapis.com"
         );
     }
+
+    /// Application Default Credentials naming a loopback token exchange.
+    fn exchange_credentials(directory: &std::path::Path, server: &MockServer) {
+        let subject = directory.join("subject");
+        std::fs::write(&subject, "synthetic-subject").unwrap();
+        let credentials = directory.join("credentials.json");
+        std::fs::write(
+            &credentials,
+            json!({
+                "type": "external_account",
+                "audience": "identitynamespace:synthetic-pool:synthetic-provider",
+                "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+                "token_url": format!("{}/exchange", server.uri()),
+                "credential_source": {"file": subject, "format": {"type": "text"}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS", credentials);
+    }
+
+    #[tokio::test]
+    async fn vertex_bearer_comes_from_the_ambient_credentials() {
+        std::env::remove_var("GATEWAY_FAKE_TOKEN");
+        let server = MockServer::start().await;
+        let directory = std::env::temp_dir().join(format!("gateway-adc-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        exchange_credentials(&directory, &server);
+        Mock::given(method("POST"))
+            .and(path("/exchange"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "synthetic-bearer", "token_type": "Bearer", "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+        let provider = super::adc_token_provider().await.unwrap();
+        assert_eq!(provider.token().await.unwrap(), "synthetic-bearer");
+
+        // A credential that stops being honored is an error, never a stale or empty bearer.
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/exchange"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "synthetic-bearer", "token_type": "Bearer", "expires_in": 0
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let expiring = super::adc_token_provider().await.unwrap();
+        assert!(expiring.token().await.is_err());
+
+        std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS", directory.join("absent"));
+        assert!(super::adc_token_provider().await.is_err());
+        std::env::set_var("GATEWAY_FAKE_TOKEN", "1");
+        let local = super::adc_token_provider().await.unwrap();
+        assert_eq!(local.token().await.unwrap(), "unused");
+        std::env::remove_var("GATEWAY_FAKE_TOKEN");
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

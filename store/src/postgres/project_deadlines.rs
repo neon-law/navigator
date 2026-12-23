@@ -788,8 +788,9 @@ mod tests {
             assert!(overlap.to_string().contains("overlaps another Project appointment"), "{overlap}");
 
             // A proposed hearing later that day is checked against the owner's cap before review.
+            let slot_start = DateTime::parse_from_rfc3339("2026-12-03T15:00:00-05:00").unwrap();
             let slot = super::AppearanceSlot {
-                start: DateTime::parse_from_rfc3339("2026-12-03T15:00:00-05:00").unwrap(),
+                start: slot_start,
                 court_hearing: true,
                 details: None,
             };
@@ -798,6 +799,20 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(capped.to_string().contains("daily hearing cap of 1 already reached on 2026-12-03"), "{capped}");
+            let mut check = async |start: DateTime<chrono::FixedOffset>| {
+                let slot = super::AppearanceSlot { start, court_hearing: true, details: None };
+                super::check_appearance_slot(&mut conn, project_id, Uuid::now_v7(), None, slot)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+            };
+            let last = chrono::DateTime::<chrono::Utc>::MAX_UTC.fixed_offset();
+            assert!(check(last).await.contains("supported calendar range"));
+            sqlx::query("UPDATE project SET calendar_timezone='Sample/Nowhere'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(check(slot_start).await.contains("time zone"));
         }).await;
     }
 
@@ -907,6 +922,36 @@ mod tests {
         let audit = crate::tasks::list_events(&pg, prep[0].id).await.unwrap();
         assert_eq!(audit.len(), 1);
         assert_eq!(audit[0].actor_person_id, owner);
+
+        // A preparation Task nobody can own, name, or store is refused.
+        let outline = |title: String| PreparationDeadline {
+            title,
+            due_at: DateTime::parse_from_rfc3339("2026-10-21T17:00:00Z").unwrap(),
+            effort_minutes: 30,
+        };
+        let mut unprepared = created.clone();
+        unprepared.id = Uuid::now_v7();
+        let prepare = async |title: String, actor| {
+            let mut tx = pg.pool().begin().await.unwrap();
+            super::persist_preparation(&mut tx, &unprepared, &[outline(title)], actor)
+                .await
+                .unwrap_err()
+        };
+        let unsigned = prepare("Exhibits".into(), None).await;
+        assert!(unsigned.to_string().contains("signed-in lawyer"));
+        let unnamed = prepare("x".repeat(301), Some(owner)).await;
+        assert!(matches!(unnamed, DeadlineError::Invalid(_)));
+        crate::test_support::refuse_writes(&pg, "project_task").await;
+        let unstored = prepare("Exhibits".into(), Some(owner)).await;
+        assert!(matches!(unstored, DeadlineError::Postgres(_)));
+        crate::test_support::accept_writes(&pg, "project_task").await;
+        assert_eq!(
+            crate::tasks::list_for_project(&pg, project_id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
         let replayed = persist(&pg, created.id, project_id, &row, false, Some(owner))
             .await
             .unwrap();

@@ -966,6 +966,48 @@ mod tests {
     }
 
     #[test]
+    fn a_root_numbered_in_letters_stays_text_with_a_diagnostic() {
+        let document = model(
+            vec![paragraph("p0", Some(0), "clause")],
+            vec![level(0, "upperLetter", "%1.")],
+        );
+        let canonical = document.canonical_outline();
+        let block = &canonical.stories[0].blocks[0];
+        assert_eq!(block.kind, CanonicalBlockKind::Paragraph);
+        assert!(block.outline.is_none());
+        assert_eq!(canonical.scheme, None);
+        assert_eq!(canonical.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn a_nested_table_adds_no_text_and_a_comment_range_keeps_its_id() {
+        let cell = |blocks| TableRow {
+            cells: vec![TableCell { blocks }],
+        };
+        let table = |rows| Table {
+            anchor: "table".into(),
+            style_id: None,
+            rows,
+            revisions: Vec::new(),
+        };
+        let inner = table(vec![cell(vec![paragraph("inner", None, "inner")])]);
+        let outer = table(vec![cell(vec![
+            paragraph("outer", None, "outer"),
+            Block::Table(inner),
+        ])]);
+        assert_eq!(super::table_text(&outer), "outer");
+        for inline in [
+            Inline::CommentRangeStart { id: "4".into() },
+            Inline::CommentRangeEnd { id: "4".into() },
+        ] {
+            assert!(matches!(
+                super::canonical_inline(&inline),
+                crate::outline::CanonicalInline::CommentReference { id } if id == "4"
+            ));
+        }
+    }
+
+    #[test]
     fn retains_typed_blocks_and_inline_anchors_in_document_order() {
         let mut table = Table {
             anchor: "table-1".into(),

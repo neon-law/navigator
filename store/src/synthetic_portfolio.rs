@@ -2226,6 +2226,30 @@ mod tests {
         None
     }
 
+    /// A process that does not disclose simulated matters writes nothing,
+    /// whatever target it was given.
+    #[tokio::test]
+    async fn an_undisclosed_process_plans_and_applies_nothing() {
+        crate::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let storage = fs_storage().await;
+            let target = Some(STAGING_TARGET);
+            assert!(dry_run(&db, &storage, Production, target).await.is_err());
+            assert!(apply(&db, &storage, Production, target).await.is_err());
+            assert_eq!(
+                verify_target(target, Production, undisclosed),
+                Err(PortfolioTargetError::NotDisclosedSimulated)
+            );
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let opened: i64 = sqlx::query_scalar("SELECT count(*) FROM project")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(opened, 0);
+        })
+        .await;
+    }
+
     /// The whole refusal boundary, pure and cluster/store-free: only the
     /// exact literal `staging` is ever accepted, and even that is refused
     /// unless the deployment already discloses simulated matters.

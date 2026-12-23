@@ -298,6 +298,71 @@ mod tests {
         assert_eq!(due, [Uuid::from_u128(1), Uuid::from_u128(4)]);
     }
 
+    /// The reviewer's own calendar holds one confirmed consultation with the member.
+    struct BookedCalendar;
+
+    #[async_trait::async_trait]
+    impl cloud::AttorneyCalendars for BookedCalendar {
+        async fn free_busy(
+            &self,
+            _: &str,
+            _: &[String],
+            _: chrono::DateTime<chrono::FixedOffset>,
+            _: chrono::DateTime<chrono::FixedOffset>,
+        ) -> Result<Vec<cloud::CalendarWindow>, cloud::CalendarError> {
+            Ok(Vec::new())
+        }
+
+        async fn events(
+            &self,
+            _: &str,
+            _: &str,
+            _: chrono::DateTime<chrono::FixedOffset>,
+            _: chrono::DateTime<chrono::FixedOffset>,
+        ) -> Result<cloud::EventRead, cloud::CalendarError> {
+            let start = Utc::now() + Duration::days(3);
+            let event = serde_json::from_value(serde_json::json!({
+                "id": "booked-consultation", "summary": "Consultation", "status": "confirmed",
+                "created": Utc::now().to_rfc3339(),
+                "organizer": { "self": true }, "attendees": [{ "email": "juniper@example.test" }],
+                "start": { "dateTime": start.to_rfc3339() },
+                "end": { "dateTime": (start + Duration::minutes(30)).to_rfc3339() }
+            }))
+            .unwrap();
+            Ok(cloud::EventRead::Events(vec![event]))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::integrations::IntegrationProviders for BookedCalendar {
+        async fn notion(
+            &self,
+            _: &store::application_store::ApplicationStore,
+            _: Uuid,
+        ) -> Result<std::sync::Arc<dyn cloud::NotionService>, crate::integrations::IntegrationError>
+        {
+            Err(crate::integrations::IntegrationError::CredentialUnusable)
+        }
+
+        async fn slack(
+            &self,
+            _: &store::application_store::ApplicationStore,
+            _: Uuid,
+        ) -> Result<std::sync::Arc<dyn cloud::SlackService>, crate::integrations::IntegrationError>
+        {
+            Err(crate::integrations::IntegrationError::CredentialUnusable)
+        }
+
+        async fn attorney_calendars(
+            &self,
+        ) -> Result<
+            std::sync::Arc<dyn cloud::AttorneyCalendars>,
+            crate::integrations::IntegrationError,
+        > {
+            Ok(std::sync::Arc::new(Self))
+        }
+    }
+
     /// A staged ARAG assignment and the member's direct first-contact email, for an Owner.
     async fn seed_first_contact(
         pg: &store::postgres::PostgresDb,
@@ -532,6 +597,40 @@ mod tests {
             .await;
             assert_eq!(waiting["calendar_checked"], false);
             assert_eq!(waiting["consult_booked"], serde_json::json!([]));
+
+            store::attorney_calendars::register(
+                &pg,
+                actor,
+                "saffron-reviewer@example.test",
+                store::attorney_calendars::CalendarKind::Primary,
+            )
+            .await
+            .unwrap();
+            let mut connected = state.clone();
+            connected.integration_providers = std::sync::Arc::new(BookedCalendar);
+            let mut session = session;
+            session.email = Some("saffron-reviewer@example.test".into());
+            store::test_support::refuse_writes(&pg, "plan_first_contact").await;
+            let unsaved = reconcile(State(connected.clone()), LawyerSession(session.clone())).await;
+            assert!(matches!(unsaved, Err(ApiError::Db(_))));
+            store::test_support::accept_writes(&pg, "plan_first_contact").await;
+            let booked = body(
+                reconcile(State(connected.clone()), LawyerSession(session.clone()))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(booked["calendar_checked"], true);
+            assert_eq!(booked["consult_booked"], serde_json::json!([id]));
+            assert_eq!(booked["follow_up_due"], serde_json::json!([]));
+            // A recorded booking no longer waits.
+            let settled = body(
+                reconcile(State(connected), LawyerSession(session))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(settled["consult_booked"], serde_json::json!([]));
         })
         .await;
     }

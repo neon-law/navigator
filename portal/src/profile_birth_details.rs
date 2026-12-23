@@ -152,6 +152,7 @@ mod tests {
 
     /// Only Vesta's browser session reaches the store; each outcome returns to the matching profile.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn the_doors_save_and_remove_only_on_vesta_for_the_signed_person() {
         store::test_support::with_native_application_fixture(|db, pg| async move {
             let person = store::test_support::ensure_person(
@@ -230,6 +231,17 @@ mod tests {
                     location(&lost),
                     "/portal/profile?birth_details=unavailable#birth-details"
                 );
+                let away = Box::pin(async {
+                    let mut state = state.clone();
+                    state.application_store =
+                        store::application_store::ApplicationStore::uninitialized();
+                    let client = || session(Some(person.id), store::persons::Role::Client);
+                    let saved = save(State(state.clone()), client(), Ok(Form(form()))).await;
+                    let removed = remove(State(state), client()).await;
+                    location(&saved).contains("unavailable")
+                        && location(&removed).contains("unavailable")
+                });
+                assert!(store::faulty_postgres::refused_while_unavailable(&pg, away).await);
                 let unknown = save(
                     State(state.clone()),
                     session(Some(Uuid::now_v7()), store::persons::Role::Client),

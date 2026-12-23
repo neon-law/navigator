@@ -163,13 +163,6 @@ fn has_space_in_emphasis(bytes: &[u8]) -> bool {
             i += 1;
             continue;
         };
-        if close == inner_start {
-            // Empty pair `**` or `__`-style would have been a longer
-            // run, so this is `*` immediately followed by `*` — odd
-            // input. Skip.
-            i = close + 1;
-            continue;
-        }
         let leading_space = bytes[inner_start] == b' ' || bytes[inner_start] == b'\t';
         let trailing_space = bytes[close - 1] == b' ' || bytes[close - 1] == b'\t';
         if leading_space || trailing_space {

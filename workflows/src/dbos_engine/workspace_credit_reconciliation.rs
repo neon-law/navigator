@@ -93,8 +93,17 @@ async fn export_variance(
         ReconcileError::Read
     })?;
     let client = billing::BillingClient::new(query.project.clone(), token);
+    variance_from(&client, &query.tables, month, book).await
+}
+
+async fn variance_from(
+    client: &billing::BillingClient,
+    tables: &[String],
+    month: NaiveDate,
+    book: &MonthBook,
+) -> Result<Variance, ReconcileError> {
     let mut skus = Vec::new();
-    for table in &query.tables {
+    for table in tables {
         skus.extend(
             client
                 .partner_model_month(table, &month.format("%Y%m").to_string())
@@ -417,5 +426,48 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), schedule(workflow, stop))
             .await
             .unwrap();
+    }
+
+    /// Every export table counts toward the month, and one that cannot be read
+    /// fails the reconciliation instead of understating the bill.
+    #[tokio::test]
+    async fn the_variance_adds_every_export_table_and_refuses_an_unreadable_one() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let client = |server: &MockServer| {
+            billing::BillingClient::new(
+                "example-project",
+                Arc::new(billing::gcp_cost::StaticToken("synthetic".into())),
+            )
+            .with_base_url(server.uri())
+        };
+        let tables = ["p.ds.first".to_owned(), "p.ds.second".to_owned()];
+        let book = MonthBook {
+            completion_debit_micros: 100_000_000,
+            ..MonthBook::default()
+        };
+        let export = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jobComplete": true,
+                "rows": [{ "f": [{ "v": "USD" }, { "v": "Claude Sonnet 5.5 Output Tokens" },
+                                 { "v": "50.000000" }] }]
+            })))
+            .expect(2)
+            .mount(&export)
+            .await;
+        let variance = variance_from(&client(&export), &tables, month(), &book)
+            .await
+            .unwrap();
+        assert_eq!(variance.alert, None);
+
+        let refused = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&refused)
+            .await;
+        assert!(matches!(
+            variance_from(&client(&refused), &tables, month(), &book).await,
+            Err(ReconcileError::Read)
+        ));
     }
 }

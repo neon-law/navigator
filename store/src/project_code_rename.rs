@@ -463,6 +463,39 @@ mod tests {
             ));
 
             let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            // Someone already pointed the Project at its renamed repository;
+            // any other address is left for a person to resolve.
+            let address = |code: &str| format!("https://forge.example/synthetic-firm/{code}");
+            let follow_ups = serde_json::json!([{
+                "target": "repository_url",
+                "from": address(&project.code),
+                "to": address("synthetic-renamed"),
+            }]);
+            sqlx::query("UPDATE project_code_rename SET follow_ups=$2 WHERE id=$1")
+                .bind(renamed.job.id)
+                .bind(follow_ups)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let apply = async |current: String| {
+                sqlx::query("UPDATE project SET repository_url=$2 WHERE id=$1")
+                    .bind(project.id)
+                    .bind(current)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                super::apply_repository_url(&pg, renamed.job.id).await
+            };
+            assert!(matches!(
+                apply(address("elsewhere")).await,
+                Err(RenameCodeError::RepositoryUrlChanged)
+            ));
+            let done = apply(address("synthetic-renamed")).await.unwrap();
+            assert!(done.pending().is_empty());
+            sqlx::query("UPDATE project_code_rename SET completed_at=NULL")
+                .execute(pg.pool())
+                .await
+                .unwrap();
             let second_open_job = sqlx::query(
                 "INSERT INTO project_code_rename (project_id, firm_id, old_code, new_code, follow_ups)
                  SELECT project_id, firm_id, new_code, 'synthetic-third', follow_ups
@@ -480,6 +513,8 @@ mod tests {
             sqlx::query(firm).execute(pg.pool()).await.unwrap();
             let taken = sqlx::query(firm).execute(pg.pool()).await.unwrap_err();
             assert!(matches!(rename_write(taken), RenameCodeError::CodeTaken));
+            let missing = sqlx::query("SELECT missing").execute(pg.pool()).await.unwrap_err();
+            assert!(matches!(rename_write(missing), RenameCodeError::Db(_)));
             assert!(matches!(
                 rename_write(sqlx::Error::PoolClosed),
                 RenameCodeError::Db(_)

@@ -688,6 +688,15 @@ mod tests {
         join_base, validate_asset_base_url, Aspect, Theme, GALLERY, SAME_ORIGIN_BUCKET_ROUTE,
     };
 
+    #[test]
+    fn only_a_numeric_weight_or_range_reaches_the_font_declaration() {
+        let weight = |weight: &str| super::weighted_font_face_css("Sample", "/a.woff2", weight);
+        assert!(weight("200 800").contains("font-weight:200 800;"));
+        for refused in ["", "bold", "100 200 300", "400;color:red"] {
+            assert!(weight(refused).contains("font-weight:400;"), "{refused}");
+        }
+    }
+
     /// `font_face_css` emits both weights under the given family name, so a
     /// second licensed brand font (DeleteYourData.com's Plus Jakarta Sans) is
     /// a new call with its own family name and URLs, not a copy of GORP's

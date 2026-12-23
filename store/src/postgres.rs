@@ -140,10 +140,10 @@ pub fn embedded_migrator() -> Migrator {
     )
 }
 #[cfg(any(test, feature = "test-support"))]
-tokio::task_local! { static TEST_POSTGRES: PostgresDb; }
+tokio::task_local! { pub(crate) static TEST_POSTGRES: Option<PostgresDb>; }
 
 // Application callbacks carry their existing owning pool across executor task boundaries.
-tokio::task_local! { static APPLICATION_POSTGRES: PostgresDb; }
+tokio::task_local! { pub(crate) static APPLICATION_POSTGRES: PostgresDb; }
 
 const APPLICATION_ADMISSION_TTL: Duration = Duration::from_secs(30);
 
@@ -176,7 +176,7 @@ impl PostgresDb {
         pg: Self,
         future: impl std::future::Future<Output = T>,
     ) -> impl std::future::Future<Output = T> {
-        Box::pin(TEST_POSTGRES.scope(pg, future))
+        Box::pin(TEST_POSTGRES.scope(Some(pg), future))
     }
 
     /// Bind an owned application pool inside the callback that performs its work.
@@ -268,7 +268,7 @@ impl PostgresDb {
         static POOL: tokio::sync::OnceCell<PostgresDb> = tokio::sync::OnceCell::const_new();
         #[cfg(any(test, feature = "test-support"))]
         if let Ok(pg) = TEST_POSTGRES.try_with(Clone::clone) {
-            return Ok(pg);
+            return pg.ok_or(PostgresError::Connection);
         }
         POOL.get_or_try_init(|| Box::pin(Self::connect_env()))
             .await

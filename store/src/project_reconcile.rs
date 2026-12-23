@@ -864,4 +864,16 @@ mod tests {
             vec!["no-repository-url", "repository-name-is-not-code"]
         );
     }
+
+    #[test]
+    fn a_url_that_names_no_repository_is_invalid_and_the_report_says_what_it_compared() {
+        let report = reconcile(
+            &[row("sample-matter", Some("https://forge.example/.git"))],
+            None,
+        );
+        assert_eq!(kinds(&report.findings), ["repository-url-invalid"]);
+        let reported = serde_json::to_value(&report).unwrap();
+        assert_eq!(reported["compared_against_deployment_forge"], false);
+        assert_eq!(reported["reconciled"], false);
+    }
 }

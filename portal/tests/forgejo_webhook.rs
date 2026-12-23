@@ -790,3 +790,89 @@ async fn a_failing_journal_never_acknowledges_a_delivery() {
     assert_eq!(post_signed(&fixture, &push).await, StatusCode::OK);
     assert_eq!(fixture.consumer.calls().len(), 1);
 }
+
+/// Every journal statement a delivery needs is reported when it fails, so
+/// Forgejo keeps the push, and a delivery another worker finished is not
+/// consumed twice.
+#[tokio::test]
+async fn a_lost_journal_statement_is_reported_and_a_finished_delivery_is_not_repeated() {
+    let Some(fixture) = fixture(0).await else {
+        return;
+    };
+    let state = portal::test_support::app_state(
+        store::application_store::ApplicationStore::uninitialized(),
+    )
+    .await;
+    let deliver = |pg: store::postgres::PostgresDb, ref_name: &str| {
+        let mut body: serde_json::Value = serde_json::from_slice(&push_body(ref_name)).unwrap();
+        let after = format!("{}00000000", Uuid::new_v4().simple());
+        body["after"] = after.into();
+        let body = body.to_string().into_bytes();
+        let mut state = state.clone();
+        state.forgejo_webhook_secret = Some(PATH_SECRET.into());
+        state.forgejo_webhook_hmac_key = Some(fixture.hmac_key.clone());
+        state.forgejo_push_store = Some(std::sync::Arc::new(pg));
+        state.forgejo_push_consumer = fixture.consumer.clone();
+        let signature =
+            portal::webhook_auth::sign_hmac_sha256_hex(fixture.hmac_key.as_bytes(), &body);
+        let app = portal::router(state);
+        Box::pin(async move { post_with(&app, &body, Some(&signature)).await })
+    };
+    for ref_name in ["refs/heads/main", "refs/heads/topic"] {
+        let mut unreported =
+            store::faulty_postgres::unreported_failures(&fixture.pg, &mut |_, pg| {
+                let answer = deliver(pg, ref_name);
+                Box::pin(async move { answer.await == StatusCode::INTERNAL_SERVER_ERROR })
+            })
+            .await;
+        // The page Brand lookup admits its database first and falls back when it cannot.
+        unreported.retain(|sql| {
+            ![
+                "database_origin",
+                "database_recovery",
+                "mirror_backfill_run",
+            ]
+            .iter()
+            .any(|admission| sql.contains(admission))
+        });
+        assert_eq!(unreported, [""; 0]);
+    }
+
+    let consumed = fixture.consumer.calls().len();
+    let refused = store::faulty_postgres::refused_after_interleaving(
+        &fixture.pg,
+        "pg_try_advisory_xact_lock",
+        "UPDATE forgejo_push_webhook_journal SET status='delivered'",
+        &mut |_, pg| {
+            let answer = deliver(pg, "refs/heads/main");
+            Box::pin(async move { answer.await != StatusCode::OK })
+        },
+    )
+    .await;
+    assert!(!refused);
+    assert_eq!(fixture.consumer.calls().len(), consumed);
+}
+
+/// A sweep that cannot record what became of a receipt leaves it for the next one.
+#[tokio::test]
+async fn a_sweep_that_cannot_record_an_outcome_leaves_the_receipt_for_the_next() {
+    use store::test_support::{accept_writes, refuse_writes};
+    const JOURNAL: &str = "forgejo_push_webhook_journal";
+    let Some(fixture) = fixture(0).await else {
+        return;
+    };
+    let unreadable = journal_pending(&fixture.pg, "refs/heads/push/aaa", "not json".into()).await;
+    let topic_body = String::from_utf8(push_body("refs/heads/topic")).unwrap();
+    let topic = journal_pending(&fixture.pg, "refs/heads/topic", topic_body).await;
+    let state = fixture_state(&fixture).await;
+    refuse_writes(&fixture.pg, JOURNAL).await;
+    portal::forgejo_webhook::replay_pending_receipts(&state, 100)
+        .await
+        .unwrap();
+    accept_writes(&fixture.pg, JOURNAL).await;
+    let waiting = forgejo_push_webhook_journal::reconsumable_receipts(&fixture.pg, 100)
+        .await
+        .unwrap();
+    let waiting: Vec<_> = waiting.into_iter().map(|receipt| receipt.id).collect();
+    assert_eq!(waiting, [unreadable.id, topic.id]);
+}

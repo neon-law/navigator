@@ -439,15 +439,22 @@ mod tests {
             ("GIT_CONFIG_KEY_1", "credential.helper"),
             ("GIT_CONFIG_VALUE_1", helper.as_str()),
         ];
-        let origin = "https://forge.invalid:3443";
-        let expires = chrono::Utc::now().timestamp() + 600;
+        for origin in ["https://forge.invalid:3443", "https://forge.invalid"] {
+            approved_and_read_back(origin, &env);
+        }
         let token = uuid::Uuid::new_v4().to_string();
-        approve_git_credential(origin, "synthetic-operator", &token, expires, &env).unwrap();
+        let expires = chrono::Utc::now().timestamp() + 600;
+        assert!(approve_git_credential("ftp://forge.invalid", "u", &token, expires, &env).is_err());
         assert!(std::fs::read_to_string(&store)
             .unwrap()
             .contains("forge.invalid"));
-        assert_eq!(git_credential_token(origin, &env).unwrap(), token);
-        assert!(approve_git_credential("ftp://forge.invalid", "u", &token, expires, &env).is_err());
+    }
+
+    fn approved_and_read_back(origin: &str, env: &[(&str, &str)]) {
+        let expires = chrono::Utc::now().timestamp() + 600;
+        let token = uuid::Uuid::new_v4().to_string();
+        approve_git_credential(origin, "synthetic-operator", &token, expires, env).unwrap();
+        assert_eq!(git_credential_token(origin, env).unwrap(), token);
     }
 
     #[test]

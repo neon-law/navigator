@@ -379,6 +379,17 @@ pub(crate) mod tests {
                 .is_empty());
         }
 
+        #[test]
+        fn a_note_says_something_within_its_limit() {
+            assert!(estimate("After the answer").validate().is_ok());
+            for note in [" ".to_owned(), "x".repeat(2_001)] {
+                assert!(matches!(
+                    estimate(&note).validate(),
+                    Err(OutcomeEstimateError::Invalid("note"))
+                ));
+            }
+        }
+
         #[tokio::test]
         async fn the_newest_estimate_wins_and_the_rest_stay_as_history() {
             let (options, database) = fresh_schema().await;

@@ -1613,6 +1613,20 @@ mod tests {
             super::parse_email(raw).unwrap().transaction_id.as_deref(),
             Some("TEST-7423")
         );
+        // Without either number there is nothing to record the notice under.
+        let unnamed = EfspEmail {
+            transaction_id: None,
+            envelope: None,
+            ..super::parse_email(raw).unwrap()
+        };
+        let error = unnamed.key(Some("F-1")).unwrap_err();
+        assert!(error.to_string().contains("no e-filing envelope"));
+        let blank = EfspEmail {
+            envelope: Some("TEST-4242".into()),
+            ..unnamed
+        };
+        let error = blank.key(Some(" ")).unwrap_err();
+        assert!(error.to_string().contains("lead filing id is required"));
     }
 
     #[test]

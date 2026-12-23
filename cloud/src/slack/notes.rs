@@ -259,6 +259,14 @@ mod tests {
             .post_private_note("C1", "key", "note")
             .await;
         assert!(matches!(refused, Err(SlackError::Api)));
+        let other = json!({"ok": true, "messages": [
+            {"ts": "42.000001", "text": "another note", "metadata": note_metadata("key")}
+        ]});
+        let server = slack_with(other, posted.clone(), link.clone()).await;
+        let conflict = client_of(&server)
+            .post_private_note("C1", "key", "note")
+            .await;
+        assert!(matches!(conflict, Err(SlackError::NoteKeyConflict)));
         let truncated = json!({"ok": true, "messages": [], "has_more": true});
         let server = slack_with(truncated, posted.clone(), link.clone()).await;
         let unknown = client_of(&server)

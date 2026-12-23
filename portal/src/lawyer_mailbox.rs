@@ -224,6 +224,12 @@ mod tests {
         };
         assert!(Config::from_lookup(env).is_some());
         assert!(Config::from_lookup(|_| None).is_none());
+        // A list of separators names no mailbox.
+        let blank = |key: &str| match key {
+            "NAVIGATOR_LAWYER_MAILBOXES" => Some(" , ".to_string()),
+            other => env(other),
+        };
+        assert!(Config::from_lookup(blank).is_none());
         assert!(Config::from_lookup(|key| {
             if key == "NAVIGATOR_LAWYER_MAILBOXES" {
                 Some("nick@neonlaw.com".to_string())

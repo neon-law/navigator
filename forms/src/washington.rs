@@ -595,6 +595,13 @@ mod tests {
             "Car: access unconfirmed (Party)"
         );
         assert!(!out.contains_key(&format!("{FUND_ACCESS}.third_amount")));
+        let counted = fin(r#"[{"asset":"Bond","holder":"Party","amount":7,"accessible":"no"}]"#);
+        assert_eq!(
+            counted.unwrap().unwrap()[&format!("{FUND_ACCESS}.first_amount")],
+            "7"
+        );
+        let unasked = form_answers(FINANCIAL_STATEMENT, &[], &Answers::new());
+        assert!(unasked.unwrap().unwrap().is_empty());
         assert_eq!(
             reason(fin("not json")),
             "record the asset, holder, known amount and access"

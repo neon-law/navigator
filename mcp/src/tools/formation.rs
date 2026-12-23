@@ -478,4 +478,159 @@ mod tests {
         })
         .await;
     }
+
+    async fn admitted(matter: &crate::test_fixtures::FirmMatter) -> McpState {
+        crate::test_fixtures::wear_published_brand(matter).await;
+        McpState::new(
+            matter.db.clone(),
+            std::sync::Arc::new(workflows::InMemoryRuntime::new()),
+        )
+    }
+
+    /// A lawyer drafts only on an open client Project they work on, and only
+    /// that Project's own formation answers.
+    #[tokio::test]
+    async fn a_client_draft_is_found_only_on_the_lawyers_own_project() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let state = admitted(&m).await;
+            let draft = async |owner, project, selected| {
+                client_draft(&state, owner, project, selected)
+                    .await
+                    .err()
+                    .unwrap()
+                    .to_string()
+            };
+            let missing = |what: &str| ToolError::NotFound(what.into()).to_string();
+            assert_eq!(
+                draft(Uuid::now_v7(), m.project, None).await,
+                missing("Person")
+            );
+            assert_eq!(
+                draft(m.lawyer, m.project, None).await,
+                missing("Project"),
+                "a matter with no client DRI has no respondent"
+            );
+
+            let client = store::persons::create(
+                &m.db,
+                &store::persons::NewPerson::with_role(
+                    "Sample Client",
+                    crate::test_fixtures::email(),
+                    store::persons::Role::Client,
+                ),
+            )
+            .await
+            .unwrap()
+            .id;
+            store::participation::add_participant(
+                &m.db,
+                &store::participation::AddParticipantCommand {
+                    project_id: m.project,
+                    person_id: client,
+                    dri: store::participation::DriRequest::Designate(
+                        store::projects::DriSide::Client,
+                    ),
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                draft(m.lawyer, m.project, Some(Uuid::now_v7())).await,
+                missing("formation")
+            );
+            let other = store::templates::save_version(
+                &m.db,
+                None,
+                "sample__other",
+                store::templates::Version {
+                    title: "Sample Other".into(),
+                    respondent_type: "person".into(),
+                    asset_id: None,
+                    form_code: None,
+                    kind: Some("onboarding".into()),
+                    source_commit_sha: None,
+                },
+            )
+            .await
+            .unwrap()
+            .into_model();
+            let notation = store::notations::create(
+                &m.db,
+                &store::notations::NewNotation::new(other.id, client, m.project, "BEGIN"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                draft(m.lawyer, m.project, Some(notation.id)).await,
+                missing("formation"),
+                "another Template's Notation is not a formation"
+            );
+        })
+        .await;
+    }
+
+    /// Starting never guesses between two businesses: the caller is shown
+    /// both drafts and names one.
+    #[tokio::test]
+    async fn starting_beside_two_drafts_asks_which_formation() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(store::test_support::MemoryStorage::default());
+            let mut state = McpState::new(
+                db.clone(),
+                std::sync::Arc::new(workflows::InMemoryRuntime::new()),
+            );
+            state.storage = Some(storage.clone());
+            let owner = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Sample Client", crate::test_fixtures::email()),
+            )
+            .await
+            .unwrap()
+            .id;
+            let start = async || call(&state, owner, None, START, &Value::Null).await;
+            assert!(matches!(
+                start().await,
+                Err(ToolError::NotFound(what)) if what == "Nevada LLC Formation"
+            ));
+
+            store::seed::seed_canonical(&db, &storage).await.unwrap();
+            let first = start().await.unwrap();
+            let pg = db.postgres().await.unwrap();
+            let brand = views::brand::brand_key().as_str();
+            let drafts = async || {
+                personal_projects::formations(&pg, owner, brand)
+                    .await
+                    .unwrap()
+            };
+            let seen = drafts().await[0].id;
+            assert_eq!(first["structuredContent"]["notation_id"], json!(seen));
+            let template = store::templates::resolve(&db, None, FORMATION)
+                .await
+                .unwrap()
+                .unwrap();
+            personal_projects::start_formation(
+                &pg,
+                owner,
+                brand,
+                template.id,
+                json!({}),
+                Some(seen),
+            )
+            .await
+            .unwrap();
+            let offered = start().await.unwrap();
+            assert_eq!(offered["structuredContent"]["status"], "choose_formation");
+            let choices = offered["structuredContent"]["formations"]
+                .as_array()
+                .unwrap()
+                .clone();
+            assert_eq!(choices.len(), 2);
+            assert_eq!(drafts().await.len(), 2, "asking opens no third draft");
+        })
+        .await;
+    }
 }

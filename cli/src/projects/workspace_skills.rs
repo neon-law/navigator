@@ -1994,6 +1994,30 @@ mod tests {
         )
         .await;
         assert!(neon.is_empty());
+
+        // Signed in, an unnamed checkout takes the Firm of its own Project.
+        let firm = uuid::Uuid::from_u128(3);
+        crate::projects::test_login::serve(&host, &elsewhere.uri());
+        crate::projects::test_login::answer(
+            &elsewhere,
+            "GET",
+            "/app/api/projects",
+            200,
+            serde_json::json!([{"id": uuid::Uuid::from_u128(4), "code": "unnamed",
+                "firm_id": firm, "brand": BrandKey::Daybridge.as_str()}]),
+        )
+        .await;
+        let mut every_host_read = true;
+        let firms = read_brand_hosted_firms(
+            &host,
+            &[&named, &unnamed],
+            &mut Report::default(),
+            &mut unresolved,
+            &mut every_host_read,
+        )
+        .await;
+        assert_eq!(firms, BTreeMap::from([("unnamed".to_owned(), firm)]));
+        assert!(every_host_read);
     }
 
     fn project(root: &Path, code: &str, firm: &str) {

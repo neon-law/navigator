@@ -57,12 +57,20 @@ pub(super) fn register(
         let table = table.clone();
         async move { table.aggregate(date).await }
     })?;
-    Ok(Box::new(move |stop| {
+    Ok(starter(workflow, Utc::now))
+}
+
+/// Report yesterday's partition at 13:00 UTC, after the export has settled.
+fn starter(
+    workflow: Workflow,
+    clock: impl Fn() -> chrono::DateTime<Utc> + Send + 'static,
+) -> super::ScheduleStarter {
+    Box::new(move |stop| {
         tokio::spawn(super::daily::run(
             WORKFLOW,
             NaiveTime::from_hms_opt(13, 0, 0).unwrap_or(NaiveTime::MIN),
             super::daily::LateStart::CatchUp,
-            Utc::now,
+            clock,
             stop,
             move |slot| {
                 let workflow = workflow.clone();
@@ -82,7 +90,7 @@ pub(super) fn register(
                 }
             },
         ))
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -154,6 +162,38 @@ mod tests {
                 assert!(report.totals.is_empty());
             }
             assert_eq!(reads.load(Ordering::SeqCst), 2);
+            runtime.shutdown().await;
+        })
+        .await;
+    }
+
+    /// The afternoon run reports the day before it, once.
+    #[tokio::test]
+    async fn the_schedule_reports_the_day_before_its_slot() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let runtime = dbos::DBOS::new(super::super::config(url.as_str(), "daily-cost-test"));
+            let (read, mut days) = tokio::sync::mpsc::unbounded_channel();
+            let workflow = register_reader(&runtime, move |day| {
+                read.send(day).unwrap();
+                async { Ok(vec![]) }
+            })
+            .unwrap();
+            runtime.launch().await.unwrap();
+            let afternoon = NaiveDate::from_ymd_opt(2026, 11, 22)
+                .and_then(|day| day.and_hms_opt(14, 0, 0))
+                .unwrap()
+                .and_utc();
+            let stop = dbos::CancellationToken::new();
+            let running = starter(workflow, move || afternoon)(stop.clone());
+            let reported = tokio::time::timeout(std::time::Duration::from_secs(30), days.recv())
+                .await
+                .unwrap();
+            assert_eq!(reported, NaiveDate::from_ymd_opt(2026, 11, 21));
+            stop.cancel();
+            running.await.unwrap();
+            assert!(days.try_recv().is_err());
             runtime.shutdown().await;
         })
         .await;

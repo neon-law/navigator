@@ -2159,6 +2159,21 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn a_locally_running_brand_portal_opens_on_its_own_port() {
+        let port = "NAVIGATOR_LOCAL_DAYBRIDGE_PORT";
+        let restored = std::env::var_os(port);
+        let origin = || super::project_origin("daybridge", "http://localhost:20679/path");
+        std::env::set_var(port, "20680");
+        assert_eq!(origin().as_deref(), Some("http://localhost:20680"));
+        std::env::set_var(port, "not a port");
+        assert_eq!(origin(), None);
+        match restored {
+            Some(value) => std::env::set_var(port, value),
+            None => std::env::remove_var(port),
+        }
+    }
     /// LAW-329: a notation is filled from the Firm's office in its
     /// jurisdiction; a jurisdiction with no office falls back to the one
     /// default office, flagged so the fallback is never silent.
@@ -2379,6 +2394,31 @@ mod tests {
         // The compiled default is unchanged.
         assert_eq!(DEFAULT_BRANDING.firm_offices.len(), 4);
         assert!(DEFAULT_BRANDING.firm_attorneys.is_empty());
+    }
+
+    #[test]
+    fn a_configured_base_url_wins_over_the_request_and_a_blank_one_does_not() {
+        let restored = std::env::var_os("NAV_BASE_URL");
+        let base = || super::request_base_url(Some("other.example"));
+        std::env::set_var("NAV_BASE_URL", "https://app.example.test");
+        assert_eq!(base().as_deref(), Some("https://app.example.test"));
+        std::env::set_var("NAV_BASE_URL", "");
+        assert_eq!(base().as_deref(), Some("https://other.example"));
+        match restored {
+            Some(value) => std::env::set_var("NAV_BASE_URL", value),
+            None => std::env::remove_var("NAV_BASE_URL"),
+        }
+    }
+
+    #[test]
+    fn an_office_keeps_the_note_the_bundle_gives_it() {
+        let manifest: BrandManifest = serde_yaml::from_str(
+            "version: 1\nbrand:\n  firm_offices:\n    - state: Idaho\n      address: 1 Main St\n      note: By appointment\n    - state: Nevada\n      address: 2 Main St\n",
+        )
+        .unwrap();
+        let offices = Branding::from_manifest(&manifest).firm_offices;
+        assert_eq!(offices[0].note, Some("By appointment"));
+        assert_eq!(offices[1].note, None);
     }
 
     #[tokio::test]

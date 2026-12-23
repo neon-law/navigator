@@ -8760,6 +8760,14 @@ mod gate_helpers_tests {
         let inside = document_pointer_pass(dir.path(), &HashSet::new()).expect("walks");
         assert!(inside.is_empty());
 
+        // A pointer keeps its document's extension.
+        let bare = blobs.join("sample.yaml");
+        std::fs::copy(blobs.join("sample.pdf.yaml"), &bare).expect("copy");
+        let errors = document_pointer_pass(dir.path(), &HashSet::new()).expect("walks");
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("retain the document extension"));
+        std::fs::remove_file(bare).expect("remove");
+
         // A pointer that breaks its contract is reported at the pointer path.
         std::fs::write(
             blobs.join("broken.pdf.yaml"),
@@ -8797,6 +8805,17 @@ mod gate_helpers_tests {
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code.as_deref(), Some("C004"));
         assert!(errors[0].message.contains("C004"), "{}", errors[0].message);
+
+        // Bytes a pointer already records are not a new file to name.
+        let recorded = dir
+            .path()
+            .join("blobs/Client Production/complaint-annulment-2026-10-12.pdf.yaml");
+        std::fs::create_dir_all(recorded.parent().unwrap()).expect("mkdir");
+        std::fs::write(&recorded, "kind: exhibit\n").expect("write");
+        assert!(document_filename_pass(dir.path())
+            .expect("walks")
+            .is_empty());
+        std::fs::remove_file(recorded).expect("remove");
 
         // Renamed to the convention, the same tree passes.
         std::fs::rename(
@@ -10846,6 +10865,28 @@ mod gate_entry_tests {
         );
     }
 
+    /// A folder that names no Project answers neither the live check nor the
+    /// local byte check it starts with.
+    #[tokio::test]
+    async fn the_document_check_gate_refuses_a_checkout_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  name: example\n",
+        )
+        .unwrap();
+        assert_ne!(
+            super::run_document_check_gate(dir.path(), false, false).await,
+            ExitCode::SUCCESS
+        );
+        std::fs::create_dir(dir.path().join("blobs")).unwrap();
+        std::fs::write(dir.path().join("blobs/note.pdf.yaml"), "kind: [\n").unwrap();
+        assert_ne!(
+            super::run_document_check_gate(dir.path(), false, true).await,
+            ExitCode::SUCCESS
+        );
+    }
+
     /// A checkout whose reference is its own head changes no pointer.
     #[tokio::test]
     async fn a_changed_pointer_gate_with_no_pointer_changes_passes() {
@@ -10877,6 +10918,36 @@ mod gate_entry_tests {
         ]);
         assert_eq!(
             super::run_changed_pointer_gate(dir.path(), "HEAD").await,
+            ExitCode::SUCCESS
+        );
+
+        // A pointer the live Project does not hold fails the same gate.
+        std::fs::create_dir_all(dir.path().join("blobs")).unwrap();
+        std::fs::write(
+            dir.path().join("blobs/note.pdf.yaml"),
+            format!(
+                "kind: memo\nvisibility: internal\ncurrent_version:\n  version: 1\n  \
+                 asset_id: 00000000-0000-0000-0000-000000000001\n  \
+                 created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 1\n",
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
+        git(&["add", "blobs"]);
+        git(&[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=example@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "pointer",
+        ]);
+        assert_ne!(
+            super::run_changed_pointer_gate(dir.path(), "HEAD~1").await,
             ExitCode::SUCCESS
         );
     }
@@ -10935,6 +11006,18 @@ mod gate_entry_tests {
         std::fs::write(dir.path().join(".git"), "gitdir: /nowhere\n").unwrap();
         let gate = super::run_repository_gate(dir.path(), true, false);
         assert_eq!(gate, ExitCode::from(2));
+    }
+
+    /// An allowlist the audit cannot parse stops the pass instead of reading as
+    /// a tree with nothing to report.
+    #[test]
+    fn an_unusable_snapshot_allowlist_stops_the_audit_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::snapshot_audit_pass(dir.path()).unwrap().is_empty());
+        let allowlist = dir.path().join(crate::snapshot_audit::ALLOWLIST);
+        std::fs::create_dir_all(allowlist.parent().unwrap()).unwrap();
+        std::fs::write(&allowlist, "not toml").unwrap();
+        assert!(super::snapshot_audit_pass(dir.path()).is_err());
     }
 
     /// What the fixer can repair it repairs in place, and a clean result passes.

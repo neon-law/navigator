@@ -387,11 +387,15 @@ where
 /// `NAVIGATOR_DOCUMENTS_BUCKET`) so an upload can never accidentally
 /// write photos into the documents bucket.
 pub fn run_upload(dir: &Path, bucket: Option<String>) -> ExitCode {
+    upload_to(dir, bucket, None)
+}
+
+fn upload_to(dir: &Path, bucket: Option<String>, endpoint: Option<String>) -> ExitCode {
     with_bucket(
         "assets upload",
         bucket,
         ASSETS_BUCKET_ENV,
-        None,
+        endpoint,
         |storage, bucket| async move {
             let n = upload(&storage, dir).await?;
             println!("navigator: uploaded {n} variant(s) to gs://{bucket}/img");
@@ -405,11 +409,20 @@ pub fn run_upload(dir: &Path, bucket: Option<String>) -> ExitCode {
 /// family, so the tree never carries WOFF2 bytes — proprietary in GORP's case
 /// and merely redundant in the rest.
 pub fn run_upload_fonts(dir: &Path, bucket: Option<String>, family: &FontFamily) -> ExitCode {
+    upload_fonts_to(dir, bucket, family, None)
+}
+
+fn upload_fonts_to(
+    dir: &Path,
+    bucket: Option<String>,
+    family: &FontFamily,
+    endpoint: Option<String>,
+) -> ExitCode {
     with_bucket(
         "assets fonts upload",
         bucket,
         ASSETS_BUCKET_ENV,
-        None,
+        endpoint,
         |storage, bucket| async move {
             let n = upload_font_family(&storage, dir, family).await?;
             println!(
@@ -434,11 +447,19 @@ pub fn run_upload_fonts(dir: &Path, bucket: Option<String>, family: &FontFamily)
 /// can never bypass authorization. ADC auth; the `.otf` source is never
 /// committed.
 pub fn run_upload_desktop_fonts(dir: &Path, bucket: Option<String>) -> ExitCode {
+    upload_desktop_fonts_to(dir, bucket, None)
+}
+
+fn upload_desktop_fonts_to(
+    dir: &Path,
+    bucket: Option<String>,
+    endpoint: Option<String>,
+) -> ExitCode {
     with_bucket(
         "assets fonts upload-desktop",
         bucket,
         "NAVIGATOR_DOCUMENTS_BUCKET",
-        None,
+        endpoint,
         |storage, bucket| async move {
             let n = upload_gorp_otf_zip(&storage, dir).await?;
             println!("navigator: packaged {n} OTF face(s) → gs://{bucket}/{GORP_OTF_ZIP_KEY}");
@@ -1843,9 +1864,9 @@ mod tests {
         parse_image_refs, placeholder_bytes_for, published_asset_refs, reachable_image_keys,
         report_exit, resolve_public_origin, run_build, run_fetch_referenced, run_orphans, run_pull,
         run_upload, run_upload_desktop_fonts, run_upload_fonts, select, stub_referenced_content,
-        upload, upload_font_family, upload_gorp_otf_zip, verify_content,
-        verify_public_asset_origin, verify_public_asset_origin_embedded, verify_refs,
-        verify_refs_with_retry, verify_required_public_assets,
+        upload, upload_desktop_fonts_to, upload_font_family, upload_fonts_to, upload_gorp_otf_zip,
+        upload_to, verify_content, verify_public_asset_origin, verify_public_asset_origin_embedded,
+        verify_refs, verify_refs_with_retry, verify_required_public_assets,
         verify_required_public_assets_bucket, verify_storage_refs, AssetProbe, FetchReport,
         VerifyReport, ASSET_CACHE_CONTROL, BUCKET_FONT_FAMILIES, GORP_OTF_ZIP_KEY, GORP_SERIF,
     };
@@ -4609,5 +4630,56 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         assert_eq!(resolved(Some(" ")), Err(2));
         std::env::remove_var("NAVIGATOR_ASSET_BASE_URL");
         assert_eq!(resolved(None), Err(2));
+    }
+
+    /// Every object an upload command writes lands in the bucket it names,
+    /// and a storage refusal is the command's exit code.
+    #[test]
+    fn each_upload_command_writes_its_objects_and_reports_a_refusal() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::path_regex(
+                "^(/upload)?/storage/v1/b/fixture/o",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "selfLink": "http://localhost/", "mediaLink": "http://localhost/",
+                "name": "fixture", "id": "fixture", "bucket": "fixture",
+                "generation": "1", "metageneration": "1", "size": "1",
+            })))
+            .mount(&server)
+            .await;
+            server
+        });
+        let images = tempfile::tempdir().unwrap();
+        std::fs::write(images.path().join("hero-480w.jpg"), b"synthetic").unwrap();
+        let family = BUCKET_FONT_FAMILIES[0];
+        let faces = tempfile::tempdir().unwrap();
+        for face in family.files() {
+            std::fs::write(faces.path().join(face), b"synthetic").unwrap();
+        }
+        let desktop = tempfile::tempdir().unwrap();
+        for face in super::GORP_OTF_FILES {
+            std::fs::write(desktop.path().join(face), b"synthetic").unwrap();
+        }
+        let run = |bucket: &str| {
+            let bucket = || Some(bucket.to_owned());
+            [
+                upload_to(images.path(), bucket(), Some(server.uri())),
+                upload_fonts_to(faces.path(), bucket(), family, Some(server.uri())),
+                upload_desktop_fonts_to(desktop.path(), bucket(), Some(server.uri())),
+            ]
+        };
+        assert_eq!(run("fixture"), [ExitCode::SUCCESS; 3]);
+        let written = runtime
+            .block_on(server.received_requests())
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .map(|request| format!("{} {}", request.url, String::from_utf8_lossy(&request.body)))
+            .collect::<Vec<_>>();
+        assert_eq!(written.len(), 2 + family.files().count());
+        assert!(written.iter().any(|sent| sent.contains("hero-480w.jpg")));
+        assert_eq!(run("refused"), [ExitCode::from(2); 3]);
     }
 }

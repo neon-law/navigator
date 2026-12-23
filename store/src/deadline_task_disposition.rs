@@ -406,6 +406,47 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn an_all_day_deadline_keeps_its_date_and_an_untitled_or_unreadable_one_is_refused() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = test_support::seed_project_on_firm(&db, None, "Synthetic dates")
+                .await
+                .id;
+            let pg = PostgresDb::application().await.unwrap();
+            let actor = lawyer(&pg, Some(project)).await;
+            seed(&pg, project, "Call back", actor, "internal", "internal").await;
+            let mut deadline = preview(&db, project, false)
+                .await
+                .unwrap()
+                .candidates
+                .remove(0)
+                .deadline;
+            let zone = chrono_tz::America::Los_Angeles;
+            // The stored instant is still the evening before in Nevada.
+            let date = |day: &str| day.parse::<NaiveDate>().unwrap();
+            assert_eq!(civil_date(&deadline, zone).unwrap(), date("2026-12-11"));
+            let all_day = json!({"date": "2026-12-12", "timezone": "America/Los_Angeles"});
+            deadline.due_on = Some(serde_json::from_value(all_day).unwrap());
+            assert_eq!(civil_date(&deadline, zone).unwrap(), date("2026-12-12"));
+            deadline.due_on = None;
+            deadline.due_at = "tomorrow".into();
+            assert!(matches!(
+                civil_date(&deadline, zone),
+                Err(DeadlineError::Invalid(_))
+            ));
+
+            deadline.title = None;
+            let mut tx = pg.pool().begin().await.unwrap();
+            let converted = convert(&mut tx, &deadline, date("2026-12-12"), actor, None).await;
+            assert!(matches!(
+                converted,
+                Err(DeadlineError::Invalid(message)) if message.contains("action title")
+            ));
+        })
+        .await;
+    }
+
     fn decision(action: Action) -> ReviewedDisposition {
         ReviewedDisposition {
             action,

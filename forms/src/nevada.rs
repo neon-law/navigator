@@ -202,6 +202,7 @@ mod tests {
             ("person__client.city", "Las Vegas"),
             ("person__client.state", "NV"),
             ("person__client.zip", "89101"),
+            ("person__client.country", "USA"),
             ("person__spouse.city", "Toronto"),
             ("person__spouse.state", "ON"),
             ("person__spouse.zip", "M5V 2T6"),

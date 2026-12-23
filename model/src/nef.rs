@@ -951,5 +951,9 @@ mod tests {
             super::message_text(b"Subject: Notice\r\n\r\nPlain body").0,
             "Plain body"
         );
+        assert!(super::message_text(b"").0.is_empty());
+        let mut entries = Vec::new();
+        super::read_service_line("filer@example.com", &mut None, &mut entries);
+        assert!(entries.is_empty());
     }
 }

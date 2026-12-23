@@ -24,3 +24,14 @@ async fn main() -> anyhow::Result<()> {
     axum::serve(listener, cloud::redirect::router()).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_port_already_in_use_stops_the_server_at_startup() {
+        let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        std::env::set_var("PORT", taken.local_addr().unwrap().port().to_string());
+        assert!(super::main().is_err());
+        std::env::remove_var("PORT");
+    }
+}

@@ -441,6 +441,114 @@ async fn daily_manifest_records_oversized_and_failed_captures() -> anyhow::Resul
     Ok(())
 }
 
+/// A day with nothing to bundle still records what the inventory held, so the
+/// coverage check can tell a quiet day from a run that never happened.
+#[tokio::test]
+async fn a_capture_records_its_inventory_and_an_unreadable_one_records_nothing() {
+    store::test_support::with_postgres(async {
+        let (_server, stored, storage) = archive_fixture().await;
+        let date = Utc.with_ymd_and_hms(2026, 12, 12, 3, 0, 0).unwrap();
+        let db = ApplicationStore::uninitialized();
+        let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "backup").await;
+        store::test_support::seed_project_on_firm(&db, Some(firm), "Backup inventory").await;
+        let context = Context {
+            postgres: PostgresDb::application().await.unwrap(),
+            slack: Arc::new(crate::CapturingSlackBot::new()),
+            channel: "C000FIXTURE".into(),
+            non_project: BTreeMap::new(),
+        };
+        let open = || {
+            let storage = storage.clone();
+            async move { Ok((storage.clone(), storage)) }
+        };
+        capture_into(&context, date, open).await.unwrap();
+        let manifest = load_manifest(&storage, date).await.unwrap().unwrap();
+        assert!(manifest.inventory.unavailable >= 1);
+        assert!(manifest.verified.is_empty() && manifest.failed.is_empty());
+
+        context.postgres.pool().close().await;
+        let next = date + TimeDelta::days(1);
+        assert!(matches!(
+            capture_into(&context, next, open).await,
+            Err(dbos::Error::Application(BackupError::Inventory))
+        ));
+        assert_eq!(stored.objects.lock().unwrap().len(), 1);
+    })
+    .await;
+}
+
+/// A replacement process rebuilds a lost bundle and uploads it only when the
+/// repository still matches the durable fingerprints.
+#[tokio::test]
+async fn a_rebuilt_bundle_with_the_same_fingerprints_is_uploaded() -> anyhow::Result<()> {
+    let (_server, stored, storage) = archive_fixture().await;
+    let source = Source {
+        firm: Uuid::new_v4(),
+        project: Uuid::new_v4(),
+        repository: 42,
+    };
+    let (plan, bytes) = git_fixture().await?;
+    let rebuilt = plan.clone();
+    let published = publish_capture(&storage, &storage, source, &plan, None, async {
+        Ok((rebuilt, bytes))
+    })
+    .await?;
+    let Publication::Verified(verified) = published else {
+        anyhow::bail!("the rebuilt bundle was not published");
+    };
+    assert_eq!(verified.attempt, plan.attempt);
+    assert!(stored
+        .objects
+        .lock()
+        .unwrap()
+        .contains_key(&bundle_key(source, plan.attempt)));
+    Ok(())
+}
+
+/// A repository that moves under both attempts is given up for the day.
+#[tokio::test]
+async fn a_repository_that_keeps_moving_is_left_for_the_next_day() {
+    let prepared = std::sync::atomic::AtomicUsize::new(0);
+    let result = capture_project(
+        || async {
+            prepared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok((
+                Prepared {
+                    attempt: Uuid::new_v4(),
+                    cutoff: Utc::now(),
+                    intent: BundleIntent {
+                        size_bytes: 0,
+                        sha256: "synthetic".into(),
+                        refs_sha256: "synthetic".into(),
+                        head_sha256: "synthetic".into(),
+                    },
+                },
+                Vec::new(),
+            ))
+        },
+        |_, _| async { Ok(Publication::Reprepare) },
+    )
+    .await
+    .unwrap();
+    assert!(result.is_none());
+    assert_eq!(prepared.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn a_coverage_gap_slack_does_not_acknowledge_fails_the_monitor() {
+    let at = Utc.with_ymd_and_hms(2026, 12, 12, 6, 0, 0).unwrap();
+    assert!(matches!(
+        monitor_coverage(
+            &crate::dbos_engine::tests::unreachable_slack(),
+            "C000FIXTURE",
+            at,
+            || async { Ok(Some("a synthetic gap".to_owned())) }
+        )
+        .await,
+        Err(dbos::Error::Application(BackupError::Alert))
+    ));
+}
+
 fn register_monitor_fixture(
     executor: &DBOS,
     source: Source,

@@ -713,4 +713,46 @@ mod tests {
         })
         .await;
     }
+
+    /// A Task due at an instant is overdue by the caller's own calendar day.
+    #[tokio::test]
+    async fn an_instant_is_overdue_by_the_callers_calendar_day() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            let id = task(
+                &m,
+                "Synthetic instant",
+                "2026-11-02",
+                tasks::TaskState::Todo,
+            )
+            .await;
+            // The Task writers set only a day, so the fixture stores an
+            // instant past the audit trigger.
+            let mut tx = m.pg.pool().begin().await.unwrap();
+            sqlx::raw_sql("SET LOCAL session_replication_role=replica")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE project_task SET due_on=NULL, due_at='2026-11-03T02:00:00Z' WHERE id=$1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            for (timezone, expected) in [("America/Los_Angeles", 1), ("Europe/Paris", 0)] {
+                let listed = list(
+                    &m.db,
+                    m.actor,
+                    m.firm,
+                    &json!({"timezone": timezone, "cutoff": "2026-11-03"}),
+                )
+                .await
+                .unwrap();
+                assert_eq!(listed["structuredContent"]["total"], expected);
+            }
+        })
+        .await;
+    }
 }

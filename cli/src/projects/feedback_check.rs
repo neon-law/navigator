@@ -1460,4 +1460,25 @@ mod tests {
             [("branch name".to_owned(), "sample-branch\n".to_owned())]
         );
     }
+
+    /// Terms answered for another matter never stand in for this one.
+    #[tokio::test]
+    async fn terms_that_name_another_project_are_not_resolved() {
+        let server = site().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{ID}/private-terms")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": "beta", "name": "Beta", "identifiers": [], "participants": [],
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let outcomes = private_terms(&server.uri(), "a-token", &[]).await.unwrap();
+        assert!(resolved_terms(&outcomes).is_empty());
+        let refused = refusals(&outcomes);
+        let mismatched = "do not match the selected Project";
+        assert!(refused
+            .iter()
+            .any(|(_, reason)| reason.contains(mismatched)));
+    }
 }

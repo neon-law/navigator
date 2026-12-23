@@ -6,8 +6,8 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{
-    decode_claims, validate_claim_times, ForgejoActionsClaims, ForgejoOidc, ForgejoOidcError,
-    ForgejoRun,
+    decode_claims, forgejo_root, load_jwks, validate_claim_times, AsyncMutex, ForgejoActionsClaims,
+    ForgejoOidc, ForgejoOidcError, ForgejoRun, Instant, Url,
 };
 use crate::auth::JwksDocument;
 use crate::session::now_unix_secs;
@@ -604,4 +604,47 @@ async fn an_unreachable_issuer_or_unreadable_key_set_trusts_nothing() {
         &root,
         "firm/acme"
     ));
+}
+
+/// Keys come only from an issuer that parses, answers, and serves them. A
+/// fresh copy is reused without asking again.
+#[tokio::test]
+async fn signing_keys_are_refused_until_the_issuer_serves_them_and_then_reused() {
+    let client = reqwest::Client::new();
+    let cache = AsyncMutex::new(None);
+    assert!(load_jwks("not an issuer", &client, &cache, true)
+        .await
+        .is_err());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}/api/actions", listener.local_addr().unwrap());
+    let body = serde_json::json!({
+        "issuer": issuer, "jwks_uri": format!("{issuer}/.well-known/keys"),
+    })
+    .to_string();
+    // The issuer describes itself once, then stops answering.
+    let once = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 1024];
+        let _ = socket.read(&mut request).await.unwrap();
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\
+             content-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        drop(listener);
+        socket.write_all(answer.as_bytes()).await.unwrap();
+    });
+    assert!(load_jwks(&issuer, &client, &cache, true).await.is_err());
+    once.await.unwrap();
+    assert!(cache.lock().await.is_none());
+
+    let held: JwksDocument = serde_json::from_value(serde_json::json!({ "keys": [] })).unwrap();
+    *cache.lock().await = Some((Instant::now(), held));
+    assert!(load_jwks(&issuer, &client, &cache, false).await.is_ok());
+    assert!(load_jwks(&issuer, &client, &cache, true).await.is_err());
+
+    let elsewhere = Url::parse("https://forge.example.test/elsewhere").unwrap();
+    assert!(forgejo_root(&elsewhere).is_err());
 }

@@ -530,4 +530,34 @@ mod tests {
         })
         .await;
     }
+    #[tokio::test]
+    async fn a_tie_another_writer_mints_first_is_the_answer() {
+        use crate::faulty_postgres::{discard_inserts, refused_after_interleaving};
+        crate::test_support::with_native_application_fixture(|db, pg| async move {
+            let holder = person(&db, "Sample Contact").await;
+            let held = entity(&db, "Sample Holdings").await;
+            let winner = format!(
+                "INSERT INTO entity_role (person_id,entity_id,role) VALUES ('{holder}','{held}','member')"
+            );
+            let refused = refused_after_interleaving(
+                &pg,
+                "INSERT INTO entity_role",
+                &winner,
+                &mut |db, _| {
+                    Box::pin(async move { grant(&db, holder, held, "member").await.is_err() })
+                },
+            )
+            .await;
+            assert!(!refused);
+            assert_eq!(for_person(&db, holder).await.unwrap().len(), 1);
+
+            // A tie the database drops is not reported as granted.
+            discard_inserts(&pg, "entity_role").await;
+            assert!(matches!(
+                grant(&db, holder, held, "manager").await,
+                Err(super::EntityRoleError::WriteReturnedNothing)
+            ));
+        })
+        .await;
+    }
 }

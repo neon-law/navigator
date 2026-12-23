@@ -1339,6 +1339,15 @@ mod tests {
     }
 
     #[test]
+    fn a_heading_number_needs_digits_on_both_sides_of_the_point() {
+        assert!(super::decimal_heading("1.1 Term").is_some());
+        for text in ["1.a Term", "Section x.01 Term", "Term.Sheet"] {
+            assert!(super::decimal_heading(text).is_none(), "{text}");
+        }
+        assert_eq!(super::join_path("I", ""), "I");
+    }
+
+    #[test]
     fn marker_only_headings_are_uncaptioned_units() {
         let doc = parse(
             "## I\n\nThe Parties agree.\n\n### A\n\nSubject to.\n\n## II.\n\nThe Parties will.\n\n\

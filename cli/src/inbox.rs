@@ -11,6 +11,7 @@
 //! attachments to a local directory through the same writer as
 //! `mail attachments`; each file's digest must match the plan's.
 
+use futures::{future::BoxFuture, FutureExt as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -721,7 +722,66 @@ enum Archive<'a> {
     Outlook(&'a str),
 }
 
+/// The lawyer's own mailbox: the connected account in use, a script in tests.
+trait LawyerMailbox: Sync {
+    /// Save the unsent first-contact reply and return its Gmail draft id.
+    fn draft<'a>(
+        &'a self,
+        id: Uuid,
+        source: &'a str,
+        member: &'a str,
+        mailbox: &'a str,
+        body: &'a str,
+    ) -> BoxFuture<'a, Result<String>>;
+
+    /// Move the recorded Outlook message to Archive.
+    fn archive<'a>(
+        &'a self,
+        site: (&'a str, &'a str),
+        project: Uuid,
+        reference: &'a str,
+        recorded_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>>;
+}
+
+struct Connected;
+
+impl LawyerMailbox for Connected {
+    fn draft<'a>(
+        &'a self,
+        id: Uuid,
+        source: &'a str,
+        member: &'a str,
+        mailbox: &'a str,
+        body: &'a str,
+    ) -> BoxFuture<'a, Result<String>> {
+        crate::mail::save_plan_first_contact(id, source, member, mailbox, body).boxed()
+    }
+
+    fn archive<'a>(
+        &'a self,
+        (base, token): (&'a str, &'a str),
+        project: Uuid,
+        reference: &'a str,
+        recorded_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        crate::mail::archive_outlook(base, token, project, reference, recorded_id).boxed()
+    }
+}
+
 async fn process(
+    message: Uuid,
+    apply: bool,
+    archive: Option<Archive<'_>>,
+    kind: Option<&str>,
+    dir: Option<&Path>,
+    host: Option<&str>,
+) -> Result<()> {
+    process_with(&Connected, message, apply, archive, kind, dir, host).await
+}
+
+async fn process_with(
+    lawyer: &dyn LawyerMailbox,
     message: Uuid,
     apply: bool,
     archive: Option<Archive<'_>>,
@@ -751,7 +811,7 @@ async fn process(
     }
     apply_view.require_completed_filing()?;
     if let Some(contact) = &apply_view.first_contact {
-        finish_first_contact(&base, &token, &apply_view.result, contact).await?;
+        finish_first_contact(lawyer, &base, &token, &apply_view.result, contact).await?;
         if matches!(
             contact,
             FirstContact::Draft {
@@ -786,7 +846,8 @@ async fn process(
             let recorded_id = apply_view.result.provider_message_id.as_deref().context(
                 "Recording succeeded; Outlook archive needs a recorded Internet Message ID.",
             )?;
-            crate::mail::archive_outlook(&base, &token, project, reference, recorded_id)
+            lawyer
+                .archive((&base, &token), project, reference, recorded_id)
                 .await
                 .context("Recording succeeded; archiving the Outlook copy failed")?;
             println!("Moved the Outlook message to Archive.");
@@ -817,6 +878,7 @@ async fn first_contact_service(
 }
 
 async fn finish_first_contact(
+    lawyer: &dyn LawyerMailbox,
     base: &str,
     token: &str,
     message: &ProcessView,
@@ -858,9 +920,9 @@ async fn finish_first_contact(
             "the first-contact draft attempt is unavailable or in progress"
         ));
     };
-    let draft =
-        crate::mail::save_plan_first_contact(*id, source, &message.external_address, mailbox, body)
-            .await?;
+    let draft = lawyer
+        .draft(*id, source, &message.external_address, mailbox, body)
+        .await?;
     first_contact_service(
         base,
         token,
@@ -1472,6 +1534,131 @@ mod tests {
             }
         }
         response.to_string()
+    }
+
+    /// A lawyer's mailbox that keeps what it was asked to do.
+    #[derive(Default)]
+    struct Kept(std::sync::Mutex<Vec<String>>);
+
+    impl super::LawyerMailbox for Kept {
+        fn draft<'a>(
+            &'a self,
+            _id: Uuid,
+            source: &'a str,
+            member: &'a str,
+            mailbox: &'a str,
+            body: &'a str,
+        ) -> super::BoxFuture<'a, anyhow::Result<String>> {
+            let kept = format!("draft {source} {member} {mailbox} {body}");
+            self.0.lock().unwrap().push(kept);
+            Box::pin(async { Ok("draft-9".to_owned()) })
+        }
+
+        fn archive<'a>(
+            &'a self,
+            _site: (&'a str, &'a str),
+            _project: Uuid,
+            reference: &'a str,
+            recorded_id: &'a str,
+        ) -> super::BoxFuture<'a, anyhow::Result<()>> {
+            let kept = format!("archive {reference} {recorded_id}");
+            self.0.lock().unwrap().push(kept);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_attributed_outlook_message_is_archived_by_its_recorded_id() {
+        let response = applied_with(&serde_json::json!({
+            "result": {
+                "project_id": Uuid::from_u128(3),
+                "provider_message_id": "<recorded@example.test>"
+            }
+        }));
+        let base = serve_once("200 OK", response).await;
+        let _credentials = stored_login(&base);
+        let kept = Kept::default();
+        let archive = Some(super::Archive::Outlook("outlook-message"));
+        let message = Uuid::from_u128(7);
+        super::process_with(&kept, message, true, archive, None, None, Some(&base))
+            .await
+            .unwrap();
+        assert_eq!(
+            *kept.0.lock().unwrap(),
+            ["archive outlook-message <recorded@example.test>"]
+        );
+    }
+
+    /// The reply is saved unsent once, reported to the site, and the message
+    /// leaves triage only when the site then records it.
+    #[tokio::test]
+    async fn a_saved_first_contact_draft_is_reported_and_must_leave_triage() {
+        let contact = serde_json::json!({
+            "status": "draft",
+            "id": Uuid::from_u128(10),
+            "conflict_check_id": Uuid::from_u128(9),
+            "mailbox": "lawyer@example.test",
+            "body": "Thank you for writing.",
+            "gmail_draft_id": null
+        });
+        let applied = |recorded: serde_json::Value| {
+            applied_with(&serde_json::json!({
+                "route": "first_contact",
+                "first_contact": contact,
+                "result": {
+                    "provider_message_id": "<inbound@example.test>",
+                    "recorded_at": recorded
+                }
+            }))
+        };
+        let message = Uuid::from_u128(7);
+        for (recorded, filed) in [
+            (serde_json::json!("2026-12-01T00:00:00Z"), true),
+            (serde_json::Value::Null, false),
+        ] {
+            let base = serve_each(
+                [
+                    applied(serde_json::Value::Null),
+                    r#"{"attempt":"attempt-1"}"#.to_owned(),
+                    "{}".to_owned(),
+                    applied(recorded),
+                ]
+                .map(|body| ("200 OK".to_owned(), body.into_bytes()))
+                .to_vec(),
+            )
+            .await;
+            let _credentials = stored_login(&base);
+            let kept = Kept::default();
+            let result =
+                super::process_with(&kept, message, true, None, None, None, Some(&base)).await;
+            assert_eq!(result.is_ok(), filed);
+            if let Err(error) = result {
+                assert!(error.to_string().contains("remains in inbox triage"));
+            }
+            let kept = kept.0.lock().unwrap();
+            assert_eq!(kept.len(), 1);
+            assert!(kept[0].starts_with("draft <inbound@example.test> "));
+            assert!(kept[0].ends_with(" lawyer@example.test Thank you for writing."));
+        }
+    }
+
+    /// Without a configured Gmail account the connected mailbox drafts
+    /// nothing, and an unreachable site archives nothing.
+    #[tokio::test]
+    async fn the_connected_mailbox_needs_a_configured_account_and_a_site() {
+        use super::LawyerMailbox as _;
+        let base = "http://127.0.0.1:1";
+        let _credentials = stored_login(base);
+        let draft = super::Connected.draft(
+            Uuid::nil(),
+            "inbound@example.test",
+            "client@example.test",
+            "lawyer@example.test",
+            "Body",
+        );
+        assert!(draft.await.is_err());
+        let archive = super::Connected.archive((base, "synthetic"), Uuid::nil(), "message", "id");
+        assert!(archive.await.is_err());
     }
 
     async fn apply_outlook(response: String) -> anyhow::Result<()> {

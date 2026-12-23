@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::api::{ApiError, ApiState, LawyerSession};
 
 const MAX_NOTE_BYTES: usize = 2_000;
+const READBACK_LIMIT: Duration = Duration::from_secs(20);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +22,16 @@ pub(crate) async fn post_slack_note(
     LawyerSession(session): LawyerSession,
     Path(project): Path<Uuid>,
     Json(input): Json<SlackNoteRequest>,
+) -> Result<Json<cloud::slack::NoteReceipt>, ApiError> {
+    post_note_within(READBACK_LIMIT, &state, &session, project, &input).await
+}
+
+async fn post_note_within(
+    limit: Duration,
+    state: &ApiState,
+    session: &crate::session::SessionData,
+    project: Uuid,
+    input: &SlackNoteRequest,
 ) -> Result<Json<cloud::slack::NoteReceipt>, ApiError> {
     let actor = session.person_id.ok_or(ApiError::NotFound)?;
     let body = input.body.trim();
@@ -41,7 +52,7 @@ pub(crate) async fn post_slack_note(
             "this Slack note request is in progress; retry with the same request ID".into(),
         ));
     };
-    let channel = authorized_channel(&state, actor, project).await?;
+    let channel = authorized_channel(state, actor, project).await?;
     let service = state
         .integration_providers
         .slack(db, project)
@@ -51,17 +62,14 @@ pub(crate) async fn post_slack_note(
                 "connect the Project Firm's Slack integration before posting a note".into(),
             )
         })?;
-    let receipt = tokio::time::timeout(
-        Duration::from_secs(20),
-        service.post_private_note(&channel, &key, body),
-    )
-    .await
-    .map_err(|_| {
-        ApiError::CommunicationInvalid(
-            "Slack readback timed out; retry with the same request ID".into(),
-        )
-    })?
-    .map_err(|error| note_error(&error))?;
+    let receipt = tokio::time::timeout(limit, service.post_private_note(&channel, &key, body))
+        .await
+        .map_err(|_| {
+            ApiError::CommunicationInvalid(
+                "Slack readback timed out; retry with the same request ID".into(),
+            )
+        })?
+        .map_err(|error| note_error(&error))?;
     lane.finish().await.map_err(db_error)?;
     Ok(Json(receipt))
 }
@@ -137,5 +145,99 @@ mod tests {
             send("   ").await,
             Err(ApiError::CommunicationInvalid(_))
         ));
+    }
+
+    /// Slack behind a listener that accepts the request and never answers.
+    struct SilentSlack(std::sync::Arc<cloud::SlackClient>);
+
+    #[async_trait::async_trait]
+    impl crate::integrations::IntegrationProviders for SilentSlack {
+        async fn notion(
+            &self,
+            _: &store::application_store::ApplicationStore,
+            _: Uuid,
+        ) -> Result<std::sync::Arc<dyn cloud::NotionService>, crate::integrations::IntegrationError>
+        {
+            Err(crate::integrations::IntegrationError::CredentialUnusable)
+        }
+
+        async fn slack(
+            &self,
+            _: &store::application_store::ApplicationStore,
+            _: Uuid,
+        ) -> Result<std::sync::Arc<dyn cloud::SlackService>, crate::integrations::IntegrationError>
+        {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_silent_slack_or_a_failed_read_leaves_the_note_retryable() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            use store::test_support as fixtures;
+            let (firm, admin) = fixtures::seed_firm_with_new_brand(&db, "slack-note").await;
+            let project =
+                fixtures::seed_project_on_firm(&db, Some(firm), "Slack note matter").await;
+            fixtures::grant_project_firm_admin(&db, project.id, admin).await;
+            store::projects::add_participation(&db, project.id, admin, "admin")
+                .await
+                .unwrap();
+            let mut session =
+                crate::SessionData::fresh("synthetic-admin", store::persons::Role::Admin);
+            session.person_id = Some(admin);
+            let slack = cloud::FakeSlack::default();
+            let channel = cloud::SlackService::create_private_channel(&slack, "sample-note")
+                .await
+                .unwrap();
+            sqlx::query("UPDATE project SET internal_slack_channel_id=$1 WHERE id=$2")
+                .bind(&channel.id)
+                .bind(project.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let note = SlackNoteRequest {
+                request_id: Uuid::new_v4(),
+                body: "Synthetic note".into(),
+            };
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let silent = format!("http://{}", listener.local_addr().unwrap());
+            let mut state = crate::expense_forms::tests::api_state(db.clone()).await;
+            state.integration_providers = std::sync::Arc::new(SilentSlack(std::sync::Arc::new(
+                cloud::SlackClient::with_base_url("synthetic", &silent),
+            )));
+            let late = Duration::from_millis(20);
+            let timed_out = post_note_within(late, &state, &session, project.id, &note).await;
+            assert!(matches!(
+                timed_out,
+                Err(ApiError::CommunicationInvalid(message)) if message.contains("timed out")
+            ));
+
+            let mut providers = crate::integrations::FakeIntegrations::new();
+            providers.slack = slack;
+            state.integration_providers = std::sync::Arc::new(providers);
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let mut state = state.clone();
+                state.application_store = db;
+                let session = session.clone();
+                Box::pin(async move {
+                    let note = SlackNoteRequest {
+                        request_id: Uuid::new_v4(),
+                        body: "Synthetic note".into(),
+                    };
+                    let posted =
+                        post_note_within(READBACK_LIMIT, &state, &session, project.id, &note).await;
+                    matches!(posted, Err(ApiError::Db(_)))
+                })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+            let sent = post_note_within(READBACK_LIMIT, &state, &session, project.id, &note).await;
+            assert!(matches!(
+                sent,
+                Err(ApiError::CommunicationInvalid(message)) if message.contains("could not verify")
+            ));
+        })
+        .await;
     }
 }

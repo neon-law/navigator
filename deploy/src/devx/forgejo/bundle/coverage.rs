@@ -62,20 +62,28 @@ pub(in crate::devx) fn verify_backups(host: &str, firm: Uuid) -> Result<()> {
         .build()?;
     runtime.block_on(async {
         let projects = inventory(host, firm).await?;
-        let storage = archive_storage().await?;
-        ensure!(
-            storage.retention_locked().await.is_ok_and(|locked| locked),
-            "Git bundle archive bucket must have locked retention"
-        );
-        let objects = storage
-            .archive_objects_for_verifier(&format!("forgejo/{firm}/"))
-            .await
-            .map_err(|_| anyhow::anyhow!("read Git bundle archive inventory"))?;
-        let (summary, gaps) = report(&storage, firm, &projects, &objects, Utc::now()).await;
-        println!("{}", serde_json::to_string_pretty(&summary)?);
-        ensure!(!gaps, "Forgejo backup coverage requires attention");
-        Ok(())
+        verify_archive(&archive_storage().await?, firm, &projects).await
     })
+}
+
+/// Refuse an archive bucket without locked retention, then report every Project's bundle.
+async fn verify_archive(
+    storage: &cloud::GcsStorage,
+    firm: Uuid,
+    projects: &BTreeMap<Uuid, Disposition>,
+) -> Result<()> {
+    ensure!(
+        storage.retention_locked().await.is_ok_and(|locked| locked),
+        "Git bundle archive bucket must have locked retention"
+    );
+    let objects = storage
+        .archive_objects_for_verifier(&format!("forgejo/{firm}/"))
+        .await
+        .map_err(|_| anyhow::anyhow!("read Git bundle archive inventory"))?;
+    let (summary, gaps) = report(storage, firm, projects, &objects, Utc::now()).await;
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    ensure!(!gaps, "Forgejo backup coverage requires attention");
+    Ok(())
 }
 
 async fn inventory(host: &str, firm: Uuid) -> Result<BTreeMap<Uuid, Disposition>> {
@@ -845,6 +853,70 @@ mod tests {
         assert!(
             format!("{error:#}").contains("parse authorized Firm Project inventory"),
             "{error:#}"
+        );
+    }
+
+    /// Verification stops at an unlocked bucket and at an unreadable
+    /// inventory, passes when nothing needs a bundle, and fails on a gap.
+    #[tokio::test]
+    async fn an_archive_is_verified_only_behind_locked_retention_and_a_readable_inventory() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let storage = cloud::GcsStorage::new_from_config(cloud::GcsStorageConfig {
+            bucket: "sample-archive".into(),
+            endpoint: Some(server.uri()),
+        })
+        .await
+        .unwrap();
+        let bucket = |locked: bool| {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "kind": "storage#bucket", "selfLink": "", "id": "sample-archive",
+                "name": "sample-archive", "projectNumber": "1", "metageneration": "1",
+                "location": "US", "locationType": "multi-region", "storageClass": "STANDARD",
+                "etag": "CAE=", "requesterPays": false,
+                "retentionPolicy": {"retentionPeriod": "788940000", "isLocked": locked}
+            }))
+        };
+        let firm = Uuid::from_u128(9);
+        let clear = BTreeMap::from([(Uuid::from_u128(1), Disposition::Empty)]);
+        let gap = BTreeMap::from([(Uuid::from_u128(1), Disposition::BundleRequired)]);
+        let verify = |projects| {
+            let storage = &storage;
+            async move {
+                verify_archive(storage, firm, projects)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+        };
+
+        Mock::given(path("/storage/v1/b/sample-archive"))
+            .respond_with(bucket(false))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            verify(&clear).await.unwrap_err(),
+            "Git bundle archive bucket must have locked retention"
+        );
+        Mock::given(path("/storage/v1/b/sample-archive"))
+            .respond_with(bucket(true))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            verify(&clear).await.unwrap_err(),
+            "read Git bundle archive inventory"
+        );
+        Mock::given(path("/storage/v1/b/sample-archive/o"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "kind": "storage#objects"
+            })))
+            .mount(&server)
+            .await;
+        assert_eq!(verify(&clear).await, Ok(()));
+        assert_eq!(
+            verify(&gap).await.unwrap_err(),
+            "Forgejo backup coverage requires attention"
         );
     }
 }

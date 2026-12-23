@@ -320,6 +320,12 @@ mod tests {
             value: "zz".into(),
         }))
         .contains("agree"));
+        assert!(refused(|f| f[1].position = Some(Position {
+            page: 2,
+            x: 10,
+            y: 10
+        }))
+        .contains("outside the packet's page range"));
     }
 
     #[test]

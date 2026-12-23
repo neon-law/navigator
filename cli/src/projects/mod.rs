@@ -166,6 +166,20 @@ pub(crate) mod test_login {
         }
     }
 
+    /// Record that the deployment at `base` serves `host`, in this login.
+    pub(crate) fn serve(host: &str, base: &str) {
+        let path = credentials::default_credentials_path();
+        let mut sessions = credentials::load(&path).unwrap();
+        sessions.served_by.insert(
+            credentials::origin(host),
+            credentials::ServedBy {
+                base: base.to_owned(),
+                checked_at: chrono::Utc::now().timestamp(),
+            },
+        );
+        credentials::save(&path, &sessions).unwrap();
+    }
+
     /// A mock site whose visible inventory is `projects`, with a login for it.
     pub(crate) async fn site(projects: serde_json::Value) -> (wiremock::MockServer, Login) {
         use wiremock::matchers::{method, path};

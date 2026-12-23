@@ -165,7 +165,10 @@ pub(super) fn run() -> Result<()> {
 
 /// [`run`], opening the default browser at the site once it first answers.
 pub(super) fn run_opening(open_browser: bool) -> Result<()> {
-    let root = super::orchestrate::workspace_root()?;
+    serve_checkout(&super::orchestrate::workspace_root()?, open_browser)
+}
+
+fn serve_checkout(root: &Path, open_browser: bool) -> Result<()> {
     if !root.join(".devx/env").is_file() {
         bail!("Start this worktree with hudson dev worktree-env up first.");
     }
@@ -179,7 +182,7 @@ pub(super) fn run_opening(open_browser: bool) -> Result<()> {
     )?;
     tokio::runtime::Runtime::new()?.block_on(async {
         tokio::select! {
-            result = watch(&root, &url, open_browser) => result,
+            result = watch(root, &url, open_browser) => result,
             () = portal::hosting::shutdown_signal() => Ok(()),
         }
     })
@@ -549,5 +552,35 @@ mod tests {
             }
         }
         assert!(error.to_string().starts_with("neon exited:"), "{error}");
+    }
+
+    /// The preview runs only from a checkout whose own environment says it is
+    /// a development tier on a loopback address.
+    #[test]
+    fn a_checkout_serves_only_its_own_loopback_development_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let serve = |environment: &str| {
+            for key in ["NAVIGATOR_ENVIRONMENT", "NAV_BASE_URL", "PORT"] {
+                std::env::remove_var(key);
+            }
+            std::fs::create_dir_all(dir.path().join(".devx")).unwrap();
+            std::fs::write(dir.path().join(".devx/env"), environment).unwrap();
+            serve_checkout(dir.path(), false).unwrap_err().to_string()
+        };
+        let absent = serve_checkout(&dir.path().join("absent"), false).unwrap_err();
+        assert!(absent.to_string().contains("worktree-env up first"));
+        assert_eq!(
+            serve("NAVIGATOR_ENVIRONMENT=staging\n"),
+            "dev serve requires NAVIGATOR_ENVIRONMENT=dev"
+        );
+        assert_eq!(
+            serve("NAVIGATOR_ENVIRONMENT=dev\nNAV_BASE_URL=https://www.example.test\n"),
+            "dev serve requires a loopback NAV_BASE_URL"
+        );
+        assert_eq!(
+            serve("NAVIGATOR_ENVIRONMENT=dev\nPORT=9\n"),
+            "initial neon build failed",
+            "an admitted checkout is built, and this one holds no workspace"
+        );
     }
 }

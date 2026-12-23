@@ -139,10 +139,7 @@ pub trait ForgeService: Send + Sync {
     /// governance converge again (ENG-1498). Idempotent: an active
     /// repository is left alone and reports `false`. A repository the
     /// backend cannot unarchive reports [`ForgeError::Unsupported`].
-    async fn unarchive_repository(&self, project_code: &str) -> Result<bool, ForgeError> {
-        let _ = project_code;
-        Err(ForgeError::Unsupported("unarchive a Project repository"))
-    }
+    async fn unarchive_repository(&self, project_code: &str) -> Result<bool, ForgeError>;
 }
 
 /// In-memory forge for store and workflow tests. Idempotent on the Project

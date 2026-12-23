@@ -1711,6 +1711,54 @@ mod tests {
         }
     }
 
+    /// A workflow that refuses every transition.
+    struct RefusingRuntime;
+
+    #[async_trait::async_trait]
+    impl StateMachineRuntime for RefusingRuntime {
+        async fn start(
+            &self,
+            _: MachineKind,
+            _: uuid::Uuid,
+            _: &WorkflowSpec,
+        ) -> Result<(), WorkflowRuntimeError> {
+            Err(WorkflowRuntimeError::BackNotSupported)
+        }
+        async fn signal(
+            &self,
+            _: MachineKind,
+            _: uuid::Uuid,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<StateName, WorkflowRuntimeError> {
+            Err(WorkflowRuntimeError::BackNotSupported)
+        }
+        async fn signal_with_context(
+            &self,
+            _: MachineKind,
+            _: uuid::Uuid,
+            _: &str,
+            _: Option<&str>,
+            _: workflows::SignalContext,
+        ) -> Result<StateName, WorkflowRuntimeError> {
+            Err(WorkflowRuntimeError::BackNotSupported)
+        }
+        async fn back(
+            &self,
+            _: MachineKind,
+            _: uuid::Uuid,
+            _: workflows::SignalContext,
+        ) -> Result<StateName, WorkflowRuntimeError> {
+            Err(WorkflowRuntimeError::BackNotSupported)
+        }
+        async fn current_state(&self, _: MachineKind, _: uuid::Uuid) -> Option<StateName> {
+            None
+        }
+        async fn events(&self, _: MachineKind, _: uuid::Uuid) -> Vec<WorkflowEvent> {
+            Vec::new()
+        }
+    }
+
     #[test]
     fn helpers_fall_back_and_classify_failures() {
         assert_eq!(super::non_empty_or("  ", "fallback"), "fallback");
@@ -3412,6 +3460,23 @@ mod tests {
             Some("<client-1@mail> <clerk-1@mail>")
         );
         assert_eq!(relay.in_reply_to.as_deref(), Some("<clerk-1@mail>"));
+
+        let pg = application_store.postgres().await.unwrap();
+        let storage = storage().await;
+        let mut unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+            let (storage, reply) = (storage.clone(), reply.clone());
+            Box::pin(async move {
+                let (cap, rt) = (CapturingEmail::new(), RecordingRuntime::default());
+                let cfg = self::cfg();
+                thread_inbound(&db, &storage, &cap, &rt, &cfg, &reply, "inbound/3.eml")
+                    .await
+                    .is_err()
+            })
+        })
+        .await;
+        // A failed permission read relays nothing, but it is not reported either, so it is left out here.
+        unreported.retain(|sql| !sql.ends_with("FROM person WHERE id=$1"));
+        assert_eq!(unreported, [""; 0]);
         });
     }
 
@@ -3912,6 +3977,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn attachment_on_linked_thread_files_a_document_and_notifies() {
         #[rustfmt::skip]
         with_native_email_thread_test!(application_store, {
@@ -3995,6 +4061,93 @@ mod tests {
         assert_eq!(sent[0].attachments.len(), 1);
         assert_eq!(sent[0].attachments[0].filename, "signed-form.pdf");
         assert_eq!(sent[0].attachments[0].bytes, b"%PDF-1.4 fake");
+
+        // A reply whose filing or record fails is never taken as handled.
+        let pg = application_store.postgres().await.unwrap();
+        // Every hop is mirrored again on each reply, so each run gets a thread of its own.
+        let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+            let (pg, storage, mut msg) = (pg.clone(), storage.clone(), msg.clone());
+            let id = uuid::Uuid::new_v4();
+            let fresh = id.simple().to_string();
+            msg.to = format!("c{fresh}@parse.neonlaw.com");
+            msg.attachments[0].filename = format!("signed-{fresh}.pdf");
+            msg.attachments[0].bytes = id.as_bytes().to_vec();
+            Box::pin(async move {
+                sqlx::query(
+                    "INSERT INTO email_conversation SELECT (jsonb_populate_record(c, \
+                     jsonb_build_object('id', $1::uuid, 'token', $2::text))).* \
+                     FROM email_conversation c WHERE token = $3",
+                )
+                .bind(id)
+                .bind(&fresh)
+                .bind(token)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                let (cap, rt, cfg) = (CapturingEmail::new(), RecordingRuntime::default(), cfg());
+                thread_inbound(&db, &storage, &cap, &rt, &cfg, &msg, "inbound/again.eml")
+                    .await
+                    .is_err()
+            })
+        })
+        .await;
+        assert_eq!(unreported, [""; 0]);
+
+        // The same bytes under the same slug keep the first document.
+        let ctx = ThreadCtx {
+            application_store: &application_store,
+            storage: &storage,
+            email: &cap,
+            runtime: &rt,
+            cfg: &cfg(),
+        };
+        let provenance = store::documents::MailProvenance {
+            message_id: "synthetic",
+            sender: "pisces@example.com",
+            received_at: "2026-12-04T00:00:00Z",
+            subject: "Estate plan",
+        };
+        let file = || {
+            let slug = "mail/2026.12.04_repeated-0.pdf";
+            let attachment = &msg.attachments[0];
+            super::file_attachment(&ctx, project_id, slug, "repeated.pdf", attachment, &provenance)
+        };
+        assert_eq!(file().await.unwrap(), file().await.unwrap());
+
+        // A thread whose matter is gone files nothing and signals nothing.
+        let mut orphaned = convo.clone();
+        orphaned.notation_id = Some(uuid::Uuid::now_v7());
+        let filed = super::process_attachments(&ctx, &orphaned, msgs[0].id, &msg.attachments).await;
+        assert!(matches!(filed, Ok(None)));
+        super::fire_signal(&ctx, &orphaned, "approved", None, uuid::Uuid::now_v7())
+            .await
+            .unwrap();
+        let refusing = ThreadCtx { runtime: &RefusingRuntime, ..ctx };
+        let refused =
+            super::fire_signal(&refusing, &convo, "approved", None, uuid::Uuid::now_v7()).await;
+        assert!(matches!(refused, Err(super::ThreadError::Runtime(_))));
+
+        // Only a recorded clearance releases the conflict hold.
+        assert!(!super::is_conflict_cleared(&application_store, convo.id).await.unwrap());
+        for (payload, cleared) in [
+            ("not a command list".to_string(), false),
+            (serde_json::to_string(&[Command::Close]).unwrap(), false),
+            (serde_json::to_string(&[Command::ConflictCleared]).unwrap(), true),
+        ] {
+            conv::append(
+                &application_store,
+                &conv::NewMessage {
+                    conversation_id: convo.id,
+                    direction: super::DIRECTION_SYSTEM,
+                    command_payload: Some(&payload),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let read = super::is_conflict_cleared(&application_store, convo.id).await;
+            assert_eq!(read.unwrap(), cleared);
+        }
         });
     }
 

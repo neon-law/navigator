@@ -8,6 +8,7 @@ use pdf::acroform::{blank_acroform_with, read_field_value, FieldSpec};
 use serde_json::{json, Value};
 use store::{
     application_store::ApplicationStore,
+    faulty_postgres::{refused_while_unavailable, unreported_failures},
     firms::{self, FirmMembership, NewFirm, NewPersonFirmRole},
     legal_plan_claim_forms::{self as claim_forms, ApprovedBlank},
     legal_plans::{self, NewLegalPlan},
@@ -144,7 +145,7 @@ async fn check_protected_claim(
     plan: Uuid,
     project: Uuid,
     claim: Uuid,
-    lawyer: Uuid,
+    [lawyer, admin]: [Uuid; 2],
 ) {
     let member = person(db, "claim-member@example.com", Role::Client).await;
     participation::add_participant(
@@ -249,10 +250,44 @@ async fn check_protected_claim(
         pdf: &blank,
         field_mapping: &approved_mapping,
     };
-    let (version, _) = claim_forms::register(pg, firm, plan, &approved)
-        .await
-        .unwrap();
-    let payload = json!({"form_id": version.id, "request_id": Uuid::new_v4()});
+    let forms = format!("/app/api/firms/{firm}/legal-plans/{plan}/claim-forms");
+    let registration = json!({
+        "provider_version": approved.provider_version,
+        "pdf_base64": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &blank),
+        "fields": approved_mapping,
+    });
+    let register = async |path: &str| {
+        request(&app, "POST", path, admin, Role::Admin, Some(&registration)).await
+    };
+    let (status, version) = register(&forms).await;
+    assert_eq!(status, StatusCode::CREATED);
+    // A retry answers the same version.
+    assert_eq!(register(&forms).await, (StatusCode::OK, version.clone()));
+    let absent = forms.replace(&plan.to_string(), &Uuid::new_v4().to_string());
+    assert_eq!(register(&absent).await.0, StatusCode::NOT_FOUND);
+    let form_id = version["id"].as_str().unwrap().to_owned();
+    let read = async |path: &str| request(&app, "GET", path, admin, Role::Admin, None).await.0;
+    for path in [forms.clone(), format!("{forms}/{form_id}")] {
+        assert_eq!(read(&path).await, StatusCode::OK);
+    }
+    assert_eq!(read(&absent).await, StatusCode::NOT_FOUND);
+    for (method, path, body) in [
+        ("POST", forms.clone(), Some(&registration)),
+        ("GET", forms.clone(), None),
+        ("GET", format!("{forms}/{form_id}"), None),
+    ] {
+        let unavailable = refused_while_unavailable(
+            pg,
+            Box::pin(async {
+                request(&app, method, &path, admin, Role::Admin, body)
+                    .await
+                    .0
+                    == StatusCode::SERVICE_UNAVAILABLE
+            }),
+        );
+        assert!(unavailable.await);
+    }
+    let payload = json!({"form_id": form_id, "request_id": Uuid::new_v4()});
     let mismatched = json!({"form_id": Uuid::new_v4(), "request_id": payload["request_id"]});
     assert_eq!(prepare(&mismatched).await.0, StatusCode::CONFLICT);
     let (status, prepared) = prepare(&payload).await;
@@ -299,6 +334,54 @@ async fn check_protected_claim(
         browser_request(&app, review, &session, None).await.status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
+    kms.set_available(true);
+
+    // Every read and write a new draft depends on fails the request.
+    let current = current.id;
+    let mut unreported = unreported_failures(pg, &mut |db, _| {
+        let (kms, draft) = (kms.clone(), draft.clone());
+        Box::pin(async move {
+            let mut state = app_state(db).await;
+            state.runtime_kms = std::sync::Arc::new(kms);
+            state.policy = crate::policy::PolicyClient::embedded().unwrap();
+            let app = crate::router(state);
+            let body = json!({"form_id": current, "request_id": Uuid::new_v4()});
+            let answer = request(&app, "POST", &draft, lawyer, Role::Lawyer, Some(&body)).await;
+            answer.0 != StatusCode::OK
+        })
+    })
+    .await;
+    // Building the router reads the page Brand, which falls back to the compiled one.
+    unreported.retain(|sql| !sql.contains("brand_key=$1"));
+    assert_eq!(unreported, [""; 0]);
+
+    // Only an initial consultation has this form, and the form must say so.
+    let consultation = json!({"form_id": current, "request_id": Uuid::new_v4()});
+    for (service, code) in [
+        ("arag_representation", StatusCode::UNPROCESSABLE_ENTITY),
+        ("arag_advice_only", StatusCode::OK),
+    ] {
+        sqlx::query("UPDATE legal_plan_claim SET state=jsonb_set(state,'{work,service}',to_jsonb($2::text)) WHERE id=$1")
+            .bind(claim)
+            .bind(service)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(prepare(&consultation).await.0, code);
+    }
+    let unsigned = json!([{"source":"signature","field":"signature","kind":"text"}]);
+    let incomplete = ApprovedBlank {
+        provider_version: "synthetic-claim-v3",
+        field_mapping: &unsigned,
+        ..replacement
+    };
+    let (incomplete, _) = claim_forms::register(pg, firm, plan, &incomplete)
+        .await
+        .unwrap();
+    let body = json!({"form_id": incomplete.id, "request_id": Uuid::new_v4()});
+    let (status, refused) = prepare(&body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused["error"], "claim_consultation_mapping_invalid");
 }
 
 fn claim_row(html: &str, claim_id: Uuid) -> &str {
@@ -446,7 +529,7 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
         let (code, retry) = post(&completed).await;
         assert_eq!(code, StatusCode::OK, "{retry}");
         assert_eq!(retry["evidence"].as_array().unwrap().len(), 1);
-        check_protected_claim(&db, &pg, firm, plan.id, project.id, claim_id, lawyer).await;
+        check_protected_claim(&db, &pg, firm, plan.id, project.id, claim_id, [lawyer, admin]).await;
         let (status, html) = billing_page(&app, &project.code, lawyer, Role::Lawyer).await;
         assert_eq!(status, StatusCode::OK);
         assert!(html.contains("Synthetic plan advice"), "recorded time is visible");

@@ -1738,4 +1738,42 @@ mod tests {
         let title = default_calendar_title("firm", "court_rule", Some(Category::StatusConference));
         assert!(title.contains("STATUS CONFERENCE"));
     }
+
+    #[test]
+    fn a_trial_suggests_its_preparation_and_an_ordinary_hearing_suggests_none() {
+        let start = DateTime::parse_from_rfc3339("2028-07-12T10:00:00-07:00").unwrap();
+        let later = start + chrono::TimeDelta::days(1);
+        let trial: Hearing = serde_json::from_value(serde_json::json!({
+            "location": "Department A",
+            "appearance": {"kind": "trial_day", "additional_starts": [later]},
+        }))
+        .unwrap();
+        let days: Vec<_> = trial
+            .preparation(start)
+            .iter()
+            .map(|task| (start - task.due_at).num_days())
+            .collect();
+        assert_eq!(days, [28, 21, 14]);
+        assert!(Hearing::default().preparation(start).is_empty());
+        assert!(trial
+            .validate_appearance(Some(Category::Deposition), start)
+            .unwrap_err()
+            .contains("must match the deadline category"));
+        assert!(trial
+            .validate_appearance(Some(Category::TrialDay), later)
+            .unwrap_err()
+            .contains("date order"));
+    }
+
+    #[test]
+    fn a_cutoff_reads_with_its_time_zone() {
+        let day: DueOn = serde_json::from_value(serde_json::json!({
+            "date": "2028-07-12", "timezone": "America/Los_Angeles", "cutoff": "17:00:00"
+        }))
+        .unwrap();
+        assert_eq!(
+            day.cutoff_description().as_deref(),
+            Some("Cutoff: 17:00:00 America/Los_Angeles")
+        );
+    }
 }

@@ -22,6 +22,7 @@ use cli::forgejo_release::Credential;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::Ipv4Addr;
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -745,9 +746,6 @@ impl Controller {
             }
         }
         if complete {
-            if let Some((_, name)) = &self.repository_scope {
-                discovered.insert(name.clone());
-            }
             self.observer.watched = discovered;
             let watched = &self.observer.watched;
             self.observer
@@ -1009,6 +1007,16 @@ fn validate_scope(repository: Option<&str>, owner: Option<&str>) -> Result<()> {
 
 /// `hudson ops forgejo runner-controller`.
 pub(in crate::devx) fn run(options: &Options) -> Result<()> {
+    run_with(options, Credential::workload(), &|namespace| {
+        Ok(Arc::new(super::kubeapi::InCluster::from_pod(namespace)?))
+    })
+}
+
+fn run_with(
+    options: &Options,
+    token: Credential,
+    in_cluster: &dyn Fn(&str) -> Result<Arc<dyn Cluster>>,
+) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -1026,7 +1034,6 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
         "name the Forgejo and Navigator hosts with --egress-host"
     );
     validate_scope(options.repository.as_deref(), options.owner.as_deref())?;
-    let token = Credential::workload();
     drop(token.read()?);
     let cluster: Arc<dyn Cluster> = if let Some(context) = &options.context {
         runner::validate_namespace(context, &options.runner_namespace)?;
@@ -1036,9 +1043,7 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
         ))
     } else {
         runner::validate_namespace("in-cluster", &options.runner_namespace)?;
-        Arc::new(super::kubeapi::InCluster::from_pod(
-            &options.runner_namespace,
-        )?)
+        in_cluster(&options.runner_namespace)?
     };
     // Validates the origin the same way `runner-once` does.
     RunnerApi::new(&options.url, "validate/origin", token.clone())?;
@@ -1079,13 +1084,26 @@ pub(in crate::devx) fn run(options: &Options) -> Result<()> {
         runtime,
     };
     telemetry::register_forgejo_controller();
-    let result = serve(&mut controller, options.once, options.interval);
+    let result = serve(
+        &mut controller,
+        options.once,
+        options.interval,
+        &mut |wait| {
+            std::thread::sleep(wait);
+            ControlFlow::Continue(())
+        },
+    );
     telemetry.shutdown();
     result
 }
 
-/// Tick until stopped; with `once`, one whole pass including its launches.
-fn serve(controller: &mut Controller, once: bool, interval: Duration) -> Result<()> {
+/// Tick until `pause` stops it; with `once`, one whole pass including its launches.
+fn serve(
+    controller: &mut Controller,
+    once: bool,
+    interval: Duration,
+    pause: &mut dyn FnMut(Duration) -> ControlFlow<()>,
+) -> Result<()> {
     loop {
         let result = controller.tick();
         telemetry::record_forgejo_tick(
@@ -1114,11 +1132,13 @@ fn serve(controller: &mut Controller, once: bool, interval: Duration) -> Result<
         if once {
             // Wait for this tick's launches so `--once` is a whole pass.
             while !controller.in_flight().0.is_empty() {
-                std::thread::sleep(Duration::from_secs(2));
+                let _ = pause(Duration::from_secs(2));
             }
             return Ok(());
         }
-        std::thread::sleep(interval);
+        if pause(interval).is_break() {
+            return Ok(());
+        }
     }
 }
 
@@ -2199,10 +2219,11 @@ mod tests {
             (empty, refused)
         });
         let mut controller = idle_controller(&empty.uri());
-        serve(&mut controller, true, Duration::ZERO).unwrap();
+        let mut pause = |_| ControlFlow::Break(());
+        serve(&mut controller, true, Duration::ZERO, &mut pause).unwrap();
         drop(controller);
         let mut controller = idle_controller(&refused.uri());
-        assert!(serve(&mut controller, true, Duration::ZERO).is_err());
+        assert!(serve(&mut controller, true, Duration::ZERO, &mut pause).is_err());
         drop(controller);
         drop(server_runtime);
     }
@@ -2255,6 +2276,167 @@ mod tests {
             [&("o/last".to_string(), 9)]
         );
         drop(controller);
+        drop(server_runtime);
+    }
+
+    fn options(url: &str) -> Options {
+        Options {
+            url: url.to_owned(),
+            repository: Some("o/a".into()),
+            owner: None,
+            runner_namespace: "runners".into(),
+            context: None,
+            egress_host: Vec::new(),
+            egress_ip: vec!["8.8.8.8".into()],
+            dns_ip: "169.254.20.10".into(),
+            interval: Duration::from_secs(1),
+            max_runners: 4,
+            once: true,
+        }
+    }
+
+    /// `o/a` with one job waiting on a commit that pins no release.
+    async fn one_waiting_job(server: &wiremock::MockServer) {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        for (route, body) in [
+            (
+                "/api/v1/repos/o/a",
+                json!({"id": 3, "full_name": "o/a", "private": true}),
+            ),
+            (
+                "/api/v1/repos/o/a/actions/runners/jobs",
+                json!([{"repo_id": 3, "status": "waiting"}, {"repo_id": 4, "status": "waiting"}]),
+            ),
+            ("/api/v1/repos/o/a/actions/runners", json!([])),
+            (
+                "/api/v1/repos/o/a/actions/runs",
+                json!({"workflow_runs": []}),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(server)
+                .await;
+        }
+    }
+
+    /// The whole command in-cluster: the named repository is resolved to its
+    /// id, one runner is tried for its one job, and a refused registration
+    /// creates nothing and does not fail the pass.
+    #[test]
+    fn one_in_cluster_pass_serves_only_the_selected_repository() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            one_waiting_job(&server).await;
+            Mock::given(method("POST"))
+                .and(path("/api/v1/repos/o/a/actions/runners"))
+                .respond_with(ResponseTemplate::new(403))
+                .expect(1)
+                .mount(&server)
+                .await;
+            server
+        });
+        let cluster = Arc::new(LaunchCluster::default());
+        let namespaces = Mutex::new(Vec::new());
+        run_with(&options(&server.uri()), "operator".into(), &|namespace| {
+            namespaces.lock().unwrap().push(namespace.to_owned());
+            Ok(cluster.clone())
+        })
+        .unwrap();
+        assert_eq!(*namespaces.lock().unwrap(), ["runners"]);
+        assert!(cluster.created.lock().unwrap().is_empty());
+        server_runtime.block_on(server.verify());
+        drop(server_runtime);
+    }
+
+    /// An operator's own context never asks for a pod identity, and a DNS
+    /// address that is not one stops the command before its first tick.
+    #[test]
+    fn a_named_context_never_reads_the_pod_identity() {
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = wiremock::MockServer::start().await;
+            one_waiting_job(&server).await;
+            server
+        });
+        let mut named = options(&server.uri());
+        named.context = Some("example-context".into());
+        named.dns_ip = "not-an-address".into();
+        let refused = run_with(&named, "operator".into(), &|_| {
+            anyhow::bail!("asked for the pod identity")
+        });
+        assert!(!refused.unwrap_err().to_string().contains("pod identity"));
+        let requests = server_runtime.block_on(server.received_requests()).unwrap();
+        assert_eq!(requests.len(), 1, "only the repository identity is read");
+        drop(server_runtime);
+    }
+
+    /// A standing controller outlives a failed tick, waits its interval
+    /// between ticks, and mirrors its own release exactly once.
+    #[test]
+    fn a_standing_controller_survives_a_failed_tick_and_a_refused_mirror() {
+        use wiremock::matchers::{method, path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(path("/api/v1/admin/actions/runners/jobs"))
+                .respond_with(ResponseTemplate::new(503))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(path("/api/v1/admin/actions/runners/jobs"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(Value::Null))
+                .expect(2)
+                .mount(&server)
+                .await;
+            Mock::given(path("/api/v1/admin/actions/runners"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path_regex("^/api/packages/navigator/generic/"))
+                .respond_with(ResponseTemplate::new(503))
+                .mount(&server)
+                .await;
+            server
+        });
+        let mut controller = idle_controller(&server.uri());
+        controller.deployed_release = Some("26.11.5".into());
+        let mut waits = Vec::new();
+        serve(
+            &mut controller,
+            false,
+            Duration::from_secs(9),
+            &mut |wait| {
+                waits.push(wait);
+                if waits.len() == 3 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(waits, [Duration::from_secs(9); 3]);
+        assert!(!controller.mirrored.contains("26.11.5"), "mirror refused");
+        // A launch still registering is an idle runner for its repository.
+        controller.in_flight().0.insert(
+            "forgejo-job-x".into(),
+            Launch {
+                repository: "o/a".into(),
+                registration: None,
+            },
+        );
+        assert_eq!(controller.idle(), counts(&[("o/a", 1)]));
+        drop(controller);
+        server_runtime.block_on(server.verify());
         drop(server_runtime);
     }
 }

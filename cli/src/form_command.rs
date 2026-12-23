@@ -156,6 +156,21 @@ fn project_context(current: &Path, project: &str) -> Result<(String, FormMatter)
 }
 
 async fn fill(current: &Path, form: &str, project: &str, out: Option<&Path>) -> Result<String> {
+    let pinned = |blank: &[u8]| -> Result<()> {
+        let form =
+            forms::get(MC050)?.context("MC-050 is missing from the official forms registry")?;
+        Ok(form.verify(blank)?)
+    };
+    fill_verified(&pinned, current, form, project, out).await
+}
+
+async fn fill_verified(
+    verify: &(dyn Fn(&[u8]) -> Result<()> + Sync),
+    current: &Path,
+    form: &str,
+    project: &str,
+    out: Option<&Path>,
+) -> Result<String> {
     ensure!(
         matches!(form, "mc-050" | MC050),
         "no Project-backed fill for form `{form}`"
@@ -164,9 +179,8 @@ async fn fill(current: &Path, form: &str, project: &str, out: Option<&Path>) -> 
     let client = crate::remote::DocumentClient::connect(Some(&host), project).await?;
     let counsel = crate::counsel::fetch_block(client.base(), client.token(), "CA").await?;
     let answers = required_answers(&matter, &counsel)?;
-    let form = forms::get(MC050)?.context("MC-050 is missing from the official forms registry")?;
     let blank = crate::forms_render::fetch_from_site(MC050, client.base(), client.token()).await?;
-    form.verify(&blank)?;
+    verify(&blank)?;
     let pdf = review_copy(&blank, &answers)?;
     let path = write_review_copy("mc-050-", out, &pdf)?;
     Ok(format!(
@@ -720,6 +734,40 @@ representation:
             .await
             .is_err());
         assert!(!out.exists());
+    }
+
+    #[tokio::test]
+    async fn fill_writes_a_review_copy_from_the_projects_facts_and_counsel() {
+        use crate::projects::test_login::{answer, site};
+        let (server, _login) = site(serde_json::json!([
+            {"id": Uuid::now_v7(), "code": "sample-matter"}
+        ]))
+        .await;
+        let block = counsel(CredentialStatus::Active, Some(office()), "Pat Sample");
+        let body = serde_json::to_value(&block).unwrap();
+        answer(&server, "GET", "/app/api/counsel/CA", 200, body).await;
+        let dir = checkout(&server.uri(), FACTS);
+        let (_, matter) = project_context(dir.path(), "sample-matter").unwrap();
+        let answers = required_answers(&matter, &block).unwrap();
+        let lines = forms::reauthor::first_page_signing_lines(MC050);
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path(format!(
+                "/app/api/forms/{MC050}/blank"
+            )))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_bytes(synthetic_blank(&answers, lines)),
+            )
+            .mount(&server)
+            .await;
+        let out = dir.path().join("mc-050.pdf");
+        let accept = |_: &[u8]| Ok(());
+        let said = fill_verified(&accept, dir.path(), "mc-050", "sample-matter", Some(&out))
+            .await
+            .unwrap();
+        assert!(said.contains("signature page"));
+        let copy = std::fs::read(&out).unwrap();
+        assert_eq!(pdf::acroform::widget_annotation_count(&copy).unwrap(), 0);
     }
 
     #[tokio::test]

@@ -467,6 +467,17 @@ mod tests {
         assert_eq!(saved_scalar(&serde_yaml::Value::from(7)).unwrap(), "7");
     }
 
+    #[test]
+    fn an_answers_file_holding_one_scalar_is_refused_with_its_kind_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("answers.yaml");
+        for (yaml, kind) in [("true", "boolean"), ("7", "number"), ("text", "string")] {
+            std::fs::write(&path, yaml).unwrap();
+            let error = load_answers_file(&path).unwrap_err().to_string();
+            assert!(error.ends_with(kind));
+        }
+    }
+
     fn saved(yaml: &str) -> super::SavedAnswers {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("answers.yaml");

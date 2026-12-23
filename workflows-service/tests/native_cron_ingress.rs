@@ -154,3 +154,75 @@ async fn verify_routes(
     }
     Ok(())
 }
+
+/// Each trigger posts its own route once, with the ingress credential, and
+/// exits nonzero when the worker refuses it.
+#[tokio::test]
+async fn each_trigger_binary_submits_its_own_route_and_reports_a_refusal() {
+    use axum::http::{HeaderMap, StatusCode, Uri};
+    let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let router = axum::Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+        let seen = seen.clone();
+        async move {
+            let bearer = headers["authorization"].to_str().unwrap().to_owned();
+            let status = if bearer == format!("Bearer {}", "synthetic") {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            seen.send(uri.path().to_owned()).unwrap();
+            status
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let scratch = tempfile::tempdir().unwrap();
+    for (binary, route) in [
+        (
+            env!("CARGO_BIN_EXE_nightly-project-update-trigger"),
+            "/internal/dbos/nightly-project-update",
+        ),
+        (
+            env!("CARGO_BIN_EXE_youtube-comments-poll-trigger"),
+            "/internal/dbos/youtube-comments-poll",
+        ),
+    ] {
+        for (credential, accepted) in [("synthetic", true), ("incorrect", false)] {
+            let status = tokio::process::Command::new(binary)
+                .current_dir(scratch.path())
+                .env("NAVIGATOR_DBOS_INGRESS_URL", &origin)
+                .env("NAVIGATOR_DBOS_INGRESS_TOKEN", credential)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .status();
+            let status = tokio::time::timeout(DEADLINE, status)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(status.success(), accepted);
+            assert_eq!(requests.recv().await.unwrap(), route);
+        }
+    }
+    server.abort();
+}
+
+/// The standalone worker reads its configuration before anything else, and a
+/// missing one is a failed start.
+#[tokio::test]
+async fn the_worker_binary_refuses_to_start_without_its_configuration() {
+    let scratch = tempfile::tempdir().unwrap();
+    let status = tokio::process::Command::new(env!("CARGO_BIN_EXE_workflows-service"))
+        .current_dir(scratch.path())
+        .env("NAVIGATOR_ENVIRONMENT", "unknown")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    let status = tokio::time::timeout(DEADLINE, status)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!status.success());
+}
