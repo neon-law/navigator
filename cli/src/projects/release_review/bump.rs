@@ -70,12 +70,10 @@ impl Fleet {
                 continue;
             }
             let project = Coordinates::read(&dir, &code)?;
-            for host in project.site_hosts() {
-                site_sessions
-                    .entry(host.to_owned())
-                    .or_default()
-                    .insert(code.clone());
-            }
+            site_sessions
+                .entry(project.host.clone())
+                .or_default()
+                .insert(code.clone());
             if let Some((host, org)) = checkout_forgejo_repository(&dir)? {
                 forgejo_orgs.entry(host.clone()).or_default().insert(org);
                 forgejo_sessions
@@ -108,12 +106,10 @@ impl Fleet {
             "the selected staging Project must target staging"
         );
         if !projects.values().any(|path| *path == staging) {
-            for host in canary.site_hosts() {
-                site_sessions
-                    .entry(host.to_owned())
-                    .or_default()
-                    .insert(code.to_owned());
-            }
+            site_sessions
+                .entry(canary.host.clone())
+                .or_default()
+                .insert(code.to_owned());
             if let Some((host, org)) = checkout_forgejo_repository(&staging)? {
                 forgejo_orgs.entry(host.clone()).or_default().insert(org);
                 forgejo_sessions
@@ -185,7 +181,7 @@ fn staging_checkout(
 
 struct Coordinates {
     host: String,
-    brand_host: Option<String>,
+    brand: Option<views::brand::BrandKey>,
     staging: bool,
 }
 
@@ -214,24 +210,19 @@ impl Coordinates {
             "{code}: invalid Project host"
         );
         let staging = url.host_str().is_some_and(views::brand::is_staging_host);
-        let brand_host = manifest
+        let brand = manifest
             .brand
             .as_deref()
             .map(|name| {
-                let brand = views::brand::BrandKey::parse(name)
-                    .with_context(|| format!("{code}: unregistered Project brand {name}"))?;
-                Ok::<_, anyhow::Error>(credentials::base_url(brand.environment_host(staging)))
+                views::brand::BrandKey::parse(name)
+                    .with_context(|| format!("{code}: unregistered Project brand {name}"))
             })
             .transpose()?;
         Ok(Self {
             host,
-            brand_host,
+            brand,
             staging,
         })
-    }
-
-    fn site_hosts(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.host.as_str()).chain(self.brand_host.as_deref())
     }
 }
 
@@ -299,12 +290,11 @@ pub(super) fn recheck_sessions(dir: &Path, primary: &str) -> Result<()> {
     let project = Coordinates::read(dir, code)?;
     let credentials = credentials::load(&credentials::default_credentials_path())?;
     let now = chrono::Utc::now().timestamp();
-    for host in project.site_hosts() {
-        ensure!(
-            !login_needed(credentials.get(host), now),
-            "Navigator session needs renewal before publishing: navigator site login --host {host}"
-        );
-    }
+    let host = &project.host;
+    ensure!(
+        !login_needed(credentials.get(host), now),
+        "Navigator session needs renewal before publishing: navigator site login --host {host}"
+    );
     if let Some(host) = forgejo_host(primary) {
         let expiry = crate::forgejo_release::git_credential_expiry(&host)?;
         ensure!(
@@ -982,12 +972,12 @@ async fn project_readiness(
         .context("missing Project code")?;
     let coordinates = Coordinates::read(dir, code)?;
     row["host"] = json!(coordinates.host);
-    session_holds.extend(
-        coordinates
-            .site_hosts()
-            .filter_map(|host| sessions.get(host)?["login"].as_str())
-            .map(str::to_owned),
-    );
+    if let Some(login) = sessions
+        .get(coordinates.host.as_str())
+        .and_then(|session| session["login"].as_str())
+    {
+        session_holds.push(login.to_owned());
+    }
     if !session_holds.is_empty() {
         return Ok(session_holds);
     }
@@ -1099,7 +1089,7 @@ async fn snapshot_documents(
     release_preflight::check_snapshot_links(temp.path())?;
     let selected = Coordinates::read(temp.path(), code)?;
     ensure!(
-        selected.host == expected.host && selected.brand_host == expected.brand_host,
+        selected.host == expected.host && selected.brand == expected.brand,
         "the committed Project host or brand differs from the selected checkout"
     );
     super::super::workspace::checkout_project(temp.path(), None)
@@ -1239,15 +1229,13 @@ async fn release_project(
     let project = Coordinates::read(dir, code)?;
     let credentials = credentials::load(&credentials::default_credentials_path())?;
     let now = chrono::Utc::now().timestamp();
-    let logins = project
-        .site_hosts()
-        .filter(|host| login_needed(credentials.get(host), now))
-        .map(|host| format!("navigator site login --host {host}"))
-        .collect::<BTreeSet<_>>();
-    if !logins.is_empty() {
-        return Ok(
-            json!({"status":"held","logins":logins,"error":"Navigator sessions need renewal"}),
-        );
+    let host = &project.host;
+    if login_needed(credentials.get(host), now) {
+        return Ok(json!({
+            "status": "held",
+            "logins": [format!("navigator site login --host {host}")],
+            "error": "Navigator sessions need renewal"
+        }));
     }
     if let Some(reason) = skip_reason(dir, live).await? {
         return Ok(json!({"status":"held","reason":reason}));
@@ -1478,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn release_preflight_includes_registered_brand_hosts_and_forgejo_destinations() -> Result<()> {
+    fn release_preflight_uses_the_firm_session_for_projects_with_another_brand() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().canonicalize()?;
         checkout(&root, "canary", "www.neonlaw.com")?;
@@ -1518,18 +1506,12 @@ mod tests {
             );
         }
         let rows = sessions(&fleet.site_sessions, &credentials, now);
-        assert_eq!(rows.len(), 4);
-        for host in [
-            "https://www.vestaestateplanning.com",
-            "https://www.daybridgedivorce.com",
-        ] {
-            assert_eq!(
-                rows[host]["login"],
-                format!("navigator site login --host {host}")
-            );
-            assert!(!fleet.hosts.contains_key(host));
-        }
-        assert!(rows[shared_host].get("login").is_none());
+        assert_eq!(rows.len(), 2);
+        assert!(rows.values().all(|row| row.get("login").is_none()));
+        assert_eq!(
+            fleet.site_sessions[shared_host],
+            BTreeSet::from(["divorce".to_owned(), "estate".to_owned()])
+        );
         assert_eq!(fleet.forgejo_sessions.len(), 1);
         assert_eq!(
             fleet.forgejo_sessions["https://forge.example.test"].len(),

@@ -923,10 +923,10 @@ saved head. The command follows the required checks, protected merge, and exact-
 local checkout when it can fast-forward safely. The summary counts verified repositories and lists the ones that need
 attention. `--draft` requires a verified staging delivery and stops with draft review URLs.
 
-Before modifying a checkout, the bump reports Navigator sessions for manifest and registered Brand hosts and checks the
-[`navigator-release` token](#the-navigator-release-token) for each Forgejo host the checkouts' `origin` remotes name.
-The report includes session expirations and every sign-in or token that needs attention. `--dry-run` shows the same
-preflight. Navigator checks session validity again just before publishing a release topic.
+Before modifying a checkout, the bump reports Navigator sessions for the deployment hosts that serve the selected
+Projects. It checks the [`navigator-release` token](#the-navigator-release-token) for each Forgejo host the checkouts'
+`origin` remotes name. The report includes session expirations and every sign-in or token that needs attention.
+`--dry-run` shows the same preflight. Navigator checks session validity again just before publishing a release topic.
 
 ### The navigator-release token
 

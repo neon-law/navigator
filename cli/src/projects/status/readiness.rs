@@ -103,7 +103,7 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
                 .cmp(&(b["practice_area"].as_str(), b["code"].as_str()))
         })
     });
-    let calendar_gaps = calendar_access_gaps(base, token, &rows).await;
+    let calendar_gaps = calendar_access_gaps(base, token, &mut rows).await;
     let mut blockers = BTreeMap::new();
     let mut complete = agreements.is_ok();
     let mut week = Vec::new();
@@ -161,8 +161,8 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
     }))
 }
 
-async fn calendar_access_gaps(base: &str, token: &str, rows: &[Value]) -> Vec<Value> {
-    let personal = if rows.iter().any(personal_calendar_is_fallback) {
+async fn calendar_access_gaps(base: &str, token: &str, rows: &mut [Value]) -> Vec<Value> {
+    let personal = if rows.iter().any(missing_shared_calendar_owner) {
         read_result(
             calendar::post(
                 base,
@@ -175,9 +175,15 @@ async fn calendar_access_gaps(base: &str, token: &str, rows: &[Value]) -> Vec<Va
     } else {
         Value::Null
     };
-    rows.iter()
+    rows.iter_mut()
         .filter_map(|row| {
-            let gap = calendar_gap(row, &personal)?;
+            // Personal access checks availability. Deadline sync requires the shared Project Calendar.
+            if missing_shared_calendar_owner(row) {
+                let gap = personal_calendar_gap(&personal);
+                row["calendar"]["personal_calendar"] =
+                    json!({"readable": gap.is_none(), "missing": gap});
+            }
+            let gap = calendar_gap(row)?;
             Some(json!({"firm_id": row["firm_id"], "project_code": row["code"], "reason": gap}))
         })
         .collect()
@@ -208,7 +214,7 @@ async fn read_project(
     row["lawyer_dris"] = status["lawyer_dris"].clone();
     row["shared_calendar_owner"] = status["firm_integrations"]["calendar"].clone();
     let calendar_access = async {
-        if personal_calendar_is_fallback(&row) {
+        if missing_shared_calendar_owner(&row) {
             Ok(json!({"project_calendar": {"readable": false, "missing": "firm_owner"}}))
         } else {
             calendar::post(
@@ -281,39 +287,14 @@ fn source_gaps(row: &Value) -> impl Iterator<Item = (&'static str, &str)> {
     })
 }
 
-fn personal_calendar_is_fallback(row: &Value) -> bool {
+fn missing_shared_calendar_owner(row: &Value) -> bool {
     row["firm_id"].is_string() && row["shared_calendar_owner"] == false
 }
 
-fn calendar_gap<'a>(row: &'a Value, personal: &'a Value) -> Option<&'a str> {
+fn calendar_gap(row: &Value) -> Option<&str> {
     let shared = &row["calendar"]["project_calendar"];
     if shared["readable"] == true {
         return None;
-    }
-    if personal_calendar_is_fallback(row) {
-        let calendars = personal["attorneys"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|attorney| attorney["calendars"].as_array().into_iter().flatten());
-        for calendar in calendars {
-            if calendar["kind"] == "primary" || calendar["calendar_id"] == "primary" {
-                return if calendar["readable"] == true {
-                    None
-                } else {
-                    Some(
-                        calendar["missing"]
-                            .as_str()
-                            .unwrap_or("personal_access_unverified"),
-                    )
-                };
-            }
-        }
-        return Some(
-            personal["reason"]
-                .as_str()
-                .unwrap_or("personal_access_unverified"),
-        );
     }
     Some(
         shared["missing"]
@@ -321,6 +302,28 @@ fn calendar_gap<'a>(row: &'a Value, personal: &'a Value) -> Option<&'a str> {
             .or_else(|| row["calendar"]["reason"].as_str())
             .unwrap_or("calendar_access_unverified"),
     )
+}
+
+fn personal_calendar_gap(personal: &Value) -> Option<&str> {
+    let primary = personal["attorneys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|attorney| attorney["calendars"].as_array().into_iter().flatten())
+        .find(|calendar| calendar["kind"] == "primary" || calendar["calendar_id"] == "primary");
+    match primary {
+        Some(calendar) if calendar["readable"] == true => None,
+        Some(calendar) => Some(
+            calendar["missing"]
+                .as_str()
+                .unwrap_or("personal_access_unverified"),
+        ),
+        None => Some(
+            personal["reason"]
+                .as_str()
+                .unwrap_or("personal_access_unverified"),
+        ),
+    }
 }
 
 fn read_result(result: Result<Value>) -> Value {
@@ -557,7 +560,23 @@ fn project_table<'a>(
             .filter_map(|e| e["status"].as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let calendar = &project["calendar"]["project_calendar"];
+        let calendars = &project["calendar"];
+        let shared = &calendars["project_calendar"];
+        let calendar = if shared["readable"] == true {
+            "Readable".to_owned()
+        } else if let Some(personal) = calendars.get("personal_calendar") {
+            let access = if personal["readable"] == true {
+                "Personal calendar readable"
+            } else {
+                "Personal calendar access missing"
+            };
+            format!("No Firm calendar owner · {access}")
+        } else {
+            shared["missing"]
+                .as_str()
+                .unwrap_or("Unavailable")
+                .to_owned()
+        };
         let billing = &project["billing"];
         let code = project["code"].as_str().unwrap_or_default();
         billing_exceptions(code, billing, exceptions);
@@ -577,11 +596,7 @@ fn project_table<'a>(
             } else {
                 &states
             },
-            if calendar["readable"] == true {
-                "Readable"
-            } else {
-                calendar["missing"].as_str().unwrap_or("Unavailable")
-            },
+            &calendar,
             &fees,
             &update,
         ]);
@@ -704,22 +719,18 @@ mod tests {
     }
 
     #[test]
-    fn calendar_gaps_distinguish_readable_fallback_from_unverified_access() {
+    fn personal_calendar_reads_distinguish_missing_scope_from_unverified_access() {
         let shared = json!({"calendar":{"project_calendar":{"readable":true}}});
-        let fallback = json!({"firm_id":Uuid::nil(), "shared_calendar_owner":false});
         let readable = json!({"attorneys":[{"calendars":[{"kind":"primary","readable":true}]}]});
         let denied = json!({"attorneys":[{"calendars":[{"kind":"primary","readable":false,"missing":"scope"}]}]});
-        assert_eq!(calendar_gap(&shared, &Value::Null), None);
-        assert_eq!(calendar_gap(&fallback, &readable), None);
-        assert_eq!(calendar_gap(&fallback, &denied), Some("scope"));
+        assert_eq!(calendar_gap(&shared), None);
+        assert_eq!(personal_calendar_gap(&readable), None);
+        assert_eq!(personal_calendar_gap(&denied), Some("scope"));
         assert_eq!(
-            calendar_gap(&fallback, &Value::Null),
+            personal_calendar_gap(&Value::Null),
             Some("personal_access_unverified")
         );
-        assert_eq!(
-            calendar_gap(&json!({}), &Value::Null),
-            Some("calendar_access_unverified")
-        );
+        assert_eq!(calendar_gap(&json!({})), Some("calendar_access_unverified"));
     }
 
     #[test]
@@ -926,20 +937,49 @@ mod tests {
                     .await;
             }
         }
-        Mock::given(method("POST"))
-            .and(path("/app/api/calendars/access/report"))
-            .and(body_json(json!({"personal": true})))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "attorneys": [{"calendars": [{"kind": "primary", "readable": true}]}]
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
+        let host = server.uri();
+        let _login = crate::projects::test_login::signed_in(&host).await;
+        for (readable, missing) in [(true, None), (false, Some("scope"))] {
+            let _probe = Mock::given(method("POST"))
+                .and(path("/app/api/calendars/access/report"))
+                .and(body_json(json!({"personal": true})))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "attorneys": [{"calendars": [
+                        {"kind": "primary", "readable": readable, "missing": missing}
+                    ]}]
+                })))
+                .expect(2)
+                .mount_as_scoped(&server)
+                .await;
 
-        let report = read_report(&server.uri(), "fixture-token").await.unwrap();
-        assert_eq!(report["blockers"]["Project calendar firm_owner"], 2);
-        assert_eq!(report["calendar_gaps"], json!([]));
-        assert_eq!(server.received_requests().await.unwrap().len(), 11);
+            let report = read_report(&host, "fixture-token").await.unwrap();
+            let gaps = report["calendar_gaps"].as_array().unwrap();
+            let projects = report["projects"].as_array().unwrap();
+            assert_eq!(
+                report["blockers"],
+                json!({"Project calendar firm_owner": 2})
+            );
+            assert_eq!(gaps.len(), 2);
+            for (i, (gap, project)) in gaps.iter().zip(projects).enumerate() {
+                assert_eq!(gap["firm_id"], firm.to_string());
+                assert_eq!(gap["project_code"], format!("sample-{i}"));
+                assert_eq!(gap["reason"], "firm_owner");
+                assert_eq!(
+                    project["calendar"]["personal_calendar"],
+                    json!({"readable": readable, "missing": missing})
+                );
+            }
+            assert_eq!(report["complete"], false);
+            let mut exceptions = Vec::new();
+            let table = project_table(projects, &mut exceptions).to_string();
+            assert!(table.contains("No Firm calendar owner"));
+            assert!(table.contains(if readable {
+                "Personal calendar readable"
+            } else {
+                "Personal calendar access missing"
+            }));
+            assert_eq!(run(Some(&host), !readable, false).await, ExitCode::FAILURE);
+        }
     }
 
     #[test]
