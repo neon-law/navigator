@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use dioxus::prelude::*;
 
-use super::home::{code_of, done, item_row, item_type, type_color};
+use super::home::{code_of, done, entry_facts, item_row, item_type, type_color};
 use super::{Agenda, Entry};
 use crate::redesign::ic;
 
@@ -407,7 +407,7 @@ fn chip(e: &Entry, timed: bool) -> Element {
     };
     let code = code_of(e).unwrap_or_default().to_owned();
     rsx! {
-        a { class: "{class}", href: "{e.href}", title: "{e.title} · {code}",
+        a { class: "{class}", href: "{e.href}", title: "{e.title} · {code}", "data-facts": entry_facts(e),
             "data-move": e.slot.item.clone(), "data-needs-time": e.slot.needs_time.then_some("true"),
             "data-time": if e.slot.all_day { None } else { e.time.clone() },
             draggable: e.slot.item.as_ref().map(|_| "false"),
@@ -557,7 +557,7 @@ fn time_grid(view: &Agenda, list: &[&Entry], days: &[NaiveDate], q: &Query) -> E
                                         let pct = 100.0 / f64::from(u32::try_from(width).unwrap_or(1));
                                         let left = pct * f64::from(u32::try_from(lane).unwrap_or(0));
                                         rsx! {
-                                            a { class: "{class}", href: "{e.href}",
+                                            a { class: "{class}", href: "{e.href}", "data-facts": entry_facts(e),
                                                 style: "top:{top}px;height:{tall}px;left:calc({left}% + 2px);right:auto;width:calc({pct}% - 4px)",
                                                 "data-move": e.slot.item.clone(), "data-time": e.time.clone(), "data-needs-time": e.slot.needs_time.then_some("true"),
                                                 "data-minutes": e.slot.minutes.map(|m| m.to_string()),

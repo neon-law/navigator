@@ -3267,7 +3267,7 @@ pub enum DeadlineCmd {
         owner: Option<String>,
         #[arg(long)]
         calendar_role: Option<String>,
-        /// `court`, `hearing`, `discovery`, `tickler`, or `internal`. An empty value clears it.
+        /// `court`, `hearing`, `status_conference`, `discovery`, `tickler`, or `internal`. An empty value clears it.
         #[arg(long)]
         category: Option<String>,
         #[arg(long)]

@@ -76,6 +76,9 @@ fn icon_paths(name: &str) -> &'static str {
             r#"<path d="M4 21V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v16M15 9h4a1 1 0 0 1 1 1v11M2 21h20M8 8h3M8 12h3M8 16h3"/>"#
         }
         "shield" => r#"<path d="M12 3 4.5 6v5.5c0 4.5 3.2 8.3 7.5 9.5 4.3-1.2 7.5-5 7.5-9.5V6z"/>"#,
+        "court" => {
+            r#"<path d="M4 21h16M6 18v-7M10 18v-7M14 18v-7M18 18v-7M4 18h16M12 3 3.5 8v3h17V8z"/>"#
+        }
         "layers" => r#"<path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/>"#,
         "book" => {
             r#"<path d="M4.5 5.5A1.5 1.5 0 0 1 6 4h13.5v14H6a1.5 1.5 0 0 0-1.5 1.5zM4.5 19.5A1.5 1.5 0 0 0 6 21h13.5v-3M8.5 8h7"/>"#
@@ -132,6 +135,7 @@ pub(crate) fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
         "Calendar" => ("cal", "Calendar"),
         "Deadlines" => ("flag", "Deadlines"),
         "Tasks" => ("tasks", "Tasks"),
+        "Court Dates" => ("court", "Court Dates"),
         "Projects" => ("brief", "Matters"),
         "Chat" => ("chat", "Chat"),
         "Inbox" => ("inbox", "Inbox"),

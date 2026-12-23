@@ -3756,12 +3756,12 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
             "/app/calendar",
             "/app/deadlines",
             "/app/tasks",
+            webapp::app_chrome::HEARINGS_PATH,
             "/app/projects",
             "/app/inbox",
             "/app/contacts",
             "/app/documents",
             "/app/portal",
-            webapp::app_chrome::HEARINGS_PATH,
             webapp::lawyer_dashboard::reports::PATH,
             "/app/forms",
             "/app/profile"

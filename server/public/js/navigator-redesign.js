@@ -290,6 +290,7 @@
   }
   function withItem(key) {
     const url = new URL(location.href);
+    url.searchParams.delete("open");
     if (key) url.searchParams.set("item", key); else url.searchParams.delete("item");
     return url.pathname + url.search + url.hash;
   }
@@ -299,10 +300,11 @@
     if (await showDrawer("/app/items/" + m[1] + "/" + m[2]) && push) history.pushState({ drawer: key }, "", withItem(key));
   }
   // Fetch a drawer and show it over the page; false when it could not be opened.
-  async function showDrawer(address) {
+  async function showDrawer(address, quiet) {
     let html = "";
     try {
       const response = await fetch(address, { credentials: "same-origin", headers: { Accept: "text/html" } });
+      if (!response.ok && quiet) return false;
       if (!response.ok) { toast(response.status === 404 ? "That item isn’t available." : "That item couldn’t be opened."); return false; }
       html = await response.text();
     } catch (_) { toast("That item couldn’t be opened."); return false; }
@@ -313,6 +315,111 @@
     syncAllDay(host);
     syncNewKind(host);
     return true;
+  }
+  // A document, contact, notation or court date has a page of its own: the drawer shows that page's content, under the
+  // same access rules, with its address in ?open=. An item with neither page nor drawer carries its facts on its row
+  // (item_drawer::facts). A matter and the sections are places, so they still open as pages.
+  const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+  const RECORD = new RegExp("^/app/(contacts/" + UUID + "|hearings/" + UUID + "|forms/view/[\\w.~%-]+|projects/[\\w-]+/documents/" + UUID + ")$", "i");
+  // What a click opens: a record's address or a row's facts. A link or control inside a row keeps its own job.
+  function cardOf(target) {
+    const row = target.closest("a[href], [data-href], [data-facts]");
+    const control = target.closest("button, form, input, select, textarea, summary, label");
+    if (!row || (control && row.contains(control)) || row.matches("[download], [target=_blank]")) return null;
+    const address = row.getAttribute("href") || row.dataset.href || "";
+    if (RECORD.test(address)) return { record: address };
+    const holder = row.closest("[data-facts]");
+    if (holder && (holder === row || address === holder.dataset.href)) return { facts: holder };
+    return null;
+  }
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+  function showCard(tag, wide, title, body) {
+    const host = drawerHost();
+    const scrim = el("div", "item-drawer-scrim");
+    scrim.dataset.drawerClose = "true";
+    const drawer = el("aside", wide ? "item-drawer item-drawer--record" : "item-drawer");
+    drawer.id = "item-drawer";
+    drawer.setAttribute("role", "dialog");
+    drawer.setAttribute("aria-modal", "true");
+    drawer.setAttribute("aria-label", title);
+    const head = el("header", "item-drawer__head");
+    if (tag) head.append(el("span", "tag grey", tag));
+    const close = el("button", "nav-btn x", "×");
+    close.type = "button";
+    close.dataset.drawerClose = "true";
+    close.setAttribute("aria-label", "Close");
+    head.append(close);
+    body.classList.add("item-drawer__body");
+    drawer.append(head, body);
+    host.replaceChildren(scrim, drawer);
+    document.body.classList.add("drawer-open");
+    close.focus();
+  }
+  function openLink(address, text) {
+    const actions = el("div", "item-drawer__actions");
+    const link = el("a", "nav-btn", text);
+    link.href = address;
+    link.dataset.fullPage = "true";
+    if (link.origin !== location.origin) {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+    actions.append(link);
+    return actions;
+  }
+  function showFacts(row) {
+    let facts;
+    try { facts = JSON.parse(row.dataset.facts); } catch (_) { return; }
+    const body = el("div");
+    const list = el("dl", "facts");
+    facts.rows.forEach(([label, value]) => list.append(el("dt", "", label), el("dd", "", value)));
+    body.append(el("h2", "", facts.title), list);
+    const address = row.getAttribute("href") || row.dataset.href;
+    if (address && facts.open) body.append(openLink(address, facts.open));
+    showCard(facts.tag, false, facts.title, body);
+  }
+  async function openRecord(requested, push) {
+    // Built on a fixed start, so an address from ?open= can only name one of this site's own records.
+    const record = RECORD.exec(requested || "");
+    if (!record) return;
+    const address = "/app/" + record[1];
+    // A court date is a calendar event: its drawer shows the event, with a link to its own page. A client has no event
+    // drawer, so theirs shows the page.
+    const court = new RegExp("^/app/hearings/(" + UUID + ")$", "i").exec(address);
+    if (court && await showDrawer("/app/items/deadline/" + court[1], true)) {
+      const key = "deadline:" + court[1].toLowerCase();
+      history[push ? "pushState" : "replaceState"](push ? { drawer: key } : history.state, "", withItem(key));
+      return;
+    }
+    let page = null;
+    try {
+      const response = await fetch(address, { credentials: "same-origin", headers: { Accept: "text/html" } });
+      if (response.ok && !response.redirected) page = new DOMParser().parseFromString(await response.text(), "text/html");
+    } catch (_) { page = null; }
+    const main = page?.querySelector("main");
+    if (!main) { toast("That item couldn’t be opened."); return; }
+    main.querySelectorAll("script, style, link").forEach((node) => node.remove());
+    main.querySelectorAll("#workspace-main").forEach((node) => node.removeAttribute("id"));
+    const body = el("div", main.id === "workspace-main" ? "" : main.className);
+    body.append(openLink(address, "Open full page"), ...main.childNodes);
+    showCard("", true, main.querySelector("h1")?.textContent || body.querySelector("h1")?.textContent || "Item", body);
+    if (body.querySelector(".pdf-viewer")) {
+      if (window.__navPdfViewer) document.dispatchEvent(new Event("navigator:drawer"));
+      else document.head.append(Object.assign(el("script"), { src: "/public/js/pdf-viewer.js" }));
+    }
+    // A record opened from another drawer takes its place, so closing it returns to the page underneath.
+    if (push) history.pushState({ drawer: address }, "", withOpen(address));
+    else history.replaceState(history.state, "", withOpen(address));
+  }
+  function withOpen(address) {
+    const url = new URL(withItem(null), location.href);
+    url.searchParams.set("open", address);
+    return url.pathname + url.search + url.hash;
   }
   // The new-item drawer shows the date-and-kind fields only for a deadline; a task is all day.
   function syncNewKind(root) {
@@ -352,6 +459,19 @@
       if (ask) { ask.hidden = true; ask.parentElement.querySelector(".item-drawer__confirm").hidden = false; return; }
       const keep = event.target.closest("[data-drawer-keep]");
       if (keep) { const box = keep.closest(".item-drawer__confirm"); box.hidden = true; box.parentElement.querySelector("[data-drawer-confirm]").hidden = false; }
+      // A record named in the drawer (a court date's page, a shared document) replaces what it shows.
+      const inner = event.target.closest("[data-full-page]") ? null : cardOf(event.target);
+      if (inner?.record) { event.preventDefault(); openRecord(inner.record, false); return; }
+      const earlier = event.target.closest("a[href]") && itemKeyOf(event.target);
+      if (earlier) { event.preventDefault(); history.replaceState(history.state, "", withItem(earlier)); openDrawer(earlier, false); }
+      return;
+    }
+    const card = itemKeyOf(event.target) ? null : cardOf(event.target);
+    if (card) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      drawerOpener = event.target.closest("a, [data-href], [data-facts]");
+      if (card.record) openRecord(card.record, true); else showFacts(card.facts);
       return;
     }
     // A check circle, a form, or any control other than the item's own link keeps its own job.
@@ -368,8 +488,16 @@
     if (event.target.matches?.("#item-drawer [data-all-day]")) syncAllDay(event.target.form);
     if (event.target.matches?.("#item-drawer [data-new-kind]")) syncNewKind(event.target.form);
   });
+  document.addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && event.target.matches?.("[data-facts][role=button]")) {
+      event.preventDefault();
+      drawerOpener = event.target;
+      showFacts(event.target);
+    }
+  });
   document.addEventListener("submit", async (event) => {
-    const form = event.target.closest("#item-drawer form[data-drawer-action]");
+    // A record's own form (a court date's objectives, coverage or report) saves in place too, unless it sends a file.
+    const form = event.target.closest("#item-drawer form[data-drawer-action], #item-drawer.item-drawer--record form[method=post]:not([enctype='multipart/form-data'])");
     if (!form) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -378,7 +506,7 @@
     let landed = null;
     let reason = "That couldn’t be saved. Try again.";
     try {
-      const response = await fetch(form.action, { method: "POST", body: new URLSearchParams(new FormData(form)), credentials: "same-origin" });
+      const response = await fetch(form.getAttribute("action"), { method: "POST", body: new URLSearchParams(new FormData(form, event.submitter)), credentials: "same-origin" });
       ok = response.ok && !new URL(response.url).searchParams.has("error");
       landed = response.url;
       if (!ok) reason = (await response.json().catch(() => null))?.message || reason;
@@ -397,12 +525,15 @@
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && document.getElementById("item-drawer")) { event.preventDefault(); closeDrawer(false); }
   });
-  window.addEventListener("popstate", () => {
-    const key = new URL(location.href).searchParams.get("item");
-    if (key) openDrawer(key, false); else closeDrawer(true);
-  });
-  const opening = new URL(location.href).searchParams.get("item");
-  if (opening) openDrawer(opening, false);
+  function openAddressed() {
+    const query = new URL(location.href).searchParams;
+    if (query.get("item")) openDrawer(query.get("item"), false);
+    else if (query.get("open")) openRecord(query.get("open"), false);
+    else return false;
+    return true;
+  }
+  window.addEventListener("popstate", () => { if (!openAddressed()) closeDrawer(true); });
+  openAddressed();
 
   // The Calendar works like a small Google Calendar (Waleed, 2026-12-05). Drag a deadline or task to another day, or to
   // a time on the week or day grid; drop it on the all-day row to make it all day; drag an appearance's bottom edge to

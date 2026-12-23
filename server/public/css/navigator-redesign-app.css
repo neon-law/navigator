@@ -202,15 +202,15 @@ a.ev, a.more { text-decoration: none; }
 }
 :is(#shell, #item-drawer-host) textarea.nav-input { height: auto; padding: 9px 11px; min-height: 96px; resize: vertical; }
 :is(#shell, #item-drawer-host) :is(.nav-input, .nav-select):focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); }
-#shell .nav-label { display: block; font-size: 12.5px; font-weight: 550; color: var(--ink-2); margin-bottom: 5px; }
-#shell .nav-required { color: var(--red); }
-#shell .nav-field { margin-bottom: 12px; }
-#shell .nav-field__help, #shell .nav-muted { font-size: 12.5px; color: var(--ink-3); }
-#shell .nav-field__error { font-size: 12.5px; color: var(--red); }
-#shell .nav-link { color: var(--accent-ink); font-weight: 550; text-decoration: none; }
-#shell .nav-link:hover { text-decoration: underline; }
-#shell .nav-card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
-#shell .nav-card__body { padding: 14px 16px; }
+:is(#shell, #item-drawer-host) .nav-label { display: block; font-size: 12.5px; font-weight: 550; color: var(--ink-2); margin-bottom: 5px; }
+:is(#shell, #item-drawer-host) .nav-required { color: var(--red); }
+:is(#shell, #item-drawer-host) .nav-field { margin-bottom: 12px; }
+:is(#shell, #item-drawer-host) :is(.nav-field__help, .nav-muted) { font-size: 12.5px; color: var(--ink-3); }
+:is(#shell, #item-drawer-host) .nav-field__error { font-size: 12.5px; color: var(--red); }
+:is(#shell, #item-drawer-host) .nav-link { color: var(--accent-ink); font-weight: 550; text-decoration: none; }
+:is(#shell, #item-drawer-host) .nav-link:hover { text-decoration: underline; }
+:is(#shell, #item-drawer-host) .nav-card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
+:is(#shell, #item-drawer-host) .nav-card__body { padding: 14px 16px; }
 #shell .nav-form-card__title { margin: 0 0 10px; font-size: 14.5px; font-weight: 650; }
 /* Keep the row available to Undo without showing it on the open Tasks tab. */
 .open-task-list .item.done,
@@ -426,7 +426,7 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 #shell .nav-table tr:last-child td { border-bottom: 0; }
 #shell .nav-table tbody tr:nth-child(even) { background: transparent; }
 #shell .nav-table tbody tr:hover td { background: var(--surface-2); }
-#shell .nav-card { box-shadow: var(--shadow-1); margin-bottom: 16px; }
+:is(#shell, #item-drawer-host) .nav-card { box-shadow: var(--shadow-1); margin-bottom: 16px; }
 #shell .nav-card :is(h2, h3) { margin: 0 0 8px; }
 #shell .nav-theme { background: transparent; }
 
@@ -567,6 +567,8 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 .item-drawer-scrim { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.32); z-index: 80; }
 .item-drawer { position: fixed; z-index: 90; top: 0; right: 0; bottom: 0; width: min(520px, 100vw); background: var(--surface, #fff);
   box-shadow: var(--shadow-2, 0 10px 30px rgba(15, 23, 42, 0.2)); display: flex; flex-direction: column; }
+.item-drawer--record { width: min(820px, 100vw); }
+[data-facts] { cursor: pointer; }
 .item-drawer__head { display: flex; align-items: center; gap: 8px; padding: 14px 20px; border-bottom: 1px solid var(--rule, #e5e7eb); }
 .item-drawer__head .x { margin-left: auto; font-size: 22px; line-height: 1; background: none; border: 0; cursor: pointer; padding: 4px 8px; color: inherit; }
 .item-drawer__body { padding: 18px 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 14px; }
@@ -574,13 +576,80 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 .item-drawer__description { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .item-drawer__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .item-drawer__actions form { display: contents; }
-.item-drawer__edit summary { cursor: pointer; font-weight: 600; }
+.item-drawer__edit summary { display: inline-flex; padding: 7px 14px; border: 1px solid var(--rule-2, var(--rule)); border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; list-style: none; }
+.item-drawer__edit summary::-webkit-details-marker { display: none; }
+.item-drawer__edit summary:hover, .item-drawer__edit[open] summary { background: var(--surface-2, var(--rule)); }
 .item-drawer__edit form { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
 .item-drawer__edit label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .item-drawer__edit label.check-label { flex-direction: row; align-items: center; gap: 6px; }
 .item-drawer__edit input[type=text], .item-drawer__edit input[type=date], .item-drawer__edit input[type=time], .item-drawer__edit textarea {
   font: inherit; padding: 7px 9px; border: 1px solid var(--rule, #d1d5db); border-radius: 8px; }
 .item-drawer__edit .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.record-page .page-head { justify-content: flex-start; align-items: center; gap: 14px; }
+.record-page .person-avatar__preview { flex: none; border-radius: 50%; object-fit: cover; }
+.record-page .person-avatar__preview--initials { display: grid; place-items: center; width: 48px; height: 48px; background: var(--accent); color: #fff; font-weight: 650; }
+.record-page .card-body.stack { display: flex; flex-direction: column; gap: 8px; }
+.record-page > .card { margin-bottom: 16px; }
+.record-page .facts { padding: 0; }
+.record-page .facts dd { margin: 0; overflow-wrap: anywhere; }
+/* A court date's page (hearing_coverage.rs), on its own and in the drawer. */
+.court-date__column { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.court-date .facts { padding: 0; }
+.court-date .facts dd { margin: 0; overflow-wrap: anywhere; }
+.court-date .facts dd > .small { display: block; }
+.court-date .two > :last-child .facts { grid-template-columns: 1fr; gap: 2px; }
+.court-date .two > :last-child .facts dd { margin-bottom: 8px; }
+.court-date .card-body { display: flex; flex-direction: column; gap: 12px; }
+.court-date .card-body > p { margin: 0; }
+.court-date .card-body summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--accent-ink); }
+.court-date__form { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
+details > .court-date__form { margin-top: 12px; }
+.court-date__form > *, .court-date__form fieldset > * { width: 100%; }
+.court-date__form > button { width: auto; }
+.court-date__form fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 12px; }
+.court-date__form legend { padding: 0; margin-bottom: 10px; font-size: 13px; font-weight: 650; color: var(--ink); }
+.court-date__form label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 550; color: var(--ink-2); }
+.court-date__form label.check-label { flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--ink); }
+.court-date__form .nav-checkbox { width: auto; height: auto; }
+:is(#shell, #item-drawer-host) .court-date .nav-form-card { border: 0; box-shadow: none; background: none; margin: 12px 0 0; max-width: none; }
+:is(#shell, #item-drawer-host) .court-date .nav-form-card .nav-card__body { padding: 0; }
+.court-date .nav-form-card form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 16px; align-items: end; }
+:is(#shell, #item-drawer-host) .court-date .nav-form-card .nav-field { margin: 0; }
+.court-date__papers { grid-column: 1 / -1; border: 0; padding: 0; margin: 0; }
+.court-date__papers legend { padding: 0; margin-bottom: 8px; font-size: 13px; font-weight: 650; color: var(--ink); }
+.court-date__papers .check-label { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
+.court-date__papers .nav-checkbox { width: auto; height: auto; }
+.court-date .nav-form-card button { justify-self: start; }
+.item-drawer--record .court-date .two { grid-template-columns: 1fr; }
+.item-drawer--record .court-date .two:not(.court-date__reporting) > :last-child { order: -1; }
+.item-drawer--record .court-date .two > :last-child .facts { grid-template-columns: minmax(110px, 170px) 1fr; gap: 6px 14px; }
+.item-drawer--record .nav-breadcrumb { display: none; }
+@media (max-width: 900px) {
+  .court-date .two { grid-template-columns: 1fr; }
+  .court-date .two:not(.court-date__reporting) > :last-child { order: -1; }
+}
+.court-dates__tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.court-dates__tags + div { margin-top: 4px; }
+/* The shared controls at the filter row's compact size, so this row matches the Deadlines page's. */
+#shell .filters :is(.nav-input, .nav-select).field { width: auto; height: 32px; padding: 0 11px; font-size: 13px; box-shadow: none; }
+#shell .filters .nav-select.field { padding-right: 30px; appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238390a3' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 10px center; }
+#shell .court-dates__range label { display: inline-flex; align-items: center; gap: 4px; }
+.court-dates__range { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+/* On a phone each court date stacks, so what needs attention stays in view. */
+@media (max-width: 760px) {
+  .court-dates__range { margin-left: 0; }
+  .table.court-dates, .table.court-dates tbody { display: block; }
+  .table.court-dates thead { display: none; }
+  .table.court-dates tr { display: grid; grid-template-columns: 108px minmax(0, 1fr); border-bottom: 1px solid var(--rule); }
+  .table.court-dates tr.grp { display: block; }
+  .table.court-dates tr.grp td { display: block; }
+  .table.court-dates tr:not(.grp) td { border: 0; padding-block: 8px 0; }
+  .table.court-dates tr:not(.grp) td.small:not(.hide-sm) { grid-column: 2; padding-top: 4px; }
+  .table.court-dates tr:not(.grp) td:last-child { padding-bottom: 10px; }
+}
+.item-drawer__court { border: 1px solid var(--rule, #e5e7eb); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.item-drawer__court :is(h3, p) { margin: 0; }
+.item-drawer__court h3 { font-size: 14px; }
 .item-drawer__history h3 { margin: 0 0 6px; font-size: 14px; }
 .item-drawer__history ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .item-drawer__foot { padding: 12px 20px; border-top: 1px solid var(--rule, #e5e7eb); }

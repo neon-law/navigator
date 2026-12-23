@@ -1336,7 +1336,7 @@ impl ItemKind {
     #[must_use]
     pub fn of_deadline(category: Option<&str>, authority_kind: &str) -> Self {
         match category {
-            Some("hearing" | "trial_day") => Self::Hearing,
+            Some("hearing" | "status_conference" | "trial_day") => Self::Hearing,
             Some("discovery" | "deposition") => Self::Discovery,
             Some("conference" | "consult" | "call") => Self::Meeting,
             Some("internal" | "tickler") => Self::Task,
@@ -1396,7 +1396,7 @@ impl ItemKind {
         match self {
             Self::Filing => "Filing deadlines",
             Self::CourtDate => "Court deadlines",
-            Self::Hearing => "Hearings",
+            Self::Hearing => "Court Dates",
             Self::Discovery => "Discovery",
             Self::Meeting => "Meetings",
             Self::Task => "Tasks",

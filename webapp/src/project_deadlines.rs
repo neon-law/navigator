@@ -136,20 +136,6 @@ pub fn deadline_rows(
     deadline_groups(rows, now, client_lens, zone).open
 }
 
-/// A zone's abbreviation at an instant: `ET`, `PT` for the United States zones, else the zone's own (`GMT`, `CET`).
-#[cfg(feature = "server")]
-fn zone_abbreviation(local: &chrono::DateTime<store::projects::CalendarZone>) -> String {
-    match model::project_deadlines::zone_name(local.timezone()).as_str() {
-        "Eastern Time" => "ET".into(),
-        "Central Time" => "CT".into(),
-        "Mountain Time" => "MT".into(),
-        "Pacific Time" => "PT".into(),
-        "Alaska Time" => "AKT".into(),
-        "Hawaii Time" => "HT".into(),
-        _ => local.format("%Z").to_string(),
-    }
-}
-
 /// When a row falls: its day (`YYYY-MM-DD`), time of day (`HH:MM`), that time's zone in words, and the same moment
 /// on the Firm's clock. All but the day are empty for an all-day date.
 #[cfg(feature = "server")]
@@ -165,8 +151,8 @@ struct When {
 #[cfg(feature = "server")]
 fn timed(local: chrono::DateTime<store::projects::CalendarZone>) -> When {
     let firm = local.with_timezone(&store::projects::FIRM_CLOCK);
-    let firm_zone = zone_abbreviation(&firm);
-    let zone = zone_abbreviation(&local);
+    let firm_zone = model::project_deadlines::zone_abbreviation(&firm);
+    let zone = model::project_deadlines::zone_abbreviation(&local);
     let firm_time = if zone == firm_zone {
         String::new()
     } else {
@@ -377,6 +363,7 @@ pub fn category_label(category: &str) -> &'static str {
     match category {
         "court" => "Court",
         "hearing" => "Hearing",
+        "status_conference" => "Status conference",
         "trial_day" => "Trial day",
         "deposition" => "Deposition",
         "conference" => "Conference",

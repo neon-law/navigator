@@ -87,6 +87,9 @@ struct RecentEntry {
     minutes: i32,
     #[serde(default)]
     locked: bool,
+    id: uuid::Uuid,
+    activity: Option<String>,
+    billable: bool,
 }
 
 #[server]
@@ -295,6 +298,9 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
                     entry.billing_status,
                     store::time_entries::BillingStatus::Unbilled
                 ),
+                id: entry.id,
+                activity: entry.activity.clone(),
+                billable: entry.billable,
             })
         })
         .take(7)
@@ -573,6 +579,19 @@ fn dashboard_body(view: &Dashboard) -> Element {
                                     if view.recent.is_empty() { div { class: "empty", b { "No entries yet" } "Add your first one above." } }
                                     for item in &view.recent {
                                         a { class: "erow compact", href: "/app/projects/{item.matter_code}/billing",
+                                            "data-edit-id": (!item.locked).then(|| item.id.to_string()),
+                                            "data-edit-day": "{item.day}",
+                                            "data-edit-hours": "{hours(i64::from(item.minutes))}",
+                                            "data-edit-desc": "{item.description}",
+                                            "data-edit-act": item.activity.clone().unwrap_or_default(),
+                                            "data-edit-billable": "{item.billable}",
+                                            "data-edit-matter": "{item.matter_name}",
+                                            "data-facts": item.locked.then(|| crate::item_drawer::facts("Time entry · locked", &item.description, &[
+                                                ("Date", &item.day.format("%B %-d, %Y").to_string()),
+                                                ("Hours", &hours(i64::from(item.minutes))),
+                                                ("Activity", item.activity.as_deref().unwrap_or_default()),
+                                                ("Matter", &item.matter_name),
+                                            ], "Open matter billing")),
                                             span { class: "avatar sm", "{initials}" }
                                             div { class: "what", div { class: "m", "{item.matter_name}" } div { class: "d", "{item.description}" }
                                                 div { class: "muted", style: "font-size:11.5px;margin-top:2px", span { "data-day": "{item.day}", "{day_label(view.day, item.day)}" } if item.locked { " · locked" } }
@@ -600,6 +619,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
                         }
                     }
                     if !view.projects.is_empty() { {crate::billing_entry::drawers(&view.entry_form())} }
+                    if !view.clerk { {crate::billing_entry::edit_drawer(&view.csrf, PATH)} }
                 }
                 }
             } } }
@@ -687,6 +707,9 @@ mod tests {
                 description: "Draft the motion".into(),
                 minutes: 61,
                 locked: false,
+                id: uuid::Uuid::nil(),
+                activity: Some("Drafting".into()),
+                billable: true,
             }],
             work_in_progress: 2500,
             outstanding: 0,
@@ -717,6 +740,10 @@ mod tests {
         assert!(html.contains("Entry added."));
         assert!(html.contains("Choose a date range of up to one year."));
         assert!(html.contains("Draft the motion"));
+        assert!(
+            html.contains(r#"data-edit-act="Drafting""#) && html.contains(r#"id="edit-form""#),
+            "an unbilled entry is edited in the drawer: {html}"
+        );
         // Hours in tenths, as the billing prototype shows them: today 61 minutes, this week 120, the matter 125.
         assert!(html.contains("1.0"));
         assert!(html.contains("2.0"));

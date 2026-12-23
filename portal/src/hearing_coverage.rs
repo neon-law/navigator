@@ -249,6 +249,7 @@ pub(crate) async fn load(
             .rev()
             .take_while(|row| row.project == project.code)
         {
+            row.matter_name.clone_from(&project.name);
             if let Some(case) = case {
                 row.court.clone_from(&case.forum);
                 row.judicial_officer.clone_from(&case.judge);
@@ -273,11 +274,23 @@ pub(crate) async fn load(
         row.responsible_name = row.responsible.and_then(|id| names.get(&id).cloned());
         row.covering_name = row.covering.and_then(|id| names.get(&id).cloned());
     }
-    let rows = hearing_coverage::board(rows, policy)
+    let mut rows: Vec<Row> = hearing_coverage::board(rows, policy)
         .into_iter()
-        .filter(|row| filter.includes_date(row, now) && filter.includes(row))
+        .filter(|row| filter.includes_date(row, now))
         .collect();
-    let mut rows: Vec<Row> = rows;
+    let mut lawyers: Vec<_> = rows
+        .iter()
+        .flat_map(|row| [row.responsible, row.covering].into_iter().flatten())
+        .filter_map(|id| names.get(&id).map(|name| (id, name.clone())))
+        .collect();
+    lawyers.sort_by(|a, b| (&a.1, a.0).cmp(&(&b.1, b.0)));
+    lawyers.dedup();
+    let states: std::collections::BTreeSet<_> = rows
+        .iter()
+        .filter_map(|row| row.state.clone())
+        .filter(|state| !state.trim().is_empty())
+        .collect();
+    rows.retain(|row| filter.includes(row));
     for row in &mut rows {
         row.objectives_missing = row.readiness_gap(now);
     }
@@ -285,6 +298,8 @@ pub(crate) async fn load(
         filter,
         rows,
         unreadable_calendars,
+        lawyers,
+        states: states.into_iter().collect(),
     })
 }
 
@@ -298,7 +313,10 @@ pub(crate) fn deadline_row(project: &Project, deadline: &Deadline, zone: Tz) -> 
     Some(Row {
         deadline_id: Some(deadline.id),
         project: project.code.clone(),
-        title: deadline.title.clone().unwrap_or_else(|| "Hearing".into()),
+        title: deadline
+            .title
+            .clone()
+            .unwrap_or_else(|| "Court date".into()),
         starts_at: starts_at.with_timezone(&zone).fixed_offset(),
         zone: Some(zone.to_string()),
         duration_minutes: details
@@ -475,7 +493,7 @@ pub(crate) async fn show(
     };
     let recorded = |label: &str, value| fact(label, value, source.clone());
     let prepared = |label: &str, value: Option<&String>| {
-        fact(label, value.cloned(), Some("Hearing brief".into()))
+        fact(label, value.cloned(), Some("Court date details".into()))
     };
     let case_fact = |label, value| fact(label, value, case.map(|_| "Case record".into()));
     let section = |title: &str, facts| Section {
@@ -492,6 +510,8 @@ pub(crate) async fn show(
         Mode::Unknown => None,
         mode => Some(mode.label().into()),
     };
+    // What the appearance lawyer reported; it leads the page once filed.
+    let mut outcome = Vec::new();
     let mut sections = vec![section(
         "When and where",
         vec![
@@ -499,7 +519,7 @@ pub(crate) async fn show(
                 "Start",
                 Some(
                     row.starts_at
-                        .format("%A, %B %-d, %Y at %H:%M %:z")
+                        .format("%A, %B %-d, %Y at %-I:%M %p")
                         .to_string(),
                 ),
             ),
@@ -581,9 +601,9 @@ pub(crate) async fn show(
         }
         sections.push(section("Who", who));
         sections.push(section(
-            "What this hearing is",
+            "What it’s about",
             vec![
-                recorded("Hearing type", deadline.title.clone()),
+                recorded("Event", deadline.title.clone()),
                 prepared(
                     "What the court decides",
                     details.and_then(|brief| brief.hearing_scope.as_ref()),
@@ -612,7 +632,7 @@ pub(crate) async fn show(
                 prompt: work
                     .objectives
                     .is_empty()
-                    .then(|| "Add up to three outcomes to pursue at this hearing.".into()),
+                    .then(|| "Add up to three outcomes to pursue.".into()),
             });
         }
 
@@ -642,7 +662,7 @@ pub(crate) async fn show(
             .collect();
         if lawyer {
             for (date, evidence, fact) in
-                prior_outcomes(&pg, db, project.id, row.starts_at, zone).await?
+                prior_outcomes(&pg, db, project.id, &project.code, row.starts_at, zone).await?
             {
                 if evidence.is_some() {
                     dated.retain(|(at, id, _)| *at != date || *id != evidence);
@@ -651,45 +671,42 @@ pub(crate) async fn show(
             }
         }
         dated.sort_by_key(|(date, _, _)| std::cmp::Reverse(*date));
-        let mut history: Vec<_> = dated.into_iter().map(|(_, _, fact)| fact).collect();
+        let history: Vec<_> = dated.into_iter().map(|(_, _, fact)| fact).collect();
         if let Some(report) = &work.report {
             let source = Some("Outcome report".into());
-            history.splice(
-                0..0,
-                [
-                    fact(
-                        "Appearance",
-                        Some(report.details.appearances.clone()),
-                        source.clone(),
+            outcome.extend([
+                fact(
+                    "Appearance",
+                    Some(report.details.appearances.clone()),
+                    source.clone(),
+                ),
+                fact(
+                    "Mode",
+                    Some(
+                        match report.details.mode {
+                            model::project_deadlines::HearingMode::InPerson => "In person",
+                            model::project_deadlines::HearingMode::Remote => "Remote",
+                            model::project_deadlines::HearingMode::Unknown => "Unverified",
+                        }
+                        .into(),
                     ),
-                    fact(
-                        "Mode",
-                        Some(
-                            match report.details.mode {
-                                model::project_deadlines::HearingMode::InPerson => "In person",
-                                model::project_deadlines::HearingMode::Remote => "Remote",
-                                model::project_deadlines::HearingMode::Unknown => "Unverified",
-                            }
-                            .into(),
-                        ),
-                        source.clone(),
-                    ),
-                    fact(
-                        "Court order",
-                        Some(report.details.order.clone()),
-                        source.clone(),
-                    ),
-                ],
-            );
+                    source.clone(),
+                ),
+                fact(
+                    "Court order",
+                    Some(report.details.order.clone()),
+                    source.clone(),
+                ),
+            ]);
             for (objective, result) in work.objectives.iter().zip(&report.details.results) {
-                history.push(fact(objective, Some(result.label().into()), source.clone()));
+                outcome.push(fact(objective, Some(result.label().into()), source.clone()));
             }
             if let Some(next) = report.details.next_at {
-                history.push(fact(
+                outcome.push(fact(
                     "Next date stated in court",
                     Some(
                         next.with_timezone(&zone)
-                            .format("%B %-d, %Y at %H:%M %:z")
+                            .format("%B %-d, %Y at %-I:%M %p")
                             .to_string(),
                     ),
                     Some("Unverified · Court date review".into()),
@@ -812,7 +829,7 @@ pub(crate) async fn show(
     if !client {
         sections.push(Section {
             title: "After".into(),
-            facts: Vec::new(),
+            facts: outcome,
             prompt: (lawyer && work.report.is_none())
                 .then(|| "The lawyer who appeared files the outcome report.".into()),
         });
@@ -839,12 +856,29 @@ pub(crate) async fn show(
     } else {
         None
     };
+    let assets = if can_edit_objectives {
+        store::assets::for_project(db, project.id)
+            .await
+            .map_err(db_error)?
+    } else {
+        Vec::new()
+    };
+    let named = |asset: &Asset| {
+        let name = asset.filename.clone();
+        (asset.id, name.unwrap_or_else(|| asset.documents_path()))
+    };
     let brief_form = can_edit_objectives.then(|| webapp::hearing_coverage::BriefForm {
         revision: model::hearing_work::HearingRevision {
             starts_at: row.starts_at,
             calendar_sequence: deadline.calendar_sequence,
         },
         details: details.cloned().unwrap_or_default(),
+        documents: assets.iter().map(named).collect(),
+        papers: assets
+            .iter()
+            .filter(|asset| file_ready_paper(&assets, asset.id).is_some())
+            .map(named)
+            .collect(),
     });
     let forms = (lawyer
         && work.report.is_none()
@@ -859,7 +893,11 @@ pub(crate) async fn show(
             coverage,
         });
     Ok(Some(Page {
-        heading: if client { "Hearing".into() } else { row.title },
+        heading: if client {
+            "Court date".into()
+        } else {
+            row.title
+        },
         back,
         sections,
         forms,
@@ -872,6 +910,7 @@ async fn prior_outcomes(
     pg: &store::postgres::PostgresDb,
     db: &store::application_store::ApplicationStore,
     project: Uuid,
+    code: &str,
     start: DateTime<chrono::FixedOffset>,
     zone: Tz,
 ) -> Result<Vec<DatedFact>, ApiError> {
@@ -901,7 +940,7 @@ async fn prior_outcomes(
                     label: time.with_timezone(&zone).format("%B %-d, %Y").to_string(),
                     value: Some(report.details.order),
                     source: Some("Outcome report".into()),
-                    href: Some(hearing_coverage::hearing_href(id)),
+                    href: Some(format!("/app/projects/{code}/deadlines#deadline-{id}")),
                 },
             ))
         })
@@ -1006,7 +1045,7 @@ pub(crate) fn reader(state: ApiState) -> webapp::hearing_coverage::Reader {
             Box::pin(async move {
                 show(&state, viewer, id)
                     .await
-                    .map_err(|_| "The hearing page is unavailable.".into())
+                    .map_err(|_| "The court date page is unavailable.".into())
             })
         }),
     }
@@ -1078,7 +1117,7 @@ mod tests {
         };
         let zone = chrono_tz::America::Los_Angeles;
         let row = deadline_row(&project, &deadline("hearing", Some("hearing")), zone).unwrap();
-        assert_eq!(row.title, "Hearing");
+        assert_eq!(row.title, "Court date");
         assert_eq!(row.setting_evidence.as_deref(), Some("Synthetic setting"));
         assert_eq!(row.remote_request_on_time, None);
         assert!(deadline_row(&project, &deadline("firm", None), zone).is_none());
@@ -1549,6 +1588,24 @@ mod tests {
                     row.responsible_name.as_deref(),
                     Some("Synthetic Responsible")
                 );
+                assert!(!row.matter_name.is_empty());
+                // The filters keep offering every lawyer on these dates when the list is narrowed to none of them.
+                let narrowed = s
+                    .board(
+                        s.lawyer,
+                        Role::Lawyer,
+                        Filter {
+                            lawyer: Some(uuid::Uuid::now_v7()),
+                            ..Filter::default()
+                        },
+                    )
+                    .await;
+                assert!(narrowed.rows.is_empty());
+                assert_eq!(narrowed.lawyers, board.lawyers);
+                assert_eq!(narrowed.states, board.states);
+                assert!(board
+                    .lawyers
+                    .contains(&(s.colleague, "Synthetic Colleague".into())));
             })
             .await;
         }
@@ -1593,18 +1650,18 @@ mod tests {
                     .page(s.lawyer, ViewerRole::Lawyer, hearing.id)
                     .await
                     .unwrap();
-                let history = section(&page, "History");
+                let outcome = section(&page, "After");
                 assert_eq!(
-                    value(history, "Appearance").as_deref(),
+                    value(outcome, "Appearance").as_deref(),
                     Some("Counsel appeared in person")
                 );
-                assert_eq!(value(history, "Mode").as_deref(), Some("In person"));
+                assert_eq!(value(outcome, "Mode").as_deref(), Some("In person"));
                 assert_eq!(
-                    value(history, "Court order").as_deref(),
+                    value(outcome, "Court order").as_deref(),
                     Some("Continued for further briefing")
                 );
-                assert!(value(history, "Obtain a ruling").is_some());
-                assert!(value(history, "Next date stated in court").is_some());
+                assert!(value(outcome, "Obtain a ruling").is_some());
+                assert!(value(outcome, "Next date stated in court").is_some());
                 assert!(section(&page, "After").prompt.is_none());
                 assert!(page.forms.is_none());
 
@@ -1641,7 +1698,7 @@ mod tests {
                 let client = person(Some(s.project.id), "Synthetic Client", Role::Client).await;
 
                 let page = s.page(client, ViewerRole::Client, shared.id).await.unwrap();
-                assert_eq!(page.heading, "Hearing");
+                assert_eq!(page.heading, "Court date");
                 assert_eq!(page.back, format!("/app/projects/{}", s.project.code));
                 assert!(page.forms.is_none());
                 let titles: Vec<_> = page.sections.iter().map(|s| s.title.as_str()).collect();
@@ -1851,7 +1908,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     section(&page, "Objectives").prompt.as_deref(),
-                    Some("Add up to three outcomes to pursue at this hearing.")
+                    Some("Add up to three outcomes to pursue.")
                 );
                 let forms = page.forms.unwrap();
                 assert!(forms.can_report);

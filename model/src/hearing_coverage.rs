@@ -108,7 +108,11 @@ mod tests {
         assert!(hearing.attendance().is_none());
         assert_eq!(
             hearing.href().unwrap(),
-            hearing_href(hearing.deadline_id.unwrap())
+            format!(
+                "/app/projects/{}/deadlines#deadline-{}",
+                hearing.project,
+                hearing.deadline_id.unwrap()
+            )
         );
 
         assert_eq!(hearing.coverage_status(), "None needed");
@@ -230,6 +234,8 @@ pub struct Row {
     pub deadline_id: Option<Uuid>,
     pub proposal_id: Option<Uuid>,
     pub project: String,
+    #[serde(default)]
+    pub matter_name: String,
     pub title: String,
     pub starts_at: DateTime<FixedOffset>,
     pub zone: Option<String>,
@@ -263,7 +269,8 @@ pub struct Row {
 impl Row {
     #[must_use]
     pub fn href(&self) -> Option<String> {
-        self.deadline_id.map(hearing_href).or_else(|| {
+        let drawer = |id| format!("/app/projects/{}/deadlines#deadline-{id}", self.project);
+        self.deadline_id.map(drawer).or_else(|| {
             self.proposal_id.map(|proposal| {
                 format!(
                     "/app/projects/{}/deadlines?review=court-dates&proposal={proposal}",
@@ -271,6 +278,18 @@ impl Row {
                 )
             })
         })
+    }
+
+    /// The court date's zone as the lists write it beside a time: `ET`, `PT`; empty when it has none.
+    #[must_use]
+    pub fn zone_label(&self) -> String {
+        self.zone
+            .as_deref()
+            .and_then(|zone| zone.parse::<chrono_tz::Tz>().ok())
+            .map(|zone| {
+                crate::project_deadlines::zone_abbreviation(&self.starts_at.with_timezone(&zone))
+            })
+            .unwrap_or_default()
     }
 
     #[must_use]
@@ -364,6 +383,11 @@ pub struct Board {
     pub filter: Filter,
     pub rows: Vec<Row>,
     pub unreadable_calendars: Vec<String>,
+    /// The lawyers and states among these dates before the other filters, for the filters to offer.
+    #[serde(default)]
+    pub lawyers: Vec<(Uuid, String)>,
+    #[serde(default)]
+    pub states: Vec<String>,
 }
 
 fn appearance_lawyer(row: &Row) -> Option<Uuid> {

@@ -265,7 +265,7 @@ pub(crate) fn card(contact: &ContactCard, edit: Option<&str>) -> Element {
         .flat_map(char::to_uppercase)
         .collect();
     rsx! {
-        div { class: "ct-card",
+        div { class: "ct-card", "data-facts": party_facts(contact),
             div { class: "ct-top",
                 span { class: "ct-av {contact.side}", "aria-hidden": "true", "{avatar}" }
                 div { class: "ct-id",
@@ -305,6 +305,28 @@ pub(crate) fn card(contact: &ContactCard, edit: Option<&str>) -> Element {
             }
         }
     }
+}
+
+/// A party with no person record has no page of its own; the drawer shows what the card holds.
+fn party_facts(contact: &ContactCard) -> Option<String> {
+    contact.person_id.is_none().then(|| {
+        let phone = contact.phone.as_deref().map(display_phone);
+        crate::item_drawer::facts(
+            "Contact",
+            &contact.name,
+            &[
+                ("Role", &contact.role),
+                ("Matter", &contact.matter),
+                ("Phone", phone.as_deref().unwrap_or("Not recorded")),
+                ("Email", contact.email.as_deref().unwrap_or("Not recorded")),
+                (
+                    "Prefers",
+                    contact.prefers.as_deref().map_or("", method_label),
+                ),
+            ],
+            "",
+        )
+    })
 }
 
 fn prefers_select(current: Option<&str>) -> Element {
@@ -583,7 +605,7 @@ fn all_table(page: &ContactsPage) -> Element {
                 thead { tr { th { "Name" } th { "Role" } th { "Matter" } th { class: "hide-sm", "Phone" } th { class: "hide-sm", "Email" } } }
                 tbody {
                     for c in rows {
-                        tr { style: "cursor:default",
+                        tr { "data-href": c.person_id.map(|id| format!("/app/contacts/{id}")), "data-facts": party_facts(c),
                             td { match c.person_id {
                                 Some(id) => rsx! { a { href: "/app/contacts/{id}", b { "{c.name}" } } },
                                 None => rsx! { b { "{c.name}" } },
@@ -785,6 +807,20 @@ mod tests {
             !html.contains("/edit"),
             "the firm page edits nothing: {html}"
         );
+    }
+
+    #[test]
+    fn a_party_without_a_person_opens_as_facts_and_a_person_opens_their_page() {
+        let mut party = ContactCard {
+            name: "Example Party".into(),
+            role: "Opposing party".into(),
+            matter: "matter-0".into(),
+            ..ContactCard::default()
+        };
+        let facts = party_facts(&party).unwrap();
+        assert!(facts.contains("Opposing party") && facts.contains("Not recorded"));
+        party.person_id = Some(Uuid::nil());
+        assert!(party_facts(&party).is_none());
     }
 
     #[test]
