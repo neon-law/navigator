@@ -54,6 +54,9 @@ pub struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // parsed once per process
 enum Command {
+    /// Open the Navigator app on macOS.
+    #[cfg_attr(not(target_os = "macos"), command(hide = true))]
+    Desktop,
     /// Search, read, draft and file correspondence; never send email.
     Mail {
         #[command(subcommand)]
@@ -814,6 +817,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         return ExitCode::from(2);
     };
     match command {
+        Command::Desktop => run_desktop(),
         Command::Mail { action } => runtime().block_on(crate::mail::run(action)),
         Command::Inbox { action } => runtime().block_on(crate::inbox::run(action)),
         Command::Conflict { action } => runtime().block_on(crate::conflict_check::run(action)),
@@ -896,6 +900,53 @@ fn dispatch(cli: Cli) -> ExitCode {
         }
         Command::Jj { action } => runtime().block_on(projects::jj_commands::run(action)),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn run_desktop() -> ExitCode {
+    let executable = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+    let root = std::env::var_os(projects::workspace_root::WORKSPACE_ROOT_ENV);
+    match desktop_launcher(executable.as_deref(), root.as_deref()).status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(_) => {
+            eprintln!("Install Navigator.app from the macOS release, then run navigator desktop.");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("Could not open Navigator.app: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_desktop() -> ExitCode {
+    eprintln!("Navigator.app runs on macOS.");
+    ExitCode::from(2)
+}
+
+#[cfg(target_os = "macos")]
+fn desktop_launcher(
+    executable: Option<&Path>,
+    root: Option<&std::ffi::OsStr>,
+) -> std::process::Command {
+    let bundle = executable
+        .and_then(|path| path.ancestors().nth(4))
+        .filter(|app| app.extension().is_some_and(|ext| ext == "app"))
+        .filter(|app| executable == Some(app.join("Contents/Resources/bin/navigator").as_path()));
+    let mut open = std::process::Command::new("/usr/bin/open");
+    if let Some(app) = bundle {
+        open.arg("-a").arg(app);
+    } else {
+        open.args(["-b", "com.neonlaw.navigator.desktop"]);
+    }
+    if let Some(root) = root {
+        let mut setting = std::ffi::OsString::from(projects::workspace_root::WORKSPACE_ROOT_ENV);
+        setting.push("=");
+        setting.push(root);
+        open.arg("--env").arg(setting);
+    }
+    open
 }
 
 fn run_notation(action: NotationCmd) -> ExitCode {
@@ -9079,6 +9130,40 @@ mod gate_helpers_tests {
                 run_site(action);
             }
         }
+    }
+
+    #[test]
+    fn desktop_is_a_recognized_command_on_every_platform() {
+        let cli = Cli::try_parse_from(["navigator", "desktop"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Desktop)));
+        assert!(Cli::try_parse_from(["navigator", "desktop", "/some/folder"]).is_err());
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(dispatch(cli), ExitCode::from(2));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_launches_the_installed_app_with_one_optional_workspace_setting() {
+        use std::ffi::OsStr;
+        let bundle = Path::new("/Applications/Navigator.app");
+        let installed = desktop_launcher(
+            Some(&bundle.join("Contents/Resources/bin/navigator")),
+            Some(OsStr::new("/example/Drive Backup")),
+        );
+        assert_eq!(
+            installed.get_args().collect::<Vec<_>>(),
+            [
+                "-a",
+                "/Applications/Navigator.app",
+                "--env",
+                "NAVIGATOR_WORKSPACE_ROOT=/example/Drive Backup"
+            ]
+        );
+        let standalone = desktop_launcher(Some(Path::new("/opt/homebrew/bin/navigator")), None);
+        assert_eq!(
+            standalone.get_args().collect::<Vec<_>>(),
+            ["-b", "com.neonlaw.navigator.desktop"]
+        );
     }
 
     #[test]

@@ -1429,8 +1429,18 @@ remotes. Add `--json` to write one event per line for another program: `started`
 and `failed`. `navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see
 individual workspace skill and link changes.
 
-The Mac app runs this command from a window. `scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI inside it.
-The app needs `jj` and `git` on the Mac.
+Open the installed Mac app with `navigator desktop` or its Navigator icon in the Dock while it is running. The app runs
+Project watch in its **Sync** view and needs `jj` and `git` for sync. `scripts/bundle-mac-app.sh` builds `Navigator.app`
+with the CLI and app icon inside it.
+
+The **Files** view opens only `~/Navigator` or the single folder selected by `NAVIGATOR_WORKSPACE_ROOT`. To browse the
+local Google Drive backup, quit the app and run `NAVIGATOR_WORKSPACE_ROOT="/path/to/backup" navigator desktop`. Each
+checkout shows its `documents/` folder, `README.md`, and `drafts/` folder. The **Mail** view shows the checkout's saved
+mail separately, including copies still under `documents/mail/`. Both views skip symbolic links and offer read-only
+previews for UTF-8 text up to 256 KiB. Use the green window button to enter macOS full screen.
+
+Switch to **Chats** and back without losing the selected file, the expanded folders, or the conversation. Chats use
+local demo replies and last until the app quits. The chat reads the messages you type and has no access to your files.
 
 Run `navigator sync --source` to clone or refresh the Navigator source repository at `<root>/Navigator`. Use `--dry-run`
 to preview the destination without fetching. The source checkout uses its verified upstream and preserves local work.

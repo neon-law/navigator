@@ -1,5 +1,8 @@
 //! The window and the `navigator` child process behind it.
 
+mod chats;
+mod files;
+
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -7,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use desktop::{site, ProjectState, Status, Watch};
+use desktop::{files::FileView, site, ProjectState, Status, Watch};
 use dioxus::desktop::tao::event::Event;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
@@ -23,7 +26,8 @@ static WATCH: Mutex<Option<Child>> = Mutex::new(None);
 pub fn launch() {
     let window = WindowBuilder::new()
         .with_title("Navigator")
-        .with_inner_size(LogicalSize::new(440.0, 560.0));
+        .with_inner_size(LogicalSize::new(1120.0, 760.0))
+        .with_min_inner_size(LogicalSize::new(600.0, 420.0));
     let config = Config::new()
         .with_window(window)
         .with_menu(None)
@@ -105,15 +109,60 @@ async fn sign_in(host: String) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Files,
+    Mail,
+    Chats,
+    Sync,
+}
+
 #[component]
 fn App() -> Element {
     let host = use_signal(saved_site);
+    let mut pane = use_signal(|| Pane::Files);
+    let mut mail_opened = use_signal(|| false);
     rsx! {
         style { {STYLE} }
-        main {
-            match host() {
-                Some(name) => rsx! { Sync { key: "{name}", name: name.clone(), host } },
-                None => rsx! { ChooseSite { host } },
+        main { class: "app-shell",
+            header { class: "toolbar",
+                h1 { "Navigator" }
+                nav { aria_label: "Navigator views",
+                    for (view, label) in [(Pane::Files, "Files"), (Pane::Mail, "Mail"), (Pane::Chats, "Chats"), (Pane::Sync, "Sync")] {
+                        button {
+                            key: "{label}",
+                            aria_pressed: pane() == view,
+                            onclick: move |_| {
+                                if view == Pane::Mail {
+                                    mail_opened.set(true);
+                                }
+                                pane.set(view);
+                            },
+                            "{label}"
+                        }
+                    }
+                }
+            }
+            section {
+                class: "app-pane",
+                aria_label: "Files",
+                hidden: pane() != Pane::Files,
+                files::Browse { view: FileView::Files }
+            }
+            if mail_opened() {
+                section {
+                    class: "app-pane",
+                    aria_label: "Mail",
+                    hidden: pane() != Pane::Mail,
+                    files::Browse { view: FileView::Mail }
+                }
+            }
+            section { class: "app-pane", aria_label: "Chats", hidden: pane() != Pane::Chats, chats::Chats {} }
+            section { class: "app-pane sync-pane", aria_label: "Sync", hidden: pane() != Pane::Sync,
+                match host() {
+                    Some(name) => rsx! { Sync { key: "{name}", name: name.clone(), host } },
+                    None => rsx! { ChooseSite { host } },
+                }
             }
         }
     }
@@ -195,11 +244,6 @@ fn Sync(name: String, host: Signal<Option<String>>) -> Element {
                     signing_in.set(false);
                 }
             },
-            on_open: move |folder: String| {
-                if let Err(error) = Command::new("/usr/bin/open").arg(&folder).status() {
-                    notice.set(Some(format!("The folder could not open: {error}")));
-                }
-            },
         }
     }
 }
@@ -213,7 +257,6 @@ fn StatusView(
     notice: Option<String>,
     on_change_site: EventHandler<()>,
     on_sign_in: EventHandler<()>,
-    on_open: EventHandler<String>,
 ) -> Element {
     rsx! {
         header {
@@ -239,7 +282,6 @@ fn StatusView(
         for folder in status.folders.clone() {
             section { key: "{folder}", class: "folder",
                 span { "{folder}" }
-                button { onclick: move |_| on_open.call(folder.clone()), "Open folder" }
             }
         }
         ul {
@@ -270,7 +312,6 @@ mod tests {
                 notice: None,
                 on_change_site: |()| (),
                 on_sign_in: |()| (),
-                on_open: |_: String| (),
             }
         }
     }
@@ -298,7 +339,6 @@ mod tests {
             "1 Project needs attention",
             "/synthetic/Example Team",
             "/synthetic/Other Team",
-            "Open folder",
             "Your edits kept",
             "no repository URL is visible",
         ] {

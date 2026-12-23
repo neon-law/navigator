@@ -1,4 +1,6 @@
-//! What the Mac app knows from `navigator project watch --json`.
+//! The Mac app’s local workspace and Project sync state.
+
+pub mod files;
 
 use std::collections::BTreeMap;
 
