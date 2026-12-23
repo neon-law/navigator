@@ -431,6 +431,9 @@ pub struct AppState {
     /// Per-IP limiter for public pages, with its own larger budget. See
     /// [`rate_limit::enforce_pages`].
     pub page_rate_limit: rate_limit::RateLimit,
+    /// Per-Project limiter for CI sessions on the CI-token API. See
+    /// [`rate_limit::enforce_pages`].
+    pub ci_rate_limit: rate_limit::RateLimit,
     pub canonical_host: CanonicalHost,
     /// White-label "portal-only" mode. When enabled, the public
     /// marketing surface is not mounted and `/` redirects to
@@ -1186,7 +1189,11 @@ pub fn bootstrap_with_forgejo_oidc(
     forgejo_oidc: forgejo_oidc::ForgejoOidc,
 ) -> Result<Router, MountError> {
     validate_host_paths(host_paths)?;
-    let page_rate_limit = state.page_rate_limit.clone();
+    let page_limits = rate_limit::PageLimits {
+        pages: state.page_rate_limit.clone(),
+        ci: state.ci_rate_limit.clone(),
+        sessions: state.sessions.clone(),
+    };
     let branding = state
         .brand_bundle
         .as_ref()
@@ -2943,7 +2950,7 @@ pub fn bootstrap_with_forgejo_oidc(
             HSTS_VALUE,
         ))
         .layer(axum::middleware::from_fn_with_state(
-            page_rate_limit,
+            page_limits,
             rate_limit::enforce_pages,
         ))
         .layer(

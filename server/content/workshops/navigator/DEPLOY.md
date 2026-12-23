@@ -1596,6 +1596,7 @@ checks through their authorized accessor without widening the caller's ordinary 
 | Workflow health listener | `WORKFLOWS_SERVICE_HEALTH_LISTEN` |
 | HTTP identity | `PORT`, `NAV_BASE_URL`, `CANONICAL_HOST`, `NAVIGATOR_RATE_LIMIT_PER_MIN` |
 | Public page rate limit | `NAVIGATOR_PAGE_RATE_LIMIT_PER_MIN` |
+| CI session rate limit, per Project | `NAVIGATOR_CI_RATE_LIMIT_PER_MIN` |
 | Branding and public assets | `NAVIGATOR_CUSTOM_BRANDING`, `NAVIGATOR_ASSET_BASE_URL` |
 | Storage driver | `NAVIGATOR_STORAGE_BACKEND`, `NAVIGATOR_STORAGE_ENDPOINT`, `NAVIGATOR_STORAGE_REGION` |
 | Documents/exports | `NAVIGATOR_DOCUMENTS_BUCKET`, `NAVIGATOR_STORAGE_BUCKET`, `NAVIGATOR_EXPORTS_BUCKET` |

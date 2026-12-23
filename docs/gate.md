@@ -150,6 +150,12 @@ reports every client-visible Pointer.
   When the row has a `repository_url`, it must name the same repository as the CI job URL or any remote in the checkout.
   If the session cannot be authorized or any read fails, the gate fails as inconclusive; it never treats an unavailable
   live check as a pass.
+- **A CI session spends its own Project's request budget.** Every Forgejo runner reaches the site from one address, so
+  calls under `/integrations/ci` that carry a CI session count against that Project (`NAVIGATOR_CI_RATE_LIMIT_PER_MIN`,
+  600 a minute by default) and never against the address's public page budget. A call there without a CI session is
+  refused and still counts as a page. The gate waits out a `429` for as long as `Retry-After` asks and then sends one
+  request at a time. A limit that holds fails the run as `live check inconclusive: rate limited`; it is never reported
+  as a missing document.
 - **Each declared section's live data is counted (`Y023`).** For every section `pages:` declares, the gate asks the
   deployment with one `GET /app/api/projects/{id}/section-counts`, returning three nonnegative integers:
   `deadline_board` and `key_dates_strip` read open Deadlines, `download_list` reads Documents, and `docket_timeline`
