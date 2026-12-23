@@ -40,6 +40,7 @@ crate.from_cargo(
         "//:lsp/Cargo.toml",
         "//live-inquiry:Cargo.toml",
         "//pdf:Cargo.toml",
+        "//document-text:Cargo.toml",
         "//:portal/Cargo.toml",
         "//archives:Cargo.toml",
         "//billing:Cargo.toml",

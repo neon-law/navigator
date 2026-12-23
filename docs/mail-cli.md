@@ -28,6 +28,15 @@ directory under `blobs/mail/`. Each attachment uses the message's date and the o
 records the calendar date from the message's Date header in `evidence.dated_at` and, when available, the Gmail thread ID
 in `evidence.source`.
 
+An attachment is a file the message does not show in its body, so a logo or signature image stays in the original. Each
+attachment's pointer names the message and the original filename in `evidence:`. When a document with the same SHA-256
+is already on the Project, the message links to it and no second document is created. Pass `--no-attachments` to file
+the message alone.
+
+`navigator mail backfill --dry-run` lists the attachments of messages saved under `mail/` that are not on file, and
+`navigator mail backfill` files them. `navigator project gate --check` warns about each one. The site then transcribes
+each scanned PDF or image, as [Document index](document-index.md#how-a-document-is-read) describes.
+
 The CLI reads the refresh token from the macOS Keychain item whose service is
 `com.neonlaw.navigator.gmail.refresh-token` and whose account is the configured Gmail address. It exchanges that token
 at Google's token endpoint using the configured OAuth client id, plus the client secret when one is stored. The macOS

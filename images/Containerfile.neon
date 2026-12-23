@@ -11,7 +11,7 @@
 # Compile the `neon` brand binary statically against musl. The runtime stage
 # also carries the dynamically linked self-contained DOCX adapter.
 # The TLS stack arrives through `store`, which registers rustls's
-# `aws-lc-rs` provider for `wss://` Surreal endpoints; it and `ring` both
+# `aws-lc-rs` provider; it and `ring` both
 # musl-target fine. We pin to the project's Rust 1.98.0 toolchain.
 
 FROM rust:1.100-bookworm AS build-tools
@@ -161,6 +161,7 @@ COPY features          features
 COPY lsp               lsp
 COPY live-inquiry      live-inquiry
 COPY pdf               pdf
+COPY document-text     document-text
 COPY templates templates
 COPY archives          archives
 COPY billing           billing
@@ -286,6 +287,8 @@ RUN --mount=type=cache,id=navigator-rustc-heavy-lock,target=/rustc-heavy-lock,sh
 # Git-backed Draft reads and governed expunge use the packaged Git executable,
 # exec-path scripts and POSIX shell utilities. Keep Debian's package dependency
 # closure intact rather than copying an ELF binary without its helpers.
+# Poppler and Tesseract read scanned documents inside the pod, so page images
+# never leave it.
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime-base
 
 RUN apt-get update \
@@ -294,6 +297,10 @@ RUN apt-get update \
          ca-certificates=20250419~deb12u2 \
          libstdc++6=12.2.0-14+deb12u1 \
          libgcc-s1=12.2.0-14+deb12u1 \
+         poppler-utils=22.12.0-2+deb12u3 \
+         tesseract-ocr=5.3.0-2 \
+         tesseract-ocr-eng=1:4.1.0-2 \
+         tesseract-ocr-osd=1:4.1.0-2 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 65532 nonroot \
     && useradd --uid 65532 --gid 65532 --no-create-home --no-log-init \

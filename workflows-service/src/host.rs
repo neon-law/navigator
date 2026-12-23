@@ -372,6 +372,13 @@ async fn run_host(
     let dbos_nightly_portal_origin = portal_origin.clone();
     let summary_providers = SummaryProviders::from_env().context("configure summary providers")?;
 
+    let document_index_reader = crate::document_index::Reader::new(
+        application_store.clone(),
+        storage.clone(),
+        workflows::document_models::DocumentModels::from_env()
+            .map_err(anyhow::Error::msg)
+            .context("configure document models")?,
+    );
     let dbos_email_storage = storage.clone();
     let dbos_email_slack = slack_bot.clone();
     let dbos_alert_slack = slack_bot.clone();
@@ -516,6 +523,10 @@ async fn run_host(
                     change_slack_store,
                     change_slack_bots,
                     change_slack_origin,
+                )?);
+                launchers.push(crate::document_index::register(
+                    dbos,
+                    document_index_reader,
                 )?);
                 launchers.push(crate::client_open_slack::register(
                     dbos,

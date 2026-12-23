@@ -1,3 +1,6 @@
+#[path = "docket_api/document_index.rs"]
+mod document_index;
+
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use axum::Router;

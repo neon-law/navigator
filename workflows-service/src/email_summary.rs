@@ -23,8 +23,6 @@ use workflows::{
 
 use crate::workflow_step_error::WorkflowStepError;
 
-const DEFAULT_METADATA_TOKEN_URL: &str =
-    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
 const PROVIDER_ATTEMPTS: usize = 3;
 const SUMMARY_OUTPUT_MAX_CHARS: usize = 8_000;
 
@@ -53,7 +51,7 @@ impl SummaryProviders {
         }
         let metadata_url = workflows::harness_override(&get, "GOOGLE_METADATA_URL")
             .map_err(anyhow::Error::msg)?
-            .unwrap_or_else(|| DEFAULT_METADATA_TOKEN_URL.to_string());
+            .unwrap_or_else(|| cloud::DEFAULT_METADATA_TOKEN_URL.to_string());
         let base_url = workflows::harness_override(&get, "NAVIGATOR_SUMMARY_VERTEX_BASE_URL")
             .map_err(anyhow::Error::msg)?;
         let token_source = Arc::new(MetadataTokenSource::new(metadata_url)?);

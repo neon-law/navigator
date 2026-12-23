@@ -2027,6 +2027,7 @@ dependencies = [
  "cloud",
  "comfy-table",
  "csv",
+ "document-text",
  "dotenvy",
  "flate2",
  "forms",
@@ -3974,6 +3975,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
+]
+
+[[package]]
+name = "document-text"
+version = "26.12.22"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "image",
+ "lopdf 0.48.0",
+ "mail-parser",
+ "model",
+ "regex",
+ "serde",
+ "tempfile",
+ "word",
 ]
 
 [[package]]
@@ -15165,7 +15182,9 @@ dependencies = [
  "chrono-tz",
  "cloud",
  "dbos",
+ "document-text",
  "dotenvy",
+ "lopdf 0.48.0",
  "reqwest 0.13.5",
  "rules",
  "serde",

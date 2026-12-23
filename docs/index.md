@@ -135,6 +135,8 @@ cannot decay the way the old seven-line stub did.
 - [`examples/jujutsu-project/AGENTS.md`](examples/jujutsu-project/AGENTS.md) — the generated Project shell's agent
   instructions: stay in the checkout, keep client data out of commits, and draft for lawyer review.
 - [`claude-mcp-client.md`](claude-mcp-client.md) — Claude as a Navigator MCP client over MCP.
+- [`document-index.md`](document-index.md) — the index of a Project's documents, search by meaning, and the models a
+  Firm may turn on.
 - [`mail-cli.md`](mail-cli.md) — the draft-only Gmail CLI, its token contract, and its limits.
 - [`inbox-import-cli.md`](inbox-import-cli.md) — historical email and LinkedIn imports, replay, and attachment filing.
 - [`fi-import.md`](fi-import.md) — explicitly mapped Google Fi history previews, imports, and replay safety.

@@ -4,6 +4,8 @@
 mod billing_report_api;
 #[path = "claim_member_birth_date_api.rs"]
 mod claim_member_birth_date_api;
+#[path = "document_index_api.rs"]
+mod document_index_api;
 #[path = "firm_assumptions_api.rs"]
 mod firm_assumptions_api;
 #[path = "firm_envelope_api.rs"]
@@ -1423,6 +1425,21 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "GET",
             "/app/api/projects/{id}/documents",
             get(list_documents_door),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/document-index",
+            get(document_index_api::list),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/document-index/refresh",
+            post(document_index_api::refresh),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/document-index/search",
+            post(document_index_api::search),
         ),
         (
             "GET",
@@ -13196,7 +13213,7 @@ pub enum ApiError {
     Db(String),
     PrivateTermsConflict(&'static str),
     PrivateTermsInvalid(&'static str),
-    /// A read or write against the Surreal-backed `notations` store failed.
+    /// A read or write against the `notations` store failed.
     Notation(store::notations::NotationError),
     /// Filing a document into a matter failed. Carried as the store's own
     /// error rather than a string so the door can tell a caller's bad `kind`

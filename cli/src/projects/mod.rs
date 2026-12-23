@@ -27,6 +27,7 @@ pub mod deadline_review;
 pub mod docket;
 pub mod doctor;
 pub mod document_check;
+pub mod document_index;
 pub mod drift;
 pub mod drive_ingest;
 pub mod efiling;
