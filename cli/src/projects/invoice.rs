@@ -19,6 +19,10 @@ pub enum InvoiceCmd {
     Create(Box<DraftArgs>),
     /// List the matter's invoices.
     List,
+    /// Show one invoice with its line items.
+    Show { id: Uuid },
+    /// Change an unsent draft's due date, memo, or line items. It keeps its ID and is not sent.
+    Update(Box<UpdateArgs>),
     /// Finalize a reviewed draft and send it to the client.
     Send { id: Uuid },
     /// Delete a Stripe draft that was never sent. Its time and expenses return to unbilled.
@@ -167,6 +171,65 @@ pub struct DraftArgs {
     request_id: Option<Uuid>,
 }
 
+#[derive(Args)]
+pub struct UpdateArgs {
+    id: Uuid,
+    /// Replace every line: `<description>=<price>`, or `<description>=<price>x<quantity>`. Repeat it.
+    #[arg(long = "line")]
+    lines: Vec<String>,
+    /// Discount one new line: `<line number>:<10% or 25.00>:<reason>`.
+    #[arg(long, requires = "lines")]
+    line_discount: Vec<String>,
+    /// Write a new line off to $0, showing its value and the waiver: `<line number>:<reason>`.
+    #[arg(long, requires = "lines")]
+    write_off: Vec<String>,
+    /// Discount the new lines: `10%` or `25.00`. Needs --discount-reason.
+    #[arg(long, requires_all = ["discount_reason", "lines"])]
+    discount: Option<String>,
+    #[arg(long, requires = "discount")]
+    discount_reason: Option<String>,
+    /// New terms, counted from today.
+    #[arg(long, value_enum, conflicts_with = "due_on")]
+    terms: Option<Terms>,
+    /// A new due date (YYYY-MM-DD).
+    #[arg(long)]
+    due_on: Option<NaiveDate>,
+    /// The memo the client sees. An empty memo clears it.
+    #[arg(long)]
+    memo: Option<String>,
+}
+
+impl UpdateArgs {
+    fn path(&self) -> String {
+        format!("invoices/{}/update", self.id)
+    }
+
+    /// The edit request body: only what the lawyer named.
+    fn edit(&self) -> Result<Value> {
+        let mut body = json!({});
+        if !self.lines.is_empty() {
+            body["lines"] = json!(items(&self.lines, &self.line_discount, &self.write_off)?);
+        }
+        if let Some((amount, why)) = self
+            .discount
+            .as_deref()
+            .zip(self.discount_reason.as_deref())
+        {
+            body["discount"] = discount(amount, why)?;
+        }
+        if let Some(terms) = self.terms {
+            body["terms"] = json!(terms.as_str());
+        }
+        if let Some(due) = self.due_on {
+            body["due_on"] = json!(due);
+        }
+        if let Some(memo) = &self.memo {
+            body["memo"] = json!(memo);
+        }
+        Ok(body)
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Terms {
     OnReceipt,
@@ -174,6 +237,16 @@ pub enum Terms {
     Net15,
     #[value(name = "net-30")]
     Net30,
+}
+
+impl Terms {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::OnReceipt => "on_receipt",
+            Self::Net15 => "net_15",
+            Self::Net30 => "net_30",
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -264,6 +337,26 @@ fn numbered(text: &str, count: usize) -> Result<(usize, &str)> {
     Ok((number - 1, rest))
 }
 
+/// The lines of a draft with their discounts and write-offs applied.
+fn items(lines: &[String], line_discount: &[String], write_off: &[String]) -> Result<Vec<Value>> {
+    let mut items = lines
+        .iter()
+        .map(|text| line(text))
+        .collect::<Result<Vec<_>>>()?;
+    for text in line_discount {
+        let (index, rest) = numbered(text, items.len())?;
+        let (amount, why) = rest
+            .split_once(':')
+            .ok_or_else(|| anyhow!("a line discount is `<line>:<10% or 25.00>:<reason>`"))?;
+        items[index]["discount"] = discount(amount, why)?;
+    }
+    for text in write_off {
+        let (index, why) = numbered(text, items.len())?;
+        items[index]["discount"] = json!({ "percent_bps": 10_000, "reason": why });
+    }
+    Ok(items)
+}
+
 impl DraftArgs {
     /// The draft request body: lines with their discounts and write-offs,
     /// terms, and the destination.
@@ -288,21 +381,7 @@ impl DraftArgs {
             reason,
             request_id,
         } = self;
-        let mut items = lines
-            .iter()
-            .map(|text| line(text))
-            .collect::<Result<Vec<_>>>()?;
-        for text in line_discount {
-            let (index, rest) = numbered(text, items.len())?;
-            let (amount, why) = rest
-                .split_once(':')
-                .ok_or_else(|| anyhow!("a line discount is `<line>:<10% or 25.00>:<reason>`"))?;
-            items[index]["discount"] = discount(amount, why)?;
-        }
-        for text in write_off {
-            let (index, why) = numbered(text, items.len())?;
-            items[index]["discount"] = json!({ "percent_bps": 10_000, "reason": why });
-        }
+        let items = items(lines, line_discount, write_off)?;
         if reason.is_some() && (*advance || matches!(account, Some(Account::Trust))) {
             return Err(anyhow!("--reason goes with an Operating invoice"));
         }
@@ -322,7 +401,7 @@ impl DraftArgs {
         Ok(json!({
                 "request_id": request_id.unwrap_or_else(Uuid::now_v7),
                 "lines": items,
-                "terms": match terms { Terms::OnReceipt => "on_receipt", Terms::Net15 => "net_15", Terms::Net30 => "net_30" },
+                "terms": terms.as_str(),
                 "due_on": due_on,
                 "memo": memo,
                 "discount": whole.as_deref().zip(discount_reason.as_deref()).map(|(amount, why)| discount(amount, why)).transpose()?,
@@ -359,6 +438,8 @@ impl InvoiceCmd {
         Ok(match self {
             Self::Create(draft) => (Http::POST, "invoices/drafts".into(), Some(draft.draft()?)),
             Self::List => (Http::GET, "invoices".into(), None),
+            Self::Show { id } => (Http::GET, format!("invoices/{id}"), None),
+            Self::Update(edit) => (Http::POST, edit.path(), Some(edit.edit()?)),
             Self::Send { id } => invoice_action(*id, "send"),
             Self::DeleteDraft { id } => invoice_action(*id, "delete-draft"),
             Self::Void { id, reason } => (
@@ -652,6 +733,90 @@ mod tests {
             assert_eq!(path, format!("{collection}/{item}/invoice"));
             assert_eq!(body, Some(json!({"matter_invoice_id": invoice})));
         }
+    }
+
+    #[test]
+    fn update_sends_only_what_it_names_and_show_reads_one_invoice() {
+        let id = Uuid::from_u128(7);
+        let text = id.to_string();
+        let (method, path, none) = (InvoiceCmd::Show { id }).request().unwrap();
+        assert_eq!(method, reqwest::Method::GET);
+        assert_eq!(path, format!("invoices/{id}"));
+        assert!(none.is_none());
+
+        let action =
+            Invoice::try_parse_from(["invoice", "update", &text, "--due-on", "2027-01-15"])
+                .unwrap()
+                .action;
+        let (method, path, due) = action.request().unwrap();
+        assert_eq!(method, reqwest::Method::POST);
+        assert_eq!(path, format!("invoices/{id}/update"));
+        assert_eq!(due, Some(json!({"due_on": "2027-01-15"})));
+
+        let edit = body(&[
+            "update",
+            &text,
+            "--terms",
+            "net-15",
+            "--memo",
+            "",
+            "--line",
+            "Consultation=250x2",
+            "--line",
+            "Filing fee=40",
+            "--line-discount",
+            "1:10%:Returning client",
+            "--write-off",
+            "2:Courtesy",
+            "--discount",
+            "25",
+            "--discount-reason",
+            "Referral",
+        ])
+        .unwrap();
+        assert_eq!(edit["terms"], "net_15");
+        assert_eq!(edit["memo"], "");
+        assert_eq!(edit["lines"][0]["quantity"], 2);
+        assert_eq!(edit["lines"][0]["discount"]["percent_bps"], 1_000);
+        assert_eq!(edit["lines"][1]["discount"]["percent_bps"], 10_000);
+        assert_eq!(
+            edit["discount"],
+            json!({"amount_cents": 2_500, "reason": "Referral"})
+        );
+
+        // A discount needs lines to discount, and terms replace a due date.
+        for refused in [
+            vec!["invoice", "update", &text, "--write-off", "1:Courtesy"],
+            vec![
+                "invoice",
+                "update",
+                &text,
+                "--discount",
+                "25",
+                "--discount-reason",
+                "Referral",
+            ],
+            vec![
+                "invoice",
+                "update",
+                &text,
+                "--terms",
+                "net-30",
+                "--due-on",
+                "2027-01-15",
+            ],
+        ] {
+            assert!(Invoice::try_parse_from(refused).is_err());
+        }
+        // The answer lists the edited draft's lines.
+        let shown = render(&json!({
+            "id": id, "status": "draft", "source": "stripe", "amount_cents": 54_000,
+            "amount_paid_cents": 0, "destination": "trust", "external_id": "in_synthetic",
+            "line_items": [{"description": "Consultation (2 × $250.00)", "unit_amount_cents": 50_000}]
+        }))
+        .unwrap();
+        assert!(shown.contains("Consultation (2 × $250.00)"));
+        assert!(shown.contains("Draft only"));
     }
 
     #[test]

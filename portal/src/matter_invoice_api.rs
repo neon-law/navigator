@@ -255,13 +255,17 @@ fn line(description: String, cents: i64) -> InvoiceLine {
 /// The Stripe lines of a draft: each line, then its discount or write-off,
 /// then the invoice discount, then the credit. A balance below zero is
 /// refused; a zero balance is a record with nothing to pay.
-fn compose(input: &DraftInput) -> Result<(Vec<InvoiceLine>, i64), InvoiceError> {
-    if input.lines.is_empty() || input.lines.len() > 100 {
+fn compose(
+    items: &[LineInput],
+    whole: Option<&Discount>,
+    credit: Option<&Credit>,
+) -> Result<(Vec<InvoiceLine>, i64), InvoiceError> {
+    if items.is_empty() || items.len() > 100 {
         return Err(InvoiceError::Invalid("an invoice has 1 to 100 lines"));
     }
     let mut lines = Vec::new();
     let mut total = 0i64;
-    for item in &input.lines {
+    for item in items {
         let description = item.description.trim();
         if description.is_empty()
             || description.len() > 500
@@ -300,7 +304,7 @@ fn compose(input: &DraftInput) -> Result<(Vec<InvoiceLine>, i64), InvoiceError> 
             total -= off;
         }
     }
-    if let Some(discount) = &input.discount {
+    if let Some(discount) = whole {
         let off = discount_cents(discount, total)?;
         lines.push(line(
             format!("Discount — {}", reason(&discount.reason)?),
@@ -308,7 +312,7 @@ fn compose(input: &DraftInput) -> Result<(Vec<InvoiceLine>, i64), InvoiceError> 
         ));
         total -= off;
     }
-    if let Some(credit) = &input.credit {
+    if let Some(credit) = credit {
         if credit.payment_id.is_some() == credit.transfer_entry_id.is_some() {
             return Err(InvoiceError::Invalid(
                 "Select one payment or cleared trust transfer",
@@ -328,8 +332,12 @@ fn compose(input: &DraftInput) -> Result<(Vec<InvoiceLine>, i64), InvoiceError> 
     Ok((lines, total))
 }
 
-fn due_on(input: &DraftInput, today: NaiveDate) -> Result<NaiveDate, InvoiceError> {
-    let due = match (input.due_on, input.terms) {
+fn due_on(
+    day: Option<NaiveDate>,
+    terms: Terms,
+    today: NaiveDate,
+) -> Result<NaiveDate, InvoiceError> {
+    let due = match (day, terms) {
         (Some(day), Terms::OnReceipt) if day >= today => day,
         (Some(_), _) => {
             return Err(InvoiceError::Invalid(
@@ -376,12 +384,8 @@ pub(crate) async fn create(
 }
 
 /// The memo the client sees, trimmed; at most 1,000 characters.
-fn memo(input: &DraftInput) -> Result<Option<&str>, InvoiceError> {
-    let memo = input
-        .memo
-        .as_deref()
-        .map(str::trim)
-        .filter(|memo| !memo.is_empty());
+fn memo(text: Option<&str>) -> Result<Option<&str>, InvoiceError> {
+    let memo = text.map(str::trim).filter(|memo| !memo.is_empty());
     if memo.is_some_and(|memo| memo.len() > 1000) {
         return Err(InvoiceError::Invalid("a memo is at most 1,000 characters"));
     }
@@ -521,11 +525,12 @@ async fn draft(
     actor: Uuid,
     input: &DraftInput,
 ) -> Result<Draft, InvoiceError> {
-    let (mut line_items, mut total) = compose(input)?;
+    let (mut line_items, mut total) =
+        compose(&input.lines, input.discount.as_ref(), input.credit.as_ref())?;
     let replacement = replacement_preview(project_id, input, &mut line_items, &mut total).await?;
     let today = Utc::now().date_naive();
-    let due = due_on(input, today)?;
-    let memo = memo(input)?;
+    let due = due_on(input.due_on, input.terms, today)?;
+    let memo = memo(input.memo.as_deref())?;
     let store = &state.application_store;
     let project = store::projects::find_by_id(store, project_id)
         .await?
@@ -928,6 +933,169 @@ pub(crate) async fn delete_stripe_draft(
     .await?)
 }
 
+/// `GET .../invoices/{invoice}` — one invoice with the lines it was composed with.
+pub(crate) async fn show(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &session, project).await?;
+    Ok(reply(
+        detail(project, id).await,
+        false,
+        "show_invoice",
+        project,
+    ))
+}
+
+async fn detail(project: Uuid, id: Uuid) -> Result<Draft, InvoiceError> {
+    let invoice = matter_invoices::find(project, id)
+        .await?
+        .ok_or(MatterInvoiceError::NotFound)?;
+    let (composition, _) = matter_invoices::composed(project, id).await?;
+    Ok(Draft {
+        invoice,
+        line_items: serde_json::from_value(composition["line_items"].clone()).unwrap_or_default(),
+        coupon: composition["coupon"].as_str().map(str::to_owned),
+        replacement: None,
+    })
+}
+
+/// What a lawyer changes on an unsent draft. An absent field keeps what the draft has.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DraftUpdate {
+    #[serde(default)]
+    terms: Option<Terms>,
+    /// A due date in place of `terms`.
+    #[serde(default)]
+    due_on: Option<NaiveDate>,
+    /// The memo the client sees; an empty memo clears it.
+    #[serde(default)]
+    memo: Option<String>,
+    /// The lines that replace the draft's lines.
+    #[serde(default)]
+    lines: Option<Vec<LineInput>>,
+    #[serde(default)]
+    discount: Option<Discount>,
+}
+
+/// Why an invoice in `status` is not edited, naming the verb that applies. `None` is an unsent draft.
+fn edit_refusal(status: Status) -> Option<&'static str> {
+    match status {
+        Status::Draft => None,
+        Status::Pending => {
+            Some("the draft is not in Stripe yet; repeat `invoice create` with its request id")
+        }
+        Status::Sent | Status::Disputed => Some(
+            "a sent invoice is not edited; `invoice void` it, then `invoice create` a new draft",
+        ),
+        Status::Paid => {
+            Some("a paid invoice is not edited; `invoice create` a new draft for a further charge")
+        }
+        Status::Void | Status::Uncollectible => {
+            Some("a closed invoice is not edited; `invoice create` a new draft")
+        }
+    }
+}
+
+/// `POST .../invoices/{invoice}/update` — change an unsent draft's due date, memo, or lines. The invoice keeps its
+/// id and nothing is sent.
+pub(crate) async fn update(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Extension(kms): Extension<Arc<dyn cloud::RuntimeKms>>,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<DraftUpdate>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &session, project).await?;
+    let result =
+        update_stripe_draft(&state.application_store, kms.as_ref(), project, id, &input).await;
+    Ok(reply(result, false, "update_invoice_draft", project))
+}
+
+/// Edit an unsent Stripe draft: in Stripe first, then on the ledger, so a failed edit leaves the ledger as the
+/// lawyer last reviewed it and repeating the edit converges.
+async fn update_stripe_draft(
+    store: &store::application_store::ApplicationStore,
+    kms: &dyn cloud::RuntimeKms,
+    project: Uuid,
+    id: Uuid,
+    input: &DraftUpdate,
+) -> Result<Draft, InvoiceError> {
+    let found = matter_invoices::find(project, id)
+        .await?
+        .ok_or(MatterInvoiceError::NotFound)?;
+    if let Some(why) = edit_refusal(found.status) {
+        return Err(InvoiceError::Invalid(why));
+    }
+    let (invoice, stripe_id) = stripe_invoice(project, id).await?;
+    let due = match (input.due_on, input.terms) {
+        (None, None) => None,
+        (day, terms) => Some(due_on(
+            day,
+            terms.unwrap_or_default(),
+            Utc::now().date_naive(),
+        )?),
+    };
+    let text = memo(input.memo.as_deref())?;
+    let lines = match &input.lines {
+        Some(items) => Some(compose(items, input.discount.as_ref(), None)?),
+        None if input.discount.is_some() => {
+            return Err(InvoiceError::Invalid(
+                "a discount goes with the lines it discounts",
+            ))
+        }
+        None => None,
+    };
+    if due.is_none() && input.memo.is_none() && lines.is_none() {
+        return Err(InvoiceError::Invalid(
+            "name a due date, terms, a memo, or lines to change",
+        ));
+    }
+    let (composition, fixed) = matter_invoices::composed(project, id).await?;
+    if lines.is_some() && fixed {
+        return Err(InvoiceError::Invalid(
+            "this draft's lines carry approved time or expenses, a credit, a replacement, or an Operating \
+             approval; `invoice delete-draft` it, then create it again",
+        ));
+    }
+    let mut key = None;
+    let stripe = client_for(store, kms, &mut key, project, &invoice).await?;
+    match stripe.invoice_if_exists(&stripe_id).await? {
+        Some(current) if current.status == "draft" => {}
+        Some(_) => return Err(InvoiceError::Invalid(
+            "Stripe has already finalized this invoice; refresh it from Stripe and void it instead",
+        )),
+        None => {
+            return Err(InvoiceError::Invalid(
+                "Stripe no longer has this draft; refresh it from Stripe",
+            ))
+        }
+    }
+    let mut edit = matter_invoices::DraftEdit {
+        due_on: due,
+        ..matter_invoices::DraftEdit::default()
+    };
+    let mut provider = billing::stripe::DraftEdit {
+        due_date: due,
+        memo: None,
+        lines: None,
+        discounted: !composition["coupon"].is_null(),
+    };
+    if input.memo.is_some() {
+        edit.memo = Some(text.map(str::to_owned));
+        provider.memo = Some(text.unwrap_or_default());
+    }
+    if let Some((items, total)) = &lines {
+        edit.lines = Some((serde_json::json!(items), *total));
+        provider.lines = Some(items);
+    }
+    stripe.update_draft(&stripe_id, &provider).await?;
+    matter_invoices::update_draft(project, id, &edit).await?;
+    detail(project, id).await
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PaymentInput {
@@ -1113,10 +1281,14 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
+    fn composed(input: &DraftInput) -> Result<(Vec<InvoiceLine>, i64), InvoiceError> {
+        compose(&input.lines, input.discount.as_ref(), input.credit.as_ref())
+    }
+
     #[test]
     fn discounts_write_offs_and_credits_are_reasoned_lines() {
         let request = Uuid::nil();
-        let (lines, total) = compose(&input(serde_json::json!({
+        let (lines, total) = composed(&input(serde_json::json!({
             "request_id": request,
             "lines": [
                 {"description": "Retainer", "unit_amount_cents": 150_000},
@@ -1162,7 +1334,7 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            compose(&input(value))
+            composed(&input(value))
         };
         assert_eq!(
             base(
@@ -1193,7 +1365,10 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            due_on(&input(value), today)
+            {
+                let input = input(value);
+                due_on(input.due_on, input.terms, today)
+            }
         };
         assert_eq!(with(serde_json::json!({})).unwrap(), today);
         assert_eq!(
@@ -1226,7 +1401,7 @@ mod tests {
     #[test]
     fn a_draft_rejects_a_bad_line_discount_credit_or_memo() {
         let rejected = |extra: serde_json::Value, message: &str| {
-            let err = compose(&base_input(extra)).unwrap_err();
+            let err = composed(&base_input(extra)).unwrap_err();
             assert_eq!(err.to_string(), message, "{err}");
         };
         rejected(
@@ -1268,7 +1443,7 @@ mod tests {
             serde_json::json!({"discount": {"percent_bps": 100, "reason": "a".repeat(301)}}),
             "a discount or credit needs a reason of 1 to 300 characters",
         );
-        let (lines, total) = compose(&base_input(serde_json::json!({
+        let (lines, total) = composed(&base_input(serde_json::json!({
             "lines": [{"description": "Filing", "quantity": 2, "unit_amount_cents": 150}],
             "discount": {"amount_cents": 100, "reason": "a".repeat(300)}
         })))
@@ -1296,16 +1471,31 @@ mod tests {
             "a discount or credit needs a reason of 1 to 300 characters",
         );
 
-        assert!(memo(&base_input(serde_json::json!({}))).unwrap().is_none());
-        assert!(memo(&base_input(serde_json::json!({"memo": "  "})))
+        assert!(memo(base_input(serde_json::json!({})).memo.as_deref())
             .unwrap()
             .is_none());
+        assert!(memo(
+            base_input(serde_json::json!({"memo": "  "}))
+                .memo
+                .as_deref()
+        )
+        .unwrap()
+        .is_none());
         assert_eq!(
-            memo(&base_input(serde_json::json!({"memo": " Please pay "}))).unwrap(),
+            memo(
+                base_input(serde_json::json!({"memo": " Please pay "}))
+                    .memo
+                    .as_deref()
+            )
+            .unwrap(),
             Some("Please pay")
         );
         assert!(matches!(
-            memo(&base_input(serde_json::json!({"memo": "m".repeat(1001)}))),
+            memo(
+                base_input(serde_json::json!({"memo": "m".repeat(1001)}))
+                    .memo
+                    .as_deref()
+            ),
             Err(InvoiceError::Invalid(_))
         ));
     }
@@ -2790,6 +2980,232 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        })
+        .await;
+    }
+
+    #[test]
+    fn only_an_unsent_draft_is_edited_and_every_other_status_names_its_verb() {
+        assert!(edit_refusal(Status::Draft).is_none());
+        for (status, verb) in [
+            (Status::Pending, "invoice create"),
+            (Status::Sent, "invoice void"),
+            (Status::Disputed, "invoice void"),
+            (Status::Paid, "invoice create"),
+            (Status::Void, "invoice create"),
+            (Status::Uncollectible, "invoice create"),
+        ] {
+            assert!(edit_refusal(status).unwrap().contains(verb), "{status:?}");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn editing_a_draft_changes_stripe_then_the_ledger_and_keeps_the_invoice() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = StripeBase::set(&server.uri());
+            mount(
+                &server,
+                "GET",
+                "/v1/account",
+                200,
+                serde_json::json!({"id": "acct_sample"}),
+            )
+            .await;
+            let (state, Extension(kms), project, firm, lawyer) = stripe_matter().await;
+            let store = &state.application_store;
+            let stripe_draft = |id: &str, status: &str, total: i64| {
+                serde_json::json!({
+                    "id": id, "livemode": false, "auto_advance": false, "status": status,
+                    "currency": "usd", "total": total, "subtotal": total, "amount_paid": 0
+                })
+            };
+            let change = |value: serde_json::Value| -> DraftUpdate {
+                serde_json::from_value(value).unwrap()
+            };
+            let today = Utc::now().date_naive();
+            let due = today + chrono::Days::new(10);
+
+            // Terms and memo: the invoice keeps its id, amount, and status.
+            let draft = operating_draft(project, firm, lawyer, "in_edit").await;
+            for (method, path, body) in [
+                ("GET", "/v1/invoices/in_edit", stripe_draft("in_edit", "draft", 2_500)),
+                (
+                    "POST",
+                    "/v1/invoices/in_edit",
+                    serde_json::json!({"id": "in_edit", "livemode": false}),
+                ),
+            ] {
+                mount(&server, method, path, 200, body).await;
+            }
+            let response = update(
+                State(state.clone()),
+                lawyer_session(lawyer),
+                Extension(kms.clone()),
+                Path((project, draft)),
+                Json(change(serde_json::json!({"due_on": due, "memo": " Thank you "}))),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let stored = matter_invoices::find(project, draft)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (stored.id, stored.status, stored.amount_cents, stored.due_on),
+                (draft, Status::Draft, 2_500, Some(due))
+            );
+            assert_eq!(stored.memo.as_deref(), Some("Thank you"));
+            // Terms count from today, and an empty memo clears it.
+            let cleared = update_stripe_draft(
+                store,
+                kms.as_ref(),
+                project,
+                draft,
+                &change(serde_json::json!({"terms": "net_30", "memo": ""})),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (cleared.invoice.due_on, cleared.invoice.memo),
+                (Some(today + chrono::Days::new(30)), None)
+            );
+
+            // Requests that change nothing, or cannot apply, are refused before Stripe is asked.
+            let lines = serde_json::json!([
+                {"description": "Consultation", "quantity": 2, "unit_amount_cents": 2_500,
+                 "discount": {"amount_cents": 500, "reason": "Courtesy"}}
+            ]);
+            for refused in [
+                serde_json::json!({}),
+                serde_json::json!({"discount": {"percent_bps": 1_000, "reason": "Courtesy"}}),
+                serde_json::json!({"due_on": today - chrono::Days::new(1)}),
+                serde_json::json!({"memo": "m".repeat(1_001)}),
+                serde_json::json!({"lines": []}),
+                // An Operating approval covers the lines it reviewed.
+                serde_json::json!({"lines": lines}),
+            ] {
+                assert!(matches!(
+                    update_stripe_draft(store, kms.as_ref(), project, draft, &change(refused))
+                        .await
+                        .unwrap_err(),
+                    InvoiceError::Invalid(_)
+                ));
+            }
+
+            // New lines replace the frozen lines and the amount on a draft whose lines are its own.
+            let own = operating_draft(project, firm, lawyer, "in_lines").await;
+            let pg = billing_api::postgres_db().await.unwrap();
+            sqlx::query(
+                "UPDATE matter_invoice SET destination=NULL, destination_approval_id=NULL WHERE id=$1",
+            )
+            .bind(own)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            for (method, path, body) in [
+                ("GET", "/v1/invoices/in_lines", stripe_draft("in_lines", "draft", 4_500)),
+                (
+                    "GET",
+                    "/v1/invoices/in_lines/lines",
+                    serde_json::json!({"data": [], "has_more": false}),
+                ),
+                (
+                    "POST",
+                    "/v1/invoices/in_lines/add_lines",
+                    serde_json::json!({"id": "in_lines", "livemode": false}),
+                ),
+            ] {
+                mount(&server, method, path, 200, body).await;
+            }
+            let edited = update_stripe_draft(
+                store,
+                kms.as_ref(),
+                project,
+                own,
+                &change(serde_json::json!({"lines": lines})),
+            )
+            .await
+            .unwrap();
+            assert_eq!((edited.invoice.id, edited.invoice.amount_cents), (own, 4_500));
+            assert_eq!(edited.invoice.status, Status::Draft);
+            assert_eq!(edited.line_items.len(), 2);
+            assert_eq!(edited.line_items[1].unit_amount_cents, -500);
+            let shown = show(
+                State(state.clone()),
+                lawyer_session(lawyer),
+                Path((project, own)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(shown.status(), StatusCode::OK);
+
+            // Finalized or deleted in Stripe: refused, and the ledger keeps what it had.
+            let finalized = operating_draft(project, firm, lawyer, "in_final").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_final",
+                200,
+                stripe_draft("in_final", "open", 2_500),
+            )
+            .await;
+            let vanished = operating_draft(project, firm, lawyer, "in_missing").await;
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_missing",
+                404,
+                serde_json::json!({}),
+            )
+            .await;
+            for id in [finalized, vanished] {
+                assert!(matches!(
+                    update_stripe_draft(
+                        store,
+                        kms.as_ref(),
+                        project,
+                        id,
+                        &change(serde_json::json!({"memo": "Later"}))
+                    )
+                    .await
+                    .unwrap_err(),
+                    InvoiceError::Invalid(_)
+                ));
+                let kept = matter_invoices::find(project, id).await.unwrap().unwrap();
+                assert!(kept.memo.is_none());
+            }
+
+            // Sent in Navigator: refused with the verb that applies; an unknown invoice is not found.
+            matter_invoices::set_status(project, finalized, Status::Sent, None)
+                .await
+                .unwrap();
+            for (id, status) in [
+                (finalized, StatusCode::UNPROCESSABLE_ENTITY),
+                (Uuid::new_v4(), StatusCode::NOT_FOUND),
+            ] {
+                let response = update(
+                    State(state.clone()),
+                    lawyer_session(lawyer),
+                    Extension(kms.clone()),
+                    Path((project, id)),
+                    Json(change(serde_json::json!({"memo": "Later"}))),
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.status(), status);
+            }
+            let missing = show(
+                State(state.clone()),
+                lawyer_session(lawyer),
+                Path((project, Uuid::new_v4())),
+            )
+            .await
+            .unwrap();
+            assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         })
         .await;
     }

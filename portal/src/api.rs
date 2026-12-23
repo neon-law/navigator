@@ -987,6 +987,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::matter_invoice_api::record),
         ),
         (
+            "GET",
+            "/app/api/projects/{id}/invoices/{invoice_id}",
+            get(crate::matter_invoice_api::show),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/invoices/{invoice_id}/update",
+            post(crate::matter_invoice_api::update),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/invoices/{invoice_id}/pdf",
             post(crate::matter_invoice_api::attach_pdf),

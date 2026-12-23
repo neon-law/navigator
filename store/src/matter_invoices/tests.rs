@@ -1370,6 +1370,92 @@ async fn a_deleted_draft_returns_its_work_to_unbilled_and_a_sent_invoice_keeps_i
 }
 
 #[tokio::test]
+#[allow(clippy::large_futures)]
+async fn a_draft_edit_keeps_the_invoice_and_changes_only_what_it_names() {
+    use crate::postgres::fixtures::{connect, fresh_schema};
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let matter = crate::firm_side::tests::matter(&pg).await;
+    let project = matter.project_id;
+    let invoice = |status: &'static str, external: &'static str, composition: serde_json::Value| {
+        let pg = pg.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO matter_invoice (id, project_id, source, external_id, reference, status, amount_cents,
+                   currency, due_on, memo, composition, created_by)
+                 VALUES ($1, $2, 'stripe', $3, 'Synthetic draft', $4, 2700, 'USD', '2026-12-01', 'First memo', $5, $6)",
+            )
+            .bind(id)
+            .bind(project)
+            .bind(external)
+            .bind(status)
+            .bind(composition)
+            .bind(matter.lawyer)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let line = |cents: i64| {
+        serde_json::json!([{"description": "Consultation", "quantity": 1, "unit_amount_cents": cents,
+            "account_code": "200"}])
+    };
+    let composition = serde_json::json!({"line_items": line(2_700), "coupon": "SYNTHETIC"});
+    let draft = invoice("draft", "in_SyntheticEdit", composition.clone()).await;
+    let linked = serde_json::json!({"project_cost_links": {"1": Uuid::new_v4()}});
+    let linked = invoice("draft", "in_SyntheticLinked", linked).await;
+    let sent = invoice("sent", "in_SyntheticIssued", serde_json::json!({})).await;
+    crate::postgres::accounting::with_test_db(pg.clone(), async move {
+        // A due date alone leaves the amount, memo, and lines as they were.
+        let due = NaiveDate::from_ymd_opt(2026, 12, 16);
+        let edit = DraftEdit {
+            due_on: due,
+            ..DraftEdit::default()
+        };
+        let edited = update_draft(project, draft, &edit).await.unwrap();
+        assert_eq!(
+            (edited.id, edited.status, edited.amount_cents, edited.due_on),
+            (draft, Status::Draft, 2_700, due)
+        );
+        assert_eq!(edited.memo.as_deref(), Some("First memo"));
+        assert_eq!(
+            composed(project, draft).await.unwrap(),
+            (composition, false)
+        );
+
+        // New lines replace the frozen lines and the amount; a cleared memo goes away.
+        let edit = DraftEdit {
+            due_on: None,
+            memo: Some(None),
+            lines: Some((line(4_000), 4_000)),
+        };
+        let edited = update_draft(project, draft, &edit).await.unwrap();
+        assert_eq!(
+            (edited.amount_cents, edited.due_on, edited.memo),
+            (4_000, due, None)
+        );
+        let (stored, fixed) = composed(project, draft).await.unwrap();
+        assert_eq!(stored["line_items"], line(4_000));
+        assert_eq!(stored["coupon"], "SYNTHETIC");
+        assert!(!fixed);
+
+        // Lines linked to an expense stay as composed; a sent invoice is not edited.
+        assert!(composed(project, linked).await.unwrap().1);
+        assert!(matches!(
+            update_draft(project, sent, &edit).await,
+            Err(MatterInvoiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            composed(Uuid::new_v4(), draft).await,
+            Err(MatterInvoiceError::NotFound)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_draft_is_not_deleted_off_its_project_unattributed_or_once_paid() {
     use crate::postgres::fixtures::{connect, fresh_schema};
     let (options, database) = fresh_schema().await;

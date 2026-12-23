@@ -45,9 +45,18 @@ surcharge.
 ```bash
 navigator project invoice create --line "Retainer=1,500" --advance --terms net-15
 navigator project invoice create --line "Consultation=500" --write-off 1:Courtesy --credit 100 --credit-reason "Deposit received"
+navigator project invoice show <id>
+navigator project invoice update <id> --due-on 2027-01-15 --memo "Thank you"
 navigator project invoice send <id>
 navigator project invoice record --method check --external-id 1001 --amount 250 --issued-on 2026-11-27 --paid
 ```
+
+`navigator project invoice show <id>` prints one invoice with its line items. `navigator project invoice update <id>`
+changes an unsent draft's due date (`--due-on` or `--terms`), memo, or lines, in Stripe first and then on the Matter
+Invoice. The invoice keeps its ID, status, and destination, and nothing is sent. An option left out keeps what the draft
+has, an empty `--memo` clears the memo, and `--line` replaces every line. Lines that carry approved time or expenses, a
+credit, a replacement, or an Operating approval stay as reviewed: delete that draft and create it again. A sent, paid,
+or closed invoice is refused with the verb that applies.
 
 Use **Advance deposit** on the matter's Billing tab to draft a reviewed amount for unearned funds. Set the USD amount
 and description and confirm the matter's state trust destination. The resulting Matter Billing Batch has one advance
