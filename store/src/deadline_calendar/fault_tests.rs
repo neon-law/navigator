@@ -66,7 +66,7 @@ impl CalendarService for FaultyCalendar {
     async fn verify_private_acl(&self, id: &str) -> Result<(), CalendarError> { self.check("verify_private_acl")?; self.inner.verify_private_acl(id).await }
     async fn verify_workspace_member(&self, email: &str) -> Result<(), CalendarError> { self.check("verify_workspace_member")?; self.inner.verify_workspace_member(email).await }
     async fn ensure_reader_calendar(&self, id: &str, email: &str) -> Result<bool, CalendarError> { self.check("ensure_reader_calendar")?; self.inner.ensure_reader_calendar(id, email).await }
-    async fn reconcile_project_events(&self, id: &str, code: Option<&str>, members: &BTreeMap<Uuid, String>, policy: &ProjectGuestPolicy) -> Result<(), CalendarError> { self.check("reconcile_project_events")?; self.inner.reconcile_project_events(id, code, members, policy).await }
+    async fn reconcile_project_events(&self, id: &str, code: Option<&str>, members: &BTreeMap<Uuid, String>, assigned: &BTreeSet<Uuid>, policy: &ProjectGuestPolicy) -> Result<(), CalendarError> { self.check("reconcile_project_events")?; self.inner.reconcile_project_events(id, code, members, assigned, policy).await }
     async fn event_backups(&self, id: &str) -> Result<Vec<CalendarEventBackup>, CalendarError> {
         self.check("event_backups")?;
         let read = self.inner.event_backups(id).await;
