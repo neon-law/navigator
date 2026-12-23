@@ -2206,6 +2206,73 @@ beginbfchar <0011> <0058>";
         assert!(!map.contains_key(&10) && !map.contains_key(&0x11));
     }
 
+    /// An array where a single destination belongs is skipped, and the pairs
+    /// around it keep their own codes.
+    #[test]
+    fn a_stray_array_in_a_cmap_does_not_shift_the_pairs_around_it() {
+        let cmap = b"beginbfchar
+[ <0010> <0041> ] <0011> <0042>
+endbfchar
+beginbfrange
+<0020> <0021> ] <0022> <0023> <0061>
+endbfrange";
+        let map = parse_to_unicode(cmap);
+        assert_eq!(map.get(&0x10).map(String::as_str), Some("A"));
+        assert_eq!(map.get(&0x11).map(String::as_str), Some("B"));
+        assert_eq!(map.get(&0x22).map(String::as_str), Some("a"));
+        assert_eq!(map.get(&0x23).map(String::as_str), Some("b"));
+        assert_eq!(map.len(), 4);
+    }
+
+    /// A cropped or rotated page is drawn in another frame, so its lines are
+    /// declined; a crop equal to the page box changes nothing.
+    #[test]
+    fn a_line_is_declined_on_a_page_shown_in_another_frame() {
+        let frame = |crop: [i64; 4], rotate: i64| {
+            fixture(
+                "BT /F1 6 Tf 20 700 Td (1) Tj 60 0 Td (First) Tj -60 -20 Td (2) Tj 60 0 Td (Second) Tj ET",
+                measured_font(),
+                &dictionary! {
+                    "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                    "CropBox" => crop.map(Object::Integer).to_vec(),
+                    "Rotate" => rotate,
+                },
+            )
+        };
+        let located = |bytes: &[u8]| record_passage(bytes, lines(1, 1, 1)).unwrap();
+        let shown = located(&frame([0, 0, 600, 800], 360)).unwrap();
+        assert_eq!(shown.excerpt, "First");
+        assert!(located(&frame([10, 10, 590, 790], 0)).is_none());
+        assert!(located(&frame([0, 0, 600, 800], 90)).is_none());
+    }
+
+    /// A page's own resources and rotation win over its tree's.
+    #[test]
+    fn a_lifted_page_keeps_its_own_resources_and_rotation() {
+        let bytes = fixture(
+            "BT /F1 12 Tf 72 700 Td (Alpha) Tj ET",
+            measured_font(),
+            &dictionary! { "Rotate" => 90 },
+        );
+        let mut doc = Document::load_mem(&bytes).unwrap();
+        let page = doc.get_pages()[&1];
+        let font = doc.add_object(measured_font());
+        let page = doc.get_dictionary_mut(page).unwrap();
+        page.set("Rotate", 180);
+        page.set(
+            "Resources",
+            dictionary! { "Font" => dictionary! { "Own" => font } },
+        );
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let lifted = Document::load_mem(&page_render(&bytes, 0).unwrap()).unwrap();
+        let page = lifted.get_dictionary(lifted.get_pages()[&1]).unwrap();
+        assert_eq!(page.get(b"Rotate").unwrap().as_i64().unwrap(), 180);
+        let own = super::dictionary(&lifted, page.get(b"Resources").unwrap()).unwrap();
+        let fonts = super::dictionary(&lifted, own.get(b"Font").unwrap()).unwrap();
+        assert!(fonts.has(b"Own") && !fonts.has(b"F1"));
+    }
+
     #[test]
     fn a_cited_page_is_the_whole_page_when_it_exists() {
         let bytes = crate::render("Example page.").unwrap();

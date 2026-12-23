@@ -1285,4 +1285,47 @@ mod tests {
         notion.remove(&page.id);
         assert_eq!(notion.get_page(&page.id).await.unwrap(), None);
     }
+
+    #[test]
+    fn a_meeting_reads_its_own_date_and_a_title_without_rendered_text() {
+        let db = uuid::Uuid::now_v7();
+        let page = uuid::Uuid::now_v7();
+        let row = json!({"id": uuid::Uuid::now_v7(), "parent": {"database_id": db},
+            "created_time": "2026-01-01T00:00:00Z", "last_edited_time": "2026-01-02T00:00:00Z",
+            "properties": {
+                "Project code": {"rich_text": [{"text": {"content": "sample"}}]},
+                "Meeting name": {"title": [{"text": {"content": "Conference"}}]},
+                "Date": {"date": {"start": "2026-01-05"}},
+                "Project": {"relation": [{"id": page}]}
+            }
+        });
+        let meeting = super::meeting(&row, db, "sample", page).unwrap();
+        assert_eq!(meeting.occurred_at, "2026-01-05");
+        assert_eq!(meeting.title, "Conference");
+    }
+
+    #[tokio::test]
+    async fn a_notion_outage_is_not_an_invalid_database() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let client = super::NotionClient::with_base_url("test-token", "db-1", server.uri());
+        assert!(matches!(
+            client.verify_projects_database().await,
+            Err(NotionError::HttpStatus(503))
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_existing_page_outside_the_projects_database_is_not_adopted() {
+        let notion = FakeNotion::new();
+        ensure_private_page(&notion, "sample").await.unwrap();
+        notion.set_wrong_parent(true);
+        assert!(matches!(
+            ensure_private_page(&notion, "sample").await,
+            Err(NotionError::WrongParent)
+        ));
+    }
 }

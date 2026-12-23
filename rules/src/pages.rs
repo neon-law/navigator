@@ -792,4 +792,19 @@ lenses:\n      lawyer: [whatsapp_timeline, boundary_note, provenance_statement]\
         assert!(pages[1].sections_for(Lens::Client).is_none());
         assert_eq!(pages[0].dashboard_kind(), Some(Kind::DocketDeadlineBoard));
     }
+
+    #[test]
+    fn a_lens_without_a_text_name_is_skipped_and_flow_pages_have_no_line() {
+        let page = "pages:\n  - slug: timeline\n    kind: docket_deadline_board\n    title: Timeline\n    \
+lenses:\n      1: [deadline_board]\n      lawyer: [deadline_board]\n";
+        let pages = declared_pages(page);
+        assert_eq!(pages.len(), 1);
+        let lenses = pages[0].lenses.as_ref().unwrap();
+        assert_eq!(lenses.len(), 1);
+        assert_eq!(lenses[0].0, "lawyer");
+        // A manifest that is itself a flow map has no `pages:` line to find.
+        let (starts, end) = super::item_lines("{pages: [timeline]}\n");
+        assert_eq!((starts.len(), end), (0, 2));
+        assert!(declared_pages("pages:\n  - just text\n").is_empty());
+    }
 }

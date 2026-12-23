@@ -257,4 +257,63 @@ mod tests {
             "none"
         );
     }
+
+    /// Admission is reread on every request, so an unknown Person, another
+    /// Person's session, or an unreadable record never reaches a tool.
+    #[tokio::test]
+    async fn admission_is_rechecked_against_the_person_on_every_request() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let person = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Synthetic Lawyer",
+                    "admitted@example.test",
+                    Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            let app = Router::new().route("/probe", get(echo)).route_layer(
+                axum::middleware::from_fn_with_state(db.clone(), super::require_admitted_person),
+            );
+            let send = async |email: Option<&str>, session_person: Option<uuid::Uuid>| {
+                let mut request = Request::get("/probe").body(Body::empty()).unwrap();
+                if let Some(email) = email {
+                    request.extensions_mut().insert(mcp::Principal {
+                        email: email.into(),
+                        person_id: None,
+                        formation_project: None,
+                        firm_id: None,
+                        assistant_chat: None,
+                    });
+                }
+                if let Some(id) = session_person {
+                    let mut session = cli_session("admitted@example.test");
+                    session.person_id = Some(id);
+                    request.extensions_mut().insert(session);
+                }
+                app.clone().oneshot(request).await.unwrap().status()
+            };
+            let known = Some("admitted@example.test");
+            assert_eq!(send(None, None).await, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                send(Some("stranger@example.test"), None).await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                send(known, Some(uuid::Uuid::now_v7())).await,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(send(known, Some(person.id)).await, StatusCode::OK);
+            store::mcp_authorization_codes::set_access(person.id, false)
+                .await
+                .unwrap();
+            assert_eq!(send(known, Some(person.id)).await, StatusCode::FORBIDDEN);
+            store::test_support::hide_table(&pg, "person").await;
+            let unread = send(known, Some(person.id)).await;
+            store::test_support::restore_table(&pg, "person").await;
+            assert_eq!(unread, StatusCode::SERVICE_UNAVAILABLE);
+        })
+        .await;
+    }
 }

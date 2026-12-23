@@ -289,4 +289,53 @@ mod tests {
         })
         .await;
     }
+
+    /// A receipt table that cannot answer is a retry with its own code.
+    #[tokio::test]
+    async fn an_unreadable_receipt_table_answers_503() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let archivist = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Archive Admin",
+                    "archive-hidden@example.test",
+                    store::persons::Role::Admin,
+                ),
+            )
+            .await
+            .unwrap();
+            let state = crate::expense_forms::tests::api_state(db).await;
+            std::env::set_var(store::config::NAVIGATOR_STAGING, "true");
+            store::test_support::hide_table(&pg, "archive_receipt").await;
+            let requested = request(
+                State(state.clone()),
+                admin(Some(archivist.id)),
+                Json(RequestReceipt {
+                    release: "26.12.20".into(),
+                    rollout_id: "synthetic-rollout".into(),
+                    phase: Phase::Post,
+                }),
+            )
+            .await
+            .unwrap();
+            let read_back = read(
+                State(state),
+                admin(None),
+                Path(("synthetic-rollout".into(), "post".into())),
+            )
+            .await
+            .unwrap();
+            store::test_support::restore_table(&pg, "archive_receipt").await;
+            for response in [requested, read_back] {
+                assert_eq!(
+                    error_code(response).await,
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "archive_receipt_store_unavailable".to_owned()
+                    )
+                );
+            }
+        })
+        .await;
+    }
 }

@@ -154,4 +154,13 @@ mod tests {
     fn allows_top_anchor() {
         assert!(M051LinkFragments.lint(&f("See [up](#top).\n")).is_empty());
     }
+
+    #[test]
+    fn an_angle_bracketed_fragment_is_read_and_an_unclosed_link_is_not() {
+        let missing = M051LinkFragments.lint(&f("# Title\n\nSee [x](<#absent>).\n"));
+        assert_eq!(missing.len(), 1);
+        assert!(M051LinkFragments
+            .lint(&f("# Title\n\nSee [x](#absent\n"))
+            .is_empty());
+    }
 }

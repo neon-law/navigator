@@ -259,4 +259,43 @@ mod fast_forward_tests {
         .await;
         assert_eq!(plain, SyncResult::Unavailable);
     }
+
+    /// The primary is always read first, and an unreachable primary leaves the mirror untouched.
+    #[tokio::test]
+    async fn an_unreachable_primary_is_read_first_and_leaves_the_mirror_untouched() {
+        let refused = crate::test_http::refuse_https();
+        let server = MockServer::start().await;
+        let head = oid();
+        mount_github_main(&server, &head).await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/firm-a/acme"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "html_url": "https://forge.example.test/firm-a/acme",
+                "name": "acme",
+                "private": true,
+                "archived": false,
+                "owner": {"login": "firm-a"}
+            })))
+            .mount(&server)
+            .await;
+        let forgejo = ForgejoForge::new("https://forge.example.test", "firm-a", "synthetic-token")
+            .expect("configured Forgejo client")
+            .reading_api_from(&server.uri());
+        for (github_primary, host) in [(true, "github.com:443"), (false, "forge.example.test:443")]
+        {
+            refused.lock().unwrap().clear();
+            let result = super::fast_forward(
+                &github(&server),
+                &forgejo,
+                "acme",
+                "https://github.com/an-organization/acme",
+                &head,
+                &head,
+                github_primary,
+            )
+            .await;
+            assert_eq!(result, SyncResult::Unavailable);
+            assert_eq!(*refused.lock().unwrap(), [host]);
+        }
+    }
 }

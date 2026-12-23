@@ -827,4 +827,60 @@ mod tests {
         let error = client(&server).verify_identity().await.unwrap_err();
         assert!(matches!(error, KeySyncError::Authentication));
     }
+
+    #[tokio::test]
+    async fn endless_or_unreadable_listings_are_errors_and_never_a_partial_answer() {
+        let server = MockServer::start().await;
+        let account = json!({"login": "someone-else", "email": "other@example.test"});
+        Mock::given(method("GET"))
+            .and(path("/api/v1/admin/users"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(vec![account; PAGE_LIMIT]))
+            .expect(MAX_PAGES as u64)
+            .mount(&server)
+            .await;
+        let key = json!({"id": 1, "key": "unreadable", "fingerprint": "SHA256:reported"});
+        Mock::given(method("GET"))
+            .and(path("/api/v1/users/sample-lawyer/keys"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(vec![key; PAGE_LIMIT]))
+            .expect(MAX_PAGES as u64)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/user"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>proxy</html>"))
+            .mount(&server)
+            .await;
+        let keys = client(&server);
+        assert!(matches!(
+            keys.find_login_by_email("sample@example.test").await,
+            Err(KeySyncError::TooManyPages { .. })
+        ));
+        assert!(matches!(
+            keys.list_keys("sample-lawyer").await,
+            Err(KeySyncError::TooManyPages { .. })
+        ));
+        assert!(matches!(
+            keys.verify_identity().await,
+            Err(KeySyncError::Response { .. })
+        ));
+        let absent = ForgejoUserKeys::new(
+            crate::test_http::DEAD_ORIGIN,
+            "navigator-key-sync",
+            "synthetic-token",
+        )
+        .unwrap();
+        assert!(matches!(
+            absent.verify_identity().await,
+            Err(KeySyncError::Request { .. })
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_key_body_reports_the_forges_own_fingerprint() {
+        let key: ForgeKey = serde_json::from_value(
+            json!({"id": 1, "key": "unreadable", "fingerprint": "SHA256:reported"}),
+        )
+        .unwrap();
+        assert_eq!(key.computed_fingerprint(), "SHA256:reported");
+    }
 }

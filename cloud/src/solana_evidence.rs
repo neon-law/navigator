@@ -554,4 +554,15 @@ mod tests {
             Err(EvidenceError::Unavailable)
         ));
     }
+
+    #[tokio::test]
+    async fn evidence_is_read_from_the_named_cluster_only() {
+        let refused = crate::test_http::refuse_https();
+        let (_, signature, sender, _) = fixture(false);
+        assert!(matches!(
+            fetch(Network::Devnet, &signature, &sender, None).await,
+            Err(EvidenceError::Unavailable)
+        ));
+        assert_eq!(*refused.lock().unwrap(), ["api.devnet.solana.com:443"]);
+    }
 }

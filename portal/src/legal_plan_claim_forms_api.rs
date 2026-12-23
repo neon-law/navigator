@@ -298,4 +298,53 @@ mod tests {
             assert_eq!(FieldKind::from(&kind), expected);
         }
     }
+
+    /// A claim form needs a named version and a readable blank PDF, and an
+    /// unreadable form table is an error rather than an empty list.
+    #[tokio::test]
+    async fn an_unnamed_or_empty_form_is_refused_and_an_unreadable_table_is_an_error() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "claim-forms").await;
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let mut session = crate::SessionData::fresh("synthetic", store::persons::Role::Admin);
+            session.person_id = Some(admin);
+            let plan = Uuid::now_v7();
+            for (version, pdf) in [(" ", "JVBERg=="), ("2026", ""), ("2026", "not base64")] {
+                let input = serde_json::from_value(serde_json::json!({
+                    "provider_version": version, "pdf_base64": pdf, "fields": [],
+                }))
+                .unwrap();
+                let refused = create(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    Path((firm, plan)),
+                    Json(input),
+                )
+                .await
+                .unwrap();
+                assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            }
+            store::test_support::hide_table(&pg, "legal_plan").await;
+            let listed = list(
+                State(state.clone()),
+                LawyerSession(session.clone()),
+                Path((firm, plan)),
+            )
+            .await
+            .unwrap();
+            let downloaded = download(
+                State(state),
+                LawyerSession(session),
+                Path((firm, plan, Uuid::now_v7())),
+            )
+            .await
+            .unwrap();
+            store::test_support::restore_table(&pg, "legal_plan").await;
+            for unread in [listed, downloaded] {
+                assert_eq!(unread.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            }
+        })
+        .await;
+    }
 }

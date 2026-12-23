@@ -1467,4 +1467,391 @@ pub(super) mod tests {
         })
         .await;
     }
+
+    /// The configured routes send only the mailbox owner to Google, and a
+    /// callback whose mailbox access is gone returns to the message unarchived.
+    #[tokio::test]
+    async fn configured_routes_authorize_the_owner_and_report_lost_access() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let fixture = archive_fixture(db).await;
+            // Nextest runs each test in its own process.
+            for (key, value) in [
+                ("CLIENT_ID", "test-client"),
+                ("CLIENT_SECRET", "test-only"),
+                (
+                    "REDIRECT_URI",
+                    "https://example.test/app/inbox/gmail/archive/callback",
+                ),
+            ] {
+                std::env::set_var(format!("NAVIGATOR_GMAIL_ARCHIVE_{key}"), value);
+            }
+            let mut session = SessionData::fresh("owner@example.test", store::persons::Role::Owner);
+            session.person_id = Some(fixture.owner);
+            let begin = |conversation: Uuid| {
+                start(
+                    State(fixture.state.clone()),
+                    Some(Extension(session.clone())),
+                    Cookies::default(),
+                    Path(conversation),
+                )
+            };
+            let redirected = begin(fixture.target.conversation.id).await;
+            assert_eq!(redirected.status(), StatusCode::SEE_OTHER);
+            let google = url::Url::parse(redirected.headers()["location"].to_str().unwrap());
+            assert_eq!(google.unwrap().host_str(), Some("accounts.google.com"));
+            let stranger = begin(Uuid::now_v7()).await;
+            assert_eq!(stranger.status(), StatusCode::NOT_FOUND);
+
+            let gone = Uuid::now_v7();
+            let consent = Consent {
+                actor: fixture.owner,
+                conversation: gone,
+                nonce: "nonce".into(),
+                verifier: "verifier".into(),
+                expires: now_unix_secs() + 600,
+                authenticated_at_micros: session.authenticated_at_micros,
+            };
+            let cookies = Cookies::default();
+            cookies.add(consent_cookie(
+                fixture
+                    .state
+                    .sessions
+                    .encode_signed_bytes(&serde_json::to_vec(&consent).unwrap()),
+            ));
+            let refused = callback(
+                State(fixture.state.clone()),
+                Some(Extension(session.clone())),
+                cookies,
+                Query(Callback {
+                    code: Some("synthetic".into()),
+                    state: "nonce".into(),
+                }),
+            )
+            .await;
+            assert_eq!(refused.status(), StatusCode::SEE_OTHER);
+            let location = refused.headers()["location"].to_str().unwrap();
+            assert!(location.starts_with(&format!("/app/inbox/{gone}")));
+            assert!(location.contains("error="));
+        })
+        .await;
+    }
+
+    /// A Gmail thread archives only when every message is distinct, still the
+    /// reviewed conversation, and confirmed out of the Inbox.
+    #[tokio::test]
+    async fn an_ambiguous_moved_or_unconfirmed_thread_is_not_recorded_as_archived() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, ResponseTemplate,
+        };
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let mut fixture = archive_fixture(db).await;
+            file_synthetic_message(&fixture).await;
+            let (server, gmail) = synthetic_gmail().await;
+            let message = serde_json::json!({"id": "verified", "labelIds": ["INBOX"]});
+            let thread =
+                |messages: Vec<serde_json::Value>| {
+                    Mock::given(method("GET"))
+                        .and(path("/users/me/threads/thread"))
+                        .respond_with(ResponseTemplate::new(200).set_body_json(
+                            serde_json::json!({"id": "thread", "messages": messages}),
+                        ))
+                };
+            Mock::given(method("POST"))
+                .and(path("/users/me/messages/batchModify"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let repeated = thread(vec![message.clone(), message.clone()])
+                .mount_as_scoped(&server)
+                .await;
+            assert!(matches!(
+                archive_synthetic(&fixture, &gmail).await,
+                Err(ArchiveError::Incomplete)
+            ));
+            drop(repeated);
+
+            thread(vec![message]).mount(&server).await;
+            let reviewed = fixture.target.conversation.project_id;
+            fixture.target.conversation.project_id = Some(fixture.project);
+            assert_ne!(reviewed, fixture.target.conversation.project_id);
+            assert!(matches!(
+                archive_synthetic(&fixture, &gmail).await,
+                Err(ArchiveError::Account)
+            ));
+            fixture.target.conversation.project_id = reviewed;
+            assert!(matches!(
+                archive_synthetic(&fixture, &gmail).await,
+                Err(ArchiveError::Provider)
+            ));
+            let kept = filing::gmail_personal_target(
+                &fixture.state.application_store,
+                fixture.owner,
+                fixture.target.conversation.id,
+            )
+            .await
+            .unwrap();
+            assert!(kept.messages[0].gmail_archived_at.is_none());
+            server.verify().await;
+        })
+        .await;
+    }
+
+    /// The original must match its filed copy, and every attachment Gmail
+    /// holds must be on file, before the message counts as verified.
+    #[tokio::test]
+    async fn an_unfiled_attachment_or_a_different_original_is_not_verified() {
+        const WITH_ATTACHMENT: &[u8] = b"From: Sender <sender@example.test>\r\nTo: owner@example.test\r\nMessage-ID: <verified@example.test>\r\nSubject: Synthetic receipt\r\nDate: Wed, 30 Sep 2026 11:00:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"part\"\r\n\r\n--part\r\nContent-Type: text/plain\r\n\r\nSynthetic receipt.\r\n--part\r\nContent-Type: text/csv; name=\"totals.csv\"\r\nContent-Disposition: attachment; filename=\"totals.csv\"\r\n\r\ntotal,1\r\n--part--\r\n";
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let mut fixture = archive_fixture(db.clone()).await;
+            file_synthetic_message(&fixture).await;
+            let key = fixture.target.messages[0].raw_storage_key.clone().unwrap();
+            let owner = fixture.owner;
+            let role = store::persons::Role::Owner;
+            fixture
+                .state
+                .storage
+                .put(&key, WITH_ATTACHMENT, "message/rfc822")
+                .await
+                .unwrap();
+            assert!(matches!(
+                verified_message(
+                    &fixture.state,
+                    &fixture.target,
+                    owner,
+                    role,
+                    WITH_ATTACHMENT
+                )
+                .await,
+                Err(ArchiveError::Incomplete)
+            ));
+
+            fixture
+                .state
+                .storage
+                .put(&key, SYNTHETIC_EMAIL, "message/rfc822")
+                .await
+                .unwrap();
+            let message = fixture.target.messages[0].id;
+            let verified = verified_message(
+                &fixture.state,
+                &fixture.target,
+                owner,
+                role,
+                SYNTHETIC_EMAIL,
+            )
+            .await;
+            assert_eq!(verified.unwrap(), message);
+
+            for (bytes, expected) in [
+                (b"different original".as_slice(), "original"),
+                (SYNTHETIC_EMAIL, "main"),
+            ] {
+                let asset = store::test_support::seed_body_asset(&db, bytes).await;
+                sqlx::query("UPDATE asset SET project_id=$2 WHERE id=$1")
+                    .bind(asset)
+                    .bind(fixture.project)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE communication SET asset_id=$1 WHERE project_id=$2")
+                    .bind(asset)
+                    .bind(fixture.project)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                let refused = verified_message(
+                    &fixture.state,
+                    &fixture.target,
+                    owner,
+                    role,
+                    SYNTHETIC_EMAIL,
+                )
+                .await
+                .unwrap_err();
+                let matched = match expected {
+                    "original" => matches!(refused, ArchiveError::Original),
+                    _ => matches!(refused, ArchiveError::Main),
+                };
+                assert!(matched, "{expected}");
+            }
+
+            let twin = fixture.target.messages[0].clone();
+            fixture.target.messages.push(twin);
+            assert!(matches!(
+                verified_message(
+                    &fixture.state,
+                    &fixture.target,
+                    owner,
+                    role,
+                    SYNTHETIC_EMAIL
+                )
+                .await,
+                Err(ArchiveError::Incomplete)
+            ));
+        })
+        .await;
+    }
+
+    fn project_identity(root: &std::path::Path, firm: Uuid, origin: &str) {
+        let directory = root.join(firm.to_string());
+        std::fs::create_dir_all(&directory).unwrap();
+        let now = now_unix_secs();
+        let claims = serde_json::json!({
+            "iss": "fixture", "sub": "fixture-workload", "aud": "forge-test",
+            "iat": now, "exp": now + 600
+        });
+        let token = format!(
+            "fixture.{}.fixture",
+            general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let binding = serde_json::json!({
+            "origin": origin, "issuer": "fixture", "subject": "fixture-workload",
+            "audience": "forge-test"
+        });
+        std::fs::write(directory.join("token"), token).unwrap();
+        std::fs::write(directory.join("binding.json"), binding.to_string()).unwrap();
+    }
+
+    fn pointer_for(asset: &store::assets::Asset, sha256: &str) -> String {
+        format!(
+            "kind: filing\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {}\n  created_at: {SYNTHETIC_DATE}\n  sha256: {sha256}\n  size_bytes: {}\n",
+            asset.id, asset.byte_size,
+        )
+    }
+
+    /// Filing counts only when main on the Project's own repository, on either
+    /// forge, points at the exact original.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // Both forges answer the same three questions.
+    async fn main_must_point_at_the_exact_original_on_the_recorded_repository() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let fixture = archive_fixture(db.clone()).await;
+            let id = store::test_support::seed_body_asset(&db, SYNTHETIC_EMAIL).await;
+            let mut asset = store::assets::find_by_id(&db, id).await.unwrap().unwrap();
+            asset.slug = Some("receipt.eml".into());
+            let mut project = store::projects::find_by_id(&db, fixture.project)
+                .await
+                .unwrap()
+                .unwrap();
+            let code = project.code.clone();
+            let firm = store::firms::find_by_id(&db, project.firm_id.unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            let server = MockServer::start().await;
+            let head = "a".repeat(40);
+            let get = |route: String, answer: ResponseTemplate| {
+                Mock::given(method("GET"))
+                    .and(path(route))
+                    .respond_with(answer)
+            };
+            let identity = tempfile::tempdir().unwrap();
+            project_identity(identity.path(), firm.id, &server.uri());
+            // Nextest runs each test in its own process.
+            for key in [
+                "NAVIGATOR_GITHUB_APP_ID",
+                "NAVIGATOR_GITHUB_INSTALLATION_ID",
+                "NAVIGATOR_GITHUB_APP_PRIVATE_KEY",
+            ] {
+                std::env::remove_var(key);
+            }
+            let mount = identity.path().display().to_string();
+            let origin = server.uri();
+            for (key, value) in [
+                (
+                    cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV,
+                    origin.as_str(),
+                ),
+                (
+                    cloud::forgejo_organization::FORGEJO_IDENTITY_DIR,
+                    mount.as_str(),
+                ),
+                (cloud::forge::GITHUB_API_BASE_ENV, origin.as_str()),
+                (cloud::forge::NAVIGATOR_GITHUB_TOKEN_ENV, "test-token"),
+                ("NAVIGATOR_GITHUB_ORG", "an-organization"),
+                ("NAVIGATOR_GCP_PROJECT_ID", "example-project"),
+            ] {
+                std::env::set_var(key, value);
+            }
+            let forgejo = format!("/api/v1/repos/{}/{code}", firm.slug);
+            let github = format!("/repos/an-organization/{code}");
+            get(
+                format!("{forgejo}/branches/main"),
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"commit": {"id": head, "timestamp": SYNTHETIC_DATE}}),
+                ),
+            )
+            .mount(&server)
+            .await;
+            get(
+                github.clone(),
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "html_url": format!("https://github.com/an-organization/{code}"),
+                    "name": code, "private": true, "archived": false
+                })),
+            )
+            .mount(&server)
+            .await;
+            get(
+                format!("{github}/git/ref/heads/main"),
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"object": {"sha": head}})),
+            )
+            .mount(&server)
+            .await;
+            let exact = pointer_for(&asset, &asset.sha256_hex);
+            let stale = pointer_for(&asset, &"0".repeat(64));
+            for (repository, file) in [
+                (
+                    format!("{origin}/{}/{code}", firm.slug),
+                    format!("{forgejo}/raw/blobs/receipt.eml.yaml"),
+                ),
+                (
+                    format!("https://github.com/an-organization/{code}"),
+                    format!("{github}/contents/blobs/receipt.eml.yaml"),
+                ),
+            ] {
+                project.repository_url = Some(repository);
+                let evidence = FilingEvidence {
+                    project: project.clone(),
+                    original: Some(asset.clone()),
+                    attachments: Vec::new(),
+                };
+                let unfiled = verify_main(&fixture.state, &evidence, &asset).await;
+                assert!(matches!(unfiled, Err(ArchiveError::Main)));
+                let old = get(
+                    file.clone(),
+                    ResponseTemplate::new(200).set_body_string(&stale),
+                )
+                .mount_as_scoped(&server)
+                .await;
+                let outdated = verify_main(&fixture.state, &evidence, &asset).await;
+                assert!(matches!(outdated, Err(ArchiveError::Main)));
+                drop(old);
+                get(file, ResponseTemplate::new(200).set_body_string(&exact))
+                    .mount(&server)
+                    .await;
+                verify_main(&fixture.state, &evidence, &asset)
+                    .await
+                    .unwrap();
+            }
+            project.repository_url = Some(format!("{origin}/another-firm/{code}"));
+            let foreign = FilingEvidence {
+                project,
+                original: Some(asset.clone()),
+                attachments: Vec::new(),
+            };
+            assert!(matches!(
+                verify_main(&fixture.state, &foreign, &asset).await,
+                Err(ArchiveError::Main)
+            ));
+        })
+        .await;
+    }
 }

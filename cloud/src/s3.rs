@@ -686,4 +686,35 @@ mod tests {
             StorageError::S3 { .. }
         ));
     }
+
+    /// Lanes that share the storage bucket use it only when their own bucket is unset or blank.
+    #[test]
+    fn a_blank_lane_bucket_falls_back_to_the_storage_bucket() {
+        let values = HashMap::from([
+            ("NAVIGATOR_DOCUMENTS_BUCKET", ""),
+            ("NAVIGATOR_ASSETS_BUCKET", ""),
+            ("NAVIGATOR_STORAGE_BUCKET", "shared"),
+            ("NAVIGATOR_STORAGE_ENDPOINT", "http://seaweedfs:8333"),
+            ("NAVIGATOR_STORAGE_ACCESS_KEY", "access"),
+            ("NAVIGATOR_STORAGE_SECRET_KEY", "secret"),
+        ]);
+        let get = |key: &str| values.get(key).map(ToString::to_string);
+        for lane in [
+            S3StorageConfig::from_lookup(get),
+            S3StorageConfig::assets_from_lookup(get),
+            S3StorageConfig::applications_from_lookup(get),
+        ] {
+            assert_eq!(lane.unwrap().bucket, "shared");
+        }
+        assert!(matches!(
+            S3StorageConfig::archives_from_lookup(get),
+            Err(StorageError::MissingEnv("NAVIGATOR_ARCHIVES_BUCKET"))
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_object_that_breaks_off_is_not_returned_short() {
+        let storage = S3Storage::new(config(crate::test_http::truncating_origin())).unwrap();
+        assert!(storage.get("letter.pdf").await.is_err());
+    }
 }

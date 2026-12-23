@@ -383,4 +383,65 @@ mod tests {
         })
         .await;
     }
+
+    /// A scoped session never reaches Firm credentials, a blank value is
+    /// refused, and an unreadable store never reads as "not configured".
+    #[tokio::test]
+    async fn firm_credentials_refuse_scoped_sessions_blank_values_and_failed_reads() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "sample-scoped").await;
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let kms: Arc<dyn cloud::RuntimeKms> = Arc::new(cloud::FakeKms::new("fixture-key"));
+            let mut session = crate::SessionData::fresh("synthetic-subject", Role::Admin);
+            session.person_id = Some(admin);
+            let mut scoped = session.clone();
+            scoped.scope = Some(crate::session::SessionScope::Document(
+                crate::session::DocumentScope {
+                    project_id: Uuid::new_v4(),
+                    project_code: "synthetic".into(),
+                },
+            ));
+            let blank = |session: &crate::SessionData, body: &'static [u8]| {
+                set_token(
+                    State(state.clone()),
+                    AdminSession(session.clone()),
+                    Path(firm),
+                    Extension(TokenProvider::Notion),
+                    Extension(kms.clone()),
+                    Bytes::from_static(body),
+                )
+            };
+            let listed = |session: &crate::SessionData| {
+                list(
+                    State(state.clone()),
+                    AdminSession(session.clone()),
+                    Path(firm),
+                )
+            };
+            assert!(matches!(listed(&scoped).await, Err(ApiError::Forbidden)));
+            assert!(matches!(
+                blank(&scoped, b"fixture").await,
+                Err(ApiError::Forbidden)
+            ));
+            for body in [b" ".as_slice(), b"\xff\xfe"] {
+                assert!(matches!(
+                    blank(&session, body).await,
+                    Err(ApiError::MalformedBody(_))
+                ));
+            }
+            for table in ["person_firm_role", "firm_integration_secret"] {
+                store::test_support::hide_table(&pg, table).await;
+                let unread = listed(&session).await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(matches!(unread, Err(ApiError::Db(_))));
+            }
+            let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM firm_integration_secret")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(stored, 0);
+        })
+        .await;
+    }
 }

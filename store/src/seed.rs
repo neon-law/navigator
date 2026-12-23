@@ -4644,6 +4644,9 @@ pub async fn seed_no_charge_fee_clause(
 }
 
 #[cfg(test)]
+mod convergence_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn the_seed_summary_names_every_count_even_when_zero() {

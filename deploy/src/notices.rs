@@ -1068,4 +1068,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             refused
         );
     }
+
+    /// Outside a checkout there is no lockfile to attribute, so nothing is written.
+    #[test]
+    fn a_run_without_a_lockfile_writes_no_notices() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let out = dir.path().join("NOTICES.txt");
+        for check in [true, false] {
+            assert_eq!(super::run(&out, check), std::process::ExitCode::from(2));
+        }
+        assert!(!out.exists());
+    }
 }

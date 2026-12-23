@@ -155,9 +155,13 @@ mod tests {
         doc.objects.insert(pages_id, Object::Dictionary(pages));
         let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
         doc.trailer.set("Root", catalog);
-        let mut out = Vec::new();
-        doc.save_to(&mut out).unwrap();
-        out
+        saved(&mut doc)
+    }
+
+    fn saved(doc: &mut Document) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
     }
 
     #[test]
@@ -180,6 +184,58 @@ mod tests {
             appended.get(b"MediaBox").unwrap().as_array().unwrap().len(),
             4
         );
+    }
+
+    /// A page's own resources and rotation win over its tree's.
+    #[test]
+    fn an_appended_page_keeps_its_own_resources_and_rotation() {
+        let base = document(1, &lopdf::Dictionary::new());
+        let inherited = dictionary! {
+            "Rotate" => 90,
+            "Resources" => dictionary! { "ProcSet" => vec![Object::Name(b"PDF".to_vec())] },
+        };
+        let mut addendum = Document::load_mem(&document(1, &inherited)).unwrap();
+        let page = addendum.get_pages()[&1];
+        let page = addendum.get_dictionary_mut(page).unwrap();
+        page.set("Rotate", 180);
+        page.set("Resources", dictionary! { "Font" => dictionary! {} });
+        let combined = append_document(&base, &saved(&mut addendum)).unwrap();
+        let combined = Document::load_mem(&combined).unwrap();
+        let appended = combined.get_dictionary(combined.get_pages()[&2]).unwrap();
+        assert_eq!(appended.get(b"Rotate").unwrap().as_i64().unwrap(), 180);
+        let own = appended.get(b"Resources").unwrap().as_dict().unwrap();
+        assert!(own.has(b"Font") && !own.has(b"ProcSet"));
+    }
+
+    /// Nothing is appended to a base whose page tree cannot take a page.
+    #[test]
+    fn a_base_with_a_broken_page_tree_is_refused() {
+        let addendum = document(1, &lopdf::Dictionary::new());
+        let refused = |mut base: Document| {
+            let error = super::pages_node(&base)
+                .err()
+                .or_else(|| append_document(&saved(&mut base), &addendum).err());
+            assert!(matches!(error, Some(crate::PdfError::Lopdf(_))));
+        };
+        let whole = || Document::load_mem(&addendum).unwrap();
+        let mut rootless = whole();
+        rootless.trailer.remove(b"Root");
+        refused(rootless);
+        let mut dangling = whole();
+        dangling.trailer.set("Root", (900, 0));
+        refused(dangling);
+        let treeless = |pages: Object| {
+            let mut base = whole();
+            let root = base.trailer.get(b"Root").unwrap().as_reference().unwrap();
+            base.get_dictionary_mut(root).unwrap().set("Pages", pages);
+            base
+        };
+        refused(treeless(Object::Null));
+        refused(treeless(Object::Reference((900, 0))));
+        let mut kidless = whole();
+        let tree = super::pages_node(&kidless).unwrap();
+        kidless.get_dictionary_mut(tree).unwrap().remove(b"Kids");
+        refused(kidless);
     }
 
     #[test]

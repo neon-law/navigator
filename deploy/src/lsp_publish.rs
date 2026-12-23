@@ -143,4 +143,33 @@ mod tests {
         assert_eq!(uploaded, 0);
         assert_eq!(missing.len(), LSP_TARGETS.len());
     }
+
+    #[tokio::test]
+    async fn a_binary_that_cannot_be_uploaded_stops_the_publish_and_names_its_key() {
+        let tmp = TempDir::new().expect("tempdir");
+        let target_dir = tmp.path().join(LSP_TARGETS[0].triple);
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(target_dir.join(LSP_TARGETS[0].binary_name), b"binary").unwrap();
+        let root = tmp.path().join("store");
+        let storage = FsStorage::new(root.clone()).await.unwrap();
+        // A file where the bucket's `lsp/` prefix belongs refuses the write.
+        fs::write(root.join("lsp"), b"blocked").unwrap();
+        let error = publish(&storage, tmp.path()).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("upload `{}`", lsp_binary_key(LSP_TARGETS[0]))
+        );
+    }
+
+    /// Publishing an empty build directory is a failure, and sends the bucket nothing.
+    #[test]
+    fn a_publish_with_no_binaries_fails_without_calling_the_bucket() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (refused, _identity) = runtime.block_on(crate::test_https::offline_google());
+        let tmp = TempDir::new().expect("tempdir");
+        let code = super::run_publish(tmp.path(), Some("example-assets".to_owned()));
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert_eq!(code, std::process::ExitCode::from(2));
+        assert!(refused.lock().unwrap().is_empty());
+    }
 }

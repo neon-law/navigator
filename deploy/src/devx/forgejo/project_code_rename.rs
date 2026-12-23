@@ -288,4 +288,20 @@ mod tests {
             &["forgejo_repository"],
         ));
     }
+
+    /// An installation that does not answer leaves the rename pending, and only that installation is asked.
+    #[tokio::test]
+    async fn an_unreachable_installation_fails_the_rename() {
+        let refused = crate::test_https::refuse_https();
+        std::env::set_var("NAVIGATOR_FORGEJO_ROOT_URL", "https://forge.example.test/");
+        let pending = job(
+            &[("forgejo_repository", "firm/old-code", "firm/new-code")],
+            &[],
+        );
+        let result = apply_forgejo(&pending).await;
+        std::env::remove_var("NAVIGATOR_FORGEJO_ROOT_URL");
+        assert!(result.is_err());
+        let refused = refused.lock().unwrap();
+        assert!(refused.iter().all(|host| host == "forge.example.test:443"));
+    }
 }

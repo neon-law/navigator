@@ -151,4 +151,39 @@ mod tests {
         })
         .await;
     }
+
+    /// A screen that could not read every source says it is incomplete, never
+    /// that nothing was found.
+    #[tokio::test]
+    async fn an_unfinished_screen_is_incomplete_rather_than_clear() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "screen-partial").await;
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let session = crate::SessionData {
+                person_id: Some(admin),
+                ..crate::SessionData::fresh("synthetic-screening", Role::Admin)
+            };
+            let send = |firm_id| {
+                check(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    Json(body(firm_id, &["Synthetic Party"])),
+                )
+            };
+            store::test_support::hide_table(&pg, "entity").await;
+            let unfinished = send(Some(firm)).await;
+            store::test_support::restore_table(&pg, "entity").await;
+            assert_eq!(
+                unfinished.unwrap().status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            store::test_support::hide_table(&pg, "person_firm_role").await;
+            let unresolved = send(None).await;
+            store::test_support::restore_table(&pg, "person_firm_role").await;
+            assert!(matches!(unresolved, Err(ApiError::Db(_))));
+            assert_eq!(send(Some(firm)).await.unwrap().status(), StatusCode::OK);
+        })
+        .await;
+    }
 }

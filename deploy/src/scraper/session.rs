@@ -584,4 +584,89 @@ mod tests {
         // custom `Debug` deliberately reports the session shape, not them.
         assert!(!rendered.contains("/opt/chrome"), "{rendered}");
     }
+
+    /// A session on a mock `WebDriver` that lists one cookie and answers every other command with `null`.
+    async fn session_on_a_mock_driver(
+        state_path: PathBuf,
+        cookies: serde_json::Value,
+    ) -> (wiremock::MockServer, super::BrowserSession) {
+        use wiremock::matchers::{method, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let answer = |value: serde_json::Value| {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": value }))
+        };
+        Mock::given(method("POST"))
+            .and(path_regex("^/session$"))
+            .respond_with(answer(
+                serde_json::json!({"sessionId": "synthetic", "capabilities": {}}),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex("/cookie$"))
+            .respond_with(answer(cookies))
+            .mount(&server)
+            .await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(answer(serde_json::Value::Null))
+            .with_priority(9)
+            .mount(&server)
+            .await;
+        store::tls::install_provider();
+        let client = fantoccini::ClientBuilder::rustls()
+            .unwrap()
+            .connect(&server.uri())
+            .await
+            .unwrap();
+        let driver = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let session = super::BrowserSession::assemble(client, driver, state_path);
+        (server, session)
+    }
+
+    #[tokio::test]
+    async fn shutdown_saves_the_portal_cookies_and_ends_the_webdriver_session() {
+        let dir = temp_dir("webdriver-cookies");
+        let path = dir.join("session.json");
+        let (server, session) = session_on_a_mock_driver(
+            path.clone(),
+            serde_json::json!([{
+                "name": "session", "value": "v", "domain": "portal.example.com", "path": "/",
+                "secure": true, "httpOnly": true, "expiry": 1_800_000_000
+            }]),
+        )
+        .await;
+        assert!(session.client_ref().is_some());
+        assert_eq!(session.state_path(), path);
+        session.shutdown().await.unwrap();
+        assert_eq!(
+            load_state(&path).unwrap().cookies,
+            [sample_cookie("session", Some(1_800_000_000))]
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .any(|request| request.method.as_str() == "DELETE"
+                && request.url.path() == "/session/synthetic"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unreadable_portal_cookies_fail_the_shutdown_and_keep_the_saved_state() {
+        let dir = temp_dir("webdriver-refusal");
+        let path = dir.join("session.json");
+        let saved = SessionState {
+            cookies: vec![sample_cookie("session", None)],
+        };
+        save_state(&path, &saved).unwrap();
+        let (_server, session) =
+            session_on_a_mock_driver(path.clone(), serde_json::json!("not a cookie list")).await;
+        let refused = session.shutdown().await;
+        assert!(matches!(refused, Err(super::SessionError::Cookie(_))));
+        assert_eq!(load_state(&path).unwrap(), saved);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -449,4 +449,73 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         );
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
+
+    /// The runtime key must belong to the deployment the operator named, and a request that key cannot open changes
+    /// no file in the tree.
+    #[test]
+    fn a_foreign_or_unreachable_runtime_key_leaves_the_tree_unchanged() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (refused, _identity) = runtime.block_on(crate::test_https::offline_google());
+        let root = tempfile::tempdir().unwrap();
+        deployment(
+            root.path(),
+            "production",
+            "production",
+            "production",
+            "false",
+        );
+        let dir = root.path().join(TREE).join("production");
+        let files =
+            || [CONFIG_FILE, SECRETS_FILE].map(|name| std::fs::read(dir.join(name)).unwrap());
+        let before = files();
+        let request = root.path().join("request.json");
+        std::fs::write(&request, serde_json::to_vec(&[row()]).unwrap()).unwrap();
+        let key_env = cloud::RUNTIME_KMS_KEY_ENV;
+        std::env::set_var(
+            key_env,
+            "projects/example-test/locations/global/keyRings/app/cryptoKeys/runtime",
+        );
+        let foreign = import(root.path(), "production", &request).unwrap_err();
+        assert!(foreign
+            .to_string()
+            .contains("must belong to the selected production deployment"));
+        assert!(refused.lock().unwrap().is_empty());
+
+        std::env::set_var(
+            key_env,
+            "projects/example-project/locations/global/keyRings/app/cryptoKeys/runtime",
+        );
+        assert!(import(root.path(), "production", &request).is_err());
+        std::env::remove_var(key_env);
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert_eq!(files(), before);
+    }
+
+    #[test]
+    fn sops_receives_the_value_on_stdin_and_never_as_an_argument() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = tempfile::tempdir().unwrap();
+        let sops = bin.path().join("sops");
+        std::fs::write(
+            &sops,
+            "#!/bin/sh\necho \"$*\" > \"$(dirname \"$0\")/arguments\"\ncat > \"$(dirname \"$0\")/stdin\"\n\
+             test ! -f \"$(dirname \"$0\")/refuse\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&sops, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        let path = bin.path().join(SECRETS_FILE);
+        set_secret(&path, "NAVIGATOR_META_APP_SECRET", "synthetic value").unwrap();
+        let arguments = std::fs::read_to_string(bin.path().join("arguments")).unwrap();
+        assert!(arguments.starts_with("set --value-stdin "));
+        assert!(arguments.contains("[\"NAVIGATOR_META_APP_SECRET\"]"));
+        assert!(!arguments.contains("synthetic value"));
+        assert_eq!(
+            std::fs::read_to_string(bin.path().join("stdin")).unwrap(),
+            "\"synthetic value\""
+        );
+        std::fs::write(bin.path().join("refuse"), "").unwrap();
+        let error = set_secret(&path, "NAVIGATOR_META_APP_SECRET", "synthetic value").unwrap_err();
+        assert!(error.to_string().contains("deployment was not applied"));
+    }
 }

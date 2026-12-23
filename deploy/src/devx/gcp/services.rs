@@ -409,4 +409,26 @@ mod tests {
         assert!(!clean.contains("MISSING"));
         assert!(clean.contains("No drift"));
     }
+
+    #[tokio::test]
+    async fn a_malformed_answer_is_an_error_and_never_an_enabled_service() {
+        use super::super::SetupError;
+        let (_server, client) = super::super::client::answering(200, "<html>").await;
+        let missing = missing(&client, "example-test", REQUIRED_SERVICES).await;
+        assert!(matches!(
+            missing,
+            Err(SetupError::Json {
+                what: "services.list response",
+                ..
+            })
+        ));
+        let enabled = super::enable(&client, "example-test", REQUIRED_SERVICES).await;
+        assert!(matches!(
+            enabled,
+            Err(SetupError::Json {
+                what: "batchEnable response",
+                ..
+            })
+        ));
+    }
 }

@@ -67,4 +67,9 @@ mod tests {
         let v = M045NoAltText.lint(&f("![](logo.png)\n"));
         assert_eq!(v.len(), 1);
     }
+
+    #[test]
+    fn an_unclosed_image_marker_is_not_an_image() {
+        assert!(M045NoAltText.lint(&f("Read this ![logo\n")).is_empty());
+    }
 }

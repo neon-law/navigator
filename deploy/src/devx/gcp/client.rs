@@ -451,6 +451,29 @@ fn render_command_line(program: &str, args: &[&str]) -> String {
     out
 }
 
+/// A mock that answers every Google API with `status` and `body`, and a client pointed at it.
+#[cfg(test)]
+pub(super) async fn answering(status: u16, body: &str) -> (wiremock::MockServer, GcpClient) {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(status).set_body_string(body))
+        .mount(&server)
+        .await;
+    let mut client = GcpClient::new(Arc::new(StaticToken("t".into())));
+    for service in [
+        GcpService::Storage,
+        GcpService::ServiceUsage,
+        GcpService::Compute,
+        GcpService::Iap,
+        GcpService::CloudResourceManager,
+        GcpService::Iam,
+        GcpService::SecretManager,
+    ] {
+        client = client.with_base_url(service, server.uri());
+    }
+    (server, client)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,5 +666,18 @@ mod tests {
             matches!(&missing, ClientError::Shell { command, .. } if command == "navigator-absent-program-for-test --version"),
             "{missing}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_program_that_is_not_installed_is_named_in_the_error() {
+        let client = GcpClient::new(Arc::new(StaticToken("t".into())));
+        let error = client
+            .shell_out_with_stdin("navigator-absent-program", &["apply"], Some("synthetic"))
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.starts_with("shell command failed: navigator-absent-program apply"));
+        assert!(!error.contains("synthetic"));
     }
 }

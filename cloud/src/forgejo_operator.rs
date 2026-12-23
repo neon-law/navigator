@@ -632,4 +632,53 @@ mod tests {
             .unwrap()
             .is_none());
     }
+
+    #[tokio::test]
+    async fn endless_listings_and_unreadable_answers_mint_nothing() {
+        let server = MockServer::start().await;
+        let account = json!({"login": "someone-else", "email": "other@example.test"});
+        Mock::given(method("GET"))
+            .and(path("/api/v1/admin/users"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(vec![account; PAGE_LIMIT]))
+            .up_to_n_times(MAX_PAGES as u64)
+            .expect(MAX_PAGES as u64)
+            .mount(&server)
+            .await;
+        accounts(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/admin/users/synthetic-lawyer/tokens"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(vec![json!({"id": 9, "name": "by hand"}); PAGE_LIMIT]),
+            )
+            .expect(MAX_PAGES as u64)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/user"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>proxy</html>"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let operator = client(&server);
+        for action in [
+            "listing Forgejo accounts",
+            "listing an account's access tokens",
+        ] {
+            assert!(matches!(
+                operator
+                    .mint_git_credential("synthetic.lawyer@example.test")
+                    .await,
+                Err(OperatorMintError::TooManyPages { action: found }) if found == action
+            ));
+        }
+        assert!(matches!(
+            operator.verify_identity().await,
+            Err(OperatorMintError::Response { .. })
+        ));
+    }
 }

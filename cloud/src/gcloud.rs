@@ -148,4 +148,30 @@ mod tests {
             "probe must not advertise a fallback that access_token cannot honor"
         );
     }
+
+    /// A refused login and a blank token are both failures, each saying what `gcloud` did. The fake command is the
+    /// only one on this test process's `PATH`.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_or_blank_gcloud_answer_is_never_a_token() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let command = dir.path().join("gcloud");
+        let answer = |script: &str| {
+            std::fs::write(&command, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+            access_token()
+        };
+        let path = std::env::var_os("PATH");
+        std::env::set_var("PATH", dir.path());
+        let refused = answer("echo 'login expired' >&2; exit 1");
+        let blank = answer("echo");
+        let minted = answer("echo synthetic");
+        if let Some(path) = path {
+            std::env::set_var("PATH", path);
+        }
+        assert!(refused.unwrap_err().to_string().contains("login expired"));
+        assert!(blank.unwrap_err().to_string().contains("printed nothing"));
+        assert!(minted.is_ok_and(|value| value == "synthetic"));
+    }
 }

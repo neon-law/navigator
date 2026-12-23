@@ -794,7 +794,10 @@ fn is_valid_login(login: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{token_login, ForgejoOrganizations, OrganizationError};
+    use super::{
+        projected_credential, token_login, ForgejoOrganizations, OrganizationError,
+        FORGEJO_IDENTITY_DIR, MAX_PAGES, PAGE_LIMIT,
+    };
     use crate::forge::ForgeError;
     use serde_json::json;
     use wiremock::matchers::{body_json, header, method, path};
@@ -1551,5 +1554,64 @@ mod tests {
             Err(OrganizationError::NoProvisioningTeam { .. })
         ));
         assert_eq!(refusing.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unreadable_and_unreachable_organization_reads_create_nothing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 4})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let unnamed = ForgejoOrganizations::new(&server.uri(), "synthetic-token").unwrap();
+        assert!(matches!(
+            unnamed.ensure("sample-firm").await,
+            Err(OrganizationError::Forge(ForgeError::Response { .. }))
+        ));
+        let absent =
+            ForgejoOrganizations::new(crate::test_http::DEAD_ORIGIN, "synthetic-token").unwrap();
+        assert!(matches!(
+            absent.ensure("sample-firm").await,
+            Err(OrganizationError::Forge(ForgeError::Request { .. }))
+        ));
+        assert!(matches!(
+            absent.create("sample-firm").await,
+            Err(OrganizationError::Forge(ForgeError::Request {
+                action: "creating the organization",
+                ..
+            }))
+        ));
+    }
+
+    #[tokio::test]
+    async fn team_members_are_read_across_full_pages_up_to_the_bound() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/teams/7/members"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(vec![json!({"login": "sample-member"}); PAGE_LIMIT]),
+            )
+            .expect(MAX_PAGES as u64)
+            .mount(&server)
+            .await;
+        let organizations = ForgejoOrganizations::new(&server.uri(), "synthetic-token").unwrap();
+        let logins = organizations.team_member_logins(7).await.unwrap();
+        assert_eq!(logins.len(), MAX_PAGES * PAGE_LIMIT);
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_binding_is_an_invalid_identity_directory() {
+        let mount = tempfile::tempdir().unwrap();
+        std::fs::write(mount.path().join("binding.json"), "{").unwrap();
+        assert!(matches!(
+            projected_credential(mount.path(), "https://forge.example.test").await,
+            Err(ForgeError::InvalidConfig(FORGEJO_IDENTITY_DIR))
+        ));
     }
 }

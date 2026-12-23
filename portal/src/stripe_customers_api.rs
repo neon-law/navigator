@@ -500,4 +500,86 @@ pub(crate) mod tests {
         })
         .await;
     }
+
+    /// Reconciliation belongs to an unscoped Firm administrator, and reports
+    /// nothing at all when any account or the ledger cannot be read.
+    #[tokio::test]
+    async fn an_unreadable_account_or_ledger_reports_no_partial_reconciliation() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let server = MockServer::start().await;
+            let _restore = Restore::set(&server.uri());
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "reconcile").await;
+            let kms: Arc<dyn cloud::RuntimeKms> = Arc::new(cloud::FakeKms::new("reconcile"));
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let mut session =
+                crate::session::SessionData::fresh("admin", store::persons::Role::Admin);
+            session.person_id = Some(admin);
+            let run = |session: crate::session::SessionData| {
+                let run = reconcile(
+                    State(state.clone()),
+                    AdminSession(session),
+                    Extension(kms.clone()),
+                    Path(firm),
+                );
+                async move { run.await.map(|_| ()) }
+            };
+            let mut scoped = session.clone();
+            scoped.scope = Some(crate::session::SessionScope::Seed(
+                crate::session::SeedScope {
+                    endpoint: "/app/api/seed".into(),
+                    models: Vec::new(),
+                    project_code: "synthetic".into(),
+                    dry_run_only: false,
+                },
+            ));
+            assert!(matches!(run(scoped).await, Err(ApiError::Forbidden)));
+            // A trust route with no credential leaves that account unread.
+            let route = json!([{"firm": firm, "state": "NV", "account": "acct_Nevada"}]);
+            std::env::set_var("NAVIGATOR_STRIPE_TRUST_ROUTES", route.to_string());
+            assert!(matches!(run(session.clone()).await, Err(ApiError::Db(_))));
+            std::env::set_var("NAVIGATOR_STRIPE_TRUST_ROUTES", "not json");
+            assert!(matches!(run(session.clone()).await, Err(ApiError::Db(_))));
+            std::env::remove_var("NAVIGATOR_STRIPE_TRUST_ROUTES");
+
+            store::firm_secrets::put(
+                &db,
+                store::firm_secrets::SecretPutRequest {
+                    actor_role: store::persons::Role::Admin,
+                    actor_person_id: Some(admin),
+                    firm_id: firm,
+                    provider: store::firm_secrets::IntegrationProvider::Stripe,
+                    kind: IntegrationSecretKind::StripeOperatingAppKey,
+                    value: &["sk_test_", "SyntheticReconcile"].concat(),
+                },
+                kms.as_ref(),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(run(session.clone()).await, Err(ApiError::Db(_))));
+            Mock::given(path("/v1/account"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "acct_one"})))
+                .mount(&server)
+                .await;
+            assert!(matches!(run(session.clone()).await, Err(ApiError::Db(_))));
+            Mock::given(path("/v1/customers"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"has_more": false, "data": []})),
+                )
+                .mount(&server)
+                .await;
+            store::test_support::hide_table(&pg, "stripe_customer").await;
+            let unread = run(session.clone()).await;
+            // A saved Person edit survives an unreadable Customer mapping.
+            sync_linked(&db, admin).await;
+            store::test_support::restore_table(&pg, "stripe_customer").await;
+            assert!(matches!(unread, Err(ApiError::Db(_))));
+            assert!(run(session).await.is_ok());
+        })
+        .await;
+    }
 }

@@ -816,3 +816,39 @@ async fn gmail_draft_consent_asks_google_for_the_personal_mailbox_with_pkce() {
     })
     .await;
 }
+
+/// A submission another request already claimed is never posted twice: until
+/// its draft is confirmed the outcome is uncertain, then it is simply done.
+#[tokio::test]
+async fn a_claimed_submission_is_never_posted_again() {
+    store::test_support::with_native_application_fixture(|db, _| async move {
+        let fixture = archive_fixture(db).await;
+        let target = &fixture.target;
+        let scope = Scope {
+            submission: Uuid::now_v7(),
+            actor: fixture.owner,
+            conversation: target.conversation.id,
+            mailbox: target.conversation.mailbox_id.unwrap(),
+            message: target.messages[0].id,
+            thread: &target.thread_id,
+        };
+        submissions::begin(scope, "Synthetic reply").await.unwrap();
+        submissions::claim(scope).await.unwrap().unwrap();
+        let (server, gmail) = gmail_server("owner@example.test").await;
+        assert!(matches!(
+            super::create_verified(&fixture.state, scope, target, &gmail).await,
+            Err(super::DraftError::Uncertain)
+        ));
+        submissions::complete(scope, "draft-message").await.unwrap();
+        assert!(
+            super::create_verified(&fixture.state, scope, target, &gmail)
+                .await
+                .is_ok()
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+    })
+    .await;
+}

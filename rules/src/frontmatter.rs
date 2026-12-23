@@ -526,4 +526,11 @@ mod tests {
         // a's block is lines 3-4, c's block is lines 7-8.
         assert_eq!(folded_scalar_lines(body), vec![3..=4, 7..=8]);
     }
+
+    #[test]
+    fn an_unclosed_block_has_no_line_range() {
+        assert_eq!(line_range("---\ntitle: x\n"), None);
+        assert_eq!(line_range("title: x\n"), None);
+        assert_eq!(line_range("---\ntitle: x\n---\n"), Some(1..=3));
+    }
 }

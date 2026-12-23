@@ -438,6 +438,7 @@ fn finish_checkout(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projects::test_forge;
 
     #[test]
     fn receipt_requires_the_exact_pointer_on_published_main() {
@@ -583,6 +584,152 @@ mod tests {
         )
         .await;
         (server, login)
+    }
+
+    /// A Project checkout on a loopback forge, bound to a live site that
+    /// serves one document.
+    struct Bound {
+        forge: test_forge::TestForge,
+        slug: std::sync::Arc<std::sync::Mutex<String>>,
+        project: uuid::Uuid,
+        root: PathBuf,
+        site: wiremock::MockServer,
+        _login: crate::projects::test_login::Login,
+    }
+
+    async fn bound() -> Bound {
+        let forge = test_forge::TestForge::start("firm/synthetic").await;
+        let project = uuid::Uuid::from_u128(1);
+        let (site, login) = crate::projects::test_login::site(
+            serde_json::json!([{ "id": project, "code": "synthetic" }]),
+        )
+        .await;
+        test_forge::bind(&site, project, "synthetic", &forge.remote()).await;
+        let asset = uuid::Uuid::from_u128(2);
+        let slug = test_forge::document(&site, project, asset, "memo.pdf", b"synthetic").await;
+        let manifest = format!(
+            "version: \"{}\"\nproject:\n  host: {}\n  name: synthetic\n",
+            env!("CARGO_PKG_VERSION"),
+            site.uri()
+        );
+        let root = forge.checkout("synthetic", &[("navigator.yaml", &manifest)]);
+        Bound {
+            forge,
+            slug,
+            project,
+            root,
+            site,
+            _login: login,
+        }
+    }
+
+    /// Write the live document's Pointer into the checkout.
+    async fn generate(root: &Path) {
+        let outcome = crate::projects::document_check::run(root, false, false)
+            .await
+            .unwrap();
+        assert!(outcome.errors.is_empty());
+        assert!(root.join("blobs/memo.pdf.yaml").is_file());
+    }
+
+    /// A generated Pointer goes through its own signed review, reaches main,
+    /// and leaves the source checkout on the merged main with no local change.
+    #[tokio::test]
+    async fn a_generated_pointer_lands_through_a_review_and_is_verified_on_main() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_generated_pointer_lands_through_a_review_and_is_verified_on_main"
+        )) {
+            return;
+        }
+        let bound = bound().await;
+        let root = &bound.root;
+        generate(root).await;
+        let base = bound.forge.main();
+        let pointer = [PathBuf::from("blobs/memo.pdf.yaml")];
+        assert_eq!(land(root, &pointer).await.unwrap(), Delivery::Verified);
+        let main = bound.forge.main();
+        assert_ne!(main, base);
+        assert!(test_forge::holds(
+            &bound.forge.bare,
+            &main,
+            "blobs/memo.pdf.yaml"
+        ));
+        assert_eq!(bound.forge.titles(), ["Update Project document Pointers"]);
+        assert_eq!(git_text(root, &["rev-parse", "HEAD"]).unwrap(), main);
+        assert!(dirty_paths(root).unwrap().is_empty());
+        assert_eq!(
+            git_text(root, &["worktree", "list"])
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        // The same Pointer again needs no second review.
+        assert_eq!(
+            land(root, &pointer).await.unwrap(),
+            Delivery::AlreadyPresent
+        );
+        assert_eq!(bound.forge.titles().len(), 1);
+    }
+
+    /// Only a chain whose every revision is retired loses its Pointer, and the
+    /// removal lands through a review like any other change.
+    #[tokio::test]
+    async fn a_confirmed_removal_lands_and_a_live_chain_keeps_its_pointer() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_confirmed_removal_lands_and_a_live_chain_keeps_its_pointer"
+        )) {
+            return;
+        }
+        let bound = bound().await;
+        let root = &bound.root;
+        generate(root).await;
+        land(root, &[PathBuf::from("blobs/memo.pdf.yaml")])
+            .await
+            .unwrap();
+        let client =
+            crate::remote::DocumentClient::for_check_tests(bound.site.uri(), bound.project);
+        let selected = ["memo.pdf".to_string()];
+        prepare_removals(root).await.unwrap();
+        land_removals(root, &client, &[]).await.unwrap();
+        let error = land_removals(root, &client, &selected).await.unwrap_err();
+        assert!(error.to_string().contains("no longer matches"));
+        assert_eq!(bound.forge.titles().len(), 1);
+
+        bound.slug.lock().unwrap().clear();
+        // A slug with no Pointer on main has nothing to remove.
+        land_removals(root, &client, &["other.pdf".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(bound.forge.titles().len(), 1);
+        land_removals(root, &client, &selected).await.unwrap();
+        assert_eq!(bound.forge.titles().len(), 2);
+        let main = bound.forge.main();
+        assert!(!test_forge::holds(
+            &bound.forge.bare,
+            &main,
+            "blobs/memo.pdf.yaml"
+        ));
+        assert!(!root.join("blobs/memo.pdf.yaml").exists());
+    }
+
+    /// A Pointer that main changed after its removal was verified is kept.
+    #[tokio::test]
+    async fn a_removal_is_refused_when_main_changed_the_pointer() {
+        let fixture = setup();
+        let root = fixture.path();
+        std::fs::create_dir(root.join("blobs")).unwrap();
+        std::fs::write(root.join("blobs/first.pdf.yaml"), pointer_yaml()).unwrap();
+        let removal = SelectedPointer {
+            relative: "blobs/first.pdf.yaml".into(),
+            bytes: None,
+            removal_base: Some(b"an earlier Pointer".to_vec()),
+        };
+        let error = land_isolated(root, &[removal]).await.unwrap_err();
+        assert!(error.to_string().contains("after its removal was verified"));
+        assert!(root.join("blobs/first.pdf.yaml").is_file());
     }
 
     #[tokio::test]

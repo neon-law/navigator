@@ -241,4 +241,36 @@ mod tests {
             None => std::env::remove_var("PATH"),
         }
     }
+
+    /// `build` runs in the checkout it starts from. A stand-in `dx` writes the bundle the real one would.
+    #[test]
+    fn a_release_build_replaces_the_staged_bundle() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path().canonicalize().unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        fs::create_dir(root.join("k8s")).unwrap();
+        let staged = root.join("server/public/dioxus");
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("stale.js"), b"old").unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let dx = bin.path().join("dx");
+        fs::write(
+            &dx,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'dioxus {DIOXUS_CLI_VERSION} (synthetic)'; exit 0; fi\n\
+                 out='{}/target/dx/webapp/release/web/public'\nmkdir -p \"$out/assets\"\n\
+                 echo '<html></html>' > \"$out/index.html\"\necho new > \"$out/assets/app.js\"\n",
+                root.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&dx, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        std::env::set_current_dir(&root).unwrap();
+        build(true).unwrap();
+        assert_eq!(fs::read(staged.join("assets/app.js")).unwrap(), b"new\n");
+        assert!(staged.join("index.html").is_file());
+        assert!(!staged.join("stale.js").exists());
+    }
 }

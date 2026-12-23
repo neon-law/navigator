@@ -128,4 +128,13 @@ mod tests {
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].message.contains("`u(1)`"), "{}", v[0].message);
     }
+
+    #[test]
+    fn an_angle_bracketed_target_equal_to_its_text_is_flagged() {
+        let link = "See [https://x](<https://x>).\n";
+        assert_eq!(M054LinkImageStyle.lint(&f(link)).len(), 1);
+        assert!(M054LinkImageStyle
+            .lint(&f("See [https://x](https://x\n"))
+            .is_empty());
+    }
 }

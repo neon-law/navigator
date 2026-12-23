@@ -756,6 +756,22 @@ records:
             .await
             .unwrap();
             assert_eq!(counts(&again), (0, 0, 2));
+
+            let reissued = CAP_TABLE.replace("shares: 250000", "shares: 300000");
+            let model = SeedModel::CapTableHolding;
+            let changed = import(&application_store, model, &reissued, true, None)
+                .await
+                .unwrap();
+            assert_eq!(counts(&changed), (0, 1, 1));
+            let shares = async || {
+                let table = crate::cap_table_holdings::list(&application_store, company.id);
+                table.await.unwrap()[1].shares
+            };
+            assert_eq!(shares().await, 300_000);
+            let unknown = CAP_TABLE.replace("employee@example.com", "nobody@example.com");
+            let refused = import(&application_store, model, &unknown, true, None).await;
+            assert!(refused.is_err());
+            assert_eq!(shares().await, 300_000);
         })
         .await;
     }

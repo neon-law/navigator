@@ -992,4 +992,103 @@ mod tests {
         ])
         .is_err());
     }
+
+    /// Offsite delivery that is refused still leaves a report of the sealed local generation, and the command fails.
+    /// Verifying that destination in the cloud then fails too, and declares no verification.
+    #[tokio::test]
+    async fn an_unreachable_destination_is_reported_and_never_verified() {
+        store::test_support::with_postgres(async {
+            let (dir, config_path, mut config) = configured();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            config.source_identity_sha256 = operations::source_identity(pg.pool()).await.unwrap();
+            std::fs::create_dir(&config.local_root).unwrap();
+            std::fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+            let (_refused, _identity) = crate::test_https::offline_google().await;
+            let out = dir.path().join("report.json");
+            let capture = ArchivesCmd::Capture {
+                config: config_path.clone(),
+                reuse_local: None,
+                capture_id: None,
+                delivery_attempt: 0,
+                out: out.clone(),
+            };
+            assert_eq!(run(capture).await, ExitCode::FAILURE);
+            let mut report: operations::Report = read(&out).await.unwrap();
+            assert!(!report.all_destinations_acknowledged);
+            assert!(!report.catalog_promoted);
+            let entry = &mut report.destinations[0];
+            let prepared = entry.prepared.clone().unwrap();
+            entry.outcome = Some(operations::DestinationOutcome::Acknowledged {
+                inventory_uri: "gs://example-offsite-archive/inventory.json".into(),
+                inventory_key: prepared.inventory_key,
+                generation: 1,
+            });
+            for outcome in [entry.outcome.clone(), None] {
+                report.destinations[0].outcome = outcome;
+                assert!(verify_cloud_report(&config, &report, 0).await.is_err());
+            }
+            std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        })
+        .await;
+    }
+
+    /// The offline check prints a receipt only for a paired verification whose counts agree.
+    #[tokio::test]
+    async fn a_paired_verification_reduces_to_a_receipt() {
+        let database = |name: &str, rows: usize| {
+            serde_json::json!({
+                "database": name, "database_name": name, "cutoff_at": "2026-12-08T21:10:12Z",
+                "snapshot": "00000003-00000002-1", "server_version": "16.16",
+                "extensions": [], "column_schema_sha256": "c".repeat(64),
+                "coverage": {"relations": []},
+                "tables": [{
+                    "table": format!("{name}_0"), "rows": rows, "bytes": 10,
+                    "key": format!("synthetic/{name}_0/data/snapshot.parquet"), "sha256": "d".repeat(64),
+                }],
+                "non_mvcc_relations": [], "iceberg_metadata_keys": [], "schemas": [],
+            })
+        };
+        let count = |rows: usize| {
+            serde_json::json!({
+                "metadata_uri": "file:///synthetic/metadata/v1.metadata.json", "rows": rows
+            })
+        };
+        let mut verification = serde_json::json!({
+            "inventory_uri": "file:///synthetic/inventory.json",
+            "inventory_sha256": "b".repeat(64),
+            "objects": 4,
+            "query_counts": [count(3), count(5)],
+            "bucket_policy_checked": false,
+            "writer_authorization_review_required": true,
+            "catalog_promoted": false,
+            "restore_scope": {
+                "capture_kind": "paired_relational",
+                "source_identity_sha256": "e".repeat(64),
+                "forgejo_identity_sha256": "f".repeat(64),
+                "cutoff_at": "2026-12-08 21:10:12 UTC",
+                "snapshot": "paired",
+                "paired_manifest": {
+                    "format_version": 1,
+                    "generation": "0193f0a0-0000-7000-8000-000000000001",
+                    "cross_database_atomic": false,
+                    "databases": [database("navigator", 3), database("forgejo", 5)],
+                },
+                "target_writes_authorized": false,
+                "activation_accepted": false,
+                "provider_effect_recovery_accepted": false,
+            },
+            "payloads": {"copied": 0, "referenced": 0, "references_exhaustive": false,
+                "missing_recovery_dependencies": []},
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("verification.json");
+        for (rows, expected) in [(5, ExitCode::SUCCESS), (6, ExitCode::FAILURE)] {
+            verification["query_counts"][1] = count(rows);
+            std::fs::write(&path, verification.to_string()).unwrap();
+            let command = ArchivesCmd::Receipt {
+                verification: path.clone(),
+            };
+            assert_eq!(run(command).await, expected);
+        }
+    }
 }

@@ -398,4 +398,92 @@ mod tests {
         })
         .await;
     }
+
+    /// A shared invoice offers its PDF only while the stored object is there
+    /// and is a PDF; an unreadable bucket is an outage, not a missing file.
+    #[tokio::test]
+    async fn an_invoice_pdf_is_offered_only_while_its_stored_object_reads_as_a_pdf() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let project = store::test_support::seed_project(&db, "invoice-object").await;
+            let state = admin_state(db).await;
+            let record = |external: &'static str| async move {
+                matter_invoices::record(
+                    project.id,
+                    None,
+                    &serde_json::from_value(serde_json::json!({
+                        "source": "check", "external_id": external, "amount_cents": 700,
+                        "status": "paid", "client_visible": true,
+                    }))
+                    .unwrap(),
+                )
+                .await
+                .unwrap()
+            };
+            let mut unnumbered = record("check-unnumbered").await;
+            unnumbered.invoice_number = None;
+            assert!(matches!(resolve(&state, &unnumbered, true).await, Ok(None)));
+            unnumbered.invoice_number = Some("INV 7".into());
+            assert!(matches!(resolve(&state, &unnumbered, true).await, Ok(None)));
+
+            let invoice = record("check-object").await;
+            let pdf = store::documents::ingest_bytes(
+                &state.application_store,
+                &state.storage,
+                &store::documents::IngestArgs {
+                    project_id: project.id,
+                    kind: "invoice",
+                    visibility: "client",
+                    source: "upload",
+                    filename: "INV 8.pdf",
+                    content_type: "application/pdf",
+                    description: None,
+                    secondary_storage_key: None,
+                },
+                b"%PDF-1.7\nInvoice INV 8\nUSD 7.00",
+            )
+            .await
+            .unwrap();
+            matter_invoices::attach_invoice_pdf(
+                project.id,
+                invoice.id,
+                &matter_invoices::AttachInvoicePdf {
+                    document_id: pdf.asset_id,
+                    invoice_number: "INV 8".into(),
+                    amount_cents: 700,
+                    currency: "USD".into(),
+                },
+            )
+            .await
+            .unwrap();
+            let invoice = matter_invoices::find(project.id, invoice.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(resolve(&state, &invoice, true).await, Ok(Some(_))));
+            let key = matter_invoices::invoice_pdf_storage_key(&invoice)
+                .await
+                .unwrap()
+                .unwrap();
+            state
+                .storage
+                .put(&key, b"<html>", "application/pdf")
+                .await
+                .unwrap();
+            assert!(matches!(resolve(&state, &invoice, true).await, Ok(None)));
+            state.storage.delete(&key).await.unwrap();
+            for read in [true, false] {
+                assert!(matches!(resolve(&state, &invoice, read).await, Ok(None)));
+            }
+            // A folder where the object belongs cannot be read as one.
+            state
+                .storage
+                .put(&format!("{key}.bin/nested"), b"x", "text/plain")
+                .await
+                .unwrap();
+            assert!(resolve(&state, &invoice, true).await.is_err());
+        })
+        .await;
+    }
 }

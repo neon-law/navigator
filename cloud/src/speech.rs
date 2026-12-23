@@ -467,4 +467,32 @@ mod tests {
         std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
         assert!(provider.is_ok());
     }
+
+    #[derive(Debug)]
+    struct RefusedToken;
+
+    #[async_trait::async_trait]
+    impl google_cloud_token::TokenSource for RefusedToken {
+        async fn token(&self) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+            Err("sign-in expired".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_refused_credential_is_an_authentication_failure() {
+        std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS_JSON", "not a credential");
+        let config = GoogleSpeechConfig::new("example-project".to_string());
+        let unbuilt = GoogleSpeechTranscriptProvider::new_adc(config.clone()).await;
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(matches!(unbuilt.err(), Some(super::SpeechError::Auth(_))));
+        let refused = GoogleSpeechTranscriptProvider::from_parts(
+            config,
+            crate::test_http::DEAD_ORIGIN,
+            Arc::new(RefusedToken),
+        );
+        assert!(matches!(
+            refused.token().await,
+            Err(super::SpeechError::Auth(reason)) if reason == "sign-in expired"
+        ));
+    }
 }

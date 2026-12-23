@@ -374,4 +374,105 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"abcd"));
         assert!(!constant_time_eq(b"abcd", b"abc"));
     }
+
+    fn guarded(mode: super::CsrfMode, sessions: &crate::SessionStore) -> axum::Router {
+        axum::Router::new()
+            .route(
+                "/write",
+                axum::routing::any(
+                    |session: Option<axum::Extension<crate::SessionData>>| async move {
+                        session.map_or_else(String::new, |session| session.sub.clone())
+                    },
+                ),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                (sessions.clone(), mode),
+                super::require_csrf,
+            ))
+            .layer(tower_cookies::CookieManagerLayer::new())
+    }
+
+    /// A signed-in browser's write needs its own session token, and the API
+    /// surface also refuses one another site sent.
+    #[tokio::test]
+    async fn a_cookie_write_needs_its_own_token_and_a_same_site_origin() {
+        use axum::http::{header, Request, StatusCode};
+        use tower::ServiceExt as _;
+
+        let sessions = crate::SessionStore::new("test-key-not-for-production");
+        let session = crate::SessionData::fresh("synthetic-subject", store::persons::Role::Lawyer);
+        let send = async |mode, method: &str, origin: Option<&str>, token: Option<&str>| {
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/write")
+                .header(header::HOST, "app.example.test")
+                .header(
+                    header::COOKIE,
+                    format!(
+                        "{}={}",
+                        super::SESSION_COOKIE_NAME,
+                        sessions.encode(&session)
+                    ),
+                );
+            if let Some(origin) = origin {
+                request = request.header(header::ORIGIN, origin);
+            }
+            if let Some(token) = token {
+                request = request.header(super::CSRF_HEADER, token);
+            }
+            guarded(mode, &sessions)
+                .oneshot(request.body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap()
+        };
+        let own = Some(session.csrf_token.as_str());
+        let read = send(super::CsrfMode::Strict, "GET", None, None).await;
+        assert_eq!(read.status(), StatusCode::OK);
+        let seen = axum::body::to_bytes(read.into_body(), 1024).await.unwrap();
+        assert_eq!(&seen[..], b"synthetic-subject");
+        let same_site = Some("https://app.example.test");
+        let accepted = send(super::CsrfMode::Strict, "POST", same_site, own).await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        for (origin, token) in [
+            (Some("https://elsewhere.example.org"), own),
+            (same_site, Some("another-session")),
+        ] {
+            let refused = send(super::CsrfMode::Strict, "POST", origin, token).await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        }
+    }
+
+    /// An upload checks the first field only when a session cookie came with
+    /// it, and refuses a token from another session.
+    #[tokio::test]
+    async fn an_upload_with_a_session_cookie_needs_that_sessions_token() {
+        use axum::extract::{FromRequest as _, Multipart};
+        use axum::http::{header, Request, StatusCode};
+
+        let session = crate::SessionData::fresh("synthetic-subject", store::persons::Role::Lawyer);
+        let check = async |signed_in: bool, token: &str| {
+            let cookies = super::Cookies::default();
+            if signed_in {
+                cookies.add(tower_cookies::Cookie::new(
+                    super::SESSION_COOKIE_NAME,
+                    "synthetic",
+                ));
+            }
+            let body = format!(
+                "--sep\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{token}\r\n--sep--\r\n"
+            );
+            let request = Request::post("/upload")
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=sep")
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            let mut multipart = Multipart::from_request(request, &()).await.unwrap();
+            super::require_multipart_csrf(&cookies, &session, &mut multipart).await
+        };
+        assert_eq!(check(false, "").await, Ok(()));
+        assert_eq!(check(true, &session.csrf_token).await, Ok(()));
+        assert_eq!(
+            check(true, "another-session").await,
+            Err(StatusCode::FORBIDDEN)
+        );
+    }
 }

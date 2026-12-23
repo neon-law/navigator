@@ -91,4 +91,16 @@ mod tests {
         let v = M042NoEmptyLinks.lint(&f("See [](url).\n"));
         assert_eq!(v.len(), 1);
     }
+
+    #[test]
+    fn an_unclosed_link_is_not_an_empty_link() {
+        assert!(M042NoEmptyLinks
+            .lint(&f("See [home for more.\n"))
+            .is_empty());
+        assert!(M042NoEmptyLinks
+            .lint(&f("See [home](the page.\n"))
+            .is_empty());
+        // A bracketed aside does not hide the empty link after it.
+        assert_eq!(M042NoEmptyLinks.lint(&f("A [note] and [x]().\n")).len(), 1);
+    }
 }

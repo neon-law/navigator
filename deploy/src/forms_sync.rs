@@ -2005,4 +2005,94 @@ mod tests {
             ExitCode::from(2)
         );
     }
+
+    /// Configure the assets bucket as a local directory, as an operator's environment does.
+    fn use_fs_storage(root: &std::path::Path) {
+        std::env::set_var("NAVIGATOR_STORAGE_BACKEND", "fs");
+        std::env::set_var("NAVIGATOR_STORAGE_FS_ROOT", root);
+    }
+
+    /// Outside a checkout every command that needs one says so and exits 2, before it opens storage or a source.
+    #[test]
+    fn commands_outside_a_checkout_exit_two() {
+        let outside = tempfile::tempdir().unwrap();
+        let bucket = tempfile::tempdir().unwrap();
+        use_fs_storage(bucket.path());
+        std::env::set_current_dir(outside.path()).unwrap();
+        let error = workspace_root().unwrap_err().to_string();
+        assert!(error.contains("run from the workspace checkout"));
+        let code = forms::registry().unwrap().remove(0).code;
+        assert_eq!(run_verify_source(None), ExitCode::from(2));
+        assert_eq!(run_sync(None, &[], None), ExitCode::from(2));
+        assert_eq!(run_reauthor(code, None, None), ExitCode::from(2));
+        assert_eq!(std::fs::read_dir(bucket.path()).unwrap().count(), 0);
+    }
+
+    /// The three checkout commands succeed over one staged checkout and bucket: re-author from the official source,
+    /// sync the result, and list its answers by name and by position.
+    #[test]
+    fn a_staged_checkout_reauthors_syncs_and_verifies_its_forms() {
+        let checkout = tempfile::tempdir().unwrap();
+        let bucket = tempfile::tempdir().unwrap();
+        use_fs_storage(bucket.path());
+        let source = pdf::blank_acroform(&["1 Name of Entity", "City"]);
+        let (form, path) = stage_source(checkout.path(), &source);
+        let local_blank = working_copy(checkout.path(), form.object_path);
+        std::fs::create_dir_all(checkout.path().join("templates/notations/forms")).unwrap();
+        std::fs::write(
+            local_blank.with_extension("fields.toml"),
+            "form_code = \"x\"\n[[field]]\nname = \"1 Name of Entity\"\n\
+             question = \"entity__company.name\"\n",
+        )
+        .unwrap();
+        std::env::set_current_dir(checkout.path()).unwrap();
+
+        assert_eq!(
+            run_reauthor(form.code, None, Some(&path)),
+            ExitCode::SUCCESS
+        );
+        let names = pdf::field_names(&std::fs::read(&local_blank).unwrap()).unwrap();
+        assert!(names.contains(&"entity__company.name".to_string()));
+
+        let selected = [form.code.to_string()];
+        assert_eq!(run_sync(None, &selected, None), ExitCode::SUCCESS);
+        assert_eq!(
+            std::fs::read(bucket.path().join(format!("{}.bin", form.object_path))).unwrap(),
+            std::fs::read(&local_blank).unwrap()
+        );
+        // The synced bytes are not the blank this binary pins, so listing its answers refuses.
+        assert_eq!(run_fields(form.code, None, true), ExitCode::from(2));
+    }
+
+    #[tokio::test]
+    async fn a_bucket_that_cannot_be_read_fails_the_sync_instead_of_overwriting() {
+        let bucket = tempfile::tempdir().unwrap();
+        let storage = cloud::FsStorage::new(bucket.path().to_path_buf())
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let blank = pdf::blank_acroform(&[]);
+        let synthetic = item(dir.path(), Some(&blank), "");
+        // A directory where the object belongs can be neither read nor replaced.
+        let object = bucket.path().join(format!("{}.bin", synthetic.object_path));
+        std::fs::create_dir_all(&object).unwrap();
+        assert!(sync_one(&storage, &synthetic).await.is_err());
+        assert!(object.is_dir());
+        assert!(!synthetic.pin_file.exists());
+    }
+
+    /// A map without a source pin is skipped, so one honest gap does not stop the other forms' check.
+    #[test]
+    fn verify_source_skips_an_unpinned_form_and_still_checks_a_pinned_one() {
+        let form = forms::get("us__form_w9").unwrap().unwrap();
+        let (root, _) = stage_verify_source_fixture(&form, &["synthetic_field"]);
+        let pin = working_copy(root.path(), form.object_path).with_extension("source.sha256");
+        std::fs::remove_file(&pin).unwrap();
+        let sources = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(root.path()).unwrap();
+        // No official copy exists in `sources`, so success shows the form was never read.
+        assert_eq!(run_verify_source(Some(sources.path())), ExitCode::SUCCESS);
+        std::fs::write(&pin, "a".repeat(64)).unwrap();
+        assert_eq!(run_verify_source(Some(sources.path())), ExitCode::from(1));
+    }
 }

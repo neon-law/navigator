@@ -1062,4 +1062,233 @@ mod tests {
             Err(cloud::CalendarError::MissingConfig("synthetic".into()))
         }
     }
+
+    fn work_deadline(id: Uuid, extra: &serde_json::Value) -> store::project_deadlines::Deadline {
+        let at = "2030-07-16T17:00:00Z";
+        let mut row = serde_json::json!({
+            "id": id, "project_id": Uuid::now_v7(), "title": "Synthetic filing", "due_at": at,
+            "authority_kind": "internal", "authority": "Review", "calendar_role": "firm",
+            "status": "open", "source": "lawyer", "inserted_at": at, "updated_at": at,
+        });
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(row).unwrap()
+    }
+
+    fn booking_plan(blocks: BTreeMap<Uuid, Vec<Window>>) -> Plan {
+        Plan {
+            schedule: WorkSchedule {
+                blocks,
+                ..WorkSchedule::default()
+            },
+            deadlines: BTreeMap::new(),
+            working_hours: Vec::new(),
+            busy: Vec::new(),
+            booked: false,
+        }
+    }
+
+    /// A block the attorney made their own on the booking calendar survives a
+    /// reconcile, and a block with no Deadline behind it is never written.
+    #[tokio::test]
+    async fn reconciling_leaves_the_attorneys_own_block_and_refuses_an_unknown_deadline() {
+        let writer = cloud::calendar::FakeCalendar::default();
+        let target = writer
+            .create_calendar("Synthetic booking", "UTC")
+            .await
+            .unwrap();
+        let start = "2030-07-16T17:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let end = start + TimeDelta::hours(1);
+        let mut own = event(
+            "Moved by the attorney",
+            start.fixed_offset(),
+            EventTiming::BusyUntil(end.fixed_offset()),
+        );
+        own.private_properties.insert(MARKER.into(), VERSION.into());
+        writer.put_event(&target.id, "own", own);
+        reconcile_work_blocks(&writer, &target.id, &booking_plan(BTreeMap::new()), None)
+            .await
+            .unwrap();
+        assert_eq!(writer.events(&target.id).len(), 1);
+
+        let unknown = booking_plan(BTreeMap::from([(
+            Uuid::now_v7(),
+            vec![Window { start, end }],
+        )]));
+        let error = reconcile_work_blocks(&writer, &target.id, &unknown, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "Deadline Project code is missing");
+        assert_eq!(writer.events(&target.id).len(), 1);
+    }
+
+    /// A dated Deadline names its own zone; a timed one needs its Project.
+    #[tokio::test]
+    async fn a_focus_block_reads_the_deadlines_zone_or_names_the_missing_project() {
+        store::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let day = work_deadline(
+                Uuid::now_v7(),
+                &serde_json::json!({"due_on": {"date": "2030-07-16", "timezone": "America/New_York"}}),
+            );
+            assert_eq!(
+                deadline_zone(&db, &day).await.unwrap(),
+                chrono_tz::America::New_York
+            );
+            let timed = work_deadline(Uuid::now_v7(), &serde_json::json!({}));
+            let error = deadline_zone(&db, &timed).await.unwrap_err();
+            assert_eq!(error, "a Deadline's Project is missing");
+        })
+        .await;
+    }
+
+    /// An attorney assigned to a Firm's calendared matter.
+    async fn calendared_attorney(
+        db: &ApplicationStore,
+        providers: &crate::integrations::FakeIntegrations,
+    ) -> (Uuid, Uuid) {
+        let (project, firm) = store::test_support::seed_calendar_project().await;
+        store::firms::set_calendar_owner(
+            db,
+            store::persons::Role::Owner,
+            None,
+            firm,
+            "owner@calendar.test",
+        )
+        .await
+        .unwrap();
+        let created = providers
+            .calendar
+            .create_calendar("calendar-test", "UTC")
+            .await
+            .unwrap();
+        store::projects::set_calendar_id(db, project, &created.id)
+            .await
+            .unwrap();
+        let attorney = store::persons::create(
+            db,
+            &store::persons::NewPerson::with_role(
+                "Calendar Lawyer",
+                "calendared@calendar.test",
+                store::persons::Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap();
+        store::firms::add_membership(
+            db,
+            &store::firms::NewPersonFirmRole {
+                person_id: attorney.id,
+                firm_id: firm,
+                membership: store::firms::FirmMembership::Lawyer,
+                is_dri: false,
+            },
+        )
+        .await
+        .unwrap();
+        store::participation::add_participant(
+            db,
+            &store::participation::AddParticipantCommand {
+                project_id: project,
+                person_id: attorney.id,
+                dri: store::participation::DriRequest::Designate(store::projects::DriSide::Lawyer),
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        let pg = store::attorney_calendars::postgres().await.unwrap();
+        store::attorney_calendars::register(
+            &pg,
+            attorney.id,
+            "calendared@calendar.test",
+            store::attorney_calendars::CalendarKind::Primary,
+        )
+        .await
+        .unwrap();
+        (project, attorney.id)
+    }
+
+    /// Focus time is planned only for a verified mailbox and only from a
+    /// complete read: any table that cannot be read stops the plan.
+    #[tokio::test]
+    async fn an_incomplete_read_or_unverified_mailbox_plans_nothing() {
+        store::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let providers = crate::integrations::FakeIntegrations::new();
+            let (_, attorney) = calendared_attorney(&db, &providers).await;
+            let plan = || plan(&db, &providers, attorney, zone(), Utc::now());
+            assert!(plan().await.is_err());
+            store::persons::set_email_confirmed(&db, attorney, true)
+                .await
+                .unwrap();
+            assert!(plan().await.is_ok());
+            let pg = store::attorney_calendars::postgres().await.unwrap();
+            for table in [
+                "person_calendar",
+                "person_firm_role",
+                "person_project_role",
+                "project_deadlines",
+                "person",
+            ] {
+                store::test_support::hide_table(&pg, table).await;
+                let refused = plan().await.is_err();
+                store::test_support::restore_table(&pg, table).await;
+                assert!(refused);
+            }
+            assert!(plan().await.is_ok());
+        })
+        .await;
+    }
+
+    /// An appointment on the lawyer's own calendar conflicts with a new
+    /// appearance even when the Project Calendar is free.
+    #[tokio::test]
+    async fn an_appearance_reports_the_lawyers_own_overlapping_appointment() {
+        store::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let providers = crate::integrations::FakeIntegrations::new();
+            let (project, attorney) = calendared_attorney(&db, &providers).await;
+            let state = api_state(db.clone(), Arc::new(providers.clone())).await;
+            let mut session =
+                crate::session::SessionData::fresh("sub", store::persons::Role::Lawyer);
+            session.person_id = Some(attorney);
+            session.email = Some("calendared@calendar.test".into());
+            let start = (Utc::now() + TimeDelta::days(2)).fixed_offset();
+            let check = || {
+                check_appearance(
+                    &state,
+                    &session,
+                    project,
+                    std::slice::from_ref(&start),
+                    60,
+                    model::project_deadlines::SchedulingPolicy::default(),
+                    false,
+                )
+            };
+            assert!(check().await.is_ok());
+            providers.attorney_calendars.record(
+                "calendared@calendar.test",
+                start,
+                start + TimeDelta::hours(1),
+                Some("Own appointment"),
+            );
+            assert!(matches!(
+                check().await,
+                Err(ApiError::DeadlineInvalid(message)) if message.contains("Own appointment")
+            ));
+            providers.attorney_calendars.record(
+                "calendared@calendar.test",
+                start,
+                start + TimeDelta::hours(1),
+                None,
+            );
+            assert!(matches!(
+                check().await,
+                Err(ApiError::DeadlineInvalid(message)) if message.contains("Calendar appointment")
+            ));
+        })
+        .await;
+    }
 }

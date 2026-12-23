@@ -1037,4 +1037,18 @@ mod transport_error_tests {
                 if step == "download" && detail == "the HTTP fetch failed"
         ));
     }
+
+    #[test]
+    fn a_body_that_is_not_text_or_holds_no_case_is_drift_and_never_an_empty_register() {
+        let binary = [0xff_u8, 0xfe];
+        for refused in [
+            super::parse_case_search(&binary).map(drop),
+            super::parse_case_documents(&binary, "https://portal.example.com", "provider", None)
+                .map(drop),
+            super::parse_case_documents(b"[]", "https://portal.example.com", "provider", None)
+                .map(drop),
+        ] {
+            assert!(matches!(refused, Err(AdapterError::StructureDrift { .. })));
+        }
+    }
 }

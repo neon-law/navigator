@@ -190,4 +190,17 @@ mod tests {
         assert!(v.is_empty(), "{v:?}");
         assert_eq!(M052ReferenceLinksImages.code(), "M052");
     }
+
+    #[test]
+    fn an_unclosed_label_is_not_a_reference() {
+        assert!(M052ReferenceLinksImages
+            .lint(&f("See [home][absent\n"))
+            .is_empty());
+        assert_eq!(
+            M052ReferenceLinksImages
+                .lint(&f("See [home][absent]\n"))
+                .len(),
+            1
+        );
+    }
 }

@@ -468,4 +468,19 @@ mod tests {
                         END: {}\n---\n\nBody.\n";
         assert!(F120BodyStateGrounding.lint(&file(contents)).is_empty());
     }
+
+    #[test]
+    fn a_document_without_a_body_or_questionnaire_grounds_nothing() {
+        use super::{file_line, tokens_with_lines};
+        assert_eq!(tokens_with_lines("a {{one}} {{two\n{{three}}").len(), 2);
+        assert_eq!(file_line("no frontmatter {{x}}", 1), 1);
+        assert_eq!(file_line("---\na: 1\n---\nbody\n", 1), 4);
+        for contents in [
+            "Plain {{person__client}} prose.\n",
+            "---\nquestionnaire: [unclosed\n---\n{{person__client}}\n",
+            "---\ntitle: Letter\n---\n{{person__client}}\n",
+        ] {
+            assert!(F120BodyStateGrounding.lint(&file(contents)).is_empty());
+        }
+    }
 }

@@ -1566,4 +1566,38 @@ secrets = ["DECLARED"]
         assert!(!ensure_data_read(&mut policy, service));
         assert_eq!(policy, malformed);
     }
+
+    #[tokio::test]
+    async fn a_refused_or_malformed_listing_names_what_was_being_read() {
+        let (_server, client) = super::super::client::answering(403, "denied").await;
+        let refused = list_secrets(&client, PROJECT).await.err().unwrap();
+        assert!(refused
+            .to_string()
+            .contains("list secrets in example-project"));
+        let (_server, client) = super::super::client::answering(200, "<html>").await;
+        let malformed = list_secrets(&client, PROJECT).await;
+        assert!(matches!(
+            malformed,
+            Err(SetupError::Json {
+                what: "GCP response",
+                ..
+            })
+        ));
+    }
+
+    /// Without the Secret Manager agent, no key policy is read or changed.
+    #[tokio::test]
+    async fn a_refused_service_agent_stops_before_the_key_policy() {
+        let (server, client) = super::super::client::answering(403, "denied").await;
+        let mut drift = Vec::new();
+        let key = "projects/example-project/locations/global/keyRings/r/cryptoKeys/k";
+        let error = grant_key_to_agent(&client, PROJECT, key, Mode::Apply, &mut drift)
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("create the Secret Manager service agent"));
+        assert!(drift.is_empty());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
 }

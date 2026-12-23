@@ -219,4 +219,78 @@ mod tests {
             receipt
         );
     }
+
+    fn client_of(server: &MockServer) -> SlackClient {
+        SlackClient::with_base_url("test-token", server.uri())
+    }
+
+    async fn slack_with(history: Value, posted: Value, link: Value) -> MockServer {
+        let server = MockServer::start().await;
+        let channel = json!({
+            "ok": true, "channel": {"id": "C1", "name": "example", "is_private": true}
+        });
+        for (route, answer) in [
+            ("/conversations.info", channel),
+            ("/conversations.history", history),
+            ("/chat.postMessage", posted),
+            ("/chat.getPermalink", link),
+        ] {
+            Mock::given(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&server)
+                .await;
+        }
+        server
+    }
+
+    /// A note is delivered only when Slack confirms each step. An unknown history never posts a second copy.
+    #[tokio::test]
+    async fn an_unconfirmed_step_never_reads_as_a_delivered_note() {
+        let empty = json!({"ok": true, "messages": []});
+        let posted = json!({"ok": true, "ts": "42.000001"});
+        let link = json!({
+            "ok": true, "channel": "C1",
+            "permalink": "https://example.slack.com/archives/C1/p42000001"
+        });
+
+        let history = json!({"ok": false, "messages": []});
+        let server = slack_with(history, posted.clone(), link.clone()).await;
+        let refused = client_of(&server)
+            .post_private_note("C1", "key", "note")
+            .await;
+        assert!(matches!(refused, Err(SlackError::Api)));
+        let truncated = json!({"ok": true, "messages": [], "has_more": true});
+        let server = slack_with(truncated, posted.clone(), link.clone()).await;
+        let unknown = client_of(&server)
+            .post_private_note("C1", "key", "note")
+            .await;
+        assert!(matches!(unknown, Err(SlackError::IncompleteResponse)));
+        let endless = json!({
+            "ok": true, "messages": [], "response_metadata": {"next_cursor": "again"}
+        });
+        let server = slack_with(endless, posted.clone(), link.clone()).await;
+        let unending = client_of(&server)
+            .post_private_note("C1", "key", "note")
+            .await;
+        assert!(matches!(unending, Err(SlackError::IncompleteResponse)));
+        let seen = server.received_requests().await.unwrap();
+        assert!(seen
+            .iter()
+            .all(|call| call.url.path() != "/chat.postMessage"));
+
+        let server = slack_with(empty.clone(), json!({"ok": false}), link).await;
+        let unposted = client_of(&server)
+            .post_private_note("C1", "key", "note")
+            .await;
+        assert!(matches!(unposted, Err(SlackError::Api)));
+        let elsewhere = json!({
+            "ok": true, "channel": "C2",
+            "permalink": "https://example.slack.com/archives/C2/p42000001"
+        });
+        let server = slack_with(empty, posted, elsewhere).await;
+        let misplaced = client_of(&server)
+            .post_private_note("C1", "key", "note")
+            .await;
+        assert!(matches!(misplaced, Err(SlackError::IncompleteResponse)));
+    }
 }

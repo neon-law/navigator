@@ -44,6 +44,8 @@ mod sas;
 mod scraper;
 mod sendgrid_openapi;
 mod ssh_keys;
+#[cfg(test)]
+mod test_https;
 
 use cli::commands::{
     cli_version, concise_help, display_version, fix_directory, parse_answer, print_license,

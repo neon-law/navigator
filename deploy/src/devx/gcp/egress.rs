@@ -911,4 +911,98 @@ mod tests {
         );
         assert!(set.ends_with("--auto-update"), "{set}");
     }
+
+    #[tokio::test]
+    async fn a_changed_allow_list_is_reported_in_a_check_and_replaced_in_an_apply() {
+        let (server, client) = server().await;
+        let policy = format!("{APP}/global/securityPolicies/example-policy");
+        exists(
+            &server,
+            &policy,
+            json!({"rules": [{"priority": ALLOW_PRIORITY,
+                "match": {"config": {"srcIpRanges": ["198.51.100.1/32"]}}}]}),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/compute/v1/projects/{policy}/patchRule")))
+            .and(body_partial_json(json!({
+                "match": {"config": {"srcIpRanges": ["192.0.2.1/32", "192.0.2.2/32"]}}
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"name": "op-1", "status": "DONE"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let ranges = ["192.0.2.2/32".to_string(), "192.0.2.1/32".to_string()];
+        for mode in [Mode::Check, Mode::Apply] {
+            let mut drift = Vec::new();
+            converge_policy(&client, APP, "example-policy", &ranges, mode, &mut drift)
+                .await
+                .unwrap();
+            assert_eq!(
+                drift,
+                ["set example-policy in example-app to allow 192.0.2.1/32, 192.0.2.2/32"]
+            );
+        }
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn a_malformed_compute_answer_is_never_a_converged_resource() {
+        let (_server, malformed) = super::super::client::answering(200, "<html>").await;
+        assert!(matches!(
+            read(&malformed, "/compute/v1/anything").await,
+            Err(SetupError::Json {
+                what: "compute resource",
+                ..
+            })
+        ));
+
+        let (server, client) = server().await;
+        exists(
+            &server,
+            &format!("{APP}/global/securityPolicies/example-policy"),
+            json!({"rules": []}),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+            .mount(&server)
+            .await;
+        let ranges = ["192.0.2.1/32".to_string()];
+        let mut drift = Vec::new();
+        let patched = converge_policy(
+            &client,
+            APP,
+            "example-policy",
+            &ranges,
+            Mode::Apply,
+            &mut drift,
+        )
+        .await;
+        assert!(matches!(
+            patched,
+            Err(SetupError::Json {
+                what: "security policy patch response",
+                ..
+            })
+        ));
+        let inserted = converge_policy(
+            &client,
+            APP,
+            "absent-policy",
+            &ranges,
+            Mode::Apply,
+            &mut drift,
+        )
+        .await;
+        assert!(matches!(
+            inserted,
+            Err(SetupError::Json {
+                what: "compute insert response",
+                ..
+            })
+        ));
+    }
 }

@@ -574,3 +574,34 @@ async fn discovery_metadata_must_be_bound_to_the_pinned_issuer() {
         .await;
     refused(oidc.verify(&token).await, "no key set");
 }
+
+/// An issuer that cannot be reached or whose key set is unreadable trusts no
+/// token, and a repository address must be readable to match its forge.
+#[tokio::test]
+async fn an_unreachable_issuer_or_unreadable_key_set_trusts_nothing() {
+    let absent = "http://127.0.0.1:1/api/actions";
+    let oidc = ForgejoOidc::local_test_issuer(absent, AUDIENCE, GATE).unwrap();
+    let token = sign_rs256_claims(TEST_OIDC_KID, &push(absent));
+    refused(oidc.verify(&token).await, "no issuer");
+
+    let (server, issuer) = forgejo(bound, Vec::new()).await;
+    Mock::given(method("GET"))
+        .and(path("/api/actions/.well-known/keys"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+        .mount(&server)
+        .await;
+    let oidc = ForgejoOidc::local_test_issuer(&issuer, AUDIENCE, GATE).unwrap();
+    let token = sign_rs256_claims(TEST_OIDC_KID, &push(&issuer));
+    refused(oidc.verify(&token).await, "no readable key set");
+
+    assert_eq!(
+        ForgejoOidc::rejecting().matches_configured_audience(AUDIENCE),
+        None
+    );
+    let root = url::Url::parse("https://forgejo.example").unwrap();
+    assert!(!super::repository_matches_root(
+        "not a url",
+        &root,
+        "firm/acme"
+    ));
+}

@@ -708,4 +708,13 @@ async fn a_snapshotless_table_lists_no_manifests_and_pending_days_are_readable()
         location_base: BASE.into(),
     };
     assert!(source.pending(Utc::now()).await.unwrap().is_empty());
+
+    // An unreachable database stops each step rather than reporting no work.
+    source.pg.pool().close().await;
+    let now = Utc::now();
+    assert!(source.pending(now).await.is_err());
+    assert!(source.export(now.date_naive(), now).await.is_err());
+    assert!(source.purge(now).await.is_err());
+    let hint = format!("{TABLE_PREFIX}/metadata/version-hint.text");
+    assert_eq!(source.storage.get(&hint).await.unwrap().bytes, b"1");
 }

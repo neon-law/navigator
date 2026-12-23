@@ -471,4 +471,28 @@ mod tests {
             Some(RecordPosition::Paragraphs { first: 6, last: 6 }),
         );
     }
+
+    /// A generic upload counts as a citable PDF only by its file name.
+    #[test]
+    fn a_generic_upload_is_a_pdf_only_when_its_name_says_so() {
+        let asset = |content_type: &str, filename: Option<&str>| -> Asset {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::now_v7(), "storage_key": "assets/test", "byte_size": 1,
+                "sha256_hex": "00", "visibility": "internal", "content_type": content_type, "filename": filename,
+                "inserted_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        assert!(is_pdf(&asset("Application/PDF; charset=binary", None)));
+        assert!(is_pdf(&asset(
+            "application/octet-stream",
+            Some("Exhibit.PDF")
+        )));
+        assert!(!is_pdf(&asset(
+            "application/octet-stream",
+            Some("notes.txt")
+        )));
+        assert!(!is_pdf(&asset("application/octet-stream", None)));
+        assert!(!is_pdf(&asset("text/plain", Some("notes.pdf"))));
+    }
 }

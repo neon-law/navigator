@@ -526,4 +526,151 @@ mod tests {
             "/app/calendar?item=task%3Ax"
         );
     }
+
+    async fn place(
+        state: &ApiState,
+        session: &crate::session::SessionData,
+        item: (&str, uuid::Uuid),
+        body: &'static str,
+    ) -> Result<StatusCode, ApiError> {
+        Box::pin(move_item(
+            State(state.clone()),
+            LawyerSession(session.clone()),
+            Path((item.0.into(), item.1)),
+            RawForm(axum::body::Bytes::from_static(body.as_bytes())),
+        ))
+        .await
+        .map(|response| response.status())
+    }
+
+    /// A drop moves only what still moves: a finished task stays, an unknown
+    /// kind is absent, and a day-long deadline keeps its own cutoff.
+    #[tokio::test]
+    async fn a_drop_keeps_finished_tasks_and_a_deadlines_own_cutoff() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Calendar matter",
+                "calendar-lawyer@example.test",
+            )
+            .await;
+            let actor = session.person_id.unwrap();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let task = |title: &str| store::tasks::NewProjectTask {
+                title: title.into(),
+                body: None,
+                assignee_id: None,
+                due_on: None,
+                filing: None,
+            };
+            let done = store::tasks::create(&pg, project.id, actor, &task("Finished"))
+                .await
+                .unwrap();
+            for next in [
+                store::tasks::TaskState::InProgress,
+                store::tasks::TaskState::Done,
+            ] {
+                store::tasks::transition(&pg, done.id, actor, next)
+                    .await
+                    .unwrap();
+            }
+            let open = store::tasks::create(&pg, project.id, actor, &task("Open"))
+                .await
+                .unwrap();
+            assert!(matches!(
+                place(&state, &session, ("task", done.id), "date=2031-03-04").await,
+                Err(ApiError::DeadlineInvalid(_))
+            ));
+            assert!(matches!(
+                place(&state, &session, ("invoice", done.id), "date=2031-03-04").await,
+                Err(ApiError::NotFound)
+            ));
+            store::test_support::refuse_writes(&pg, "project_task").await;
+            assert!(matches!(
+                place(&state, &session, ("task", open.id), "date=2031-03-04").await,
+                Err(ApiError::DeadlineInvalid(_))
+            ));
+            store::test_support::accept_writes(&pg, "project_task").await;
+            for id in [done.id, open.id] {
+                let kept = store::tasks::find_by_id(&pg, id).await.unwrap();
+                assert_eq!(kept.due_on, None);
+            }
+
+            let cutoff = NaiveTime::from_hms_opt(16, 30, 0);
+            let mut new = crate::item_drawer::drawer_tests::new_deadline(
+                project.id,
+                ("court", "firm"),
+                "2031-03-04T21:30:00Z",
+            );
+            new.due_on = Some(store::project_deadlines::DueOn {
+                date: NaiveDate::from_ymd_opt(2031, 3, 4).unwrap(),
+                timezone: chrono_tz::America::New_York,
+                cutoff,
+            });
+            let row = store::project_deadlines::create(&db, &new).await.unwrap();
+            let moved = place(&state, &session, ("deadline", row.id), "date=2031-03-05").await;
+            assert_eq!(moved.unwrap(), StatusCode::NO_CONTENT);
+            let moved = store::project_deadlines::find(&db, project.id, row.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let due = moved.due_on.unwrap();
+            assert_eq!(due.date, NaiveDate::from_ymd_opt(2031, 3, 5).unwrap());
+            assert_eq!(due.cutoff, cutoff);
+        })
+        .await;
+    }
+
+    /// A new item names its title and a matter the lawyer can see, and an
+    /// all-day deadline carries no invented time.
+    #[tokio::test]
+    async fn a_new_item_needs_a_title_and_a_matter_and_may_last_all_day() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "New item matter",
+                "new-item-lawyer@example.test",
+            )
+            .await;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let post = |body: String| {
+                Box::pin(create(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    HeaderMap::new(),
+                    RawForm(axum::body::Bytes::from(body)),
+                ))
+            };
+            let code = &project.code;
+            let long = "a".repeat(301);
+            for body in [
+                format!("kind=task&matter={code}&title=+&date=2031-03-04"),
+                format!("kind=task&matter={code}&title={long}&date=2031-03-04"),
+                "kind=task&matter=no-such-matter&title=Synthetic&date=2031-03-04".to_string(),
+            ] {
+                assert!(matches!(post(body).await, Err(ApiError::DeadlineInvalid(_))));
+            }
+            store::test_support::refuse_writes(&pg, "project_task").await;
+            let unsaved =
+                post(format!("kind=task&matter={code}&title=Synthetic&date=2031-03-04")).await;
+            assert!(matches!(unsaved, Err(ApiError::DeadlineInvalid(_))));
+            store::test_support::accept_writes(&pg, "project_task").await;
+            let tasks: i64 = sqlx::query_scalar("SELECT count(*) FROM project_task")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(tasks, 0);
+
+            let made = post(format!(
+                "kind=deadline&matter={code}&title=Synthetic&date=2031-03-04&all_day=1&category=court&authority_kind=internal"
+            ))
+            .await
+            .unwrap();
+            assert_eq!(made.status(), StatusCode::SEE_OTHER);
+            let rows = store::project_deadlines::list(&db, project.id).await.unwrap();
+            let due = rows[0].due_on.as_ref().unwrap();
+            assert_eq!(due.date, NaiveDate::from_ymd_opt(2031, 3, 4).unwrap());
+        })
+        .await;
+    }
 }

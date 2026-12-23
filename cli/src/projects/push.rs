@@ -1023,6 +1023,7 @@ mod tests {
         watch_check,
     };
     use crate::projects::forge::{ArmOutcome, CheckVerdict, Forge, ReviewRef, ReviewRequest};
+    use crate::projects::test_forge;
     use anyhow::Result;
     use async_trait::async_trait;
     use std::path::{Path, PathBuf};
@@ -2479,6 +2480,198 @@ mod tests {
             super::git_text(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
             "main"
         );
+    }
+
+    /// A signed-in Project on a loopback forge: the live site accepts one
+    /// filing and then serves it back as the matter's only document.
+    struct FilingLane {
+        forge: test_forge::TestForge,
+        root: PathBuf,
+        site: wiremock::MockServer,
+        _login: crate::projects::test_login::Login,
+    }
+
+    async fn filing_lane() -> FilingLane {
+        use crate::projects::test_login::{answer, site};
+        use serde_json::json;
+        let bytes = b"synthetic filing";
+        let project = uuid::Uuid::from_u128(1);
+        let asset = uuid::Uuid::from_u128(2);
+        let firm = uuid::Uuid::from_u128(3);
+        let brand = views::brand::BrandKey::Neon.as_str();
+        let forge = test_forge::TestForge::start("firm/sample").await;
+        let (site, login) = site(json!([
+            {"id": project, "code": "sample", "status": "open", "firm_id": firm, "brand": brand}
+        ]))
+        .await;
+        let live = json!({
+            "code": "sample", "status": "open", "firm_id": firm, "brand": brand,
+            "repository_remotes": {"origin": forge.remote()}
+        });
+        let at = format!("/app/api/projects/{project}");
+        answer(&site, "GET", &at, 200, live).await;
+        let handles = json!({
+            "code": "sample", "lawyer_dri": ["lawyer@example.com"],
+            "client_dri": ["client@example.com"]
+        });
+        let surfaces = format!("/app/api/project-surfaces/{project}");
+        answer(&site, "GET", &surfaces, 200, handles).await;
+        let filed = std::sync::Arc::new(Mutex::new(test_forge::UNFILED.to_owned()));
+        let receipt = filed.clone();
+        let digest = model::documents::sha256_hex(bytes);
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path(format!("{at}/documents")))
+            .respond_with(move |_: &wiremock::Request| {
+                "letter.txt".clone_into(&mut receipt.lock().unwrap());
+                wiremock::ResponseTemplate::new(201).set_body_json(json!({
+                    "kind": "memo", "visibility": "internal",
+                    "current_version": {"version": 1, "asset_id": asset,
+                        "created_at": "2026-12-01T00:00:00Z", "sha256": digest,
+                        "size_bytes": bytes.len()}
+                }))
+            })
+            .mount(&site)
+            .await;
+        test_forge::document_named(&site, project, asset, "letter.txt", bytes, filed).await;
+        let manifest = format!(
+            "version: \"{}\"\nproject:\n  host: {}\n  name: sample\n  firm: {firm}\n  brand: {brand}\n",
+            env!("CARGO_PKG_VERSION"),
+            site.uri()
+        );
+        let root = forge.checkout(
+            "sample",
+            &[
+                ("navigator.yaml", &manifest),
+                (".gitignore", "documents/\n"),
+            ],
+        );
+        std::fs::create_dir(root.join("documents")).unwrap();
+        std::fs::write(root.join("documents/letter.txt"), bytes).unwrap();
+        FilingLane {
+            forge,
+            root,
+            site,
+            _login: login,
+        }
+    }
+
+    /// A manifest the live refresh cannot accept stops a delivery before any
+    /// bytes are filed or a review is opened.
+    #[tokio::test]
+    async fn an_invalid_manifest_stops_a_filing_before_anything_is_sent() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_invalid_manifest_stops_a_filing_before_anything_is_sent"
+        )) {
+            return;
+        }
+        let lane = filing_lane().await;
+        let documents = [PathBuf::from("documents/letter.txt")];
+        // A loopback origin is not a hostname a Project manifest may record.
+        let error = super::dispatch_with_documents(
+            &lane.root,
+            "main",
+            None,
+            "File the letter",
+            Some("For review."),
+            false,
+            &documents,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("is not a hostname"));
+        assert!(lane.forge.titles().is_empty());
+        assert!(!lane.root.join("blobs").exists());
+        let requests = lane.site.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+    }
+
+    /// A delivery with no named document lands the change and verifies no
+    /// Pointer; a merge without the filed Pointer is not a delivery.
+    #[tokio::test]
+    async fn a_merge_without_the_filed_pointer_is_not_a_delivery() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_merge_without_the_filed_pointer_is_not_a_delivery"
+        )) {
+            return;
+        }
+        let lane = filing_lane().await;
+        let root = &lane.root;
+        git_sh(Some(root), &["checkout", "--quiet", "-b", "push/filing"]);
+        git_sh(
+            Some(root),
+            &["commit", "--quiet", "--allow-empty", "-m", "File"],
+        );
+        git_sh(Some(root), &["push", "--quiet", "origin", "push/filing"]);
+        let head = super::git_text(root, &["rev-parse", "HEAD"]).unwrap();
+        // The checkout stays on main, so it can follow the squash merge.
+        git_sh(Some(root), &["checkout", "--quiet", "main"]);
+        std::fs::create_dir(root.join(".jj")).unwrap();
+        std::fs::write(root.join(".jj/.gitignore"), "/*\n").unwrap();
+        let change = serde_json::json!({
+            "commit_id": head, "change_id": "filing", "description": "File",
+            "signed": true, "conflict": false, "divergent": false,
+        });
+        std::fs::write(root.join(".jj/log"), format!("{change}\n")).unwrap();
+        let _jj = super::super::test_login::jj_stand_in();
+        let documents = [PathBuf::from("documents/letter.txt")];
+        // The stand-in working copy never snapshots, so the pushed change
+        // lacks the Pointer the filing wrote.
+        let error = super::dispatch_jj(root, "@", &documents, true)
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("does not contain the exact reviewed Pointer"));
+        assert_eq!(lane.forge.titles(), ["File"]);
+        assert_eq!(
+            super::git_text(root, &["rev-parse", "HEAD"]).unwrap(),
+            lane.forge.main()
+        );
+    }
+
+    /// A live document edit starts only from a clean checkout of current main,
+    /// bound to the Project's recorded origin.
+    #[tokio::test]
+    async fn a_document_edit_starts_only_from_a_clean_current_main() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_document_edit_starts_only_from_a_clean_current_main"
+        )) {
+            return;
+        }
+        let lane = filing_lane().await;
+        let root = &lane.root;
+        super::prepare_document_edit(root).await.unwrap();
+        super::land_document_edit(root, "Nothing").await.unwrap();
+        assert!(lane.forge.titles().is_empty());
+
+        std::fs::write(root.join("notes.md"), "pending\n").unwrap();
+        let error = super::prepare_document_edit(root).await.unwrap_err();
+        assert!(error.to_string().contains("pending changes"));
+        let error = super::land_document_edit(root, "Notes").await.unwrap_err();
+        assert!(format!("{error:#}").contains("review checkout edits"));
+        git_sh(Some(root), &["add", "notes.md"]);
+        git_sh(Some(root), &["commit", "--quiet", "-m", "Local"]);
+        let error = super::prepare_document_edit(root).await.unwrap_err();
+        assert!(error.to_string().contains("update the checkout"));
+
+        // A Jujutsu working copy is compared by its parent change.
+        std::fs::create_dir(root.join(".jj")).unwrap();
+        std::fs::write(root.join(".jj/.gitignore"), "/*\n").unwrap();
+        let _jj = super::super::test_login::jj_stand_in();
+        let change = serde_json::json!({
+            "commit_id": lane.forge.main(), "change_id": "main", "description": "Base",
+            "signed": true, "conflict": false, "divergent": false,
+        });
+        std::fs::write(root.join(".jj/log"), format!("{change}\n")).unwrap();
+        super::prepare_document_edit(root).await.unwrap();
+        std::fs::write(root.join(".jj/diff"), "M notes.md\n").unwrap();
+        let error = super::prepare_document_edit(root).await.unwrap_err();
+        assert!(error.to_string().contains("working-copy change"));
     }
 
     /// The preflight names a Pointer an ignore rule hides, skips every other

@@ -2111,6 +2111,84 @@ By: {{client.signature}}
         );
     }
 
+    /// A letter on main opens one offboarding notation, and a letter already
+    /// sent outside Navigator is filed with its delivery evidence.
+    #[tokio::test]
+    async fn an_offboarding_letter_is_opened_once_or_filed_as_sent() {
+        use wiremock::matchers::{method, path};
+        let project = uuid::Uuid::from_u128(1);
+        let inventory = serde_json::json!([{"id": project, "code": "acme"}]);
+        let (server, _login) = crate::projects::test_login::site(inventory).await;
+        let routes = format!("/app/api/projects/{project}");
+        let host = server.uri();
+        let host = Some(host.as_str());
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        init_project_repository(dir, OFFBOARDING);
+        wiremock::Mock::given(method("GET"))
+            .and(path(format!("{routes}/notation-inventory")))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/app/projects/acme/notations/new"))
+            .respond_with(wiremock::ResponseTemplate::new(303).append_header(
+                "location",
+                format!("/app/lawyer/notations/{}/step", uuid::Uuid::from_u128(2)),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let options = &super::OffboardOptions::default();
+        let offboard = |flags: super::Disengagement| async move {
+            super::offboard(host, dir, None, &flags, options).await
+        };
+        assert_eq!(
+            offboard(super::Disengagement::default()).await,
+            ExitCode::SUCCESS
+        );
+
+        let manifest = std::fs::read_to_string(dir.join("navigator.yaml")).unwrap();
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            format!("{manifest}  legal_plan: ARAG\n"),
+        )
+        .unwrap();
+        let sent = format!("{routes}/legal-plan-disengagement");
+        wiremock::Mock::given(method("POST"))
+            .and(path(sent.clone()))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"delivered": true})),
+            )
+            .mount(&server)
+            .await;
+        let evidence = dir.join("sent.pdf");
+        std::fs::write(&evidence, b"%PDF-1.4 synthetic").unwrap();
+        let filed = || super::Disengagement {
+            sent_letter: Some(evidence.clone()),
+            delivery_evidence: Some(evidence.clone()),
+            sent_message: Some("message-1".into()),
+            delivered_on: chrono::NaiveDate::from_ymd_opt(2026, 12, 1),
+            ..super::Disengagement::default()
+        };
+        assert_eq!(offboard(filed()).await, ExitCode::SUCCESS);
+        let requests = server.received_requests().await.unwrap();
+        let posted = requests
+            .iter()
+            .find(|request| request.url.path() == sent)
+            .unwrap();
+        let body: serde_json::Value = posted.body_json().unwrap();
+        assert_eq!(body["sent_message_id"], "message-1");
+        assert_eq!(body["delivered_on"], "2026-12-01");
+        // Evidence without the letter is not enough to file.
+        let partial = super::Disengagement {
+            delivered_on: None,
+            ..filed()
+        };
+        assert_eq!(offboard(partial).await, ExitCode::FAILURE);
+    }
+
     /// LAW-559: a voided envelope, or a completed one marked superseded,
     /// frees the matter for a replacement onboarding notation.
     #[tokio::test]
