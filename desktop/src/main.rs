@@ -1,5 +1,4 @@
-//! Navigator for macOS: one window that keeps Project repositories in the
-//! Firm's shared folder by running the embedded `navigator project watch`.
+//! Navigator for macOS: local files, demo chats, and Project sync.
 
 #[cfg(target_os = "macos")]
 mod app;

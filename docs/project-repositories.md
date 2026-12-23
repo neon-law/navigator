@@ -1429,8 +1429,16 @@ remotes. Add `--json` to write one event per line for another program: `started`
 and `failed`. `navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see
 individual workspace skill and link changes.
 
-The Mac app runs this command from a window. `scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI inside it.
-The app needs `jj` and `git` on the Mac.
+The Mac app runs Project watch in its **Sync** view. `scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI
+inside it. The app needs `jj` and `git` on the Mac for sync.
+
+The **Files** view opens only `~/Navigator` or the single folder selected by `NAVIGATOR_WORKSPACE_ROOT`. Set it to the
+local Google Drive backup path before launching the app to browse that copy. Expand folders and select a file to preview
+UTF-8 text up to 256 KiB. The preview is read-only and skips symbolic links. Use the green window button to enter macOS
+full screen.
+
+Switch to **Chats** and back without losing the selected file, the expanded folders, or the conversation. Chats use
+local demo replies and last until the app quits. The chat reads the messages you type and has no access to your files.
 
 Run `navigator sync --source` to clone or refresh the Navigator source repository at `<root>/Navigator`. Use `--dry-run`
 to preview the destination without fetching. The source checkout uses its verified upstream and preserves local work.
