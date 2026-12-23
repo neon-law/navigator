@@ -438,10 +438,10 @@ pbpaste | navigator site firm secret set --firm example --provider stripe --acco
 
 For Stripe, choose `nevada`, `california`, `washington`, or `operating` and `publishable` or `secret`. Staging accepts
 sandbox keys. Production with real matters accepts live keys. The `secret` kind accepts standard and restricted server
-keys in the selected mode. For an invoice draft, grant write access to Customers, Invoices, and Invoice Items, and read
-access to the account identity. If the key also serves balance checks, give it read access to the `Balance` resource.
-See [Stripe restricted API keys](https://docs.stripe.com/keys#limit-access). Use `navigator site firm secret list --firm
-example` to see key metadata, and `secret delete` with the same selectors to revoke the stored credential.
+keys in the selected mode. Grant a restricted key the access listed under [Restricted key
+permissions](stripe-billing.md#restricted-key-permissions) and nothing else. See [Stripe restricted API
+keys](https://docs.stripe.com/keys#limit-access). Use `navigator site firm secret list --firm example` to see key
+metadata, and `secret delete` with the same selectors to revoke the stored credential.
 
 A Notion token is set the same way. Select the Firm and deployment explicitly; the command checks runtime encryption
 before reading the value.

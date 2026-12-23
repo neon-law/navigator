@@ -182,6 +182,34 @@ original total. The draft shows the original total, payments carried, and the re
 the original, then the responsible lawyer runs `navigator project invoice approve-replacement <draft-uuid>
 --original-inactive`. Send the reviewed draft after approval.
 
+## Restricted key permissions
+
+A Firm's `secret` key for a Stripe account can be a restricted key (`rk_test_` or `rk_live_`). Navigator calls only the
+resources below; grant each one the access shown and leave every other resource at None. Write includes Read.
+
+- **Account: Read.** `GET /v1/account` confirms the key belongs to the recorded account before any write.
+- **Customers: Write.** `GET` and `POST /v1/customers` and `/v1/customers/{id}` create the payer and keep its identity
+  current.
+- **Invoices: Write.** `POST /v1/invoices` and `/v1/invoices/{id}`, with `/add_lines`, `/remove_lines`, `/finalize`,
+  `/send`, `/void`, and `/mark_uncollectible`, and `DELETE /v1/invoices/{id}` draft, edit, send, and close an invoice.
+  `GET /v1/invoices/{id}`, `/lines`, `/v1/invoices/search`, and `/v1/invoice_payments` import and reconcile it.
+- **Invoice items: Write.** `POST /v1/invoiceitems` adds the lines of a draft.
+- **Promotion codes: Read.** `GET /v1/promotion_codes` resolves a discount code named on a draft.
+- **Events: Read.** `GET /v1/events` finds the `invoice.sent` event before a send is retried or shown to the client.
+- **Charges: Read.** `GET /v1/charges` reads the charges on a paid invoice and the charge that paid a credit top-up.
+- **Disputes: Read.** Expanded on each charge, to hold an invoice whose charge is contested.
+- **Refunds: Read.** `GET /v1/refunds` records a refund on the ledger.
+- **Balance transactions: Read.** Expanded on refunds and on a top-up's charge, to read Stripe's processing fee at cost.
+- **Checkout Sessions: Write.** `POST /v1/checkout/sessions` opens a credit top-up, and `GET
+  /v1/checkout/sessions/{id}` confirms it or a purchase.
+- **PaymentIntents: Read.** Expanded on a top-up's Checkout Session, to reach the charge that paid it.
+- **Subscriptions: Read.** `GET /v1/subscriptions/{id}` confirms a subscription purchase is active.
+
+Requests for a state trust account that is a connected account carry the `Stripe-Account` header, so the platform key
+needs the same access under its Connect permissions. The webhook signing secret is a separate credential and takes no
+key permission. Store the key with `navigator site firm secret set`; see [Rotating Firm credentials from the
+CLI](third-party-integrations.md#rotating-firm-credentials-from-the-cli).
+
 ## Two-account provider test
 
 Run `cargo test -p billing two_account_invoice_lifecycle -- --nocapture`. It reads `STRIPE_SANDBOX_NEVADA_SECRET_KEY`
