@@ -1160,6 +1160,82 @@ async fn docusign_upload_files_and_activates_only_in_postgres() {
     assert_eq!(count, 2);
 }
 
+/// DocuSign Connect files a completed envelope's document itself. A lawyer
+/// uploading those same bytes for that envelope is refused, and told where
+/// the document already is.
+#[tokio::test]
+async fn an_upload_of_a_document_connect_already_filed_is_refused() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    let account = Uuid::now_v7();
+    let (filed, other) = (Uuid::now_v7(), Uuid::now_v7());
+    for envelope in [filed, other] {
+        let door = format!("/v2.1/accounts/{account}/envelopes/{envelope}");
+        let read = serde_json::json!({
+            "envelopeId": envelope, "status": "completed", "completedDateTime": "2026-11-17T00:00:00Z",
+        });
+        for (at, body) in [
+            (door.clone(), read),
+            (
+                format!("{door}/recipients"),
+                serde_json::json!({"signers": []}),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+    }
+    let provider = portal::signature::DocuSignSignatureProvider::new(
+        server.uri(),
+        account.to_string(),
+        "synthetic-token",
+        "firm@example.com",
+        "Synthetic Firm",
+    );
+    let Some(fx) = Fixture::new(Some(std::sync::Arc::new(provider))).await else {
+        return;
+    };
+    fx.participate().await;
+    let asset = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO asset(id,storage_key,content_type,byte_size,sha256_hex,project_id,filename,kind,source,slug,metadata)
+         VALUES ($1,'synthetic/executed.pdf','application/pdf',6,$2,$3,'executed.pdf','onboarding','docusign',
+                 'Onboarding/executed.pdf',jsonb_build_object('docusign_envelope_id',$4::text))",
+    )
+    .bind(asset)
+    .bind(store::assets::sha256_hex(b"signed"))
+    .bind(fx.project)
+    .bind(filed.to_string())
+    .execute(fx.pg.pool())
+    .await
+    .unwrap();
+    let upload = |envelope: Uuid, content: &str| {
+        fx.upload(serde_json::json!({
+            "filename": "onboarding.pdf", "kind": "onboarding", "content_base64": content,
+            "signing": {"method": "docusign", "signed_on": "2026-11-17"}, "envelope_id": envelope,
+        }))
+    };
+
+    let refused = upload(filed, "c2lnbmVk").await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let body = json(refused).await;
+    assert_eq!(body["error"], "docusign_document_exists");
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("Onboarding/executed.pdf"));
+    assert!(message.contains(&asset.to_string()));
+
+    // The refusal matches bytes: a different document from the same envelope files.
+    assert_eq!(
+        upload(filed, "c2lnbmVkLWFnYWlu").await.status(),
+        StatusCode::CREATED
+    );
+    assert!(upload(other, "c2lnbmVk").await.status().is_success());
+}
+
 #[tokio::test]
 async fn postgres_status_reports_repository_remotes_and_requested_envelopes() {
     let Some(fx) = Fixture::new(None).await else {
