@@ -561,11 +561,14 @@ a legal document to a pull request or paste it into a notification.
 
 ### Choose the right URL
 
-| URL on the matter’s Brand host | Network access | Navigator access |
-| --- | --- | --- |
-| `/portal` and client links under it | Public internet | Client sign-in and Project participation |
-| `/portal/mcp` | Public internet | Client MCP credential and Project scope |
-| `/app` and its APIs, including `/app/mcp` | Firm tailnet when enabled | Firm sign-in or credential and permissions |
+Use the matter’s Brand host for either view.
+
+- **Client Portal (`/portal`)**. Clients can reach their links over the public internet. They sign in to open
+  the Projects they participate in.
+- **Client MCP (`/portal/mcp`)**. Clients connect over the public internet with a client MCP credential scoped to their
+  Projects.
+- **Firm workspace and MCP (`/app` and `/app/mcp`)**. Connect through the Firm’s tailnet when enabled. Use a Firm
+  account or credential that has permission for the action.
 
 When the deployment enables the Firm boundary, Cloud Armor admits traffic to `/app` from the configured egress
 addresses. Tailscale routes enrolled devices through those addresses. Clerk, Lawyer, Admin and Owner accounts still need
