@@ -2937,6 +2937,13 @@ ci_matter_content_denied if {
     evidence_share_management
 }
 
+# Prepare a draft. The handler checks Firm capability and any Project participation.
+route_allow if {
+    input.path == ["app", "api", "envelopes"]
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
 # Read or void one envelope in the caller's Firm DocuSign account; the
 # handler checks firm_envelopes on each Firm it reaches.
 route_allow if {
@@ -2966,6 +2973,25 @@ route_allow if {
     input.path[4] == "envelopes"
     input.method == "GET"
     is_lawyer(input.session)
+}
+
+service_proof_approval_path if {
+    count(input.path) == 7
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "envelopes"
+    input.path[6] == "approve-service-proof"
+}
+
+# Approve release of a reviewed service proof on a participating Project.
+route_allow if {
+    service_proof_approval_path
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    service_proof_approval_path
 }
 
 # Refresh already-correlated envelopes; the handler enforces matter participation.

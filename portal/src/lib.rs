@@ -252,6 +252,7 @@ mod readiness;
 mod record_citation_review;
 pub mod retainer_walk;
 pub mod review;
+mod service_proof_dispatch;
 pub mod session;
 pub mod session_renew;
 pub mod signature;

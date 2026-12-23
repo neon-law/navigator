@@ -1273,6 +1273,18 @@ test_client_clerk_and_ci_cannot_read_attorney_calendars if {
 	not authz.allow with input as {"path": ["app", "api", "calendars", "freebusy"], "method": "POST", "session": session}
 }
 
+test_lawyer_can_prepare_and_approve_service_proofs if {
+    draft := ["app", "api", "envelopes"]
+    approve := ["app", "api", "projects", "synthetic", "envelopes", "env", "approve-service-proof"]
+    ci := object.union(lawyer_session, {"source": "ci", "scope": {"project_id": "synthetic"}})
+    authz.allow with input as {"path": draft, "method": "POST", "session": lawyer_session}
+    authz.allow with input as {"path": approve, "method": "POST", "session": lawyer_session}
+    not authz.allow with input as {"path": draft, "method": "POST", "session": clerk_session}
+    not authz.allow with input as {"path": approve, "method": "POST", "session": client_session}
+    not authz.allow with input as {"path": draft, "method": "POST", "session": ci}
+    not authz.allow with input as {"path": approve, "method": "POST", "session": ci}
+}
+
 test_lawyer_can_read_and_void_firm_envelopes if {
 	authz.allow with input as {"path": ["app", "api", "envelopes", "env"], "method": "GET", "session": lawyer_session}
 	authz.allow with input as {"path": ["app", "api", "envelopes", "env", "void"], "method": "POST", "session": lawyer_session}

@@ -129,3 +129,23 @@ hearings:
 Prepare the cited proposal file described in [Review court dates](deadline-proposals.md), then run `packet clark
 queue-dates <folder> --file <proposals.json>`. Include `target_deadline_id` on amendments so the operative date remains
 in effect until counsel confirms the revision.
+
+## Release a service proof for signature
+
+Reuse a valid signed vendor affidavit. When the actual declarant needs to sign, prepare an unsent DocuSign draft with
+the reviewed PDF and fields.
+
+```bash
+navigator project envelope prepare-pdf <project> <proof.pdf> \
+  --sign <declarant-email=page,x,y> --field-spec <reviewed-fields.yaml> --filing --service-proof
+navigator project envelope approve-service-proof <project> <envelope-id> --review-digest <review-digest>
+navigator project envelope status <project> --envelope-id <envelope-id>
+```
+
+The reviewing lawyer approves the PDF, declarant and fields identified by the review digest. DBOS locks the provider
+draft for editing, compares the PDF and signer fields, and records approval before dispatch. The Firm connection needs
+DocuSign envelope-locking permission. A changed draft needs a new review. If the send outcome is uncertain, reconcile
+the saved envelope with DocuSign before any further action.
+
+The Project’s Documents tab, the CLI status and Firm MCP `project_status` show the same saved status. Track court
+acceptance separately after the declarant signs.

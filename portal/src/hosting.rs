@@ -757,15 +757,7 @@ fn spawn_journal_replay(state: &crate::AppState) {
 
 mod cohost;
 
-async fn boot(brand: Site) -> anyhow::Result<()> {
-    // Load `.env` / `.devx/env` before any env read; in cluster the
-    // environment is injected and both calls are no-ops.
-    let _ = dotenvy::dotenv();
-    let _ = dotenvy::from_path(".devx/env");
-
-    // One observability seam per binary, named for the deployment.
-    let telemetry_guard = telemetry::init(brand.service_name);
-
+async fn prepare_runtime(brand: &Site) -> anyhow::Result<HostRuntime> {
     let mut rt = build_from_env(brand.seed).await?;
 
     // The tenant shape lights the existing portal-only mode rather than adding
@@ -776,7 +768,7 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
         rt.state.portal_only = crate::PortalOnly::new(true);
     }
 
-    preflight(&brand, &rt);
+    preflight(brand, &rt);
 
     // Reconcile the bootstrap-Owner invariant immediately, rather than
     // waiting for that identity's next sign-in: a changed
@@ -795,6 +787,20 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     // Journal replay (ENG-787): see `spawn_journal_replay`.
     spawn_journal_replay(&rt.state);
     crate::docusign_completion::spawn(&rt.state);
+
+    Ok(rt)
+}
+
+async fn boot(brand: Site) -> anyhow::Result<()> {
+    // Load `.env` / `.devx/env` before any env read; in cluster the
+    // environment is injected and both calls are no-ops.
+    let _ = dotenvy::dotenv();
+    let _ = dotenvy::from_path(".devx/env");
+
+    // One observability seam per binary, named for the deployment.
+    let telemetry_guard = telemetry::init(brand.service_name);
+
+    let rt = prepare_runtime(&brand).await?;
 
     // Every local port a registered brand's own env var claims (see
     // `views::brand::BrandKey::local_port_env_var`), read before `rt.state`
@@ -815,6 +821,10 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     let invoice_kms = rt.state.runtime_kms.clone();
     let dispatch = Arc::new(std::sync::OnceLock::new());
     let registered_dispatch = dispatch.clone();
+    let proof_dispatch = Arc::new(std::sync::OnceLock::new());
+    let registered_proof_dispatch = proof_dispatch.clone();
+    let proof_store = application_store.clone();
+    let proof_provider = rt.state.signature_provider.clone();
     let docket_service = Arc::new(std::sync::OnceLock::new());
     let registered_docket_service = docket_service.clone();
     let docket_store = application_store.clone();
@@ -829,6 +839,9 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
         let workflow =
             crate::matter_invoice_api::dispatch::register(dbos, invoice_store, invoice_kms)?;
         assert!(registered_dispatch.set(workflow).is_ok());
+        let proof_workflow =
+            crate::service_proof_dispatch::register(dbos, proof_store, proof_provider)?;
+        assert!(registered_proof_dispatch.set(proof_workflow).is_ok());
         let service = crate::docket_service_list::register(dbos, docket_store)?;
         assert!(registered_docket_service.set(service).is_ok());
         Ok(())
@@ -874,6 +887,12 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
         let router = router
             .layer(axum::Extension(snapshot))
             .layer(axum::Extension(workflow.clone()))
+            .layer(axum::Extension(
+                proof_dispatch
+                    .get()
+                    .context("service proof dispatch was not registered")?
+                    .clone(),
+            ))
             .layer(axum::Extension(docket_service.clone()))
             .layer(axum::Extension(membership_history.clone()));
         serve_listeners(listeners, router, server_stop).await
