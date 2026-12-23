@@ -1369,11 +1369,19 @@ pub async fn backfill_unowned_projects(
     )
 }
 
-/// Grant membership when missing. A duplicate pair is a no-op.
+/// Grant membership when missing. An existing pair is a no-op, read first:
+/// the Firm's approved email domain is checked on insert, ahead of the
+/// duplicate, and governs new assignments only.
 pub async fn ensure_membership(
     application_store: &ApplicationStore,
     input: &NewPersonFirmRole,
 ) -> Result<(), FirmError> {
+    if membership_for_person(application_store, input.person_id, input.firm_id)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
     match add_membership(application_store, input).await {
         Ok(_) | Err(FirmError::DuplicateMembership) => Ok(()),
         Err(error) => Err(error),
