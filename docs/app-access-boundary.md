@@ -7,6 +7,32 @@ authorizes each request after Cloud Armor admits its source. The same edge appli
 Client MCP at `/portal/mcp` uses the public backend and requires a client credential valid on that Brand. Firm MCP at
 `/app/mcp` uses the protected MCP backend. The legacy Firm MCP path `/mcp` uses that same protected backend.
 
+## Network access and deployment configuration
+
+| Surface | Network route | Application checks |
+| --- | --- | --- |
+| `/portal` and descendants | Public web backend | Client sign-in or client MCP credential |
+| `/app` and descendants, and `/mcp` | Firm backends when configured | Role and Project permissions |
+| OAuth, provider callbacks and machine integrations | Public outside `/app` | Endpoint-specific credentials |
+
+Client MCP checks the Brand and Project scope of tool calls. Firm MCP and A2A travel under `/app`. Provider callbacks
+and CI integrations validate their own signatures or scoped credentials. Verify Client MCP OAuth discovery at
+`/.well-known/oauth-protected-resource/portal/mcp` on each Brand host before announcing availability.
+
+Operators set `NAVIGATOR_APP_ARMOR_POLICY` and `NAVIGATOR_APP_EGRESS_IPS` in the deployment record. These are
+per-deployment coordinates. The renderer uses fixed route groups, and the Portal’s network access needs no exemption
+variable. Treat an unset policy as application-only access and record that posture before shipping. A configured policy
+requires the exact source inventory and a default HTTP 403 rule. `ops ship` reads the policy before it applies the
+Ingress. A successful render proves the configuration, and inspection of the deployed backend proves attachment.
+
+Keep [credentials in Secret Manager](deployment-secrets.md#the-published-record) and inject them through the
+deployment’s documented bindings. Keep the public backend on origin-controlled caching. Portal responses carry
+`Cache-Control: private, no-store`. The Firm application and MCP backends disable CDN. HTTPS protects the connection,
+and the application still enforces each endpoint’s authorization after the network admits it.
+
+See [GKE Ingress configuration](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration) and
+[The Twelve-Factor App’s configuration guidance](https://12factor.net/config).
+
 ## Reissue client links
 
 Deploy the portal before attaching the edge policy. Reissue outstanding client links while existing `/app` links can
