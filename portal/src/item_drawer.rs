@@ -202,6 +202,7 @@ fn shown_title(row: &store::project_deadlines::Deadline) -> String {
         .unwrap_or_else(|| row.authority.clone())
 }
 
+#[allow(clippy::too_many_lines)] // One field per fact the drawer shows.
 async fn deadline_view(
     state: &ApiState,
     session: &crate::session::SessionData,
@@ -274,6 +275,13 @@ async fn deadline_view(
         matter_code: project.code.clone(),
         matter_name: project.name.clone(),
         owner: person_name(state, row.owner_person_id).await,
+        owner_id: row
+            .owner_person_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        team: team_choices(state, row.project_id).await?,
+        authority_kind: row.authority_kind.clone(),
+        authority_text: row.authority.clone(),
         effort: effort(row.effort_minutes).map(|duration| {
             row.effort_source.map_or_else(
                 || duration.clone(),
@@ -291,6 +299,23 @@ async fn deadline_view(
         source_href: row
             .source_document_id
             .map(|doc| format!("/app/projects/{}/documents/{doc}/download", project.code)),
+        court_page: (row.is_court_hearing() && row.due_on.is_none())
+            .then(|| model::hearing_coverage::hearing_href(row.id)),
+        location: row
+            .hearing
+            .as_ref()
+            .and_then(|hearing| hearing.location.clone())
+            .filter(|place| !place.trim().is_empty()),
+        duration: row
+            .hearing
+            .as_ref()
+            .and_then(|hearing| hearing.duration_minutes)
+            .map_or_else(String::new, |minutes| minutes.to_string()),
+        category: row
+            .category
+            .clone()
+            .filter(|kind| !matches!(kind.as_str(), "trial_day" | "deposition"))
+            .unwrap_or_default(),
         done: row.status == store::project_deadlines::STATUS_COMPLETE,
         deleted: row.status == store::project_deadlines::STATUS_CANCELLED,
         complete: Some(Action {
@@ -371,6 +396,11 @@ async fn task_view(
         matter_code: project.code.clone(),
         matter_name: project.name.clone(),
         owner: person_name(state, task.assignee_id).await,
+        owner_id: task
+            .assignee_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        team: team_choices(state, task.project_id).await?,
         done: task.state == store::tasks::TaskState::Done,
         complete: Some(Action {
             href: format!("{base}/transition"),
@@ -416,6 +446,12 @@ pub(crate) struct EditForm {
     time: String,
     all_day: Option<String>,
     effort_hours: Option<String>,
+    category: String,
+    location: Option<String>,
+    duration: String,
+    owner: Option<String>,
+    authority_kind: String,
+    authority: Option<String>,
 }
 
 impl EditForm {
@@ -430,10 +466,82 @@ impl EditForm {
                 "time" => form.time = value,
                 "all_day" => form.all_day = Some(value),
                 "effort_hours" => form.effort_hours = Some(value),
+                "category" => form.category = value,
+                "location" => form.location = Some(value),
+                "duration" => form.duration = value,
+                "owner" => form.owner = Some(value),
+                "authority_kind" => form.authority_kind = value,
+                "authority" => form.authority = Some(value),
                 _ => {}
             }
         }
         form
+    }
+
+    /// The place and length posted for an appearance, when either was. A blank place clears it; a blank length keeps
+    /// the one it has.
+    fn hearing(&self) -> Result<Option<model::project_deadlines::Hearing>, ApiError> {
+        let duration = self.duration.trim();
+        let duration_minutes = if duration.is_empty() {
+            None
+        } else {
+            Some(
+                duration
+                    .parse::<std::num::NonZeroU32>()
+                    .ok()
+                    .filter(|minutes| minutes.get() <= 1440)
+                    .ok_or_else(|| {
+                        ApiError::DeadlineInvalid(
+                            "Length must be a number of minutes from 1 to 1440.".into(),
+                        )
+                    })?,
+            )
+        };
+        let location = self
+            .location
+            .as_deref()
+            .map(|place| place.trim().to_string());
+        if duration_minutes.is_none() && location.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(model::project_deadlines::Hearing {
+            duration_minutes,
+            location,
+            timezone: None,
+            attendance: None,
+            appearance: None,
+            prep: None,
+        }))
+    }
+
+    /// The title, description and date every item has.
+    fn basics(&self) -> Result<(String, String, Option<NaiveDate>), ApiError> {
+        let title = self.title.trim().to_string();
+        if title.is_empty() {
+            return Err(ApiError::DeadlineInvalid("A title is required.".into()));
+        }
+        let description = self.description.trim().to_string();
+        let date = if self.date.trim().is_empty() {
+            None
+        } else {
+            Some(
+                NaiveDate::parse_from_str(self.date.trim(), "%Y-%m-%d").map_err(|_| {
+                    ApiError::DeadlineInvalid("That date could not be read.".into())
+                })?,
+            )
+        };
+        Ok((title, description, date))
+    }
+
+    /// The time of day posted, unless the deadline is all day.
+    fn time(&self) -> Result<Option<NaiveTime>, ApiError> {
+        let time = self.time.trim();
+        if self.all_day.is_some() || time.is_empty() {
+            return Ok(None);
+        }
+        NaiveTime::parse_from_str(time, "%H:%M")
+            .map(Some)
+            .map_err(|_| ApiError::DeadlineInvalid("That time could not be read.".into()))
     }
 }
 
@@ -459,103 +567,184 @@ async fn edit(
 ) -> Result<Response, ApiError> {
     let form = EditForm::read(&raw);
     let picked = picked_reminders(&raw)?;
-    let title = form.title.trim().to_string();
-    if title.is_empty() {
-        return Err(ApiError::DeadlineInvalid("A title is required.".into()));
-    }
-    let description = form.description.trim().to_string();
-    let date = if form.date.trim().is_empty() {
-        None
-    } else {
-        Some(
-            NaiveDate::parse_from_str(form.date.trim(), "%Y-%m-%d")
-                .map_err(|_| ApiError::DeadlineInvalid("That date could not be read.".into()))?,
-        )
-    };
     match kind(&kind_raw)? {
-        Kind::Deadline => {
-            let row = store::project_deadlines::find_by_id(&state.application_store, id)
-                .await
-                .map_err(db_error)?
-                .ok_or(ApiError::NotFound)?;
-            visible(&state, &session, row.project_id).await?;
-            let date =
-                date.ok_or_else(|| ApiError::DeadlineInvalid("A deadline needs a date.".into()))?;
-            let time = if form.all_day.is_some() || form.time.trim().is_empty() {
-                None
-            } else {
-                Some(
-                    NaiveTime::parse_from_str(form.time.trim(), "%H:%M").map_err(|_| {
-                        ApiError::DeadlineInvalid("That time could not be read.".into())
-                    })?,
-                )
-            };
-            let (due_at, due_on) = deadline_due(&state, &row, date, time).await?;
-            let effort_minutes = posted_effort(form.effort_hours.as_deref())?
-                .filter(|minutes| *minutes != row.effort_minutes);
-            let row = store::project_deadlines::update_by_lawyer(
-                &state.application_store,
-                row.project_id,
-                id,
-                &store::project_deadlines::DeadlinePatch {
-                    // The drawer shows an untitled deadline under its description or authority; posting that back
-                    // unchanged leaves it untitled.
-                    title: (row.title.is_some() || title != shown_title(&row))
-                        .then_some(Some(title)),
-                    description: Some((!description.is_empty()).then_some(description)),
-                    due_at: Some(due_at),
-                    due_on,
-                    effort_minutes,
-                    ..store::project_deadlines::DeadlinePatch::default()
-                },
-            )
-            .await
-            .map_err(crate::deadlines_api::map_deadline)?;
-            crate::deadlines_api::stamp_history(&state, id, session.person_id).await;
-            if let Some(picked) = picked {
-                save_deadline_reminders(&row, picked, session.person_id).await?;
-            }
-            crate::deadlines_api::mirror_after_write(&state, row.project_id).await;
-            // The owner's focus blocks follow a new effort or date at once.
-            crate::deadlines_api::apply_calendar_schedule(&state, &row, session.person_id).await;
-        }
-        Kind::Task => {
-            let pg = pg().await?;
-            let task = store::tasks::find_by_id(&pg, id)
-                .await
-                .map_err(|_| ApiError::NotFound)?;
-            visible(&state, &session, task.project_id).await?;
-            let actor = session.person_id.ok_or(ApiError::Forbidden)?;
-            store::tasks::update(
-                &pg,
-                task.project_id,
-                id,
-                actor,
-                &store::tasks::TaskUpdate {
-                    title: Some(title),
-                    body: Some(description),
-                    due_on: date,
-                    filing: None,
-                },
-            )
-            .await
-            .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
-            if let Some(picked) = picked {
-                let list = picked.list;
-                if store::reminders::for_task(&pg, id)
-                    .await
-                    .unwrap_or_default()
-                    != list
-                {
-                    store::reminders::set_for_task(&pg, id, &list, Some(actor))
-                        .await
-                        .map_err(ApiError::DeadlineInvalid)?;
-                }
-            }
-            crate::deadlines_api::mirror_after_write(&state, task.project_id).await;
-        }
+        Kind::Deadline => Box::pin(save_deadline(&state, &session, id, &form, picked)).await?,
+        Kind::Task => save_task(&state, &session, id, &form, picked).await?,
     }
     Ok(back(&headers))
+}
+
+/// The firm's people on a matter, who can own its deadlines and tasks.
+async fn matter_team(state: &ApiState, project: Uuid) -> Result<Vec<(Uuid, String)>, ApiError> {
+    let ids: Vec<_> =
+        store::projects::participations_for_project(&state.application_store, project)
+            .await
+            .map_err(db_error)?
+            .into_iter()
+            .filter(|row| {
+                !row.is_client_dri
+                    && !store::projects::PARTICIPATION_CLIENT_SIDE
+                        .contains(&row.participation.as_str())
+            })
+            .map(|row| row.person_id)
+            .collect();
+    let mut team: Vec<_> = store::persons::find_by_ids(&state.application_store, &ids)
+        .await
+        .map_err(db_error)?
+        .into_iter()
+        .map(|person| (person.id, person.name))
+        .collect();
+    team.sort_by(|a, b| a.1.cmp(&b.1));
+    team.dedup();
+    Ok(team)
+}
+
+/// The team as the edit form offers it.
+async fn team_choices(state: &ApiState, project: Uuid) -> Result<Vec<(String, String)>, ApiError> {
+    let team = matter_team(state, project).await?;
+    Ok(team
+        .into_iter()
+        .map(|(id, name)| (id.to_string(), name))
+        .collect())
+}
+
+/// The owner the form chose, when it changes the item's own: someone on the matter, or no one.
+async fn posted_owner(
+    state: &ApiState,
+    project: Uuid,
+    form: &EditForm,
+    current: Option<Uuid>,
+) -> Result<Option<Option<Uuid>>, ApiError> {
+    let Some(raw) = form.owner.as_deref() else {
+        return Ok(None);
+    };
+    let refused = || ApiError::DeadlineInvalid("Choose someone on this matter.".into());
+    let owner = if raw.is_empty() {
+        None
+    } else {
+        Some(raw.parse::<Uuid>().map_err(|_| refused())?)
+    };
+    if owner == current {
+        return Ok(None);
+    }
+    if let Some(id) = owner {
+        let team = matter_team(state, project).await?;
+        if !team.iter().any(|(person, _)| *person == id) {
+            return Err(refused());
+        }
+    }
+    Ok(Some(owner))
+}
+
+/// Save a deadline's drawer, then its reminders, Google event and focus blocks.
+async fn save_deadline(
+    state: &ApiState,
+    session: &crate::session::SessionData,
+    id: Uuid,
+    form: &EditForm,
+    picked: Option<PickedReminders>,
+) -> Result<(), ApiError> {
+    let (title, description, date) = form.basics()?;
+    let row = store::project_deadlines::find_by_id(&state.application_store, id)
+        .await
+        .map_err(db_error)?
+        .ok_or(ApiError::NotFound)?;
+    visible(state, session, row.project_id).await?;
+    let date = date.ok_or_else(|| ApiError::DeadlineInvalid("A deadline needs a date.".into()))?;
+    let time = form.time()?;
+    let category = posted_kind(&form.category, row.category.as_deref())?;
+    let (appearance, calendar_role) = role_for(&row, category);
+    let (due_at, due_on) = deadline_due(state, &row, appearance, date, time).await?;
+    let effort_minutes = posted_effort(form.effort_hours.as_deref())?
+        .filter(|minutes| *minutes != row.effort_minutes);
+    let row = store::project_deadlines::update_by_lawyer(
+        &state.application_store,
+        row.project_id,
+        id,
+        &store::project_deadlines::DeadlinePatch {
+            // The drawer shows an untitled deadline under its description or authority; posting that back
+            // unchanged leaves it untitled.
+            title: (row.title.is_some() || title != shown_title(&row)).then_some(Some(title)),
+            description: Some((!description.is_empty()).then_some(description)),
+            due_at: Some(due_at),
+            due_on,
+            hearing: if appearance { form.hearing()? } else { None },
+            effort_minutes,
+            owner_person_id: posted_owner(state, row.project_id, form, row.owner_person_id).await?,
+            authority_kind: (!form.authority_kind.is_empty()
+                && form.authority_kind != row.authority_kind)
+                .then(|| form.authority_kind.clone()),
+            authority: form
+                .authority
+                .as_deref()
+                .map(|authority| authority.trim().to_string())
+                .filter(|authority| *authority != row.authority),
+            category: category.map(|kind| Some(kind.to_string())),
+            calendar_role,
+            ..store::project_deadlines::DeadlinePatch::default()
+        },
+    )
+    .await
+    .map_err(crate::deadlines_api::map_deadline)?;
+    crate::deadlines_api::stamp_history(state, id, session.person_id).await;
+    if let Some(picked) = picked {
+        save_deadline_reminders(&row, picked, session.person_id).await?;
+    }
+    crate::deadlines_api::mirror_after_write(state, row.project_id).await;
+    // The owner's focus blocks follow a new effort or date at once.
+    crate::deadlines_api::apply_calendar_schedule(state, &row, session.person_id).await;
+    Ok(())
+}
+
+async fn save_task(
+    state: &ApiState,
+    session: &crate::session::SessionData,
+    id: Uuid,
+    form: &EditForm,
+    picked: Option<PickedReminders>,
+) -> Result<(), ApiError> {
+    let (title, description, date) = form.basics()?;
+    let pg = pg().await?;
+    let task = store::tasks::find_by_id(&pg, id)
+        .await
+        .map_err(|_| ApiError::NotFound)?;
+    visible(state, session, task.project_id).await?;
+    let actor = session.person_id.ok_or(ApiError::Forbidden)?;
+    // Checked before anything is saved, so a refused assignee leaves the task as it was.
+    let assignee = posted_owner(state, task.project_id, form, task.assignee_id).await?;
+    store::tasks::update(
+        &pg,
+        task.project_id,
+        id,
+        actor,
+        &store::tasks::TaskUpdate {
+            title: Some(title),
+            body: Some(description),
+            due_on: date,
+            filing: None,
+        },
+    )
+    .await
+    .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
+    if let Some(assignee) = assignee {
+        store::tasks::assign(&pg, id, actor, assignee)
+            .await
+            .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
+    }
+    if let Some(picked) = picked {
+        let list = picked.list;
+        if store::reminders::for_task(&pg, id)
+            .await
+            .unwrap_or_default()
+            != list
+        {
+            store::reminders::set_for_task(&pg, id, &list, Some(actor))
+                .await
+                .map_err(ApiError::DeadlineInvalid)?;
+        }
+    }
+    crate::deadlines_api::mirror_after_write(state, task.project_id).await;
+    Ok(())
 }
 
 /// The reminders the edit form chose: its checked picks plus a custom amount, or a return to the default.
@@ -639,20 +828,46 @@ async fn save_deadline_reminders(
         .map_err(crate::deadlines_api::map_deadline)
 }
 
+/// An appearance is read the way the store reads it: by its role or category, with or without hearing details.
+fn appears(row: &store::project_deadlines::Deadline) -> bool {
+    row.hearing.is_some()
+        || store::project_deadlines::is_appearance_role(&row.calendar_role, row.category.as_deref())
+}
+
+/// The kind the edit form chose, when it changes the deadline's own.
+fn posted_kind<'a>(posted: &'a str, current: Option<&str>) -> Result<Option<&'a str>, ApiError> {
+    if posted.is_empty() || Some(posted) == current {
+        return Ok(None);
+    }
+    webapp::item_drawer::editable_kinds()
+        .any(|(value, _)| *value == posted)
+        .then_some(Some(posted))
+        .ok_or_else(|| ApiError::DeadlineInvalid("Choose a kind of deadline.".into()))
+}
+
+/// Whether the deadline is an appearance under its new kind, and its new calendar role when that changes.
+fn role_for(
+    row: &store::project_deadlines::Deadline,
+    category: Option<&str>,
+) -> (bool, Option<String>) {
+    let appearance = category.map_or_else(
+        || appears(row),
+        |kind| store::project_deadlines::is_appearance_role("firm", Some(kind)),
+    );
+    let role = (appearance != appears(row))
+        .then(|| if appearance { "hearing" } else { "firm" }.to_string());
+    (appearance, role)
+}
+
 /// The stored due fields for a new date and optional time. A hearing keeps an instant in the matter's zone; any other
 /// deadline is a day, all day or with a cutoff time.
 async fn deadline_due(
     state: &ApiState,
     row: &store::project_deadlines::Deadline,
+    appearance: bool,
     date: NaiveDate,
     time: Option<NaiveTime>,
 ) -> Result<(String, Option<store::project_deadlines::DueOn>), ApiError> {
-    // An appearance is read the way the store reads it: by its role or category, with or without hearing details.
-    let appearance = row.hearing.is_some()
-        || store::project_deadlines::is_appearance_role(
-            &row.calendar_role,
-            row.category.as_deref(),
-        );
     due_on_matter(
         state,
         row.project_id,

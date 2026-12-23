@@ -598,6 +598,46 @@ erDiagram
         uuid review_document_id
         datetime updated_at
     }
+    document_index {
+        uuid asset_id
+        uuid communication_id
+        datetime document_date
+        boolean has_text
+        uuid id
+        datetime inserted_at
+        json key_fields
+        string kind
+        int page_count
+        uuid project_id
+        string refresh_error
+        datetime refresh_requested_at
+        string sha256
+        string slug
+        string source_roles
+        boolean stale
+        datetime summarized_at
+        string summarizer_version
+        string summary
+        uuid text_asset_id
+        datetime updated_at
+        int version
+        string visibility
+    }
+    document_passage {
+        string body
+        uuid document_index_id
+        string embedding
+        int embedding_dimensions
+        string embedding_model
+        string embedding_version
+        int end_offset
+        uuid id
+        datetime inserted_at
+        int ordinal
+        int page
+        int start_offset
+        datetime updated_at
+    }
     document_upload_session {
         string chunk_size
         string content_type
@@ -948,6 +988,7 @@ erDiagram
     firm_drive_settings {
         string firm_id
         string google_drive
+        string shared_folder
     }
     firm_forgejo_organization {
         uuid firm_id
@@ -2949,6 +2990,10 @@ erDiagram
     project }o--|| deadline_proposal : references
     project_deadlines }o--|| deadline_proposal : references
     document_chain_archive }o--|| document_chain_archive_item : references
+    asset }o--|| document_index : references
+    communication }o--|| document_index : references
+    project }o--|| document_index : references
+    document_index }o--|| document_passage : references
     project }o--|| document_upload_session : references
     firm }o--|| docusign_completion : references
     project }o--|| docusign_completion : references

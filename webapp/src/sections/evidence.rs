@@ -299,6 +299,7 @@ mod tests {
             source: Some("demand letter".to_string()),
             confidence: Some(EvidenceConfidence::Exact),
             supports: claims.iter().map(|claim| (*claim).to_string()).collect(),
+            attachment: None,
         }
     }
 

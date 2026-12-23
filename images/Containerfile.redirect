@@ -38,6 +38,7 @@ COPY store             store
 COPY repos             repos
 COPY cli               cli
 COPY deploy            deploy
+COPY desktop           desktop
 COPY scorpio           scorpio
 COPY LICENSE        LICENSE
 COPY LICENSE-MIT    LICENSE-MIT
@@ -62,6 +63,7 @@ COPY forms             forms
 COPY lsp               lsp
 COPY live-inquiry      live-inquiry
 COPY pdf               pdf
+COPY document-text     document-text
 COPY templates templates
 COPY archives          archives
 COPY import            import

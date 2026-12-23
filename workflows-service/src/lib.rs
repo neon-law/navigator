@@ -20,6 +20,7 @@ pub mod dbos_sandbox_reset;
 pub mod dbos_social_publisher;
 mod deadline_slack;
 pub(crate) mod deadline_slack_action;
+pub mod document_index;
 pub mod email_config;
 pub mod email_summary;
 pub mod finance_aggregate;
@@ -147,7 +148,7 @@ mod machine_kind_token_tests {
     // The `notation_events.machine_kind` field stores string tokens
     // produced by two declarations: `workflows::MachineKind::as_str`
     // (the runtime enum) and `store::notation_events::MACHINE_*` (the
-    // constants the Surreal query's filter uses). If they ever drift,
+    // constants the store query's filter uses). If they ever drift,
     // the projection silently misses rows because the filter no longer
     // matches what the worker wrote. This crate is the single place
     // that depends on both sides, so the equality check belongs here.

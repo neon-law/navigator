@@ -238,7 +238,7 @@ pub(crate) fn eligible(deadline: &Deadline) -> bool {
     deadline.status == STATUS_OPEN
         && !deadline.calendar_review_pending
         && match deadline.category.as_deref() {
-            Some("court" | "hearing") => true,
+            Some("court" | "hearing" | "status_conference") => true,
             None => {
                 deadline.calendar_role == "hearing"
                     || matches!(
@@ -661,6 +661,7 @@ mod tests {
             ("trial_day", None),
             ("court", Some(Stage::DueToday)),
             ("hearing", Some(Stage::DueToday)),
+            ("status_conference", Some(Stage::DueToday)),
         ] {
             deadline.category = Some(category.into());
             assert_eq!(stage(&deadline, now), expected, "{category}");

@@ -111,7 +111,7 @@ fn assemble(
                 let priority = row["at_risk"] == true
                     || matches!(
                         row["category"].as_str(),
-                        Some("hearing" | "trial_day" | "deposition")
+                        Some("hearing" | "status_conference" | "trial_day" | "deposition")
                     )
                     || row["calendar_role"] == "hearing"
                     || row["authority_kind"] == "court_order";

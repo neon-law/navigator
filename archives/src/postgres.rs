@@ -30,9 +30,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use store::postgres::archive_rows::ArchiveRows;
 
 /// Source identity of the bounded single-database Navigator export.
-/// Its tables live under `postgres/navigator/<table>/`, apart from the
-/// `SurrealDB` `application/` lane, so a table name both stores share never
-/// mixes two sources in one Iceberg table.
+/// Its tables live under `postgres/navigator/<table>/`.
 pub const POSTGRES_LANE: &str = "postgres/navigator";
 
 /// Every table in the canonical PostgreSQL schema: Firm journal first, then
@@ -233,6 +231,8 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "discovery_item",
     "discovery_request",
     "document_comment",
+    "document_index",
+    "document_passage",
     "efiling_transactions",
     "estate_asset",
     "expunge_record",
@@ -676,7 +676,8 @@ impl Kind {
             }
             // Geometry text preserves coordinates, dimensions, and SRID. Time text preserves 24:00:00.
             // PostgreSQL array literals preserve order, bounds and nulls for logical recovery.
-            "geometry" | "time" | "_int8" => Self::Text,
+            // A vector's text form lists every component, so a restore keeps the embedding.
+            "geometry" | "time" | "_int8" | "vector" => Self::Text,
             "json" | "jsonb" => Self::Json,
             "numeric" => Self::Numeric,
             "bool" => Self::Bool,
@@ -1430,7 +1431,8 @@ pub(crate) mod tests {
         assert_eq!(Kind::from_pg("graphid"), Some(Kind::Text));
         assert_eq!(Kind::from_pg("label_id"), Some(Kind::Text));
         assert_eq!(Kind::from_pg("label_kind"), Some(Kind::Text));
-        assert_eq!(Kind::from_pg("vector"), None);
+        assert_eq!(Kind::from_pg("vector"), Some(Kind::Text));
+        assert_eq!(Kind::from_pg("tsvector"), None);
     }
 
     struct InsertBetween {

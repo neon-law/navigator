@@ -22,4 +22,4 @@ Code: `model::project_deadlines::Hearing`, `model::project_deadlines::HearingAtt
   enters Court date review as unverified.
 - **Client access** follows the Project's Brand and the Deadline's client visibility.
 
-Commands, the Hearings board, and hearing policy are in [Deadlines, Tasks, and calendars](../deadlines.md#hearings).
+Commands, the Court Dates board, and hearing policy are in [Deadlines, Tasks, and calendars](../deadlines.md#hearings).

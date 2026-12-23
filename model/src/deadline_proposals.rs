@@ -186,6 +186,13 @@ impl DraftInput {
 }
 
 impl Draft {
+    const fn sets_an_appearance(&self) -> bool {
+        matches!(
+            self.category,
+            Some(Category::Hearing | Category::StatusConference)
+        )
+    }
+
     /// Each saved region is normalized to the original page in top-left coordinates.
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.title.chars().count() > 200 || self.evidence.len() > 32 {
@@ -195,7 +202,7 @@ impl Draft {
             && (self.due_at.is_none()
                 || self.due_on.is_some()
                 || self.cutoff.is_some()
-                || self.category != Some(Category::Hearing)
+                || !self.sets_an_appearance()
                 || self.calendar_role != Some(CalendarRole::Hearing)
                 || self.calculation.is_some()
                 || !self.evidence.is_empty())
@@ -203,7 +210,7 @@ impl Draft {
             return Err("a reported date must be an unverified timed hearing");
         }
         if self.kind == Kind::CourtSetting
-            && (self.category != Some(Category::Hearing)
+            && (!self.sets_an_appearance()
                 || self.calendar_role != Some(CalendarRole::Hearing)
                 || self.due_at.is_none()
                 || self.due_on.is_some()

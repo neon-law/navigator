@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use super::workspace_root::Roots;
 use crate::document_sync::{
     ensure_document_path_is_safe, ensure_pull_target_is_safe, pull_target,
     raw_document_is_git_ignored, read_manifest, read_pointer,
@@ -25,6 +26,8 @@ pub(super) struct Project {
     pub(super) code: String,
     pub(super) status: String,
     repository_url: Option<String>,
+    #[serde(default)]
+    firm_id: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -44,8 +47,8 @@ struct CheckoutPreview {
 }
 
 /// Report the checkout state of the signed-in person's active Projects.
-async fn run_preview(host: &str, dir: &Path, verbose: bool) -> ExitCode {
-    match preview(host, dir, verbose).await {
+async fn run_preview(host: &str, roots: &Roots, verbose: bool) -> ExitCode {
+    match preview(host, roots, verbose).await {
         Ok(report) => {
             println!("{report}");
             ExitCode::SUCCESS
@@ -57,31 +60,35 @@ async fn run_preview(host: &str, dir: &Path, verbose: bool) -> ExitCode {
     }
 }
 
-async fn preview(host: &str, dir: &Path, verbose: bool) -> Result<String> {
-    if dir.is_dir() {
+async fn preview(host: &str, roots: &Roots, verbose: bool) -> Result<String> {
+    for dir in roots.all().iter().filter(|dir| dir.is_dir()) {
         let workspace = Box::pin(super::workspace_skills::sync(dir, host, true)).await?;
         print_workspace(&workspace, true, verbose);
     }
     let (base, token) = remote::resolve(Some(host))?;
     let projects = visible_projects(&base, &token).await?;
-    serde_json::to_string(&checkout_preview(dir, &base, projects)?)
+    serde_json::to_string(&checkout_preview(roots, &base, projects)?)
         .context("serialize checkout preview")
 }
 
 fn checkout_preview(
-    dir: &Path,
+    roots: &Roots,
     host: &str,
     projects: Vec<Project>,
 ) -> Result<Vec<CheckoutPreview>> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(metadata) => ensure!(metadata.is_dir(), "checkout root is not a directory"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).context("inspect checkout root"),
+    for dir in roots.all() {
+        match std::fs::symlink_metadata(dir) {
+            Ok(metadata) => ensure!(metadata.is_dir(), "checkout root is not a directory"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("inspect checkout root"),
+        }
     }
     let mut report = Vec::new();
     for project in projects {
-        let root = dir.join(&project.code);
-        let valid_code = model::workspace::is_valid_slug(&project.code);
+        let folder = roots.for_firm(project.firm_id);
+        let root = folder.as_ref().map(|dir| dir.join(&project.code));
+        let root = root.unwrap_or_default();
+        let valid_code = folder.is_ok() && model::workspace::is_valid_slug(&project.code);
         let checkout = match project.status.as_str() {
             "open" | "pitch" if !valid_code => CheckoutState::NeedsAttention,
             "open" | "pitch" => match std::fs::symlink_metadata(&root) {
@@ -209,30 +216,32 @@ async fn verified_navigator_source(root: &Path, source: &str) -> Result<String> 
 
 /// Synchronize participating active Projects once, keeping document hydration separate.
 pub async fn run_sync(host: &str, dir: Option<&Path>, dry_run: bool, verbose: bool) -> ExitCode {
-    let dir = match super::workspace_root::selected(dir) {
-        Ok(dir) => dir,
+    let roots = match super::workspace_root::for_host(dir, Some(host), !dry_run).await {
+        Ok(roots) => roots,
         Err(error) => {
             eprintln!("navigator: {error:#}");
             return ExitCode::from(2);
         }
     };
-    if let Err(error) = super::workspace_sessions::check(&dir, Some(host), dry_run).await {
-        eprintln!("navigator sync: {error:#}");
-        return if dry_run {
-            ExitCode::from(2)
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    crate::serving_host::learn(super::repoint::checkout_hosts(&dir)).await;
-    if let Err(error) = super::repoint::run(&dir, host, dry_run).await {
-        eprintln!("navigator sync: {error:#}");
-        return ExitCode::FAILURE;
+    for dir in roots.all() {
+        if let Err(error) = super::workspace_sessions::check(&dir, Some(host), dry_run).await {
+            eprintln!("navigator sync: {error:#}");
+            return if dry_run {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        crate::serving_host::learn(super::repoint::checkout_hosts(&dir)).await;
+        if let Err(error) = super::repoint::run(&dir, host, dry_run).await {
+            eprintln!("navigator sync: {error:#}");
+            return ExitCode::FAILURE;
+        }
     }
     if dry_run {
-        return run_preview(host, &dir, verbose).await;
+        return run_preview(host, &roots, verbose).await;
     }
-    match sync_once(host, None, &dir, verbose, None).await {
+    match sync_once(host, None, &roots, verbose, None).await {
         Ok(issues) if issues.is_empty() => ExitCode::SUCCESS,
         Ok(issues) => {
             for (project, error) in issues {
@@ -250,8 +259,8 @@ pub async fn run_sync(host: &str, dir: Option<&Path>, dry_run: bool, verbose: bo
 /// Finish opening a matter with its local checkout; retries use `navigator sync`.
 pub async fn sync_project(host: Option<&str>, code: &str, root: Option<&Path>) -> Result<()> {
     let (base, _) = remote::resolve(host)?;
-    let dir = super::workspace_root::selected(root)?;
-    sync_once(&base, Some(code), &dir, false, None)
+    let roots = super::workspace_root::for_host(root, Some(&base), true).await?;
+    sync_once(&base, Some(code), &roots, false, None)
         .await
         .and_then(|issues| {
             if let Some(issue) = issues.get(code) {
@@ -269,22 +278,19 @@ pub(super) async fn sync_release_checkouts(
     root: &Path,
     selected: &std::collections::BTreeSet<String>,
 ) -> Result<std::collections::BTreeMap<String, String>> {
-    sync_once(host, None, root, false, Some(selected)).await
+    sync_once(host, None, &root.into(), false, Some(selected)).await
 }
 
 async fn sync_once(
     host: &str,
     code: Option<&str>,
-    root: &Path,
+    roots: &Roots,
     verbose: bool,
     selected: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<std::collections::BTreeMap<String, String>> {
-    std::fs::create_dir_all(root)?;
-    ensure!(
-        !std::fs::symlink_metadata(root)?.is_symlink(),
-        "checkout root is a symlink"
-    );
-    let dir = root.canonicalize()?;
+    for dir in roots.all() {
+        ready(&dir)?;
+    }
     let (base, token) = remote::resolve(Some(host))?;
     let projects = visible_projects(&base, &token).await?;
     let mut issues = std::collections::BTreeMap::new();
@@ -297,7 +303,9 @@ async fn sync_once(
             if selected.is_none()
                 && project.status == "closed"
                 && model::workspace::is_valid_slug(&project.code)
-                && retained_checkout(&dir.join(&project.code), &base, &project.code)
+                && roots.for_firm(project.firm_id).is_ok_and(|dir| {
+                    retained_checkout(&dir.join(&project.code), &base, &project.code)
+                })
             {
                 eprintln!("Closed Project checkout retained: {}", project.code);
             }
@@ -307,7 +315,11 @@ async fn sync_once(
             continue;
         }
         matched = true;
-        if let Err(error) = sync_checkout(&dir, &project, &base, &token, selected.is_some()).await {
+        let synced = async {
+            let dir = ready(roots.for_firm(project.firm_id)?)?;
+            sync_checkout(&dir, &project, &base, &token, selected.is_some()).await
+        };
+        if let Err(error) = synced.await {
             issues.insert(project.code, format!("{error:#}"));
         }
     }
@@ -316,10 +328,22 @@ async fn sync_once(
         "opened Project is absent from the active participation inventory"
     );
     if selected.is_none() {
-        let workspace = Box::pin(super::workspace_skills::sync(&dir, host, false)).await?;
-        print_workspace(&workspace, false, verbose);
+        for dir in roots.all() {
+            let workspace = Box::pin(super::workspace_skills::sync(&dir, host, false)).await?;
+            print_workspace(&workspace, false, verbose);
+        }
     }
     Ok(issues)
+}
+
+/// Create a checkout root when it is missing and return its real path.
+fn ready(root: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(root).context("create checkout root")?;
+    ensure!(
+        !std::fs::symlink_metadata(root)?.is_symlink(),
+        "checkout root is a symlink"
+    );
+    root.canonicalize().context("resolve checkout root")
 }
 
 fn print_workspace(workspace: &super::workspace_skills::Report, dry_run: bool, verbose: bool) {
@@ -341,40 +365,126 @@ fn print_workspace(workspace: &super::workspace_skills::Report, dry_run: bool, v
     }
 }
 
-/// Keep polling until Ctrl-C. An unavailable Project does not stop the others.
-pub async fn run(dir: Option<&Path>, host: Option<&str>, checkouts_only: bool) -> ExitCode {
-    let dir = match super::workspace_root::selected(dir) {
-        Ok(dir) => dir,
-        Err(error) => {
-            eprintln!("navigator: {error:#}");
-            return ExitCode::from(2);
-        }
+/// One line of `project watch --json`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum WatchEvent<'a> {
+    /// Watching began on these folders.
+    Started { directories: &'a [PathBuf] },
+    /// One Project's state after a pass.
+    Project {
+        code: &'a str,
+        state: ProjectState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// Every Project in the pass was tried.
+    Pass { projects: usize },
+    /// No Project can sync until the person signs in.
+    SignInRequired { message: String },
+    /// The pass, or the watch itself, could not run.
+    Failed { message: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ProjectState {
+    /// The checkout is on the source main.
+    Synced,
+    /// Local work was kept, so the checkout did not move to the source main.
+    LocalWork,
+    NeedsAttention,
+}
+
+/// Where a pass left one checkout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Checkout {
+    Current,
+    LocalWork { behind: usize },
+    NoMain,
+}
+
+fn emit(json: bool, event: &WatchEvent) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(event).expect("events serialize")
+        );
+    }
+}
+
+fn failure_event(error: &anyhow::Error) -> WatchEvent<'static> {
+    let message = format!("{error:#}");
+    if remote::needs_sign_in(error) {
+        WatchEvent::SignInRequired { message }
+    } else {
+        WatchEvent::Failed { message }
+    }
+}
+
+fn project_event<'a>(code: &'a str, outcome: &Result<(Checkout, usize)>) -> WatchEvent<'a> {
+    let (state, message) = match outcome {
+        Err(error) => (ProjectState::NeedsAttention, Some(format!("{error:#}"))),
+        Ok((_, failed)) if *failed > 0 => (
+            ProjectState::NeedsAttention,
+            Some(format!("{failed} documents did not download")),
+        ),
+        Ok((Checkout::NoMain, _)) => (
+            ProjectState::NeedsAttention,
+            Some("origin has no main bookmark".into()),
+        ),
+        Ok((Checkout::LocalWork { behind }, _)) => (
+            ProjectState::LocalWork,
+            Some(format!("kept local work, behind by {behind}")),
+        ),
+        Ok((Checkout::Current, _)) => (ProjectState::Synced, None),
     };
-    match watch(&dir, host, checkouts_only).await {
+    WatchEvent::Project {
+        code,
+        state,
+        message,
+    }
+}
+
+/// Keep polling until Ctrl-C. An unavailable Project does not stop the others.
+/// `json` writes one [`WatchEvent`] per line to stdout for a program to read.
+pub async fn run(
+    dir: Option<&Path>,
+    host: Option<&str>,
+    checkouts_only: bool,
+    json: bool,
+) -> ExitCode {
+    let watched = async {
+        let roots = super::workspace_root::for_host(dir, host, true).await?;
+        watch(&roots, host, checkouts_only, json).await
+    };
+    match watched.await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            emit(json, &failure_event(&error));
             eprintln!("navigator: {error:#}");
             ExitCode::from(2)
         }
     }
 }
 
-async fn watch(dir: &Path, host: Option<&str>, checkouts_only: bool) -> Result<()> {
+async fn watch(roots: &Roots, host: Option<&str>, checkouts_only: bool, json: bool) -> Result<()> {
     remote::resolve(host)?;
     command(Path::new("."), "jj", &["--version"]).await?;
-    std::fs::create_dir_all(dir).context("create Project watch directory")?;
-    ensure!(
-        !std::fs::symlink_metadata(dir)?.is_symlink(),
-        "checkout root is a symlink"
-    );
-    let dir = dir
-        .canonicalize()
-        .context("resolve Project watch directory")?;
+    let directories = &roots
+        .all()
+        .iter()
+        .map(|root| ready(root))
+        .collect::<Result<Vec<_>>>()?;
     let mut copies = HashMap::new();
-    println!(
-        "Watching {} every 30 seconds. Press Ctrl-C to stop.",
-        dir.display()
-    );
+    if json {
+        emit(json, &WatchEvent::Started { directories });
+    } else {
+        for directory in directories {
+            println!("Watching {}", directory.display());
+        }
+        println!("Checking every 30 seconds. Press Ctrl-C to stop.");
+    }
     let mut interval = tokio::time::interval(INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -383,7 +493,8 @@ async fn watch(dir: &Path, host: Option<&str>, checkouts_only: bool) -> Result<(
         () = async {
             loop {
                 interval.tick().await;
-                if let Err(error) = poll(&dir, host, &mut copies, checkouts_only).await {
+                if let Err(error) = poll(roots, host, &mut copies, checkouts_only, json).await {
+                    emit(json, &failure_event(&error));
                     eprintln!("navigator: {error:#}");
                 }
             }
@@ -392,26 +503,32 @@ async fn watch(dir: &Path, host: Option<&str>, checkouts_only: bool) -> Result<(
 }
 
 async fn poll(
-    dir: &Path,
+    roots: &Roots,
     host: Option<&str>,
     copies: &mut HashMap<PathBuf, String>,
     checkouts_only: bool,
+    json: bool,
 ) -> Result<()> {
     let (base, token) = remote::resolve(host)?;
-    let projects = visible_projects(&base, &token).await?;
-    for project in projects
-        .into_iter()
-        .filter(|project| matches!(project.status.as_str(), "open" | "pitch"))
-    {
-        let result = if checkouts_only {
-            sync_checkout(dir, &project, &base, &token, false).await
-        } else {
-            update(dir, &project, &base, &token, copies).await
-        };
-        if let Err(error) = result {
+    let mut projects = visible_projects(&base, &token).await?;
+    projects.retain(|project| matches!(project.status.as_str(), "open" | "pitch"));
+    for project in &projects {
+        let outcome = async {
+            let dir = &ready(roots.for_firm(project.firm_id)?)?;
+            if checkouts_only {
+                let checkout = sync_checkout(dir, project, &base, &token, false).await?;
+                return Ok((checkout, 0));
+            }
+            update(dir, project, &base, &token, copies).await
+        }
+        .await;
+        emit(json, &project_event(&project.code, &outcome));
+        if let Err(error) = outcome {
             eprintln!("navigator: Project {}: {error:#}", project.code);
         }
     }
+    let projects = projects.len();
+    emit(json, &WatchEvent::Pass { projects });
     Ok(())
 }
 
@@ -423,14 +540,15 @@ pub(super) async fn visible_projects(base: &str, token: &str) -> Result<Vec<Proj
     serde_json::from_str(&body).context("read visible Projects")
 }
 
+/// Sync one Project and its documents; the count is the documents that failed.
 async fn update(
     dir: &Path,
     project: &Project,
     base: &str,
     token: &str,
     copies: &mut HashMap<PathBuf, String>,
-) -> Result<()> {
-    sync_checkout(dir, project, base, token, false).await?;
+) -> Result<(Checkout, usize)> {
+    let checkout = sync_checkout(dir, project, base, token, false).await?;
     let root = dir.join(&project.code);
     let code = &project.code;
     let client = DocumentClient::with_credential(base.to_owned(), token.to_owned(), code).await?;
@@ -439,15 +557,17 @@ async fn update(
         !std::fs::symlink_metadata(&blobs).is_ok_and(|metadata| metadata.is_symlink()),
         "refusing a symlinked blobs directory"
     );
+    let mut failed = 0;
     for pointer in crate::document_read::discover_pointers(&root)? {
         if let Err(error) = hydrate(&root, &pointer, &client, copies).await {
+            failed += 1;
             eprintln!(
                 "navigator: Project {code}, {}: {error:#}",
                 pointer.display()
             );
         }
     }
-    Ok(())
+    Ok((checkout, failed))
 }
 
 async fn sync_checkout(
@@ -456,7 +576,7 @@ async fn sync_checkout(
     base: &str,
     token: &str,
     release: bool,
-) -> Result<()> {
+) -> Result<Checkout> {
     let url = verified_project_origin(project, base, token).await?;
     if release {
         let root = dir.join(&project.code);
@@ -464,7 +584,7 @@ async fn sync_checkout(
             verify_release_remotes(&root, url)?;
         }
     }
-    update_checkout(dir, project, url, base).await?;
+    let outcome = update_checkout(dir, project, url, base).await?;
     if !release {
         let checkout = dir.join(&project.code);
         if let Err(error) =
@@ -474,7 +594,7 @@ async fn sync_checkout(
             eprintln!("navigator: Project {} mail route: {error:#}", project.code);
         }
     }
-    Ok(())
+    Ok(outcome)
 }
 
 pub(super) async fn verified_project_origin<'a>(
@@ -510,7 +630,7 @@ pub(super) async fn verified_project_origin<'a>(
     Ok(url)
 }
 
-async fn update_checkout(dir: &Path, project: &Project, url: &str, base: &str) -> Result<()> {
+async fn update_checkout(dir: &Path, project: &Project, url: &str, base: &str) -> Result<Checkout> {
     let root = dir.join(&project.code);
     ensure_checkout_exists(dir, project, url, base).await?;
     ensure!(
@@ -588,7 +708,8 @@ pub(super) async fn refresh_release_checkout(
             ],
         )
         .await?;
-        return advance_clean_checkout(root, branch, &previous).await;
+        advance_clean_checkout(root, branch, &previous).await?;
+        return Ok(());
     }
     ensure!(
         git_working_copy_clean(root).await?,
@@ -631,15 +752,15 @@ pub(super) async fn checkout_commit(root: &Path, revision: &str) -> Result<Strin
     Ok(output.trim().to_owned())
 }
 
-async fn advance_clean_checkout(root: &Path, code: &str, previous_main: &str) -> Result<()> {
+async fn advance_clean_checkout(root: &Path, code: &str, previous_main: &str) -> Result<Checkout> {
     let main = checkout_commit(root, "present(main@origin)").await?;
     let parent = checkout_commit(root, "parents(@)").await?;
     if main == parent {
-        return Ok(());
+        return Ok(Checkout::Current);
     }
     if main.is_empty() {
         eprintln!("Skipped {code}: origin has no main bookmark");
-        return Ok(());
+        return Ok(Checkout::NoMain);
     }
     let clean = git_working_copy_clean(root).await?;
     if clean
@@ -659,16 +780,14 @@ async fn advance_clean_checkout(root: &Path, code: &str, previous_main: &str) ->
             command(root, "jj", &["rebase", "-r", &source, "--onto", &main]).await?;
             if checkout_commit(root, "parents(@)").await? == main {
                 eprintln!("Updated {code}");
-                return Ok(());
+                return Ok(Checkout::Current);
             }
         }
     }
     let behind = checkout_commit(root, "main@origin ~ ::parents(@)").await?;
-    eprintln!(
-        "Skipped {code}: kept local checkout, behind by {}",
-        behind.lines().count()
-    );
-    Ok(())
+    let behind = behind.lines().count();
+    eprintln!("Skipped {code}: kept local checkout, behind by {behind}");
+    Ok(Checkout::LocalWork { behind })
 }
 
 async fn git_working_copy_clean(root: &Path) -> Result<bool> {
@@ -1203,6 +1322,7 @@ exec '{}' "$@"
             code: "matter".into(),
             status: "pitch".into(),
             repository_url: Some(origin.to_str().unwrap().into()),
+            firm_id: None,
         };
         Ok((project, origin, other))
     }
@@ -1319,7 +1439,7 @@ exec '{}' "$@"
             {"code": "closed-missing", "status": "closed"},
             {"code": "other-host", "status": "open"}
         ])).unwrap();
-        let report = checkout_preview(root, host, projects)?;
+        let report = checkout_preview(&root.into(), host, projects)?;
         assert_eq!(
             report
                 .iter()
@@ -1357,6 +1477,7 @@ exec '{}' "$@"
             code: code.into(),
             status: "open".into(),
             repository_url: url.map(str::to_owned),
+            firm_id: None,
         }
     }
 
@@ -1510,7 +1631,9 @@ exec '{}' "$@"
         );
         assert!(!root.exists(), "a dry run writes nothing");
         std::fs::create_dir_all(root.join("closed-matter")).unwrap();
-        let issues = sync_once(&host, None, &root, false, None).await.unwrap();
+        let issues = sync_once(&host, None, &root.as_path().into(), false, None)
+            .await
+            .unwrap();
         assert!(issues.contains_key("sample-matter"));
         assert!(root.join("AGENTS.md").is_file());
         assert!(root.join("closed-matter").is_dir());
@@ -1529,19 +1652,28 @@ exec '{}' "$@"
         assert!(format!("{error:#}")
             .contains("opened Project is absent from the active participation inventory"));
 
-        poll(&root, Some(&host), &mut HashMap::new(), false)
-            .await
-            .unwrap();
+        poll(
+            &root.as_path().into(),
+            Some(&host),
+            &mut HashMap::new(),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
 
         let link = temp.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
-        let error = sync_once(&host, None, &link, false, None)
+        let error = sync_once(&host, None, &link.as_path().into(), false, None)
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "checkout root is a symlink");
 
         let signed_out = Some("signed-out.example.test");
-        assert_eq!(run(Some(&root), signed_out, false).await, ExitCode::from(2));
+        assert_eq!(
+            run(Some(&root), signed_out, false, true).await,
+            ExitCode::from(2)
+        );
         assert_eq!(
             run_sync("signed-out.example.test", Some(&root), true, false).await,
             ExitCode::from(2)
@@ -1589,9 +1721,10 @@ exec '{}' "$@"
 
         sync_project(Some(&host), "matter", Some(&root)).await?;
         poll(
-            &root.canonicalize()?,
+            &root.canonicalize()?.as_path().into(),
             Some(&host),
             &mut HashMap::new(),
+            false,
             false,
         )
         .await?;
@@ -1607,8 +1740,11 @@ exec '{}' "$@"
         );
 
         // The watch reports that checkout on each pass and keeps running.
-        let watching =
-            tokio::time::timeout(Duration::from_millis(500), watch(&root, Some(&host), false));
+        let roots = root.as_path().into();
+        let watching = tokio::time::timeout(
+            Duration::from_millis(500),
+            watch(&roots, Some(&host), false, true),
+        );
         assert!(watching.await.is_err(), "the watch runs until interrupted");
         Ok(())
     }
@@ -1618,9 +1754,13 @@ exec '{}' "$@"
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("occupied");
         std::fs::write(&file, b"local work").unwrap();
-        let error = checkout_preview(&file, "https://site.example.test", Vec::new())
-            .err()
-            .unwrap();
+        let error = checkout_preview(
+            &file.as_path().into(),
+            "https://site.example.test",
+            Vec::new(),
+        )
+        .err()
+        .unwrap();
         assert_eq!(error.to_string(), "checkout root is not a directory");
     }
 
@@ -1691,8 +1831,13 @@ exec '{}' "$@"
             code: "Not A Code".into(),
             status: "open".into(),
             repository_url: Some(String::new()),
+            firm_id: None,
         }];
-        let report = checkout_preview(&missing, "https://site.example.test", projects)?;
+        let report = checkout_preview(
+            &missing.as_path().into(),
+            "https://site.example.test",
+            projects,
+        )?;
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].checkout, CheckoutState::NeedsAttention);
         assert!(!report[0].source_repository_configured);
@@ -1703,9 +1848,13 @@ exec '{}' "$@"
         std::fs::set_permissions(&blocked, std::os::unix::fs::PermissionsExt::from_mode(0o0))?;
         let hidden_from_this_user = std::fs::read_dir(&blocked).is_err();
         if hidden_from_this_user {
-            let error = checkout_preview(&hidden, "https://site.example.test", Vec::new())
-                .err()
-                .expect("expected error");
+            let error = checkout_preview(
+                &hidden.as_path().into(),
+                "https://site.example.test",
+                Vec::new(),
+            )
+            .err()
+            .expect("expected error");
             assert!(
                 format!("{error:#}").contains("inspect checkout root"),
                 "{error:#}"
@@ -1892,6 +2041,52 @@ exec '{}' "$@"
         Ok(())
     }
 
+    #[test]
+    fn json_events_name_each_state_a_reader_acts_on() {
+        let line = |event: &WatchEvent| serde_json::to_value(event).unwrap();
+        let project = |outcome| line(&project_event("sample", &outcome));
+        for (outcome, state, message) in [
+            (Ok((Checkout::Current, 0)), "synced", json!(null)),
+            (
+                Ok((Checkout::LocalWork { behind: 2 }, 0)),
+                "local_work",
+                json!("kept local work, behind by 2"),
+            ),
+            (
+                Ok((Checkout::NoMain, 0)),
+                "needs_attention",
+                json!("origin has no main bookmark"),
+            ),
+            (
+                Ok((Checkout::Current, 3)),
+                "needs_attention",
+                json!("3 documents did not download"),
+            ),
+            (Err(anyhow!("offline")), "needs_attention", json!("offline")),
+        ] {
+            let event = project(outcome);
+            assert_eq!(event["event"], "project");
+            assert_eq!(event["code"], "sample");
+            assert_eq!(event["state"], state);
+            assert_eq!(event["message"], message);
+        }
+        let directories = &[PathBuf::from("/synthetic")];
+        assert_eq!(
+            line(&WatchEvent::Started { directories }),
+            json!({"event": "started", "directories": directories})
+        );
+        assert_eq!(
+            line(&WatchEvent::Pass { projects: 1 }),
+            json!({"event": "pass", "projects": 1})
+        );
+        assert_eq!(line(&failure_event(&anyhow!("x")))["event"], "failed");
+        let signed_out = remote::resolve(Some("signed-out.example.test")).unwrap_err();
+        assert_eq!(
+            line(&failure_event(&signed_out))["event"],
+            "sign_in_required"
+        );
+    }
+
     #[tokio::test]
     async fn poll_checkouts_only_keeps_going_when_a_project_cannot_sync() {
         let inventory = json!([
@@ -1900,9 +2095,15 @@ exec '{}' "$@"
         ]);
         let (server, _login) = site(inventory).await;
         let root = tempfile::tempdir().expect("temp");
-        poll(root.path(), Some(&server.uri()), &mut HashMap::new(), true)
-            .await
-            .expect("poll continues");
+        poll(
+            &root.path().into(),
+            Some(&server.uri()),
+            &mut HashMap::new(),
+            true,
+            true,
+        )
+        .await
+        .expect("poll continues");
     }
 
     #[tokio::test]
@@ -2074,9 +2275,15 @@ exec '{}' "$@"
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("checkouts");
         std::fs::create_dir_all(&root).unwrap();
-        poll(&root, Some(&host), &mut HashMap::new(), true)
-            .await
-            .unwrap();
+        poll(
+            &root.as_path().into(),
+            Some(&host),
+            &mut HashMap::new(),
+            true,
+            false,
+        )
+        .await
+        .unwrap();
         let link = temp.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
         assert_eq!(
@@ -2108,7 +2315,9 @@ exec '{}' "$@"
         let manifest = root.join("closed-matter/navigator.yaml");
         std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
         std::fs::write(&manifest, "project:\n  name: closed-matter\n").unwrap();
-        let issues = sync_once(&host, None, &root, false, None).await.unwrap();
+        let issues = sync_once(&host, None, &root.as_path().into(), false, None)
+            .await
+            .unwrap();
         assert!(issues.is_empty(), "{issues:?}");
         assert!(manifest.is_file());
 
@@ -2116,7 +2325,7 @@ exec '{}' "$@"
         std::fs::write(&file, "").unwrap();
         std::env::set_var(crate::projects::workspace_root::WORKSPACE_ROOT_ENV, &file);
         assert_eq!(run_sync(&host, None, true, false).await, ExitCode::from(2));
-        assert_eq!(run(None, Some(&host), true).await, ExitCode::from(2));
+        assert_eq!(run(None, Some(&host), true, false).await, ExitCode::from(2));
     }
 
     #[tokio::test]
@@ -2181,8 +2390,63 @@ exec '{}' "$@"
         let error =
             sync_navigator_source(&file.join("below"), "https://forge.example.test/a/b.git").await;
         assert!(error.is_err());
-        let error = watch(&file.join("below"), Some("http://127.0.0.1:1"), true).await;
+        let error = watch(
+            &file.join("below").as_path().into(),
+            Some("http://127.0.0.1:1"),
+            true,
+            false,
+        )
+        .await;
         assert!(error.is_err());
+        Ok(())
+    }
+
+    /// Each Project uses its own Firm's folder. A folder this Mac cannot find
+    /// is reported on that Firm's Projects and does not stop the others.
+    #[tokio::test]
+    async fn projects_use_their_own_firms_folder() -> Result<()> {
+        let [first, second, project, other] = [1, 2, 3, 4].map(Uuid::from_u128);
+        let inventory = json!([
+            {"id": project, "code": "first-matter", "status": "open", "firm_id": first},
+            {"id": other, "code": "second-matter", "status": "open", "firm_id": second},
+            {"id": other, "code": "own-matter", "status": "open"},
+        ]);
+        let (server, _login) = site(inventory.clone()).await;
+        let host = server.uri();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let (default, folder) = (dir.join("default"), dir.join("first"));
+        for (root, code) in [
+            (&folder, "first-matter"),
+            (&default, "second-matter"),
+            (&default, "own-matter"),
+        ] {
+            std::fs::create_dir_all(root.join(code).join(".jj"))?;
+            let manifest = format!("project: {code}\nhost: {host}\n");
+            std::fs::write(root.join(code).join("navigator.yaml"), manifest)?;
+        }
+        let roots = Roots::from(default.as_path())
+            .with_firm(first, Ok(folder))
+            .with_firm(second, Err("no shared drive named \"Other Team\"".into()));
+
+        let report = checkout_preview(&roots, &host, serde_json::from_value(inventory)?)?;
+        let states: Vec<_> = report
+            .iter()
+            .map(|row| (&*row.code, &row.checkout))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("first-matter", &CheckoutState::Present),
+                ("own-matter", &CheckoutState::Present),
+                ("second-matter", &CheckoutState::NeedsAttention),
+            ]
+        );
+        let issues = sync_once(&host, None, &roots, false, None).await?;
+        assert!(issues["second-matter"].contains("Other Team"), "{issues:?}");
+        for code in ["first-matter", "own-matter"] {
+            assert!(issues[code].contains("no repository URL"), "{issues:?}");
+        }
         Ok(())
     }
 }

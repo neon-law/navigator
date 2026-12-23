@@ -43,10 +43,11 @@ value. Preserve external dates, appearances, and rows with mixed evidence for la
   appearance). Record a court hearing in the case timeline through the `case-timeline` skill. Use the confirmed Deadline
   for the hearing's calendar slot and reminders.
 - **What kind of date it is.** `--category` is `court` (a filing or response the court requires), `hearing` (a scheduled
-  appearance), `consult` (a scheduled consultation), `discovery` (a discovery request, response, disclosure, or cutoff),
-  `internal` (an internal docket date), or `tickler` (a follow-up reminder). A `hearing` role defaults to the `hearing`
-  category and an `internal` authority kind to `internal`; otherwise name the category. Court and discovery dates can
-  look alike by authority, and the category sets the row's fixed color on every mirrored Google Calendar.
+  appearance), `status_conference` (a court status conference, which is not a hearing), `consult` (a scheduled
+  consultation), `discovery` (a discovery request, response, disclosure, or cutoff), `internal` (an internal docket
+  date), or `tickler` (a follow-up reminder). A `hearing` role defaults to the `hearing` category and an `internal`
+  authority kind to `internal`; otherwise name the category. Court and discovery dates can look alike by authority, and
+  the category sets the row's fixed color on every mirrored Google Calendar.
 - **Preparation.** Record a draft or other preparation step as a Task with its own due date. Docket the filing date
   under its rule or order.
 - **Date or instant.** Use `--due-on YYYY-MM-DD` for an all-day Deadline in the matter’s time zone. Supply

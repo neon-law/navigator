@@ -129,6 +129,10 @@ pub trait VertexTokenSource: Send + Sync {
     async fn access_token(&self) -> Result<String, VertexError>;
 }
 
+/// The metadata server a workload on Google Cloud reads its own token from.
+pub const DEFAULT_METADATA_TOKEN_URL: &str =
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
+
 /// GKE metadata-server token source. A fresh token is fetched per request so
 /// a long-lived worker never silently reuses an expired credential.
 #[derive(Clone)]
@@ -207,7 +211,34 @@ impl VertexTokenSource for StaticTokenSource {
     }
 }
 
-/// Gemini `generateContent` transport.
+/// Which side of a search a text is on; the model embeds the two differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddingTask {
+    Document,
+    Query,
+}
+
+impl EmbeddingTask {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Document => "RETRIEVAL_DOCUMENT",
+            Self::Query => "RETRIEVAL_QUERY",
+        }
+    }
+}
+
+/// One text to embed, and the model the Firm chose for it.
+#[derive(Clone, Copy)]
+pub struct EmbeddingRequest<'a> {
+    pub project_id: &'a str,
+    pub location: &'a str,
+    pub model: &'a str,
+    pub dimensions: usize,
+    pub task: EmbeddingTask,
+    pub text: &'a str,
+}
+
+/// Gemini transport: `generateContent`, and `predict` for embeddings.
 #[derive(Clone)]
 pub struct GeminiVertexAdapter {
     client: reqwest::Client,
@@ -249,6 +280,57 @@ impl GeminiVertexAdapter {
             usage.map_err(Failure::from),
         );
         result
+    }
+
+    /// Embed one text. Vertex takes one text per call for
+    /// `gemini-embedding-001`, so the caller loops.
+    ///
+    /// # Errors
+    /// [`VertexError`] when the call fails or the reply does not hold exactly
+    /// the requested number of dimensions.
+    pub async fn embed(&self, request: &EmbeddingRequest<'_>) -> Result<Vec<f32>, VertexError> {
+        let started = Instant::now();
+        let result = self.send_embedding(request).await;
+        vertex::record(
+            Operation::Embeddings,
+            request.model,
+            started.elapsed(),
+            result
+                .as_ref()
+                .map(|(_, tokens)| TokenUsage {
+                    input: *tokens,
+                    output: None,
+                })
+                .map_err(Failure::from),
+        );
+        result.map(|(values, _)| values)
+    }
+
+    async fn send_embedding(
+        &self,
+        request: &EmbeddingRequest<'_>,
+    ) -> Result<(Vec<f32>, Option<u64>), VertexError> {
+        let token = self.token_source.access_token().await?;
+        let url = model_url(
+            self.base_url.as_deref(),
+            request.project_id,
+            request.location,
+            "google",
+            request.model,
+            "predict",
+        );
+        let body = serde_json::json!({
+            "instances": [{ "content": request.text, "task_type": request.task.as_str() }],
+            "parameters": { "outputDimensionality": request.dimensions, "autoTruncate": false }
+        });
+        let reply = post_json(&self.client, &url, &token, &body).await?;
+        let embedding = &reply["predictions"][0]["embeddings"];
+        let values: Vec<f32> = serde_json::from_value(embedding["values"].clone())
+            .map_err(|_| VertexError::InvalidModelOutput)?;
+        if values.len() != request.dimensions || values.iter().all(|value| *value == 0.0) {
+            return Err(VertexError::InvalidModelOutput);
+        }
+        Ok((values, embedding["statistics"]["token_count"].as_u64()))
     }
 
     async fn send(&self, request: &VertexRequest) -> Result<VertexResponse, VertexError> {
@@ -736,6 +818,53 @@ mod tests {
         assert_eq!(response.input_tokens, Some(7));
         assert_eq!(response.output_tokens, Some(3));
         assert_eq!(response.input_digest, "a".repeat(64));
+    }
+
+    #[tokio::test]
+    async fn an_embedding_reply_must_hold_the_dimensions_the_firm_chose() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/v1/projects/synthetic-project/locations/us-west4/publishers/google/models/embed-test:predict",
+            ))
+            .and(body_json(serde_json::json!({
+                "instances": [{ "content": "a passage", "task_type": "RETRIEVAL_DOCUMENT" }],
+                "parameters": { "outputDimensionality": 2, "autoTruncate": false }
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "predictions": [{ "embeddings": { "values": [0.5, 0.25], "statistics": { "token_count": 2 } } }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(serde_json::json!({
+                "instances": [{ "task_type": "RETRIEVAL_QUERY" }]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "predictions": [{ "embeddings": { "values": [0.5] } }]
+            })))
+            .mount(&server)
+            .await;
+        let adapter = GeminiVertexAdapter::new(Arc::new(StaticTokenSource::new("token")))
+            .expect("client")
+            .with_base_url(server.uri());
+        let passage = EmbeddingRequest {
+            project_id: "synthetic-project",
+            location: "us-west4",
+            model: "embed-test",
+            dimensions: 2,
+            task: EmbeddingTask::Document,
+            text: "a passage",
+        };
+        assert_eq!(adapter.embed(&passage).await.unwrap(), [0.5, 0.25]);
+        let question = EmbeddingRequest {
+            task: EmbeddingTask::Query,
+            ..passage
+        };
+        assert!(matches!(
+            adapter.embed(&question).await,
+            Err(VertexError::InvalidModelOutput)
+        ));
     }
 
     #[tokio::test]

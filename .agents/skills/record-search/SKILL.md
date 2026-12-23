@@ -29,6 +29,21 @@ Use `--record court` when the question concerns the court record. A fact found o
 statement is not in the court record. Discovery papers such as subpoenas are ordinarily not filed with the court, so
 their absence from the court record proves nothing about whether they exist.
 
+## Read the index before opening files
+
+Run `navigator project index --json` for every document and message with its date, kind, and a short summary. Narrow it
+with `--kind`, `--since`, `--until`, or `--query '<words>'`. To find where the record discusses something in other
+words, ask a question:
+
+```bash
+navigator project search --semantic '<question>'
+navigator project search '<words>' --semantic '<question>'
+```
+
+Both are finding aids. Open the named page and quote the document. A row marked stale has not been read since it
+changed. If semantic search is off for the Firm, continue with the exact search below. Neither supports an absence
+claim.
+
 ## Search the extracted text
 
 Use the deterministic Project search command. Quote the regex so the shell does not reinterpret it:

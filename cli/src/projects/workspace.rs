@@ -134,8 +134,9 @@ pub(super) async fn finish_at(
         .await
         .context("Forgejo primary review protection or Actions is incomplete")?;
     progress.verified.push("branch_protection");
-    let workspace = super::workspace_root::selected(workspace)?;
-    watch::sync_project(Some(base), code, Some(&workspace))
+    let roots = super::workspace_root::for_host(workspace, Some(base), true).await?;
+    let workspace = roots.for_firm(project.firm_id)?;
+    watch::sync_project(Some(base), code, Some(workspace))
         .await
         .context("local Jujutsu checkout is incomplete")?;
     progress.checkout = Some(workspace.join(code));
@@ -163,10 +164,7 @@ pub(super) async fn inspect(status: &serde_json::Value) -> serde_json::Value {
     let code = status["code"]
         .as_str()
         .filter(|code| model::projects::is_valid_code(code));
-    let checkout = super::workspace_root::selected(None)
-        .ok()
-        .zip(code)
-        .map(|(root, code)| root.join(code));
+    let checkout = code.and_then(|code| super::workspace_root::checkout(code).ok());
     let cwd = Path::new(".");
     let source = match remotes["origin"].as_str() {
         Some(origin) => tokio::time::timeout(Duration::from_secs(10), observed_main(cwd, origin))

@@ -1390,15 +1390,16 @@ lawyer lens, read from the same skeletons the gate checks.
 ## Local checkouts
 
 `navigator sync --host <host>` keeps the signed-in person's participating open and pitch Projects under the selected
-workspace root. Run Navigator from that directory for workspace operations. The default is `~/Navigator` . Set
-`NAVIGATOR_WORKSPACE_ROOT` to an absolute path or a path relative to your home directory to select another root. An
-explicit `--dir` takes precedence and resolves relative to the current directory. `navigator project create` and
-`navigator project scaffold --resume` sync new checkouts through this resolver; scaffold's `--dir` still selects its
-repository destination. `navigator sync` , `project create` , and `project watch` accept `--dir` for the root, and watch
-defaults to it. Each clone includes the Project's committed Agent Skills under `.agents/skills/` . `sync --dry-run`
-reports checkout presence separately from whether a source repository is configured, and the workspace drift below. It
-does not contact a forge, create the root, or change files. It reports retained closed checkouts that match the selected
-host. A failed checkout leaves the opened Project available for a sync retry.
+workspace root. Run Navigator from that directory for workspace operations. On a Mac, sync and watch keep each Project
+in its Firm's [Firm Shared Folder](glossary/firm-shared-folder.md) when that Firm names one. Otherwise the default is
+`~/Navigator` . Set `NAVIGATOR_WORKSPACE_ROOT` to an absolute path or a path relative to your home directory to select
+another root. An explicit `--dir` takes precedence and resolves relative to the current directory. `navigator project
+create` and `navigator project scaffold --resume` sync new checkouts through this resolver; scaffold's `--dir` still
+selects its repository destination. `navigator sync` , `project create` , and `project watch` accept `--dir` for the
+root, and watch defaults to it. Each clone includes the Project's committed Agent Skills under `.agents/skills/` . `sync
+--dry-run` reports checkout presence separately from whether a source repository is configured, and the workspace drift
+below. It does not contact a forge, create the root, or change files. It reports retained closed checkouts that match
+the selected host. A failed checkout leaves the opened Project available for a sync retry.
 
 Before changing files, sync checks the stored Navigator session for `--host` and each distinct `project.host` in the
 immediate Project checkouts. In a terminal, sync and fleet release review open browser sign-ins one at a time for
@@ -1415,8 +1416,12 @@ working-copy advancement. Unsafe paths skip the checkout. Closed checkouts stay 
 Run `navigator project watch --checkouts-only --host <host>` as a login or scheduled process to keep repositories
 current without downloading document revisions. It polls every 30 seconds and advances an empty working copy when its
 parent is the previous source main and the new main descends from it. Checkouts with local work still fetch verified
-remotes. `navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see
+remotes. Add `--json` to write one event per line for another program: `started`, `project`, `pass`, `sign_in_required`,
+and `failed`. `navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see
 individual workspace skill and link changes.
+
+The Mac app runs this command from a window. `scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI inside it.
+The app needs `jj` and `git` on the Mac.
 
 Run `navigator sync --source` to clone or refresh the Navigator source repository at `<root>/Navigator`. Use `--dry-run`
 to preview the destination without fetching. The source checkout uses its verified upstream and preserves local work.
@@ -1851,4 +1856,6 @@ source structures omitted from the new PDF. Resolve redaction annotations and op
 `--record` to file the checked copy as a separate internal Document.
 
 `navigator site document transcribe <pointer>` renders and OCRs each PDF page locally and files the text as a
-`transcript` revision. Use `--text-file` to file a reviewed UTF-8 transcript against the same source revision.
+`transcript` revision. Use `--text-file` to file a reviewed UTF-8 transcript against the same source revision. The site
+transcribes a scan that arrived as an email attachment by itself; see [Document index and semantic
+search](document-index.md).

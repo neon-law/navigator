@@ -22,7 +22,7 @@ Render calendar descriptions in readable English using the lawyer's notes and th
 - Keep private plans, firm records, operational details, and client content out of Git, PRs, comments, and captures.
 
 Use Cargo, isolated worktrees, focused TDD, and shared code. Follow the [Agent Skills](.agents/skills) and name domain
-tables from the glossary. The load-bearing members of the 32-crate workspace: `store` owns PostgreSQL-backed accessors
+tables from the glossary. The load-bearing members of the 34-crate workspace: `store` owns PostgreSQL-backed accessors
 and the graph; `model` holds the domain types, validators, and parsers that open no connection, which `store` and
 `cloud` re-export and the lean `navigator` links instead of them; `portal` is the mountable Axum application
 (authenticated API, inbound email, Dioxus server-side rendering); `webapp` is the Dioxus client bundle; `neon` is the

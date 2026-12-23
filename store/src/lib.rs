@@ -67,6 +67,7 @@ pub mod project_labels;
 pub use model::document_pointers;
 pub use model::pleading;
 pub mod attorney_calendars;
+pub mod document_index;
 pub mod document_retention;
 pub mod documents;
 pub mod drafts;
@@ -172,14 +173,11 @@ pub mod plan_metrics;
 pub mod plan_seeds;
 pub mod playbooks;
 pub mod postgres;
-/// Resumable batches that copy rows the PostgreSQL mirror never saw.
-/// The AGE relationship graph, projected from the mirrors and parity-checked
-/// against the Surreal conflict traversal.
+/// The AGE relationship graph, projected from the relational tables.
 pub mod postgres_graph;
 /// Read-only graph views over the AGE projection: the shapes behind the
 /// graph REST endpoints.
 pub mod postgres_graph_views;
-/// Best-effort PostgreSQL mirror of Surreal writes, with parity and reconcile.
 /// PostgreSQL schema history and deterministic parity artifacts.
 pub mod postgres_schema;
 pub mod posts;
@@ -224,7 +222,7 @@ pub mod sandbox_usage;
 pub mod seed;
 pub mod sent_emails;
 
-/// The store connection, over the `NAVIGATOR_SURREAL_*` contract.
+/// The store connection.
 pub mod application_store;
 pub mod billing_annotations;
 pub mod mcp_authorization_codes;

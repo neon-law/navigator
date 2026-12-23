@@ -1,6 +1,6 @@
 //! Write hearing objectives and outcome reports through the Deadline's Project.
 
-use axum::extract::{Path, State};
+use axum::extract::{FromRequest, Path, RawForm, State};
 use axum::response::Redirect;
 use axum::{Form, Json};
 use model::hearing_work::{
@@ -80,10 +80,31 @@ pub(crate) struct WorkForm {
     outside_scope: Option<String>,
     what_to_bring: Option<String>,
     stipulations: Option<String>,
-    paper_ids: Option<String>,
+    /// The File-Ready documents checked on the form, one `paper` pair each.
+    #[serde(skip)]
+    papers: Vec<String>,
 }
 
 impl WorkForm {
+    /// Read the posted form. A checked paper repeats its name, which a typed form cannot hold.
+    async fn read(raw: axum::body::Bytes) -> Result<Self, ApiError> {
+        let papers = url::form_urlencoded::parse(&raw)
+            .filter(|(name, _)| name == "paper")
+            .map(|(_, id)| id.into_owned())
+            .collect();
+        let request = axum::http::Request::post("/")
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(axum::body::Body::from(raw))
+            .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
+        let Form(form) = Form::<Self>::from_request(request, &())
+            .await
+            .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
+        Ok(Self { papers, ..form })
+    }
+
     fn into_brief(self) -> Result<Write, ApiError> {
         let brief = BriefInput {
             source_document_id: self
@@ -110,18 +131,15 @@ impl WorkForm {
             what_to_bring: self.what_to_bring,
             stipulations: self.stipulations,
             paper_ids: self
-                .paper_ids
-                .as_deref()
-                .unwrap_or_default()
-                .split(|c: char| c == ',' || c.is_whitespace())
-                .filter(|id| !id.is_empty())
-                .map(str::parse)
+                .papers
+                .iter()
+                .map(|id| id.parse())
                 .collect::<Result<_, _>>()
-                .map_err(|_| ApiError::DeadlineInvalid("use File-Ready document IDs".into()))?,
+                .map_err(|_| ApiError::DeadlineInvalid("choose File-Ready documents".into()))?,
         };
         let revision = HearingRevision {
             starts_at: self.brief_starts_at.ok_or_else(|| {
-                ApiError::DeadlineInvalid("reload the Hearing before saving the brief".into())
+                ApiError::DeadlineInvalid("reload the court date before saving the brief".into())
             })?,
             calendar_sequence: self.brief_sequence,
         };
@@ -136,12 +154,17 @@ pub(crate) async fn submit(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Path(deadline): Path<Uuid>,
-    Form(form): Form<WorkForm>,
+    RawForm(raw): RawForm,
 ) -> Result<Redirect, ApiError> {
+    let form = WorkForm::read(raw).await?;
     let row = store::project_deadlines::find_by_id(&state.application_store, deadline)
         .await
         .map_err(crate::deadlines_api::map_deadline)?
         .ok_or(ApiError::NotFound)?;
+    let project = crate::item_drawer::project(&state, row.project_id).await?;
+    let zone = store::projects::calendar_timezone(&state.application_store, &project)
+        .await
+        .map_err(crate::item_drawer::db_error)?;
     let request = match form.action.as_str() {
         "brief" => form.into_brief()?,
         "objectives" => Write::Objectives {
@@ -154,7 +177,7 @@ pub(crate) async fn submit(
         },
         "offer_coverage" => Write::OfferCoverage {
             offer_id: form.offer_id.ok_or_else(|| {
-                ApiError::DeadlineInvalid("reload the Hearing before offering coverage".into())
+                ApiError::DeadlineInvalid("reload the court date before offering coverage".into())
             })?,
             substitute: form
                 .substitute
@@ -162,7 +185,7 @@ pub(crate) async fn submit(
         },
         "accept_coverage" => Write::AcceptCoverage {
             offer_id: form.offer_id.ok_or_else(|| {
-                ApiError::DeadlineInvalid("reload the Hearing before accepting coverage".into())
+                ApiError::DeadlineInvalid("reload the court date before accepting coverage".into())
             })?,
         },
         "report" if form.appeared == Some(true) => {
@@ -170,11 +193,8 @@ pub(crate) async fn submit(
                 .next_at
                 .as_deref()
                 .filter(|date| !date.trim().is_empty())
-                .map(chrono::DateTime::parse_from_rfc3339)
-                .transpose()
-                .map_err(|_| {
-                    ApiError::DeadlineInvalid("include the next date's time-zone offset".into())
-                })?;
+                .map(|date| next_date(date, zone))
+                .transpose()?;
             Write::Report {
                 report: ReportInput {
                     mode: form.mode.unwrap_or_default(),
@@ -199,6 +219,21 @@ pub(crate) async fn submit(
     Ok(Redirect::to(&model::hearing_coverage::hearing_href(
         deadline,
     )))
+}
+
+/// The next date as the form posts it: local to the matter, unless it names its own offset.
+fn next_date(
+    raw: &str,
+    zone: chrono_tz::Tz,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, ApiError> {
+    use chrono::TimeZone as _;
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .or_else(|| {
+            let local = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M").ok()?;
+            Some(zone.from_local_datetime(&local).earliest()?.fixed_offset())
+        })
+        .ok_or_else(|| ApiError::DeadlineInvalid("That next date could not be read.".into()))
 }
 
 async fn apply(
@@ -302,5 +337,40 @@ mod tests {
             map_error(Error::Review(store::deadline_proposals::Error::NotFound)),
             ApiError::NotFound
         ));
+    }
+
+    #[tokio::test]
+    async fn the_form_carries_every_checked_paper() {
+        let (source, first, second) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let body = format!(
+            "action=brief&source_document_id={source}&brief_starts_at=2026-09-14T09%3A00%3A00%2B00%3A00\
+             &paper={first}&paper={second}"
+        );
+        let form = super::WorkForm::read(body.into()).await.ok().unwrap();
+        let super::Write::Brief { brief, .. } = form.into_brief().ok().unwrap() else {
+            panic!("the form saves the brief");
+        };
+        assert_eq!(brief.paper_ids, [first, second]);
+        let form = super::WorkForm::read(
+            format!("action=brief&source_document_id={source}&paper=lunch").into(),
+        );
+        assert!(form.await.ok().unwrap().into_brief().is_err());
+        assert!(
+            super::WorkForm::read("action=report&appeared=perhaps".into())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_next_date_is_local_to_the_matter() {
+        let zone = chrono_tz::America::New_York;
+        for raw in ["2030-01-08T09:30", "2030-01-08T09:30:00-05:00"] {
+            assert_eq!(
+                super::next_date(raw, zone).unwrap().to_rfc3339(),
+                "2030-01-08T09:30:00-05:00"
+            );
+        }
+        assert!(super::next_date("tomorrow", zone).is_err());
     }
 }

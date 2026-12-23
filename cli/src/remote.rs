@@ -50,13 +50,21 @@ pub fn resolve(host: Option<&str>) -> Result<(String, String)> {
         creds = credentials::load(&default_credentials_path())?;
     }
     let base = resolve_base(host, &creds)?;
-    let cred: &HostCredential = creds
-        .get(&base)
-        .ok_or_else(|| anyhow!("not logged in to {base} — run `navigator site login --host …`"))?;
+    let cred: &HostCredential = creds.get(&base).ok_or_else(|| NotLoggedIn(base.clone()))?;
     if cred.is_expired(now_secs()) {
         return Err(UploadSessionExpired(base).into());
     }
     Ok((base, cred.token.clone()))
+}
+
+/// No stored login for this deployment.
+#[derive(Debug, thiserror::Error)]
+#[error("not logged in to {0} — run `navigator site login --host …`")]
+struct NotLoggedIn(String);
+
+/// Whether signing in would resolve `error`: no stored login, or an expired one.
+pub(crate) fn needs_sign_in(error: &anyhow::Error) -> bool {
+    error.is::<NotLoggedIn>() || error.is::<UploadSessionExpired>()
 }
 
 /// Return only a current login keyed to this manifest host. Validation must
@@ -113,7 +121,7 @@ pub fn as_ci_project_code() -> Result<String> {
 
 /// `navigator site import <model> <file> [--overwrite] [--dry-run] [--as-ci]`
 /// — submit one standard seed YAML document to the logged-in deployment. The
-/// CLI deliberately reads no `SurrealDB` environment: authentication,
+/// CLI deliberately reads no database environment: authentication,
 /// authorization, lookup, and the typed write boundary all belong to the
 /// server.
 ///
@@ -3386,7 +3394,7 @@ async fn document_transcribe_from(
                 ));
             }
             (
-                crate::document_ocr::transcribe_pdf(&bytes)?,
+                document_text::ocr::transcribe_pdf(&bytes)?,
                 "machine",
                 "Machine-generated OCR; verify quotations against the source scan.",
             )
@@ -3450,15 +3458,10 @@ async fn upload_transcript(
 }
 
 fn transcript_slug(source_slug: &str) -> Result<String> {
-    let source = Path::new(source_slug);
-    let stem = source
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)
-        .context("source document has no filename stem")?;
-    if crate::media_transcribe::known_format(source).is_some() {
+    if crate::media_transcribe::known_format(Path::new(source_slug)).is_some() {
         return Ok(format!("transcripts/{source_slug}.transcript.md"));
     }
-    Ok(format!("transcripts/{stem}.transcript.md"))
+    document_text::ocr::transcript_slug(source_slug)
 }
 
 fn source_revision<'a>(
@@ -5068,8 +5071,8 @@ async fn resolve_entity_selection(
 /// the live site's `POST /app/api/projects`, the caller's own bearer token
 /// attached so the conflict attestation stays a personal act rather than a
 /// service credential's. The only CLI door onto `model::projects::open_matter`
-/// now runs over HTTP; there is no local-store equivalent that connects to
-/// `NAVIGATOR_SURREAL_*` directly, so this works against any deployment the
+/// now runs over HTTP; there is no equivalent that connects to the database
+/// directly, so this works against any deployment the
 /// operator has a login for, with no database connection required.
 ///
 /// Resolves `--client-email` to the client-of-record Person over

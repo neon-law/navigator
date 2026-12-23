@@ -207,7 +207,7 @@ enum Command {
         /// Approve an exact, locally signed, pointer-only advance of a saved release review.
         #[arg(long, requires = "bump", conflicts_with_all = ["dry_run", "draft"])]
         approve_review_head: Option<String>,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Navigator`).
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder on a Mac, then `~/Navigator`).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
@@ -1589,6 +1589,9 @@ pub enum ProjectsCmd {
         /// Keep repositories current without downloading document revisions.
         #[arg(long)]
         checkouts_only: bool,
+        /// Write one JSON event per line for another program to read.
+        #[arg(long)]
+        json: bool,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -2041,17 +2044,43 @@ pub enum ProjectsCmd {
         query: String,
         #[command(flatten)]
         host: HostOpt,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Navigator`).
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder on a Mac, then `~/Navigator`).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Emit matches as JSON.
         #[arg(long)]
         json: bool,
     },
+    /// Read the index of this Project's documents and messages: one row each,
+    /// with its date, kind, and a short summary. Read it before opening files.
+    #[command(args_conflicts_with_subcommands = true)]
+    Index {
+        #[command(subcommand)]
+        action: Option<IndexCmd>,
+        #[command(flatten)]
+        read: IndexArgs,
+    },
     /// Search extracted text in this Project's documents and notes.
+    ///
+    /// A pattern alone searches the local checkout. `--semantic` asks the site
+    /// for the passages closest in meaning to a question. With both, the
+    /// search is hybrid: each passage scores 1/(60 + its rank by meaning) plus
+    /// 1/(60 + its rank by words), and the highest totals come first.
     Search {
-        /// Regex pattern to match in extracted text.
-        pattern: String,
+        /// Regex pattern to match in extracted text. With `--semantic`, plain words to rank by as well.
+        #[arg(required_unless_present = "semantic")]
+        pattern: Option<String>,
+        /// Ask a question and return the passages that answer it, using the Firm's embedding model.
+        #[arg(long, value_name = "QUESTION", conflicts_with_all = ["dir", "ignore_case", "context", "record"])]
+        semantic: Option<String>,
+        /// Number of passages `--semantic` returns.
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(1..=25), requires = "semantic")]
+        limit: u8,
+        /// Project code for `--semantic`. Defaults to this checkout's.
+        #[arg(long, requires = "semantic")]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
         /// Project repository root. Defaults to the current directory.
         #[arg(long, default_value = ".")]
         dir: PathBuf,
@@ -2370,6 +2399,54 @@ pub enum DocumentsCmd {
         /// Emit the report as JSON.
         #[arg(long)]
         json: bool,
+    },
+}
+
+/// What `navigator project index` reads.
+#[derive(clap::Args)]
+pub struct IndexArgs {
+    /// Emit one compact JSON object per document. A field that is absent has
+    /// nothing to report; `visibility` appears only on a client-visible row.
+    #[arg(long)]
+    pub json: bool,
+    /// Show whole summaries and every key field, digest, and id.
+    #[arg(long)]
+    pub full: bool,
+    /// Keep one kind, such as `communication`, `transcript`, or `filing`.
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// Keep documents dated on or after this date.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    pub since: Option<chrono::NaiveDate>,
+    /// Keep documents dated on or before this date.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    pub until: Option<chrono::NaiveDate>,
+    /// Keep documents whose slug, kind, sources, summary, or key fields hold every one of these words.
+    #[arg(long)]
+    pub query: Option<String>,
+    /// Project code. Defaults to this checkout's.
+    #[arg(long)]
+    pub project: Option<String>,
+    #[command(flatten)]
+    pub host: HostOpt,
+}
+
+#[derive(Subcommand)]
+pub enum IndexCmd {
+    /// Ask the site to read stale documents again: those whose text changed,
+    /// or that another model summarized or embedded.
+    Refresh {
+        /// Read every document again, stale or not.
+        #[arg(long)]
+        all: bool,
+        /// Name the documents a refresh would read, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Project code. Defaults to this checkout's.
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
     },
 }
 
@@ -3190,7 +3267,7 @@ pub enum DeadlineCmd {
         owner: Option<String>,
         #[arg(long)]
         calendar_role: Option<String>,
-        /// `court`, `hearing`, `discovery`, `tickler`, or `internal`. An empty value clears it.
+        /// `court`, `hearing`, `status_conference`, `discovery`, `tickler`, or `internal`. An empty value clears it.
         #[arg(long)]
         category: Option<String>,
         #[arg(long)]
@@ -5203,7 +5280,16 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             dir,
             host,
             checkouts_only,
-        } => projects::watch::run(dir.as_deref(), host.host.as_deref(), checkouts_only).await,
+            json,
+        } => {
+            projects::watch::run(
+                dir.as_deref(),
+                host.host.as_deref(),
+                checkouts_only,
+                json,
+            )
+            .await
+        }
         ProjectsCmd::Sync {
             dry_run,
             yes,
@@ -5568,6 +5654,42 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             dir,
             json,
         } => projects::find::run(&query, host.host.as_deref(), dir.as_deref(), json).await,
+        ProjectsCmd::Index { action, read } => match action {
+            None => projects::document_index::list(read).await,
+            Some(IndexCmd::Refresh {
+                all,
+                dry_run,
+                project,
+                host,
+            }) => {
+                projects::document_index::refresh(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    all,
+                    dry_run,
+                )
+                .await
+            }
+        },
+        ProjectsCmd::Search {
+            pattern,
+            semantic: Some(question),
+            limit,
+            project,
+            host,
+            json,
+            ..
+        } => {
+            projects::document_index::search(
+                host.host.as_deref(),
+                project.as_deref(),
+                &question,
+                pattern.as_deref(),
+                limit,
+                json,
+            )
+            .await
+        }
         ProjectsCmd::Search {
             pattern,
             dir,
@@ -5575,13 +5697,14 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             context,
             json,
             record,
+            ..
         } => {
             if record.as_deref().is_some_and(|value| value != "court") {
                 eprintln!("navigator: project search: --record only accepts `court`");
                 ExitCode::from(2)
             } else {
                 projects::search::run(
-                    &pattern,
+                    &pattern.unwrap_or_default(),
                     &dir,
                     ignore_case,
                     context,

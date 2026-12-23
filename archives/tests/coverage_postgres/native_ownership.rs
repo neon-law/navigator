@@ -399,6 +399,97 @@ async fn clear_sdk_target(pool: &PgPool) {
         .unwrap();
 }
 
+async fn seed_document_passages(pg: &PostgresDb, project: Uuid) {
+    sqlx::query(
+        "INSERT INTO asset (project_id, storage_key, content_type, byte_size, sha256_hex, kind, slug)
+         VALUES ($1, 'synthetic/vector.txt', 'text/plain', 14, repeat('a', 64), 'exhibit', 'vector.txt')",
+    )
+    .bind(project)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO communication (id, project_id, channel, direction, body, occurred_at, inserted_at, updated_at)
+         VALUES (gen_random_uuid(), $1, 'note', 'internal', 'Synthetic note', now(), now(), now())",
+    )
+    .bind(project)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    let requests = store::document_index::requested(pg, 10).await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let reading = store::document_index::Reading {
+        has_text: true,
+        summary: "Synthetic summary".into(),
+        summarizer_version: "synthetic-v1".into(),
+        passages: vec![store::document_index::Passage {
+            page: Some(2),
+            start: 0,
+            end: 14,
+            text: "Synthetic text".into(),
+            embedding: Some(vec![0.5, -0.25, 0.125]),
+        }],
+        ..Default::default()
+    };
+    let embedding = store::document_index::Embedding {
+        model: "synthetic-embedding".into(),
+        dimensions: 3,
+    };
+    for request in requests {
+        assert!(
+            store::document_index::complete(pg, &request, &reading, Some(&embedding))
+                .await
+                .unwrap()
+        );
+    }
+}
+
+async fn assert_document_passages(pg: &PostgresDb, project: Uuid) {
+    let rows: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_array(
+             d.kind, d.summary, d.visibility, d.stale, d.source_roles, p.page, p.start_offset, p.end_offset, p.body,
+             p.embedding::text, p.embedding_model, p.embedding_version, p.embedding_dimensions)
+         FROM document_passage p JOIN document_index d ON p.document_index_id = d.id
+         WHERE d.project_id = $1 ORDER BY d.kind",
+    )
+    .bind(project)
+    .fetch_all(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        ["communication", "exhibit"].map(|kind| serde_json::json!([
+            kind,
+            "Synthetic summary",
+            "internal",
+            false,
+            if kind == "communication" {
+                vec!["note", "internal"]
+            } else {
+                Vec::new()
+            },
+            2,
+            0,
+            14,
+            "Synthetic text",
+            "[0.5,-0.25,0.125]",
+            "synthetic-embedding",
+            "passages-v1",
+            3
+        ])),
+    );
+    let enabled_index_triggers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_catalog.pg_trigger
+         WHERE tgenabled = 'O' AND (
+             (tgrelid = 'asset'::regclass AND tgname = 'asset_indexes_document') OR
+             (tgrelid = 'communication'::regclass AND tgname = 'communication_indexes_document'))",
+    )
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(enabled_index_triggers, 2);
+}
+
 struct PreparedTarget {
     pending: store::postgres::native_origin::recovery::PendingRecovery,
     before_origin: serde_json::Value,
@@ -508,6 +599,8 @@ async fn roundtrip(
     repeat: u8,
 ) {
     let domain = seed(source_pg).await;
+    seed_document_passages(source_pg, domain.retained).await;
+    assert_document_passages(source_pg, domain.retained).await;
     let empty_largeobject: i64 = sqlx::query_scalar("SELECT lo_create(0)::bigint")
         .fetch_one(source_pg.pool())
         .await
@@ -561,6 +654,7 @@ async fn roundtrip(
     };
     let target_pg = recovered.postgres();
     owned[target_index].1 = Some(target_pg.pool().clone());
+    assert_document_passages(target_pg, domain.retained).await;
     assert_chat_archive_boundary(source_pg, target_pg).await;
     assert_creation_evidence(source_pg, target_pg, before_origin).await;
     require_scope(target_pg, Family::Satellites).await.unwrap();

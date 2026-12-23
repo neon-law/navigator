@@ -10,6 +10,7 @@ members = [
     "cli",
     "deploy",
     "scorpio",
+    "desktop",
     "server",
     "neon",
     "webapp",
@@ -34,6 +35,7 @@ members = [
     "typesafe",
     "word",
     "geotime",
+    "document-text",
 ]
 
 [workspace.package]
@@ -262,6 +264,7 @@ webapp = { path = "webapp" }
 wiremock = "0.6"
 workflows = { path = "workflows" }
 workflows-service = { path = "workflows-service", default-features = false }
+document-text = { path = "document-text" }
 word = { path = "word" }
 # Native DBOS durable execution on PostgreSQL (docs/dbos-durability.md). Pinned
 # exactly: a minor release can change the system schema it migrates on launch.
@@ -316,4 +319,12 @@ opt-level = 1
 # packets on every `cargo test`; debug-built lopdf turns that into
 # minutes. Optimizing just lopdf keeps the suite honest and fast.
 [profile.dev.package.lopdf]
+opt-level = 3
+
+# OCR rotates and deskews full-resolution page images; unoptimized, one page
+# takes most of a minute.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.document-text]
 opt-level = 3

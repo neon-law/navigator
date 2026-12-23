@@ -98,6 +98,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
             ]
             .map(|page| AppNavLink::new(page.label(), page.path())),
         );
+        destinations.push(AppNavLink::new("Court Dates", HEARINGS_PATH));
     } else if role.is_firm_tier() {
         destinations.push(AppNavLink::new("Home", APP_TEAM_HREF));
     }
@@ -115,7 +116,6 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
             crate::workspace_documents::DOCUMENTS,
         ));
         destinations.push(AppNavLink::new("Billing", crate::billing_dashboard::PATH));
-        destinations.push(AppNavLink::new("Hearings", HEARINGS_PATH));
         destinations.push(AppNavLink::new(
             "Reports",
             crate::lawyer_dashboard::reports::PATH,
@@ -534,12 +534,12 @@ mod tests {
                 "Calendar",
                 "Deadlines",
                 "Tasks",
+                "Court Dates",
                 "Projects",
                 "Inbox",
                 "Contacts",
                 "Documents",
                 "Billing",
-                "Hearings",
                 "Reports",
                 "Notations",
                 "Profile",
