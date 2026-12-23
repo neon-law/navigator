@@ -2245,12 +2245,25 @@ pub enum ProjectEnvelopeCmd {
         /// File the completed PDF and certificate as internal Filings.
         #[arg(long)]
         filing: bool,
+        /// Require Navigator Lawyer Review and durable dispatch for a service proof.
+        #[arg(long, requires_all = ["filing", "field_spec"], conflicts_with_all = ["open", "onboarding"])]
+        service_proof: bool,
         /// The PDF is the engagement letter: file its completed copies as
         /// `onboarding` and record the retainer it was generated from, named
         /// as `<key>@<n>` or read from its onboarding draft. Pass it bare
         /// for a letter that pins no retainer.
         #[arg(long, value_name = "RETAINER|DRAFT", num_args = 0..=1, default_missing_value = "", conflicts_with = "filing")]
         onboarding: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Approve the exact service proof PDF, declarant, and fields and release it through DBOS.
+    ApproveServiceProof {
+        project_code: String,
+        envelope_id: uuid::Uuid,
+        /// Review digest printed when the unsent draft was prepared.
+        #[arg(long)]
+        review_digest: String,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -4001,6 +4014,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 dry_run,
                 open,
                 filing,
+                service_proof,
                 onboarding,
                 host,
             } => {
@@ -4016,9 +4030,13 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     projects::signature_packet::PdfFieldOptions {
                         spec: field_spec.as_deref(),
                         dry_run,
+                        service_proof,
                     },
                 )
                 .await
+            }
+            ProjectEnvelopeCmd::ApproveServiceProof { project_code, envelope_id, review_digest, host } => {
+                projects::status::approve_service_proof(host.host.as_deref(), &project_code, envelope_id, &review_digest).await
             }
             ProjectEnvelopeCmd::Status {
                 project_code,

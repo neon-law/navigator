@@ -29,7 +29,7 @@ pub fn descriptor() -> Value {
         "description": "The current state of one Project (matter) the signed-in caller \
                         participates in: its name/code/status, open and satisfied \
                         deadlines with their authority and source, the most recent \
-                        notation-workflow events, pending internal handoffs for firm-side callers, \
+                        notation-workflow events, pending internal handoffs and service-proof status for firm-side callers, \
                         and the participation ledger (each \
                         person's participation, whether they are the lawyer DRI, and \
                         whether they are the client DRI). A caller with no participation \
@@ -156,6 +156,16 @@ pub async fn call(
     });
     if let Some(handoffs) = pending_handoffs {
         response["structuredContent"]["pending_handoffs"] = json!(handoffs);
+    }
+    if viewer.is_firm_side() {
+        let pg = application_store
+            .postgres()
+            .await
+            .map_err(|error| ToolError::Database(error.to_string()))?;
+        let proofs = store::project_envelopes::service_proof::for_project(&pg, project.id)
+            .await
+            .map_err(|error| ToolError::Database(error.to_string()))?;
+        response["structuredContent"]["service_proofs"] = json!(proofs);
     }
     Ok(response)
 }

@@ -528,6 +528,7 @@ pub async fn prepare_pdf(
 pub struct PdfFieldOptions<'a> {
     pub spec: Option<&'a Path>,
     pub dry_run: bool,
+    pub service_proof: bool,
 }
 
 /// Prepare or preview a reviewed Project PDF with its signer-completed fields.
@@ -573,6 +574,9 @@ pub async fn prepare_pdf_with_fields(
         }
         if filing {
             request["filing"] = serde_json::json!(true);
+        }
+        if options.service_proof {
+            request["service_proof"] = serde_json::json!(true);
         }
         if let Some(retainer) = onboarding {
             request["kind"] = serde_json::json!("onboarding");
@@ -869,6 +873,12 @@ async fn submit_draft(
             None => eprintln!("DocuSign field readback is unavailable. Review the saved draft before sending."),
         }
     }
+    if let Some(digest) = value["reviewDigest"].as_str() {
+        println!("Review the exact PDF, declarant, and fields before approving the service proof.");
+        println!("{}", serde_json::to_string_pretty(&value["review"])?);
+        println!("Review digest: {digest}");
+        return Ok(());
+    }
     if let Some(url) = value["senderViewUrl"].as_str() {
         println!("review and send in DocuSign: {url}");
         if open {
@@ -921,6 +931,7 @@ mod tests {
             PdfFieldOptions {
                 spec: Some(&spec),
                 dry_run: true,
+                service_proof: false,
             },
         )
         .await;
@@ -938,6 +949,7 @@ mod tests {
             PdfFieldOptions {
                 spec: Some(&spec),
                 dry_run: false,
+                service_proof: false,
             },
         )
         .await;
@@ -1695,7 +1707,10 @@ mod tests {
             "POST",
             "/app/api/envelopes",
             200,
-            serde_json::json!({"envelopeId": "e-1", "status": "created", "fieldsVerified": true}),
+            serde_json::json!({
+                "envelopeId": "e-1", "status": "created", "fieldsVerified": true,
+                "reviewDigest": "a".repeat(64), "review": {"document_name": "form.pdf"}
+            }),
         )
         .await;
         let dir = tempfile::tempdir().unwrap();
@@ -1725,6 +1740,7 @@ mod tests {
             PdfFieldOptions {
                 spec: Some(&fields),
                 dry_run: false,
+                service_proof: true,
             },
         )
         .await;
@@ -1733,6 +1749,7 @@ mod tests {
         let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
         assert_eq!(sent["reviewed_form"]["form_id"], "SAMPLE-01");
         assert_eq!(sent["filing"], true);
+        assert_eq!(sent["service_proof"], true);
         let nameless = prepare_pdf(
             Some(&host),
             "matter",

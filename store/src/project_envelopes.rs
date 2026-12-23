@@ -7,6 +7,8 @@ use uuid::Uuid;
 
 use crate::postgres::PostgresDb;
 
+pub mod service_proof;
+
 /// Envelope evidence returned by the Firm's configured DocuSign account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,9 +74,19 @@ pub async fn observe(
              THEN jsonb_strip_nulls(jsonb_build_object('navigatorPacket',true,'navigatorFiling',
                 coalesce(project_envelope.evidence->'navigatorFiling','false'::jsonb),
                 'navigatorKind',project_envelope.evidence->'navigatorKind',
-                'navigatorRetainer',project_envelope.evidence->'navigatorRetainer'))
+                'navigatorRetainer',project_envelope.evidence->'navigatorRetainer',
+                'serviceProofReview',project_envelope.evidence->'serviceProofReview',
+                'serviceProofApproval',project_envelope.evidence->'serviceProofApproval'))
              ELSE '{}'::jsonb END
-         WHERE project_envelope.observed_at<=excluded.observed_at AND
+         WHERE project_envelope.observed_at<=excluded.observed_at
+           AND (NOT (project_envelope.evidence ? 'serviceProofReview')
+             OR CASE project_envelope.evidence->>'status'
+               WHEN 'created' THEN true
+               WHEN 'sent' THEN excluded.evidence->>'status' <> 'created'
+               WHEN 'delivered' THEN excluded.evidence->>'status' NOT IN ('created','sent')
+               WHEN 'signed' THEN excluded.evidence->>'status' NOT IN ('created','sent','delivered')
+               ELSE project_envelope.evidence->>'status'=excluded.evidence->>'status'
+             END) AND
            (project_envelope.project_id=excluded.project_id OR EXISTS (
              SELECT 1 FROM signature s JOIN notation n ON n.id=s.notation_id
              WHERE s.provider='docusign' AND s.provider_id=excluded.envelope_id::text

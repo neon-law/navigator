@@ -76,6 +76,46 @@ pub async fn refresh_envelopes(
     }
 }
 
+pub async fn approve_service_proof(
+    host: Option<&str>,
+    project: &str,
+    envelope: uuid::Uuid,
+    review_digest: &str,
+) -> ExitCode {
+    let result: Result<()> = async {
+        let (base, token) = remote::resolve(host)?;
+        let project = surfaces::resolve_project_id(&base, &token, project).await?;
+        let client = remote::authenticated_client_builder(&base)?
+            .timeout(Duration::from_secs(120))
+            .build()?;
+        let response = client
+            .post(format!(
+                "{base}/app/api/projects/{project}/envelopes/{envelope}/approve-service-proof"
+            ))
+            .bearer_auth(token)
+            .json(&serde_json::json!({"review_digest": review_digest}))
+            .send()
+            .await?;
+        let status = response.status();
+        let value: serde_json::Value = response.json().await?;
+        anyhow::ensure!(
+            status.is_success(),
+            "{status}: {}",
+            value["message"].as_str().unwrap_or("approval refused")
+        );
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("navigator project envelope approve-service-proof: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 async fn read_envelopes(
     base: &str,
     token: &str,
@@ -508,6 +548,34 @@ mod envelope_tests {
             .await
             .unwrap();
         assert_eq!(result["status"], "sent");
+    }
+
+    #[tokio::test]
+    async fn service_proof_approval_sends_the_exact_digest_to_the_scoped_door() {
+        let project = uuid::Uuid::now_v7();
+        let envelope = uuid::Uuid::now_v7();
+        let (server, _login) = crate::projects::test_login::site(
+            serde_json::json!([{"id": project, "code": "synthetic"}]),
+        )
+        .await;
+        let door =
+            format!("/app/api/projects/{project}/envelopes/{envelope}/approve-service-proof");
+        let digest = "a".repeat(64);
+        Mock::given(method("POST"))
+            .and(path(door))
+            .and(wiremock::matchers::body_json(
+                serde_json::json!({"review_digest": digest}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"status": "sent"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            approve_service_proof(Some(&server.uri()), "synthetic", envelope, &digest).await,
+            ExitCode::SUCCESS
+        );
     }
 
     #[tokio::test]

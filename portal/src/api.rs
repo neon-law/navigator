@@ -1649,6 +1649,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/projects/{id}/envelopes/{envelope_id}/approve-service-proof",
+            post(crate::service_proof_dispatch::approve),
+        ),
+        (
+            "POST",
             "/app/api/projects/{id}/envelopes/refresh",
             post(refresh_project_envelopes),
         ),
@@ -5150,7 +5155,11 @@ async fn put_project_jurisdiction(
 /// every tier by the participation ledger with no short-circuit (ENG-81), and
 /// `is_firm_side` keeps a lawyer who holds a client-side row on their own
 /// matter in the client lens rather than handing them the firm's notes.
-async fn participates_as_firm(state: &ApiState, lawyer: &LawyerSession, project_id: Uuid) -> bool {
+pub(crate) async fn participates_as_firm(
+    state: &ApiState,
+    lawyer: &LawyerSession,
+    project_id: Uuid,
+) -> bool {
     store::access::matter_viewer(
         &state.application_store,
         lawyer.0.person_id,
@@ -7148,6 +7157,17 @@ async fn lookup_project_envelope(
 ) -> Result<Response, ApiError> {
     if !participates_as_firm(&state, &lawyer, id).await {
         return Err(ApiError::NotFound);
+    }
+    let pg = state
+        .application_store
+        .postgres()
+        .await
+        .map_err(crate::signature_adoption::internal)?;
+    if let Some(proof) = store::project_envelopes::service_proof::find(&pg, id, envelope_id)
+        .await
+        .map_err(crate::signature_adoption::internal)?
+    {
+        return Ok(Json(proof).into_response());
     }
     let (envelope, notation) = read_project_envelope(&state, id, envelope_id).await?;
     let mut envelope = crate::signature_status::project_envelope_json(

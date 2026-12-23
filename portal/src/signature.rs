@@ -2385,6 +2385,113 @@ impl DocuSignSignatureProvider {
         Ok(packet_placements_match(expected, &actual["signers"]))
     }
 
+    async fn service_proof_request(
+        &self,
+        method: reqwest::Method,
+        envelope: Uuid,
+        suffix: &str,
+    ) -> Result<reqwest::RequestBuilder, SignatureError> {
+        let url = self.request_url(&format!(
+            "v2.1/accounts/{}/envelopes/{envelope}{suffix}",
+            self.account_id
+        ))?;
+        Ok(self
+            .http
+            .request(method, url)
+            .timeout(std::time::Duration::from_secs(15))
+            .bearer_auth(self.bearer_token().await?))
+    }
+
+    pub(crate) async fn lock_service_proof(
+        &self,
+        envelope: Uuid,
+    ) -> Result<String, SignatureError> {
+        let response: serde_json::Value = self
+            .service_proof_request(reqwest::Method::POST, envelope, "/lock")
+            .await?
+            .json(&serde_json::json!({
+                "lockType": "edit", "lockedByApp": "Navigator", "lockDurationInSeconds": "300"
+            }))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| SignatureError::Unreachable)?
+            .json()
+            .await
+            .map_err(|_| SignatureError::Unreachable)?;
+        let token = response["lockToken"]
+            .as_str()
+            .filter(|token| !token.is_empty())
+            .ok_or(SignatureError::Unreachable)?;
+        Ok(serde_json::json!({"lockToken": token}).to_string())
+    }
+
+    pub(crate) async fn unlock_service_proof(&self, envelope: Uuid, lock: &str) {
+        if let Ok(request) = self
+            .service_proof_request(reqwest::Method::DELETE, envelope, "/lock")
+            .await
+        {
+            // The provider also expires the lock if this response is lost.
+            let _ = request.header("X-DocuSign-Edit", lock).send().await;
+        }
+    }
+
+    pub(crate) async fn dispatch_locked_service_proof(
+        &self,
+        envelope: Uuid,
+        lock: &str,
+    ) -> Result<(), SignatureError> {
+        let response: serde_json::Value = self
+            .service_proof_request(reqwest::Method::PUT, envelope, "")
+            .await?
+            .header("X-DocuSign-Edit", lock)
+            .json(&serde_json::json!({"status": "sent"}))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| SignatureError::Unreachable)?
+            .json()
+            .await
+            .map_err(|_| SignatureError::Unreachable)?;
+        if response["envelopeId"] == serde_json::json!(envelope)
+            && response["errorDetails"]["errorCode"]
+                .as_str()
+                .is_none_or(str::is_empty)
+        {
+            Ok(())
+        } else {
+            Err(SignatureError::Unreachable)
+        }
+    }
+
+    pub(crate) async fn verify_service_proof(
+        &self,
+        envelope_id: Uuid,
+        review: &store::project_envelopes::service_proof::Review,
+    ) -> Result<bool, SignatureError> {
+        let id = SignatureRequestId(envelope_id.to_string());
+        let actual = self
+            .notation_envelope_json(&id, "/recipients?include_tabs=true")
+            .await?;
+        let Some(groups) = actual.as_object() else {
+            return Ok(false);
+        };
+        let expected = &review.recipients["signers"];
+        if groups.iter().any(|(key, recipients)| {
+            key != "signers"
+                && recipients
+                    .as_array()
+                    .is_some_and(|entries| !entries.is_empty())
+        }) || !packet_placements_match(expected, &actual["signers"])
+            || expected[0]["name"] != actual["signers"][0]["name"]
+            || expected[0]["routingOrder"] != actual["signers"][0]["routingOrder"]
+        {
+            return Ok(false);
+        }
+        let pdf = self.get_envelope_document(&id.0, "1").await?;
+        Ok(store::documents::sha256_hex(&pdf) == review.pdf_sha256)
+    }
+
     pub(crate) async fn packet_sender_view(
         &self,
         envelope_id: Uuid,

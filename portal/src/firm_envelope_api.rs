@@ -435,6 +435,8 @@ pub(super) struct PacketDraft {
     project_id: Option<Uuid>,
     #[serde(default)]
     filing: bool,
+    #[serde(default)]
+    service_proof: bool,
     /// `onboarding` when the PDF is an engagement letter, so its completed
     /// copies are filed as one rather than unclassified.
     #[serde(default)]
@@ -663,6 +665,18 @@ pub(super) async fn create_packet_draft(
             message,
         ));
     }
+    if input.service_proof
+        && (!input.filing
+            || input.reviewed_form.is_none()
+            || input.signers.len() != 1
+            || !input.tabs.iter().any(|tab| tab.field == "signature"))
+    {
+        return Ok(refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_service_proof",
+            "A service proof requires a reviewed filing PDF and the declarant’s signature.",
+        ));
+    }
     if input.filing && input.project_id.is_none() {
         return Ok(refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -754,6 +768,18 @@ pub(super) async fn create_packet_draft(
     } else {
         None
     };
+    let review = input
+        .service_proof
+        .then(|| store::project_envelopes::service_proof::Review {
+            pdf_sha256: input
+                .reviewed_form
+                .as_ref()
+                .expect("reviewed service proof")
+                .sha256
+                .clone(),
+            document_name: input.document_name.clone(),
+            recipients: body["recipients"].clone(),
+        });
     let envelope_id = provider
         .create_packet_draft(&body)
         .await
@@ -780,6 +806,24 @@ pub(super) async fn create_packet_draft(
                 "The draft could not be linked to this Project in the owning account",
             ));
         }
+        if let Some(review) = &review {
+            if !store::project_envelopes::service_proof::record_review(
+                &pg,
+                project.id,
+                account,
+                envelope_id,
+                review,
+            )
+            .await
+            .map_err(internal)?
+            {
+                return Ok(refusal(
+                    StatusCode::CONFLICT,
+                    "envelope_review_conflict",
+                    "The service proof review could not be attached to this draft.",
+                ));
+            }
+        }
         let pin = input.pin().unwrap_or_default();
         if pin != store::project_envelopes::PacketPin::default() {
             store::project_envelopes::record_packet_pin(
@@ -802,6 +846,19 @@ pub(super) async fn create_packet_draft(
             .await
             .ok()
     };
+    if let Some(review) = &review {
+        return Ok((
+            StatusCode::CREATED,
+            Json(json!({
+                "envelopeId": envelope_id,
+                "status": "created",
+                "reviewDigest": review.digest(),
+                "review": review,
+                "fieldsVerified": fields_verified,
+            })),
+        )
+            .into_response());
+    }
     let sender_view_url = provider.packet_sender_view(envelope_id, &return_url).await;
     let sender_view_url = match sender_view_url {
         Ok(url) => Some(url),

@@ -176,6 +176,8 @@ fn matter_fact_grid(view: &LawyerDetailView) -> Element {
 pub struct EnvelopeRow {
     pub id: String,
     pub status: String,
+    #[serde(default)]
+    pub next_action: Option<String>,
     pub documents: Vec<String>,
     pub signers: Vec<String>,
 }
@@ -1100,25 +1102,37 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         .as_ref()
         .filter(|_| active_tab == MatterTab::Documents && role.is_lawyer_tier())
     {
-        Some(pg) => store::project_envelopes::for_project(pg, id)
-            .await
-            .map_err(server_error)?
-            .into_iter()
-            .map(|envelope| EnvelopeRow {
-                id: envelope.envelope_id.to_string(),
-                status: envelope.status,
-                documents: envelope
-                    .envelope_documents
-                    .into_iter()
-                    .map(|doc| doc.name)
-                    .collect(),
-                signers: envelope
-                    .signers
-                    .into_iter()
-                    .map(|s| format!("{} ({})", s.name, s.status))
-                    .collect(),
-            })
-            .collect(),
+        Some(pg) => {
+            let proofs = store::project_envelopes::service_proof::for_project(pg, id)
+                .await
+                .map_err(server_error)?
+                .into_iter()
+                .map(|proof| (proof.envelope_id, proof))
+                .collect::<std::collections::HashMap<_, _>>();
+            store::project_envelopes::for_project(pg, id)
+                .await
+                .map_err(server_error)?
+                .into_iter()
+                .map(|envelope| {
+                    let proof = proofs.get(&envelope.envelope_id);
+                    EnvelopeRow {
+                        id: envelope.envelope_id.to_string(),
+                        status: proof.map_or(envelope.status, |proof| proof.status.clone()),
+                        next_action: proof.map(|proof| proof.next_action.to_owned()),
+                        documents: envelope
+                            .envelope_documents
+                            .into_iter()
+                            .map(|doc| doc.name)
+                            .collect(),
+                        signers: envelope
+                            .signers
+                            .into_iter()
+                            .map(|s| format!("{} ({})", s.name, s.status))
+                            .collect(),
+                    }
+                })
+                .collect()
+        }
         None => Vec::new(),
     };
     let notations = if active_tab == MatterTab::Documents {
@@ -1828,6 +1842,9 @@ pub fn LawyerProjectDetail() -> Element {
                                         li { key: "{envelope.id}",
                                             code { "{envelope.id}" }
                                             " — {envelope.status}"
+                                            if let Some(action) = &envelope.next_action {
+                                                div { "{action}" }
+                                            }
                                             for document in &envelope.documents {
                                                 div { "{document}" }
                                             }

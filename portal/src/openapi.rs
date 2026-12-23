@@ -122,6 +122,11 @@ fn add_packet_draft_operation(document: &mut Value) {
             "firm": { "type": "string", "format": "uuid" },
             "project_id": { "type": "string", "format": "uuid" },
             "filing": { "type": "boolean", "default": false, "description": "File both completed PDFs as internal Filings. Requires project_id." },
+            "service_proof": { "type": "boolean", "default": false, "description": "Create a service proof with one declarant and return a review digest for Navigator approval. Requires filing and reviewed_form." },
+            "reviewed_form": { "type": "object", "required": ["court_profile", "form_id", "revision", "sha256"], "properties": {
+              "court_profile": { "type": "string" }, "form_id": { "type": "string" },
+              "revision": { "type": "string" }, "sha256": { "type": "string" }
+            } },
             "kind": { "type": "string", "enum": ["onboarding"], "description": "File both completed PDFs as the engagement's `onboarding` copies. Requires project_id; not with filing." },
             "retainer": { "type": "string", "description": "The retainer revision (`<key>@<n>`) the engagement letter was generated from, recorded on the Project envelope and on the filed copies. Implies kind `onboarding`." },
             "subject": { "type": "string", "maxLength": 100 },
@@ -134,7 +139,7 @@ fn add_packet_draft_operation(document: &mut Value) {
           }
         } } } },
         "responses": {
-          "201": { "description": "`envelopeId`, `status` (`created`), and `senderViewUrl`" },
+          "201": { "description": "`envelopeId`, `status` (`created`), and `senderViewUrl` or the service proof’s `reviewDigest` and `review`" },
           "401": { "description": "No authenticated session" },
           "403": { "description": "Lawyer tier required" },
           "404": { "description": "The Project is unavailable or outside the caller's scope" },
@@ -6080,8 +6085,30 @@ fn canonical_document(base: &str) -> Value {
               { "name": "envelope_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],
             "responses": {
-              "200": { "description": "Current provider status, timestamps and ordered signers" },
+              "200": { "description": "Current provider status, timestamps and ordered signers, or saved service proof status and review evidence" },
               "404": { "description": "Envelope unavailable or outside this Project" }
+            }
+          }
+        },
+        "/app/api/projects/{id}/envelopes/{envelope_id}/approve-service-proof": {
+          "post": {
+            "summary": "Approve the reviewed service proof and release it through DBOS",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "envelope_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["review_digest"],
+              "properties": { "review_digest": { "type": "string" } },
+              "additionalProperties": false
+            } } } },
+            "responses": {
+              "200": { "description": "Saved service proof status and approval evidence" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Interactive Lawyer tier required" },
+              "404": { "description": "Service proof unavailable to the caller" },
+              "409": { "description": "The PDF, signer, fields or review digest changed" },
+              "503": { "description": "Check the saved envelope and reconcile its dispatch before retrying" }
             }
           }
         },
