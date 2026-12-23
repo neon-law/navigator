@@ -202,9 +202,10 @@ names ending in `.partial`, because the uploader re-copies the in-progress segme
   hours, no `wal/` object is younger than 30 minutes, a `gap/` object is newer than the newest `_COMPLETE`, or the
   bucket cannot be read. The web application's `PostgresBackupMonitor` DBOS workflow checks every 10 minutes and posts
   those problems to `SLACK_OPS_CHANNEL_ID`. It also posts when slot `navigator_wal_archive` is missing, inactive, or not
-  `reserved`, when a base backup Job failed in 26 hours, when a weekly restore drill Job failed in 8 days, when the
-  `receive` container restarted in the last hour, when the probe has not run in 30 minutes, or when a source cannot be
-  read. An unchanged set of problems posts once per UTC day. The monitor runs where the row namespace holds
+  `reserved`, when a base backup Job failed in 26 hours, when the newest completed weekly drill in the last 8 days
+  failed, when the `receive` container restarted in the last hour, when the probe has not run in 30 minutes, or when a
+  source cannot be read. A successful retry from the weekly CronJob clears a previous drill failure. A DBOS delivery
+  workflow sends one alert per set of problems per UTC day. The monitor runs where the row namespace holds
   `navigator-postgres-archive` and the deployment has its Slack bot. Web never reads the backup bucket: the
   `navigator-postgres-backup-monitor` Role lets it list pods and Jobs in the namespace.
 - **Retention** is the bucket's lifecycle rule. Keep at least two base backups and all WAL newer than the oldest. Setup

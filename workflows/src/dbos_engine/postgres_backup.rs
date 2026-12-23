@@ -23,13 +23,14 @@ pub const ARCHIVE_ENV: &str = "NAVIGATOR_POSTGRES_ARCHIVE";
 /// The namespace that holds the server, its backups, and this pod.
 pub const NAMESPACE_ENV: &str = "NAVIGATOR_POSTGRES_NAMESPACE";
 const MONITOR: &str = "PostgresBackupMonitor";
+const ALERT: &str = "PostgresBackupAlert";
 const BASE_CRONJOB: &str = "navigator-postgres-base-backup";
 const WAL_ARCHIVE_APP: &str = "navigator-postgres-wal-archive";
 const HEALTH_APP: &str = "navigator-postgres-backup-health";
 const INTERVAL_SECONDS: i64 = 10 * 60;
 const BASE_MAX_AGE: TimeDelta = TimeDelta::hours(26);
 const DRILL_CRONJOB: &str = "navigator-postgres-restore-drill-weekly";
-/// The drill runs weekly; a failure stays reported until the next run.
+/// The newest completed drill governs the alert within one weekly interval.
 const DRILL_WINDOW: TimeDelta = TimeDelta::days(8);
 const PROBE_MAX_AGE: TimeDelta = TimeDelta::minutes(30);
 const RESTART_WINDOW: TimeDelta = TimeDelta::hours(1);
@@ -182,28 +183,36 @@ fn workloads(pods: &Value, jobs: &Value, now: DateTime<Utc>) -> Workloads {
                 found
             }
         });
-    // A Job the named CronJob owns that failed within `window`.
-    let failed = |cronjob: &str, window: TimeDelta| {
-        jobs["items"].as_array().into_iter().flatten().any(|job| {
-            let owned = job["metadata"]["ownerReferences"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|owner| owner["kind"] == "CronJob" && owner["name"] == cronjob);
-            owned
-                && job["status"]["conditions"]
+    let outcomes = |cronjob: &'static str, window: TimeDelta| {
+        jobs["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(move |job| {
+                job["metadata"]["ownerReferences"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|condition| {
-                        condition["type"] == "Failed" && condition["status"] == "True"
-                    })
-                    .filter_map(|condition| timestamp(&condition["lastTransitionTime"]))
-                    .any(|at| now - at <= window)
-        })
+                    .any(|owner| owner["kind"] == "CronJob" && owner["name"] == cronjob)
+            })
+            .flat_map(|job| job["status"]["conditions"].as_array().into_iter().flatten())
+            .filter_map(move |condition| {
+                if condition["status"] != "True" {
+                    return None;
+                }
+                let failed = match condition["type"].as_str()? {
+                    "Failed" => true,
+                    "Complete" => false,
+                    _ => return None,
+                };
+                let at = timestamp(&condition["lastTransitionTime"])?;
+                (now - at <= window).then_some((at, failed))
+            })
     };
-    let base_job_failed = failed(BASE_CRONJOB, BASE_MAX_AGE);
-    let drill_failed = failed(DRILL_CRONJOB, DRILL_WINDOW);
+    let base_job_failed = outcomes(BASE_CRONJOB, BASE_MAX_AGE).any(|(_, failed)| failed);
+    let drill_failed = outcomes(DRILL_CRONJOB, DRILL_WINDOW)
+        .max()
+        .is_some_and(|(_, failed)| failed);
     Workloads {
         receive_restarted,
         base_job_failed,
@@ -256,12 +265,37 @@ async fn observe(context: &Context, now: DateTime<Utc>) -> Observation {
     }
 }
 
-async fn monitor(context: &Context, checked_at: DateTime<Utc>) -> dbos::Result<(), MonitorError> {
+async fn monitor(
+    context: &Context,
+    delivery: &AlertDelivery,
+    checked_at: DateTime<Utc>,
+) -> dbos::Result<(), MonitorError> {
     let found = dbos::step("read-postgres-backup-health", || async {
         Ok(problems(&observe(context, checked_at).await))
     })
     .await?;
-    alert(context.slack.as_ref(), &context.channel, checked_at, &found).await
+    deliver_notice(delivery, checked_at, &found).await
+}
+
+async fn deliver_notice(
+    delivery: &AlertDelivery,
+    checked_at: DateTime<Utc>,
+    found: &[String],
+) -> dbos::Result<(), MonitorError> {
+    let Some((text, key, day)) = notice(found, checked_at) else {
+        tracing::info!("PostgreSQL backups are current");
+        return Ok(());
+    };
+    tracing::warn!("{text}");
+    delivery
+        .run_with(
+            (text, key.clone(), day),
+            dbos::RunOptions {
+                workflow_id: Some(&key),
+                ..dbos::RunOptions::default()
+            },
+        )
+        .await
 }
 
 /// The alert text and its correlation key. An unchanged set of problems
@@ -286,14 +320,10 @@ fn notice(found: &[String], checked_at: DateTime<Utc>) -> Option<(String, String
 async fn alert(
     slack: &dyn SlackBot,
     channel: &str,
-    checked_at: DateTime<Utc>,
-    found: &[String],
+    text: &str,
+    key: &str,
+    day: DateTime<Utc>,
 ) -> dbos::Result<(), MonitorError> {
-    let Some((text, key, day)) = notice(found, checked_at) else {
-        tracing::info!("PostgreSQL backups are current");
-        return Ok(());
-    };
-    tracing::warn!("{text}");
     dbos::step_with(
         "alert-postgres-backup-health",
         StepOptions {
@@ -302,7 +332,7 @@ async fn alert(
             ..StepOptions::default()
         },
         || async {
-            if super::post_once_keyed(slack, channel, &text, &key, day).await {
+            if super::post_once_keyed(slack, channel, text, key, day).await {
                 Ok(())
             } else {
                 Err(dbos::Error::Application(MonitorError::Alert))
@@ -313,12 +343,27 @@ async fn alert(
 }
 
 type Scheduled = WorkflowRef<DateTime<Utc>, (), MonitorError>;
+type AlertDelivery = WorkflowRef<(String, String, DateTime<Utc>), (), MonitorError>;
+
+fn register_alert(
+    dbos: &DBOS,
+    slack: Arc<dyn SlackBot>,
+    channel: String,
+) -> dbos::Result<AlertDelivery> {
+    dbos.register_workflow(ALERT, move |(text, key, day): (String, String, _)| {
+        let slack = Arc::clone(&slack);
+        let channel = channel.clone();
+        async move { alert(slack.as_ref(), &channel, &text, &key, day).await }
+    })
+}
 
 pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<ScheduleStarter> {
+    let delivery = register_alert(dbos, Arc::clone(&context.slack), context.channel.clone())?;
     let context = Arc::new(context);
     let monitor = dbos.register_workflow(MONITOR, move |checked_at| {
         let context = Arc::clone(&context);
-        async move { monitor(&context, checked_at).await }
+        let delivery = delivery.clone();
+        async move { monitor(&context, &delivery, checked_at).await }
     })?;
     Ok(Box::new(move |stop| tokio::spawn(schedule(monitor, stop))))
 }
@@ -532,11 +577,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_newer_completed_retry_clears_the_restore_alert() {
+        let job = |owner: &str, outcome: &str, at: &str| {
+            json!({
+                "metadata": { "ownerReferences": [{ "kind": "CronJob", "name": owner }] },
+                "status": { "conditions": [{
+                    "type": outcome, "status": "True", "lastTransitionTime": at
+                }] },
+            })
+        };
+        let failed = job(DRILL_CRONJOB, "Failed", "2026-12-17T10:00:00Z");
+        let passed = job(DRILL_CRONJOB, "Complete", "2026-12-17T11:00:00Z");
+        let unrelated = job("other", "Complete", "2026-12-17T11:30:00Z");
+        let newer_failure = job(DRILL_CRONJOB, "Failed", "2026-12-17T11:45:00Z");
+        let drill_failed =
+            |items| workloads(&json!({}), &json!({ "items": items }), now()).drill_failed;
+
+        assert!(drill_failed(vec![failed.clone(), unrelated]));
+        assert!(!drill_failed(vec![passed.clone(), failed]));
+        assert!(drill_failed(vec![passed, newer_failure]));
+    }
+
     #[tokio::test]
-    async fn health_alerts_nothing_and_an_unlaunched_monitor_stops_with_its_token() {
-        let slack = crate::notify::CapturingSlackBot::new();
-        alert(&slack, "C000FIXTURE", now(), &[]).await.unwrap();
-        assert!(slack.posted_messages().is_empty());
+    async fn an_unlaunched_monitor_stops_with_its_token() {
         let dbos = dbos::DBOS::new(super::super::config(
             "postgres://example.invalid/navigator",
             "backup-monitor-test",
@@ -552,21 +616,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unchanged_problem_posts_once_a_day_and_health_posts_nothing() {
-        assert!(notice(&[], now()).is_none());
-        let found = ["the WAL archive slot is inactive".to_owned()];
-        let slack = crate::notify::CapturingSlackBot::new();
-        for minutes in [0, 10] {
-            let (text, key, day) = notice(&found, now() + TimeDelta::minutes(minutes)).unwrap();
-            assert!(super::super::post_once_keyed(&slack, "C000FIXTURE", &text, &key, day).await);
-        }
-        assert_eq!(
-            slack.posted_messages(),
-            [(
-                "C000FIXTURE".to_owned(),
-                "PostgreSQL backups need attention: the WAL archive slot is inactive.".to_owned()
-            )]
-        );
+    async fn an_unchanged_problem_posts_once_even_when_slack_history_has_no_receipt() {
+        use sqlx::ConnectOptions;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        store::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = DBOS::new(super::super::config(url.as_str(), "backup-alert-test"));
+            let slack = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/conversations.history"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "ok": true, "messages": [], "has_more": false
+                })))
+                .expect(2)
+                .mount(&slack)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/chat.postMessage"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "ok": true, "channel": "C000FIXTURE", "ts": "123.000001"
+                })))
+                .expect(2)
+                .mount(&slack)
+                .await;
+            let bot = Arc::new(crate::notify::SlackBotClient::with_base_url(
+                "synthetic-token",
+                slack.uri(),
+            ));
+            let delivery = register_alert(&dbos, bot, "C000FIXTURE".to_owned()).unwrap();
+            let check = dbos
+                .register_workflow(
+                    "test-backup-health-check",
+                    move |(at, found): (_, Vec<String>)| {
+                        let delivery = delivery.clone();
+                        async move { deliver_notice(&delivery, at, &found).await }
+                    },
+                )
+                .unwrap();
+            dbos.launch().await.unwrap();
+
+            check.run((now(), Vec::new())).await.unwrap();
+            let found = vec!["the WAL archive slot is inactive".to_owned()];
+            for checked_at in [
+                now(),
+                now() + TimeDelta::minutes(10),
+                now() + TimeDelta::days(1),
+            ] {
+                check.run((checked_at, found.clone())).await.unwrap();
+            }
+            dbos.shutdown().await;
+            slack.verify().await;
+        })
+        .await;
     }
 
     #[tokio::test]
