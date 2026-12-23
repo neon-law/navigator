@@ -5,7 +5,9 @@
 use crate::coverage::{DatabaseManifest, PairedManifest, RelationKind, TableSchema};
 use crate::postgres::{sha256_hex, PostgresTableEntry};
 use anyhow::{bail, ensure, Context, Result};
-use arrow_array58::{Array as _, BooleanArray, Int32Array, Int64Array, RecordBatch, StringArray};
+use arrow_array58::{
+    Array as _, BooleanArray, Int32Array, Int64Array, ListArray, RecordBatch, StringArray,
+};
 use cloud::StorageService;
 use futures::{StreamExt as _, TryStreamExt as _};
 use sqlx::{AssertSqlSafe, Postgres, Transaction};
@@ -453,9 +455,9 @@ impl RelationTarget<'_> {
     }
 }
 
-// Recovery copies the reservation rows themselves. The invoice write triggers
-// enforce live mutations and would reapply those reservations during the copy.
-async fn invoice_restore_triggers(
+// Restore copies the archived index and reservation rows. These triggers would
+// recreate or reapply them while copying their source rows.
+async fn suspend_restore_side_effects(
     tx: &mut Transaction<'_, Postgres>,
     schema: &TableSchema,
     relation: &str,
@@ -464,6 +466,8 @@ async fn invoice_restore_triggers(
         return Ok(Vec::new());
     }
     let names: &[&str] = match schema.relation.name.as_str() {
+        "asset" => &["asset_indexes_document"],
+        "communication" => &["communication_indexes_document"],
         "matter_invoice" => &[
             "matter_invoice_credit_reservation",
             "matter_invoice_replacement_reservation",
@@ -520,7 +524,7 @@ async fn copy_staged_relation(
         ident(&schema.relation.schema),
         ident(&schema.relation.name)
     );
-    let triggers = invoice_restore_triggers(tx, schema, &relation).await?;
+    let triggers = suspend_restore_side_effects(tx, schema, &relation).await?;
     sqlx::raw_sql(AssertSqlSafe(format!(
         "INSERT INTO {relation} ({columns}) OVERRIDING SYSTEM VALUE SELECT {columns} FROM pg_temp.{}{conflict}",
         ident(staging)
@@ -662,7 +666,14 @@ async fn insert_rows(
     let placeholders = included
         .iter()
         .enumerate()
-        .map(|(i, (_, (_, ty)))| format!("${}::text::{ty}", i + 1))
+        .map(|(i, (index, (_, ty)))| {
+            let parameter = if batch.column(*index).as_any().is::<ListArray>() {
+                "text[]"
+            } else {
+                "text"
+            };
+            format!("${}::{parameter}::{ty}", i + 1)
+        })
         .collect::<Vec<_>>()
         .join(",");
     let fixed = target_schema == "public"
@@ -677,6 +688,26 @@ async fn insert_rows(
         let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
         for (index, (_, ty)) in &included {
             let col = batch.column(*index);
+            // Bind array elements directly so PostgreSQL preserves their values and nulls.
+            if let Some(list) = col.as_any().downcast_ref::<ListArray>() {
+                let values = if list.is_null(row) {
+                    None
+                } else {
+                    let values = list.value(row);
+                    let strings = values
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .context("archive array element type differs")?;
+                    Some(
+                        strings
+                            .iter()
+                            .map(|value| value.map(str::to_owned))
+                            .collect::<Vec<_>>(),
+                    )
+                };
+                query = query.bind(values);
+                continue;
+            }
             let value = if col.is_null(row) {
                 None
             } else {
