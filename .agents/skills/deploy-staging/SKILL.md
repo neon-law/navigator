@@ -23,9 +23,9 @@ Follow [the rollout guide](../../../docs/manual-roll.md) with `ROW=$NAVIGATOR_ST
 
 ## Why staging first
 
-Both rows run the same binary under the `production` runtime profile, so a clean roll here is real evidence about
-production. `NAVIGATOR_SIMULATED_MATTERS = "true"` on this row: it seeds only synthetic matters, which is what makes it
-the right place to discover a bad tag.
+Staging serves synthetic matters on its single host, `www.neonlaw.com`. The `neonlaw.com` apex also belongs to staging.
+Use this domain for staging checks. The known host resolves `NAVIGATOR_STAGING` and `NAVIGATOR_SIMULATED_MATTERS` to
+`true`. Explicit values must agree. Both release tiers run the same binary under the `production` runtime profile.
 
 ## Verify
 

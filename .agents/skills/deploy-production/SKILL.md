@@ -10,7 +10,8 @@ description: >-
 # Roll production
 
 Roll `$NAVIGATOR_PRODUCTION_DEPLOYMENT` onto a release tag. The tag is the argument. This row serves
-`www.guiebshook.com` and every other production Brand host, and holds real client matters.
+`www.guiebshook.com` and the consumer Brand hosts, and holds real client matters. `guiebshook.com` and each consumer
+Brand domain belong to production.
 
 `.github/workflows/release-deploy.yml` rolls every stable tag to production unattended once staging passes, and holds
 every prerelease tag at staging. Use this skill when a person rolls instead. Check first whether a `release-deploy` run
@@ -47,9 +48,9 @@ Staging authorization does not cover production, and approval for one roll does 
 
 ## This row holds real files
 
-`NAVIGATOR_SIMULATED_MATTERS = "false"` here, and a missing value reads as `false` under the `production` profile. Never
-set it `true`: that would seed invented clients among real ones. The archive bucket, telemetry bucket, KMS key, GitHub
-App, and DBOS login belong to this row; never copy a coordinate between rows.
+The known production host resolves `NAVIGATOR_STAGING` and `NAVIGATOR_SIMULATED_MATTERS` to `false`. Explicit values
+must agree. The archive bucket, telemetry bucket, KMS key, GitHub App, and DBOS login belong to this row. Keep those
+coordinates in the production row.
 
 ## Verify
 

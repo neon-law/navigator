@@ -11,9 +11,10 @@ Read [`docs/gitops.md`](../../../docs/gitops.md) and
 [`docs/public-contributor-safety.md`](../../../docs/public-contributor-safety.md).
 
 A release is a version-bump PR. Merging it to `main` makes `deploy.yml` build, gate, tag, and publish. A daily `YY.M.D`
-rolls through staging to production. A candidate `YY.M.D-rc.N` stays on staging until the next daily release. The bump
-commit holds the version, `Cargo.lock`, and action pins. Any repair the browser gate needs rides in the same pull
-request as its own commit.
+rolls through staging to production. A candidate `YY.M.D-rc.N` stays on staging until the next daily release. Verify it
+on `www.neonlaw.com`, the single simulation host. Verify production on `www.guiebshook.com` or the relevant consumer
+Brand host. The bump commit holds the version, `Cargo.lock`, and action pins. Any repair the browser gate needs rides in
+the same pull request as its own commit.
 
 The cut is where KIND gets verified. No nightly run does it: step 3 runs the browser suites on local KIND, and the
 bump's `deploy.yml` run proves the full KIND integration suite before it tags. Between releases, push a

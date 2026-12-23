@@ -45,11 +45,12 @@ cluster.
 
 | Deployment | Brand host |
 | --- | --- |
-| `<deployment>` | `www.neonlaw.com`, the one staging host, and no other |
-| the production deployment | `www.guiebshook.com` as its public host, and every other Brand's `www` host |
+| staging | `www.neonlaw.com` |
+| production | `www.guiebshook.com` and the consumer Brands' `www` hosts |
 
-Staging serves every Brand's sample matters on `www.neonlaw.com`, with the sample-matters banner at the top of every
-page. No Brand has a `staging.` host; `views::brand::is_staging_host` names `www.neonlaw.com` alone.
+Staging serves synthetic matters on the single simulation host `www.neonlaw.com`. The `neonlaw.com` apex belongs to the
+same tier. `guiebshook.com` and the consumer Brand domains belong to production. The ship renderer and web boot resolve
+the tier from the registered public or canonical host, and reject contradictory staging or simulation flags.
 
 **One production.** One deployment serves real matters, and `<deployment>` is the only public host that reaches them.
 Staging carries a public name so a link to it resolves. Its perimeter is the tailnet allowlist, which keeps the human
@@ -137,16 +138,17 @@ why the value is the selected login domain rather than the site's public hostnam
 
 ## Replicas
 
-Every hosted row gets the same GKE setup; only the pod count differs, and `hudson ops ship` reads it from
-`NAVIGATOR_SIMULATED_MATTERS` in the row's `config.toml`:
+Every hosted row gets the same GKE setup. `hudson ops ship` chooses the pod count from the resolved simulated-matter
+setting. On an unregistered host, `NAVIGATOR_SIMULATED_MATTERS` in the row's `config.toml` supplies this setting:
 
 | `NAVIGATOR_SIMULATED_MATTERS` | `navigator-web` | PodDisruptionBudget |
 | --- | --- | --- |
 | `"true"` (staging) | 1 | none |
-| `"false"` or unset (production) | 2 | `minAvailable: 1` |
+| `"false"` (production) | 2 | `minAvailable: 1` |
 
-Any other value stops the ship before render. A one-pod row carries no budget, because `minAvailable: 1` over one pod
-would block every node drain. `web` rolls with a surge pod (`maxSurge: 1`, `maxUnavailable: 0`) on either row.
+A custom hosted row with an unset simulation flag defaults to two pods. Invalid flags stop the ship before render. A
+one-pod row carries no budget because `minAvailable: 1` over one pod would block every node drain. `web` rolls with a
+surge pod (`maxSurge: 1`, `maxUnavailable: 0`) on either row.
 
 Two pods are safe on both tiers. `web` keeps no single-writer disk: its `NAVIGATOR_GIT_REPO_ROOT` directory is per-pod
 scratch (`emptyDir`). Project repositories live on the forge, so nothing in `web` commits there. Each DBOS host takes

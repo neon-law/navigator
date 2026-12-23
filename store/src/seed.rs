@@ -1853,8 +1853,8 @@ async fn seed_brand_blog_into(
 ///
 /// The profile is the whole predicate for layer 3, and
 /// [`crate::config::sample_matters`] is **not** consulted here.
-/// Staging with simulated matters activates the Neon Law Firm and moves the
-/// `neon` Brand onto it with every Project that wears it. The flags do not
+/// Staging with simulated matters activates the Neon Law Firm and seats the
+/// `neon` Brand there with the known Neon sample Project. The flags do not
 /// seed sample Projects on a production-profile deployment.
 ///
 /// Every layer is idempotent, so a reset/recreate that runs this again
@@ -1909,8 +1909,9 @@ pub async fn seed_environment_with_stage(
     sample_stage: Option<&str>,
 ) -> anyhow::Result<SeedReport> {
     let mut r = SeedReport::default();
-    let simulated_staging = crate::config::staging_from(|key| std::env::var(key).ok())?
-        && crate::config::sample_matters(environment)?;
+    let staging = crate::config::staging_from(|key| std::env::var(key).ok())?;
+    let simulated = crate::config::sample_matters(environment)?;
+    let simulated_staging = staging && simulated;
     seed_canonical_into(application_store, storage, &mut r, Some(simulated_staging)).await?;
     seed_brand_into(application_store, brand, &mut r).await?;
     if environment != crate::DeploymentEnvironment::Production {
@@ -3530,9 +3531,9 @@ async fn ensure_seeded_firm(
     }
 }
 
-/// Seed the canonical Firm, its Brands, and its portal theme. On simulated
-/// staging the `neon` Brand goes to the Neon Law Firm instead, with every
-/// Project that wears it: each one there is synthetic.
+/// Seed the canonical Firm, its Brands, and its portal theme. Simulated
+/// staging seats the `neon` Brand and its known sample Project on the
+/// Neon Law Firm. Other Brands stay with the canonical practice.
 async fn seed_practice(
     application_store: &ApplicationStore,
     neon_law_firm_id: Uuid,
@@ -3552,12 +3553,14 @@ async fn seed_practice(
         )
         .await?;
     }
-    let (neon_target, carried) = if simulated_staging == Some(true) {
-        (neon_law_firm_id, crate::firms::CarriedProjects::Every)
+    let staging = simulated_staging == Some(true);
+    let neon_target = if staging { neon_law_firm_id } else { firm.id };
+    let carried = if staging {
+        &[SAMPLE_LITIGATION_CODE][..]
     } else {
-        (firm.id, crate::firms::CarriedProjects::Codes(&[]))
+        &[]
     };
-    let neon_owner = seat_neon_brand(application_store, neon_target, carried).await?;
+    let neon_owner = seat_neon_brand(application_store, neon_target, carried, staging).await?;
     let owner_of = |key: &str| {
         if key == NEON_LAW_BRAND {
             neon_owner
@@ -3583,16 +3586,26 @@ async fn seed_practice(
 /// is refused — a Project `carried` does not name still wears the Brand under
 /// another Firm (re-owning a real matter is a lawyer's decision), or a carried
 /// Project's rows bind it to its old Firm — the Brand stays where it is, the
-/// refusal is logged, and boot goes on.
+/// refusal is logged for non-staging boots. Staging refuses to proceed
+/// without its Neon seat.
 async fn seat_neon_brand(
     application_store: &ApplicationStore,
     target: Uuid,
-    carried: crate::firms::CarriedProjects<'_>,
+    carried: &[&str],
+    staging: bool,
 ) -> anyhow::Result<Uuid> {
-    match crate::firms::seat_brand_carrying(application_store, NEON_LAW_BRAND, target, carried)
-        .await
+    match crate::firms::seat_brand_carrying(
+        application_store,
+        NEON_LAW_BRAND,
+        target,
+        crate::firms::CarriedProjects::Codes(carried),
+    )
+    .await
     {
         Ok(()) | Err(crate::firms::FirmError::UnknownBrand(_)) => Ok(target),
+        Err(error) if staging => {
+            Err(anyhow::Error::new(error).context("seating the Neon Law Brand on staging"))
+        }
         Err(error) => {
             let holder = crate::firms::firm_id_for_brand_key(application_store, NEON_LAW_BRAND)
                 .await?
@@ -9322,36 +9335,30 @@ records:
         );
         assert!(require_firm_domain("aries@mail.example.org", Role::Admin).is_err());
     }
-    /// Which Firm wears `neon`, which owns each of `projects`, and the Neon Law
-    /// Firm's status.
+    /// The Neon Brand seat, sample Project owner, and Neon Firm status.
     async fn neon_seat_owners_and_status(
         db: &crate::application_store::ApplicationStore,
         neon_law: uuid::Uuid,
-        projects: [uuid::Uuid; 2],
-    ) -> (Option<uuid::Uuid>, Vec<Option<uuid::Uuid>>, String) {
+        project_id: uuid::Uuid,
+    ) -> (Option<uuid::Uuid>, Option<uuid::Uuid>, String) {
         let seat = crate::firms::firm_id_for_brand_key(db, "neon")
             .await
             .unwrap();
-        let mut owners = Vec::new();
-        for id in projects {
-            let project = crate::projects::find_by_id(db, id).await.unwrap().unwrap();
-            owners.push(project.firm_id);
-        }
+        let project = crate::projects::find_by_id(db, project_id)
+            .await
+            .unwrap()
+            .unwrap();
         let firm = crate::firms::find_by_id(db, neon_law)
             .await
             .unwrap()
             .unwrap();
-        (seat, owners, firm.status)
+        (seat, project.firm_id, firm.status)
     }
 
-    /// Staging holds `neon` on the canonical practice, with Projects wearing
-    /// it. A boot that is not simulated staging leaves it there. Simulated
-    /// staging moves it onto the Neon Law Firm with every one of them (and
-    /// their captions), activates that Firm, and stays put on the next boot;
-    /// a later non-staging boot cannot pull it back past those Projects and
-    /// still boots.
+    /// Staging moves its known Neon Project and caption together. Production
+    /// boot does not move that Project back into the practice Firm.
     #[tokio::test]
-    async fn simulated_staging_moves_neon_onto_the_neon_law_firm_with_every_project() {
+    async fn simulated_staging_moves_only_the_known_neon_sample() {
         crate::test_support::with_postgres(async {
             let db = crate::application_store::ApplicationStore::uninitialized();
             let storage = fs_storage().await;
@@ -9380,9 +9387,6 @@ records:
                 crate::projects::create(&db, &wear_neon(super::SAMPLE_LITIGATION_CODE))
                     .await
                     .unwrap();
-            let synthetic = crate::projects::create(&db, &wear_neon("synthetic-neon-matter"))
-                .await
-                .unwrap();
             let pg = crate::postgres::PostgresDb::application().await.unwrap();
             sqlx::query(
                 "INSERT INTO matter_caption (id,project_id,firm_id,court,case_number,\
@@ -9395,25 +9399,16 @@ records:
             .execute(pg.pool())
             .await
             .unwrap();
-            let projects = [litigation.id, synthetic.id];
-            let state = || neon_seat_owners_and_status(&db, neon_law, projects);
+            let state = || neon_seat_owners_and_status(&db, neon_law, litigation.id);
             let mut report = super::SeedReport::default();
 
             super::seed_canonical_into(&db, &storage, &mut report, Some(false))
                 .await
                 .unwrap();
-            let held = (
-                Some(practice),
-                vec![Some(practice); 2],
-                "suspended".to_string(),
-            );
+            let held = (Some(practice), Some(practice), "suspended".to_string());
             assert_eq!(state().await, held, "only simulated staging moves `neon`");
 
-            let moved = (
-                Some(neon_law),
-                vec![Some(neon_law); 2],
-                "active".to_string(),
-            );
+            let moved = (Some(neon_law), Some(neon_law), "active".to_string());
             for _ in 0..2 {
                 super::seed_canonical_into(&db, &storage, &mut report, Some(true))
                     .await
@@ -9439,8 +9434,55 @@ records:
             let (seat, owners, _) = state().await;
             assert_eq!(
                 (seat, owners),
-                (Some(neon_law), vec![Some(neon_law); 2]),
+                (Some(neon_law), Some(neon_law)),
                 "a non-staging boot leaves Projects where they are and still boots"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn staging_seed_refuses_to_reown_an_unexpected_neon_project() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let storage = fs_storage().await;
+            super::seed_canonical(&db, &storage).await.unwrap();
+            let practice = crate::firms::firm_id_for_brand_key(&db, "neon")
+                .await
+                .unwrap()
+                .unwrap();
+            let project = crate::projects::create(
+                &db,
+                &crate::projects::NewProject {
+                    code: "other-neon-project".into(),
+                    name: "Other Neon Project".into(),
+                    status: "open".into(),
+                    brand: "neon".into(),
+                    entity_id: crate::test_support::seed_entity(&db).await,
+                    firm_id: Some(practice),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+            let mut report = super::SeedReport::default();
+            let error = super::seed_canonical_into(&db, &storage, &mut report, Some(true))
+                .await
+                .unwrap_err();
+            assert!(error
+                .downcast_ref::<crate::firms::FirmError>()
+                .is_some_and(|error| matches!(error, crate::firms::FirmError::BrandHasProjects)));
+            let existing = crate::projects::find_by_id(&db, project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(existing.firm_id, Some(practice));
+            assert_eq!(
+                crate::firms::firm_id_for_brand_key(&db, "neon")
+                    .await
+                    .unwrap(),
+                Some(practice)
             );
         })
         .await;

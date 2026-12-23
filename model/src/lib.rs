@@ -53,6 +53,7 @@ pub mod social_schedule;
 pub mod trademark;
 pub mod workspace;
 
+pub mod brand_hosts;
 pub mod brand_letterheads;
 pub mod fi_import;
 

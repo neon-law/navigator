@@ -290,7 +290,12 @@ where
     })
 }
 
-fn optional_release_substitutions<F>(deployment: &str, get: &F) -> Vec<Substitution>
+fn optional_release_substitutions<F>(
+    deployment: &str,
+    staging: bool,
+    simulated: bool,
+    get: &F,
+) -> Vec<Substitution>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -298,13 +303,12 @@ where
         Substitution {
             token: "YOUR_STAGING",
             env: store::config::NAVIGATOR_STAGING,
-            value: get(store::config::NAVIGATOR_STAGING).unwrap_or_else(|| "false".to_string()),
+            value: staging.to_string(),
         },
         Substitution {
             token: "YOUR_SIMULATED_MATTERS",
             env: NAVIGATOR_SIMULATED_MATTERS,
-            value: non_empty_env(NAVIGATOR_SIMULATED_MATTERS, get)
-                .unwrap_or_else(|| "false".to_string()),
+            value: simulated.to_string(),
         },
         Substitution {
             token: "YOUR_FORGEJO_ARCHIVES_BUCKET",
@@ -443,9 +447,7 @@ fn resolve_substitutions_for_deployment<F>(
 where
     F: Fn(&str) -> Option<String>,
 {
-    store::config::staging_from(&get).map_err(|_| {
-        anyhow::anyhow!("NAVIGATOR_STAGING must be exactly true or false when configured")
-    })?;
+    let (staging, simulated) = hosted_row_tier(deployment, &get)?;
     let mut substitutions = base_substitutions(deployment, tag, &get)?;
     substitutions.extend(
         PLAINTEXT_SUBSTITUTIONS
@@ -455,7 +457,9 @@ where
     );
     substitutions.extend(slack_channel_substitutions(deployment, &get)?);
     substitutions.extend(forgejo_coordinate_substitutions(deployment, &get)?);
-    substitutions.extend(optional_release_substitutions(deployment, &get));
+    substitutions.extend(optional_release_substitutions(
+        deployment, staging, simulated, &get,
+    ));
     substitutions.extend(capability_env_substitutions(deployment, &get)?);
     substitutions.push(Substitution {
         token: POSTGRES_WEB_PATCH_TOKEN,
@@ -470,12 +474,13 @@ where
     substitutions.extend(dbos_schedule_substitutions(deployment, &get)?);
     substitutions.extend(replica_substitutions(deployment, &get)?);
     substitutions.push(cohost_port_substitution(&get)?);
-    append_web_ingress_substitutions(&mut substitutions, &get)?;
+    append_web_ingress_substitutions(&mut substitutions, staging, &get)?;
     Ok(substitutions)
 }
 
 fn append_web_ingress_substitutions(
     substitutions: &mut Vec<Substitution>,
+    staging: bool,
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<()> {
     // Not in PLAINTEXT_SUBSTITUTIONS and not read from `get` at all: the additional brand
@@ -495,7 +500,6 @@ fn append_web_ingress_substitutions(
         .and_then(|substitution| substitution.value.strip_prefix("namespace: "))
         .map(|namespace| namespace.trim_end().to_owned())
         .expect("namespace substitution is required");
-    let staging = row_is_staging(get);
     let brand_bindings = additional_brand_bindings(&public_host, staging);
     let brand_hosts = additional_brand_hosts(&public_host, staging);
     let slack_host = slack_callback_host(get)?;
@@ -889,26 +893,30 @@ const DISRUPTION_BUDGETS_RESOURCE_TOKEN: &str = "  # NAVIGATOR_DISRUPTION_BUDGET
 /// The Deployments whose replica count follows the row's profile.
 const REPLICATED_DEPLOYMENTS: [&str; 1] = [WEB_DEPLOYMENT];
 
-/// How many pods each [`REPLICATED_DEPLOYMENTS`] entry runs on this row.
-///
-/// The cluster setup is the same on every row; only the count differs. A row
-/// whose matters are simulated (`NAVIGATOR_SIMULATED_MATTERS = "true"`, the
-/// persistent staging row) runs one pod, and a row over real matters
-/// (`"false"`) runs two. Unset or empty reads as `"false"`, the same default
-/// the manifests' `NAVIGATOR_SIMULATED_MATTERS` value renders, so a row never
-/// runs a single pod by omission. Any other value is refused before render.
+/// Resolve the release and data tiers before rendering the row.
+fn hosted_row_tier(deployment: &str, get: impl Fn(&str) -> Option<String>) -> Result<(bool, bool)> {
+    let staging = store::config::staging_from(&get).map_err(|_| {
+        anyhow::anyhow!(
+            "NAVIGATOR_STAGING in deployments/{deployment}/config.toml must be true or false and agree with the registered public host"
+        )
+    })?;
+    let simulated =
+        store::config::sample_matters_from(store::DeploymentEnvironment::Production, &get)
+            .with_context(|| {
+                format!("{NAVIGATOR_SIMULATED_MATTERS} in deployments/{deployment}/config.toml")
+            })?;
+    Ok((staging, simulated))
+}
+
 fn replicas_for_row<F>(deployment: &str, get: &F) -> Result<u8>
 where
     F: Fn(&str) -> Option<String>,
 {
-    match non_empty_env(NAVIGATOR_SIMULATED_MATTERS, get).as_deref() {
-        Some("true") => Ok(1),
-        None | Some("false") => Ok(2),
-        Some(_) => bail!(
-            "{NAVIGATOR_SIMULATED_MATTERS} in deployments/{deployment}/config.toml must be \
-             \"true\" or \"false\""
-        ),
-    }
+    Ok(if hosted_row_tier(deployment, get)?.1 {
+        1
+    } else {
+        2
+    })
 }
 
 /// The replica-count patches and the `PodDisruptionBudget` resource for this
@@ -1214,13 +1222,6 @@ fn firm_hosts(public_host: &str, bindings: &[AdditionalBrandBinding]) -> Vec<Str
     std::iter::once(public_host.to_string())
         .chain(bindings.iter().map(|binding| binding.host.to_string()))
         .collect()
-}
-
-/// Whether the row is staging: its `NAVIGATOR_STAGING` flag alone. The host
-/// decides nothing, so a row whose host and flag disagree stays what its flag
-/// says.
-fn row_is_staging(get: impl Fn(&str) -> Option<String>) -> bool {
-    store::config::staging_from(get).unwrap_or(false)
 }
 
 pub(crate) fn managed_certificate_document(
@@ -2488,10 +2489,7 @@ impl ShipConfig {
             );
         }
         let public_host = required_coordinate(name, "NAVIGATOR_PUBLIC_HOST", &get)?;
-        store::config::staging_from(&get).map_err(|_| {
-            anyhow::anyhow!("NAVIGATOR_STAGING must be exactly true or false when configured")
-        })?;
-        let staging = row_is_staging(&get);
+        let (staging, _) = hosted_row_tier(name, &get)?;
         let asset_base_url = get(ASSET_BASE_URL_KEY).unwrap_or_default();
         let google_service_account_id = non_empty_env("NAVIGATOR_GCP_SERVICE_ACCOUNT_ID", &get)
             .unwrap_or_else(|| "navigator-web".into());
@@ -6952,37 +6950,80 @@ mod tests {
         cdn::invalidate(&cfg, false).expect("a staging row clears no CDN");
     }
 
-    /// A row without the flag stays production even on the staging host
-    /// itself, and keeps its Cloud CDN and every other brand host.
     #[test]
-    fn an_unflagged_row_on_the_staging_host_renders_as_production() {
+    fn the_neon_host_defaults_to_the_single_simulated_staging_row() {
         let hub = env_getter(HUB_ENV);
         let get = |key: &str| match key {
             "NAVIGATOR_PUBLIC_HOST" => Some(views::brand::STAGING_HOST.to_owned()),
-            store::config::NAVIGATOR_STAGING => None,
+            store::config::NAVIGATOR_STAGING | NAVIGATOR_SIMULATED_MATTERS => None,
             "NAVIGATOR_GKE_CLUSTER_NAME" => Some("example-cluster".to_owned()),
             _ => hub(key),
         };
-        let substitutions = resolve_substitutions_for_deployment("example-prod", "26.12.21", get)
-            .expect("synthetic release coordinates resolve");
+        let substitutions =
+            resolve_substitutions_for_deployment("example-staging", "26.12.21-rc.1", get)
+                .expect("synthetic release coordinates resolve");
         let value = |token: &str| {
             substitutions
                 .iter()
                 .find(|substitution| substitution.token == token)
-                .map_or_else(
-                    || panic!("{token} is rendered"),
-                    |substitution| substitution.value.clone(),
-                )
+                .unwrap_or_else(|| panic!("{token} is rendered"))
+                .value
+                .as_str()
         };
-        assert!(value("  # NAVIGATOR_WEB_CDN\n").contains("enabled: true"));
-        let rules = value(WEB_INGRESS_RULES_TOKEN);
-        for host in additional_brand_hosts(views::brand::STAGING_HOST, false) {
-            assert!(rules.contains(host), "{host} is served");
-        }
-        assert!(!additional_brand_hosts(views::brand::STAGING_HOST, false).is_empty());
+        assert_eq!(value("YOUR_STAGING"), "true");
+        assert_eq!(value("YOUR_SIMULATED_MATTERS"), "true");
+        assert!(value("  # NAVIGATOR_WEB_CDN\n").is_empty());
+        let web_hosts: Vec<_> = value(WEB_INGRESS_RULES_TOKEN)
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- host: "))
+            .collect();
+        assert_eq!(web_hosts, [views::brand::STAGING_HOST]);
+        assert_eq!(replicas_for_row("example-staging", &get).unwrap(), 1);
+        assert!(
+            ShipConfig::from_lookup("example-staging", get)
+                .unwrap()
+                .staging
+        );
+    }
 
-        let cfg = ShipConfig::from_lookup("example-prod", get).expect("row resolves");
-        assert!(!cfg.staging);
+    #[test]
+    fn a_registered_host_rejects_release_and_data_tier_overrides() {
+        for (host, staging, simulated, bad_flag) in [
+            (
+                "www.neonlaw.com",
+                Some("false"),
+                None,
+                store::config::NAVIGATOR_STAGING,
+            ),
+            (
+                "www.neonlaw.com",
+                None,
+                Some("false"),
+                NAVIGATOR_SIMULATED_MATTERS,
+            ),
+            (
+                "www.guiebshook.com",
+                Some("true"),
+                None,
+                store::config::NAVIGATOR_STAGING,
+            ),
+            (
+                "www.vestaestateplanning.com",
+                None,
+                Some("true"),
+                NAVIGATOR_SIMULATED_MATTERS,
+            ),
+        ] {
+            let get = |key: &str| match key {
+                "NAVIGATOR_PUBLIC_HOST" => Some(host.into()),
+                store::config::NAVIGATOR_STAGING => staging.map(str::to_owned),
+                NAVIGATOR_SIMULATED_MATTERS => simulated.map(str::to_owned),
+                _ => env_getter(FULL_ENV)(key),
+            };
+            let error =
+                resolve_substitutions_for_deployment("example", "26.12.21", get).unwrap_err();
+            assert!(format!("{error:#}").contains(bad_flag));
+        }
     }
 
     #[test]
@@ -8161,7 +8202,13 @@ mod tests {
             let public_host = env_getter(env)("NAVIGATOR_PUBLIC_HOST").unwrap();
             assert_eq!(
                 web_hosts,
-                1 + additional_brand_hosts(&public_host, row_is_staging(env_getter(env))).len()
+                1 + additional_brand_hosts(
+                    &public_host,
+                    hosted_row_tier("synthetic-deployment", env_getter(env))
+                        .unwrap()
+                        .0
+                )
+                .len()
             );
             for service in ["navigator-web-app", "navigator-web-mcp"] {
                 let backend = manifest_doc(&manifests, "BackendConfig", service);

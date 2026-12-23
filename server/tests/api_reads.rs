@@ -1306,16 +1306,26 @@ async fn check_two_brand_portal() {
     });
     assert!(!policy.evaluate(&firm_request).unwrap().allow);
     let invited_host = url.host_str().unwrap();
-    for (project, brand) in [
-        (&project, views::brand::BrandKey::Neon),
-        (&sibling, views::brand::BrandKey::DeleteYourData),
+    for (project, brand, production_origin) in [
+        (
+            &project,
+            views::brand::BrandKey::Neon,
+            "https://www.guiebshook.com",
+        ),
+        (
+            &sibling,
+            views::brand::BrandKey::DeleteYourData,
+            "https://www.deleteyourdata.com",
+        ),
     ] {
         let path = format!("/app/projects/{}", project.code);
-        for workbench in ["www.guiebshook.com", "www.neonlaw.com"] {
+        for (workbench, origin) in [
+            ("www.guiebshook.com", production_origin),
+            ("www.neonlaw.com", "https://www.neonlaw.com"),
+        ] {
             let response = request(workbench, &path, &lawyer).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let source = response_text(response).await;
-            let origin = brand.public_home_href_for(Some(workbench));
             for mode in ["client", "client-dri"] {
                 assert!(
                     source.contains(&format!(
