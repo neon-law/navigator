@@ -383,8 +383,11 @@
     if (address && facts.open) body.append(openLink(address, facts.open));
     showCard(facts.tag, false, facts.title, body);
   }
-  async function openRecord(address, push) {
-    if (!RECORD.test(address || "")) return;
+  async function openRecord(requested, push) {
+    // Built on a fixed start, so an address from ?open= can only name one of this site's own records.
+    const record = RECORD.exec(requested || "");
+    if (!record) return;
+    const address = "/app/" + record[1];
     // A court date is a calendar event: its drawer shows the event, with a link to its own page. A client has no event
     // drawer, so theirs shows the page.
     const court = new RegExp("^/app/hearings/(" + UUID + ")$", "i").exec(address);
