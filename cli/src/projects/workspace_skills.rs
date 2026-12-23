@@ -1179,14 +1179,18 @@ fn sync_firm_connector(
         "Register the Firm MCP connector in {}",
         config.display()
     ));
-    if !dry_run {
-        std::fs::create_dir_all(config_dir)?;
-        let mut temp = tempfile::NamedTempFile::new_in(
-            config.parent().context("connector config has a parent")?,
-        )?;
-        temp.write_all(document.to_string().as_bytes())?;
-        temp.persist(config)?;
+    persist_connector_config(&config, &document, dry_run)
+}
+
+fn persist_connector_config(config: &Path, document: &DocumentMut, dry_run: bool) -> Result<()> {
+    if dry_run {
+        return Ok(());
     }
+    let directory = config.parent().context("connector config has a parent")?;
+    std::fs::create_dir_all(directory)?;
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    temp.write_all(document.to_string().as_bytes())?;
+    temp.persist(config)?;
     Ok(())
 }
 
