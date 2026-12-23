@@ -225,7 +225,7 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
         let now = Utc::now();
         let due = now - TimeDelta::hours(1);
         seed_deadlines(&source, project.id, due).await;
-        assert!(slack::post_notice(
+        assert!(!slack::post_notice(
             &source,
             bot.as_ref(),
             &RepositoryForge::None,
@@ -235,11 +235,7 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
         )
         .await
         .unwrap());
-        let quiet = provider.capture.posted_messages();
-        assert_eq!(quiet.len(), 1);
-        assert!(!quiet[0].1.contains("<@"));
-        assert!(quiet[0].1.contains("No manual time entries for 2026-11-19"));
-        assert_court_deadline_notice(&quiet[0].1, due.timestamp());
+        assert!(provider.capture.posted_messages().is_empty());
 
         let zone = store::projects::calendar_timezone(&source, &project)
             .await
@@ -292,14 +288,14 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
         let posted = provider.capture.posted_messages();
         assert_eq!(
             posted.len(),
-            2,
+            1,
             "the provider receipt joins the repeated notice"
         );
-        let (channel, message) = &posted[1];
+        let (channel, message) = &posted[0];
         assert_eq!(channel, "COWNED");
         assert!(message.starts_with("<@URECORDED> The daily project update"));
         assert!(!message.contains("U-STALE") && !message.contains("U-OTHER"));
-        assert!(message.contains("*Assigned Tasks due today (1)*"));
+        assert!(message.contains("*Tasks due in the next 7 days (1)*"));
         assert!(message.contains("Draft motion &lt;!channel&gt;"));
         assert!(!message.contains("Synthetic details"));
         assert!(message.contains("Manual time entries for 2026-11-20: 1."));
@@ -368,6 +364,24 @@ async fn unmatched_and_empty_native_rosters_cannot_remove_channel_members_or_inv
             ),
             (1, 0, 0)
         );
+        let zone = store::projects::calendar_timezone(&source, &project)
+            .await
+            .unwrap();
+        let pg = source.postgres().await.unwrap();
+        store::tasks::create(
+            &pg,
+            project.id,
+            person.id,
+            &store::tasks::NewProjectTask {
+                title: "Synthetic outstanding work".into(),
+                body: None,
+                assignee_id: Some(person.id),
+                due_on: Some(Utc::now().with_timezone(&zone).date_naive()),
+                filing: None,
+            },
+        )
+        .await
+        .unwrap();
         assert!(slack::post_notice(
             &source,
             bot.as_ref(),

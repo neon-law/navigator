@@ -29,8 +29,9 @@ include work not yet implemented.
   Project no longer names. A participant who keeps demo matters out (`person.simulated_matters_hidden`) is not a member
   on a simulated-matters deployment. Removal waits until every assigned email resolves in Slack, so a lookup gap never
   empties a channel.
-- `slack` — update the private Project channel's single **Navigator Project** Canvas. Post a notice with the latest
-  repository commit, open Deadlines ready to share, Tasks due today, and the next week's calendar events.
+- `slack` — update the private Project channel's **Navigator Project** Canvas. Post a notice when an open Task is due
+  today or within seven days. The notice lists the latest repository commit, open Deadlines ready to share, and the next
+  week's calendar events.
 - `repository` — create or adopt the private repository on the Firm's Forgejo, reconcile its [Repository
   Governance](repository-governance.md), and open an update pull request when its `navigator.yaml` `version:` pin is
   stale. Nothing is pushed to `main`, and participation is never copied onto the forge.

@@ -96,16 +96,17 @@ flowchart LR
 
 ### Slack notice and canvas
 
-The `slack` child's canvas carries the synopsis, Client DRI emails, Lawyer DRIs, portal `/app/projects/{code}/portal/`,
-and basic handles (code, status, repository URL when recorded); a later run edits the same canvas. The notice carries
-the recorded repository's latest default-branch commit date and a commits link, plus the open Deadlines that are ready
-to share: up to 10 overdue, then up to 10 due in the next seven days, each with its title, date, and a *hard* or role
-mark, and a count of the rest. Notes and authority text stay on the matter page and the calendar event. Timed Deadlines
-show the Project time and the Slack reader's local time. The notice lists open, assigned Tasks due today in the
-Project's time zone. It mentions the assigned firm-side Clerks, Lawyers, Admins, and Owners when one of those Tasks is
-due today or an open Deadline is due within 24 hours. The notice also lists up to 20 events from the verified private
-Project Calendar over the next seven days. It skips Deadline mirrors and events marked private or confidential. The
-notice reports any provider failure.
+The `slack` child's canvas carries the synopsis, Client DRI emails, Lawyer DRIs, the Project link, and its code, status,
+and repository URL.
+
+A Slack notice requires an open Task due today or within the following seven days in the Project's time zone. The notice
+lists those Tasks, the latest repository commit, and open Deadlines that are ready to share. It lists up to 10 overdue
+Deadlines and up to 10 due within seven days, with their titles, dates, and severity. Notes and authority text stay on
+the matter page and calendar event. Timed Deadlines show the Project time and the Slack reader's local time.
+
+The notice mentions assigned firm-side participants when an assigned Task is due today or an open Deadline is due within
+24 hours. It includes up to 20 events from the verified private Project Calendar over the next seven days and omits
+Deadline mirrors and events marked private or confidential. The notice reports any provider failure.
 
 Canvas failure does not suppress the notice. The DBOS child also syncs an excerpt of up to 250 characters to the private
 channel description. Clearing the Navigator description clears a channel description written by the bot on the next run.
