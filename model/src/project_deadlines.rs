@@ -45,6 +45,7 @@ pub enum Category {
     Conference,
     Consult,
     Call,
+    StatusConference,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +167,20 @@ pub fn zone_name(zone: Tz) -> String {
             },
             |(_, name)| (*name).to_string(),
         )
+}
+
+/// A zone's abbreviation at an instant: `ET`, `PT` for the United States zones, else the zone's own (`GMT`, `CET`).
+#[must_use]
+pub fn zone_abbreviation(local: &chrono::DateTime<Tz>) -> String {
+    match zone_name(local.timezone()).as_str() {
+        "Eastern Time" => "ET".into(),
+        "Central Time" => "CT".into(),
+        "Mountain Time" => "MT".into(),
+        "Pacific Time" => "PT".into(),
+        "Alaska Time" => "AKT".into(),
+        "Hawaii Time" => "HT".into(),
+        _ => local.format("%Z").to_string(),
+    }
 }
 
 /// A date as a lawyer reads it: `Monday, November 2, 2026`.
@@ -344,7 +359,10 @@ pub fn requires_court_review(
         authority_kind,
         "statute" | "court_rule" | "court_order" | "court_setting" | "case_law"
     ) || calendar_role == "hearing"
-        || matches!(category, Some("hearing" | "court" | "trial_day"))
+        || matches!(
+            category,
+            Some("hearing" | "status_conference" | "court" | "trial_day")
+        )
 }
 
 /// Historical inputs may leave the category blank for the role-based default.
@@ -819,8 +837,10 @@ pub fn is_appearance(role: &str, category: Option<Category>) -> bool {
 
 #[must_use]
 pub fn is_court_hearing(role: &str, category: Option<Category>) -> bool {
-    matches!(category, Some(Category::Hearing | Category::TrialDay))
-        || (role == "hearing" && category.is_none())
+    matches!(
+        category,
+        Some(Category::Hearing | Category::StatusConference | Category::TrialDay)
+    ) || (role == "hearing" && category.is_none())
 }
 
 impl Category {
@@ -829,6 +849,7 @@ impl Category {
         matches!(
             self,
             Self::Hearing
+                | Self::StatusConference
                 | Self::TrialDay
                 | Self::Deposition
                 | Self::Conference
@@ -1013,6 +1034,7 @@ fn default_calendar_title(role: &str, authority_kind: &str, category: Option<Cat
     let label = match category {
         Category::Court => "DEADLINE",
         Category::Hearing => "HEARING",
+        Category::StatusConference => "STATUS CONFERENCE",
         Category::Discovery => "DISCOVERY",
         Category::Internal => "INTERNAL",
         Category::Tickler => "TICKLER",
@@ -1034,7 +1056,7 @@ pub const fn default_reminder_minutes(
     authority_kind: &str,
 ) -> &'static [i64] {
     match category {
-        Some(Category::Hearing | Category::TrialDay) => &[1_440, 300],
+        Some(Category::Hearing | Category::StatusConference | Category::TrialDay) => &[1_440, 300],
         Some(Category::Conference | Category::Consult | Category::Call) => &[300],
         Some(Category::Discovery | Category::Deposition) => &[10_080, 5_760, 1_440],
         Some(Category::Internal | Category::Tickler) => &[],
@@ -1698,6 +1720,14 @@ mod tests {
             .unwrap_err()
             .starts_with("calendar date or cutoff is outside"));
         assert!(is_court_hearing("hearing", None));
+        assert!(is_court_hearing(
+            "hearing",
+            Some(Category::StatusConference)
+        ));
+        assert_eq!(
+            default_reminder_minutes(Some(Category::StatusConference), "internal"),
+            default_reminder_minutes(Some(Category::Hearing), "internal")
+        );
         assert!(!is_court_hearing("filing", Some(Category::Court)));
     }
 }

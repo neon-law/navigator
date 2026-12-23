@@ -379,6 +379,14 @@ fn expenses_body(view: &ExpensesView) -> Element {
                     }
                     for r in &view.rows {
                         tr { "data-href": "/app/projects/{r.code}/billing",
+                            "data-facts": crate::item_drawer::facts("Expense", &r.description, &[
+                                ("Date paid", &r.day.format("%B %-d, %Y").to_string()),
+                                ("Amount", &dollars_cents(r.cents)),
+                                ("Paid to", &r.payee),
+                                ("Category", &r.category),
+                                ("Status", expense_status(&r.billing).1),
+                                ("Matter", &r.matter),
+                            ], "Open matter billing"),
                             td { class: "nowrap", "{r.day.format(\"%b %-d, %Y\")}" }
                             td { class: "mname", a { href: "/app/projects/{r.code}/billing", b { "{r.matter}" } span { "{r.code}" } } }
                             td { class: "hide-sm", "{r.payee}" }
@@ -736,6 +744,14 @@ fn invoices_body(view: &InvoicesView) -> Element {
                     if view.sent.is_empty() { tr { td { colspan: 7, class: "muted", "No invoices sent yet." } } }
                     for i in &view.sent {
                         tr { "data-href": "/app/projects/{i.code}/invoices",
+                            "data-facts": crate::item_drawer::facts("Invoice", &i.reference, &[
+                                ("Matter", &i.matter),
+                                ("Issued", &short(i.issued)),
+                                ("Due", &short(i.due)),
+                                ("Total", &dollars_cents(i.total_cents)),
+                                ("Balance", &dollars_cents(i.balance_cents.max(0))),
+                                ("Status", status_label(&i.status)),
+                            ], "Open matter invoices"),
                             td { a { href: "/app/projects/{i.code}/invoices", b { "{i.reference}" } } }
                             td { class: "mname", b { style: "font-weight:500", "{i.matter}" } }
                             td { class: "hide-sm", "{short(i.issued)}" }
@@ -778,6 +794,11 @@ fn invoices_body(view: &InvoicesView) -> Element {
                     tbody {
                         for d in &view.drafts {
                             tr { "data-href": "/app/projects/{d.code}/invoices",
+                                "data-facts": crate::item_drawer::facts("Draft invoice", &d.matter, &[
+                                    ("Entries", &d.entries.to_string()),
+                                    ("Due", &d.due.format("%B %-d, %Y").to_string()),
+                                    ("Total", &dollars_cents(d.total_cents)),
+                                ], "Review and send"),
                                 td { class: "mname", a { href: "/app/projects/{d.code}/invoices", b { "{d.matter}" } span { "{d.code}" } } }
                                 td { class: "r num hide-sm", "{d.entries}" }
                                 td { class: "r hide-sm", {d.due.format("%b %-d").to_string()} }

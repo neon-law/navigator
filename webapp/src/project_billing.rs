@@ -1434,13 +1434,20 @@ pub fn BillingTab(
                             tbody {
                                 for row in invoices.iter() {
                                     tr {
+                                        "data-href": row.stripe_url.clone(),
+                                        "data-facts": crate::item_drawer::facts("Invoice", &row.reference, &[
+                                            ("Issued", &display_date(&row.issued_on)),
+                                            ("Status", &row.status),
+                                            ("Total", &row.amount),
+                                            ("Paid", &row.paid),
+                                            ("Balance", &row.balance),
+                                        ], "Open in Stripe"),
                                         td { class: "nowrap", "{display_date(&row.issued_on)}" }
                                         td {
                                             if let Some(url) = &row.stripe_url {
                                                 a {
                                                     href: "{url}",
-                                                    target: "_blank", rel: "noopener noreferrer",
-                                                    title: "Open invoice in Stripe",
+                                                    title: "Open invoice",
                                                     "{row.reference}"
                                                 }
                                             } else {
@@ -3017,7 +3024,14 @@ mod tests {
         assert!(html.contains("$300.00"), "missing ledger balance");
         assert!(html.contains("https://dashboard.stripe.com/invoices/in_test"));
         assert!(html.contains("Check 1001"));
-        assert_eq!(html.matches("INV-123").count(), 1);
+        // The row shows its number once; the drawer it opens carries it too.
+        assert_eq!(html.matches(">INV-123<").count(), 1);
+        assert_eq!(html.matches("data-facts").count(), 2);
+        assert_eq!(
+            html.matches(r#"data-href="https://dashboard.stripe.com/invoices/in_test""#)
+                .count(),
+            1
+        );
     }
 
     #[test]

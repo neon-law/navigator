@@ -1650,6 +1650,8 @@ mod tests {
             ("20261222140000_answer_expires_at.sql", include_str!("../postgres/migrations/20261222140000_answer_expires_at.sql")),
             ("20261222220000_notation_prior_versions.sql", include_str!("../postgres/migrations/20261222220000_notation_prior_versions.sql")),
             ("20261222230000_create_document_index.sql", include_str!("../postgres/migrations/20261222230000_create_document_index.sql")),
+            ("20261223023000_status_conference_category.sql", include_str!("../postgres/migrations/20261223023000_status_conference_category.sql")),
+            ("20261223023100_deadline_history_authority.sql", include_str!("../postgres/migrations/20261223023100_deadline_history_authority.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

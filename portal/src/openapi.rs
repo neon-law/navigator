@@ -3257,7 +3257,9 @@ fn canonical_document(base: &str) -> Value {
                 "properties": {
                   "filter": { "type": "object" },
                   "rows": { "type": "array", "items": { "type": "object", "required": ["project", "title", "starts_at", "mode", "coverage_status", "flags"] } },
-                  "unreadable_calendars": { "type": "array", "items": { "type": "string" } }
+                  "unreadable_calendars": { "type": "array", "items": { "type": "string" } },
+                  "lawyers": { "type": "array", "description": "Id and name of each lawyer on these dates before the other filters", "items": { "type": "array", "items": { "type": "string" } } },
+                  "states": { "type": "array", "items": { "type": "string" } }
                 }
               } } } },
               "400": { "description": "Invalid Hearing filters" },

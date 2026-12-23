@@ -407,7 +407,7 @@ fn upcoming(view: &LawyerDetailView) -> Vec<Upcoming<'_>> {
                         time: "",
                         when: String::new(),
                         title: t.title.clone(),
-                        href: tasks.clone(),
+                        href: format!("{tasks}#task-{}", t.id),
                         tag: ("task", "Task".into()),
                         hard: None,
                         owner: t.assignee.as_deref(),
@@ -830,7 +830,7 @@ pub fn deadlines(view: &LawyerDetailView) -> Element {
                     div { b { class: if overdue > 0 { "bad" } else { "" }, "{overdue}" } span { "Overdue" } }
                     div { b { "{within(7)}" } span { "Next 7 days" } }
                     div { b { "{within(30)}" } span { "Next 30 days" } }
-                    div { b { "{court}" } span { "Court dates" } }
+                    div { b { "{court}" } span { "Court Dates" } }
                     div { b { "{hard}" } span { "Hard deadlines" } }
                     div { b { "{past.len()}" } span { "Completed" } }
                 }
@@ -898,7 +898,7 @@ impl Kind {
         match self {
             Self::Docket => "Docket",
             Self::Deadline => "Deadlines",
-            Self::Hearing => "Court dates",
+            Self::Hearing => "Court Dates",
             Self::Event => "Calendar",
             Self::Activity => "Activity",
         }
@@ -1065,7 +1065,12 @@ fn render_timeline(
                             if let Some(d) = item.deadline {
                                 {deadline_row(view, d, today, !by_date)}
                             } else {
-                                div { class: "tl-row docket",
+                                div { class: "tl-row docket", tabindex: "0", role: "button",
+                                    "data-facts": crate::item_drawer::facts(item.kind.label(), &item.title, &[
+                                        ("When", &item.date.format("%A, %B %-d, %Y").to_string()),
+                                        ("Details", &item.sub),
+                                        ("Status", if item.date <= today { "Recorded" } else { "Scheduled" }),
+                                    ], ""),
                                     span { class: "tl-dk", style: "background:{item.kind.color()}" }
                                     div { class: "tl-date",
                                         b { {item.date.format("%-d").to_string()} }

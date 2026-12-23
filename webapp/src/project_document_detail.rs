@@ -351,7 +351,7 @@ fn document_body(doc: &DocumentFacts, firm_name: &str) -> Element {
         document::Title { "{firm_name} | Document | {doc.filename}" }
         header { class: "page-header",
             h1 { "{doc.filename}" }
-            p { a { href: "{doc.back_href}", "← Back to project" } }
+            crate::components::BackBreadcrumb { href: doc.back_href.clone(), label: "Matter" }
         }
         section { class: "document-actions",
             p {

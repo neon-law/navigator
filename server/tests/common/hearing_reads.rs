@@ -49,7 +49,24 @@ async fn hearing_board_and_details_respect_participation_and_client_visibility()
         assert_eq!(board_page.status(), StatusCode::OK);
         let board_html = response_text(board_page).await;
         assert!(board_html.contains("Shared synthetic hearing"));
-        assert!(board_html.contains(&format!("/app/hearings/{}", shared.id)));
+        assert!(board_html.contains(&format!(
+            r#"data-href="/app/projects/{}/deadlines#deadline-{}""#,
+            fx.project_code, shared.id
+        )));
+        let drawer = format!("/app/items/deadline/{}", shared.id);
+        let drawer = response_text(get(&fx, &drawer, Some(&fx.lawyer)).await).await;
+        for shown in [
+            "Open court date page",
+            "Status conference",
+            "<dt>Where</dt>",
+            "Example courtroom",
+            "<h3>Court date page</h3>",
+        ] {
+            assert!(drawer.contains(shown), "{shown}: {drawer}");
+        }
+        // The drawer is the calendar event; the page's own details stay on the page.
+        assert!(!drawer.contains("File-Ready papers and exhibits"));
+        assert!(drawer.contains(&format!(r#"href="/app/hearings/{}""#, shared.id)));
 
         let shared_path = format!("/app/hearings/{}", shared.id);
         let lawyer_page = get(&fx, &shared_path, Some(&fx.lawyer)).await;
@@ -74,6 +91,143 @@ async fn hearing_board_and_details_respect_participation_and_client_visibility()
             get(&fx, &shared_path, Some(&fx.outsider)).await.status(),
             StatusCode::NOT_FOUND
         );
+    })
+    .await;
+}
+
+/// The drawer edits the whole calendar event: its kind, place, length, owner and authority, each kept in its history.
+#[tokio::test]
+async fn a_court_date_is_edited_in_its_drawer() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let lawyer = store::persons::find_by_email_ci(&fx.application_store, "lawyer@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        let start = chrono::Utc::now() + chrono::Duration::days(2);
+        let shared =
+            create_read_test_hearing(&fx, "Shared synthetic hearing", lawyer.id, Some(1), start)
+                .await;
+
+        // A status conference recorded as a hearing is corrected in the drawer, and stays a court date.
+        let edit = format!("/app/items/deadline/{}/edit", shared.id);
+        let referer = "https://www.neonlaw.com/app/calendar";
+        let day = start.date_naive().to_string();
+        let kind = |category| {
+            [
+                ("title", "Shared synthetic hearing"),
+                ("date", day.as_str()),
+                ("time", "10:00"),
+                ("category", category),
+                ("location", "Example annex"),
+                ("duration", "45"),
+                ("owner", ""),
+                ("authority", "Amended synthetic setting"),
+            ]
+        };
+        let refused =
+            super::calendar_item_form(&fx, &fx.lawyer, &edit, referer, &kind("lunch")).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        let saved =
+            super::calendar_item_form(&fx, &fx.lawyer, &edit, referer, &kind("status_conference"))
+                .await;
+        assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+        let row = store::project_deadlines::find_by_id(&fx.application_store, shared.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.category.as_deref(), Some("status_conference"));
+        assert!(row.is_court_hearing());
+        let hearing = row.hearing.unwrap();
+        assert_eq!(hearing.location.as_deref(), Some("Example annex"));
+        assert_eq!(hearing.duration_minutes.unwrap().get(), 45);
+        assert_eq!(row.owner_person_id, None);
+        assert_eq!(row.authority, "Amended synthetic setting");
+        let history = store::project_deadlines::history(&fx.application_store, shared.id)
+            .await
+            .unwrap();
+        let changes = &history.last().unwrap().changes;
+        for change in [
+            "Court date details changed",
+            "Authority changed",
+            "Owner changed",
+        ] {
+            assert!(changes.iter().any(|made| made == change), "{changes:?}");
+        }
+        let stranger = super::calendar_item_form(
+            &fx,
+            &fx.lawyer,
+            &edit,
+            referer,
+            &[
+                ("title", "Shared synthetic hearing"),
+                ("date", day.as_str()),
+                ("time", "10:00"),
+                ("owner", &uuid::Uuid::now_v7().to_string()),
+            ],
+        )
+        .await;
+        assert_eq!(stranger.status(), StatusCode::BAD_REQUEST);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_task_is_reassigned_in_its_drawer_or_left_alone() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let lawyer = store::persons::find_by_email_ci(&fx.application_store, "lawyer@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let task = store::tasks::create(
+            &pg,
+            fx.project_id,
+            lawyer.id,
+            &store::tasks::NewProjectTask {
+                title: "Synthetic outline".into(),
+                body: None,
+                assignee_id: None,
+                due_on: None,
+                filing: None,
+            },
+        )
+        .await
+        .unwrap();
+        let edit = format!("/app/items/task/{}/edit", task.id);
+        let save = |title: &'static str, owner: String| {
+            let (fx, edit) = (&fx, &edit);
+            async move {
+                super::calendar_item_form(
+                    fx,
+                    &fx.lawyer,
+                    edit,
+                    "https://www.neonlaw.com/app/tasks",
+                    &[("title", title), ("owner", owner.as_str())],
+                )
+                .await
+                .status()
+            }
+        };
+
+        // Someone outside the matter is refused, and nothing else in the form is saved.
+        let stranger = uuid::Uuid::now_v7().to_string();
+        assert_eq!(
+            save("Half-saved outline", stranger).await,
+            StatusCode::BAD_REQUEST
+        );
+        let kept = store::tasks::find_by_id(&pg, task.id).await.unwrap();
+        assert_eq!(kept.title, "Synthetic outline");
+        assert_eq!(kept.assignee_id, None);
+
+        assert_eq!(
+            save("Revised outline", lawyer.id.to_string()).await,
+            StatusCode::SEE_OTHER
+        );
+        let saved = store::tasks::find_by_id(&pg, task.id).await.unwrap();
+        assert_eq!(saved.title, "Revised outline");
+        assert_eq!(saved.assignee_id, Some(lawyer.id));
     })
     .await;
 }

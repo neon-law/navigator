@@ -46,6 +46,10 @@ pub struct HearingForms {
 pub struct BriefForm {
     pub revision: model::hearing_work::HearingRevision,
     pub details: model::hearing_work::BriefInput,
+    /// The matter's documents, for the brief's source.
+    pub documents: Vec<(uuid::Uuid, String)>,
+    /// The matter's current File-Ready documents, to bring or file.
+    pub papers: Vec<(uuid::Uuid, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,19 +151,19 @@ pub fn HearingBoard() -> Element {
     let data = use_server_future(load_board)?;
     let data = data.read();
     rsx! {
-        document::Title { "Hearings · Navigator" }
+        document::Title { "Court Dates · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        crate::redesign::AppShell { active: "Hearings", path: HEARINGS_PATH,
-            div { id: "workspace-main", tabindex: "-1", class: "workspace-agenda nav-theme",
-                header { class: "page-header",
-                    h1 { "Hearings" }
-                    a { href: "/app/deadlines", "Deadlines" }
+        crate::redesign::AppShell { active: "Court Dates", path: HEARINGS_PATH,
+            div { class: "page-head",
+                div {
+                    h1 { "Court Dates" }
+                    p { "Upcoming court dates on your matters: who is appearing, and what still needs attention." }
                 }
-                match data.as_ref() {
-                    Some(Ok(board)) => board_body(board),
-                    Some(Err(_)) => rsx! { p { role: "alert", "Hearings could not be loaded." } },
-                    None => rsx! { p { "Loading hearings…" } }
-                }
+            }
+            match data.as_ref() {
+                Some(Ok(board)) => board_body(board),
+                Some(Err(_)) => rsx! { p { role: "alert", "Court dates could not be loaded." } },
+                None => rsx! { p { "Loading court dates…" } }
             }
         }
     }
@@ -172,69 +176,185 @@ const MODES: [(Mode, &str); 4] = [
     (Mode::Unknown, "unknown"),
 ];
 
-fn board_body(board: &Board) -> Element {
+/// The filters, as the Deadlines page lays them out: each menu applies when it changes, the dates on Apply.
+fn board_filters(board: &Board) -> Element {
     let filter = &board.filter;
-    let from = filter.from.map(|date| date.to_string()).unwrap_or_default();
-    let through = filter
-        .through
-        .map(|date| date.to_string())
-        .unwrap_or_default();
-    let lawyer = filter.lawyer.map(|id| id.to_string()).unwrap_or_default();
+    let lawyer = filter.lawyer;
     let state = filter.state.as_deref().unwrap_or_default();
-    let days: std::collections::BTreeSet<_> = board
-        .rows
-        .iter()
-        .map(|row| row.starts_at.date_naive())
-        .collect();
+    let filtered = *filter != model::hearing_coverage::Filter::default();
     rsx! {
         form { action: HEARINGS_PATH, method: "get", class: "filters",
-            label { "From" input { class: "nav-input", name: "from", r#type: "date", value: "{from}" } }
-            label { "Through" input { class: "nav-input", name: "through", r#type: "date", value: "{through}" } }
-            label { "Lawyer" input { class: "nav-input", name: "lawyer", value: "{lawyer}", placeholder: "Person ID" } }
-            label { "State" input { class: "nav-input", name: "state", value: "{state}" } }
-            label { "Mode" select { class: "nav-select", name: "mode",
-                option { value: "", "All modes" }
-                for (mode, value) in MODES {
-                    option { value, selected: filter.mode == Some(mode), {mode.label()} }
+            select { class: "nav-select field", name: "lawyer", "data-matter-switch": "true", "aria-label": "Lawyer",
+                option { value: "", "All lawyers" }
+                if let Some(id) = lawyer.filter(|id| !board.lawyers.iter().any(|(other, _)| other == id)) {
+                    option { value: "{id}", selected: true, "Selected lawyer" }
                 }
-            } }
-            label { input { class: "nav-checkbox", name: "needs_coverage", r#type: "checkbox", value: "true", checked: filter.needs_coverage } "Needs coverage" }
+                for (id, name) in &board.lawyers { option { value: "{id}", selected: lawyer == Some(*id), "{name}" } }
+            }
+            select { class: "nav-select field", name: "state", "data-matter-switch": "true", "aria-label": "State",
+                option { value: "", "All states" }
+                if !state.is_empty() && !board.states.iter().any(|other| other.eq_ignore_ascii_case(state)) {
+                    option { value: "{state}", selected: true, "{state}" }
+                }
+                for other in &board.states { option { value: "{other}", selected: other.eq_ignore_ascii_case(state), "{other}" } }
+            }
+            select { class: "nav-select field", name: "mode", "data-matter-switch": "true", "aria-label": "Attendance",
+                option { value: "", "Any attendance" }
+                for (mode, value) in MODES {
+                    option { value, selected: filter.mode == Some(mode), {attendance(mode)} }
+                }
+            }
+            select { class: "nav-select field", name: "needs_coverage", "data-matter-switch": "true", "aria-label": "Coverage",
+                option { value: "", "Any coverage" }
+                option { value: "true", selected: filter.needs_coverage, "Needs coverage" }
+            }
+            span { class: "court-dates__range",
+            label { class: "small muted", "From " input { class: "nav-input field", style: "width:128px", name: "from", r#type: "date", value: filter.from.map(|date| date.to_string()) } }
+            label { class: "small muted", "to " input { class: "nav-input field", style: "width:128px", name: "through", r#type: "date", value: filter.through.map(|date| date.to_string()) } }
             button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Apply" }
+            }
+            if filtered { a { class: "small", href: HEARINGS_PATH, "Clear" } }
         }
+    }
+}
+
+const fn attendance(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Unknown => "Not recorded",
+        mode => mode.label(),
+    }
+}
+
+fn flag_tag(flag: Flag) -> (&'static str, &'static str) {
+    match flag {
+        Flag::Overlap => ("amber", "Schedule conflict"),
+        Flag::Uncovered => ("red", "Needs coverage"),
+        Flag::Unrecorded => ("amber", "Not on the Deadlines list"),
+        Flag::Unverified => ("amber", "Awaiting review"),
+    }
+}
+
+/// What is known to be missing, then what nobody has recorded yet.
+fn preparation(row: &model::hearing_coverage::Row) -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut missing = Vec::new();
+    let mut open = Vec::new();
+    if row.objectives_missing && !row.objectives_written {
+        missing.push("Objectives missing");
+    } else if !row.objectives_written {
+        open.push("objectives");
+    }
+    for (value, gap, name) in [
+        (row.papers_ready, "Papers not ready", "papers"),
+        (row.client_confirmed, "Client not confirmed", "client"),
+    ] {
+        match value {
+            Some(false) => missing.push(gap),
+            None => open.push(name),
+            Some(true) => {}
+        }
+    }
+    if row.mode != Mode::InPerson {
+        match row.remote_request_on_time {
+            Some(false) => missing.push("Remote request late"),
+            None => open.push("remote request"),
+            Some(true) => {}
+        }
+    }
+    (missing, open)
+}
+
+fn board_row(row: &model::hearing_coverage::Row) -> Element {
+    let href = row.href();
+    let zone = row.zone_label();
+    let time = format!("{} {zone}", row.starts_at.format("%-I:%M %p"));
+    let matter = if row.matter_name.is_empty() {
+        &row.project
+    } else {
+        &row.matter_name
+    };
+    let (missing, open) = preparation(row);
+    // A court date found only on a matter's Google Calendar has no record to open, so its row carries its facts.
+    let facts = href.is_none().then(|| {
+        crate::item_drawer::facts(
+            "Court date",
+            &row.title,
+            &[
+                (
+                    "When",
+                    &format!("{} · {time}", row.starts_at.format("%A, %B %-d, %Y")),
+                ),
+                ("Matter", matter),
+                ("Court", row.court.as_deref().unwrap_or_default()),
+                ("Source", "The matter’s Google Calendar"),
+            ],
+            "",
+        )
+    });
+    rsx! {
+        tr { "data-href": href.clone(), "data-facts": facts,
+            td { style: "white-space:nowrap", b { style: "font-weight:600", {row.starts_at.format("%-I:%M %p").to_string()} } " " span { class: "muted", "{zone}" }
+                if let Some(minutes) = row.duration_minutes { div { class: "small muted", "{minutes} min" } }
+            }
+            td { class: "m-name",
+                if let Some(href) = &href { a { href: "{href}", b { "{row.title}" } } } else { b { "{row.title}" } }
+                span { title: "{row.project}", "{matter}" }
+            }
+            td { class: "hide-sm small",
+                if let Some(court) = &row.court { "{court}" } else { span { class: "muted", "Not recorded" } }
+                if let Some(judge) = &row.judicial_officer { div { class: "muted", "{judge}" } }
+            }
+            td { class: "hide-sm small",
+                if row.mode == Mode::Unknown { span { class: "muted", {attendance(row.mode)} } } else { {attendance(row.mode)} }
+                if let Some(travel) = row.travel_minutes { div { class: "muted", "{travel} min travel" } }
+            }
+            td { class: "small",
+                {row.responsible_name.as_deref().unwrap_or("Unassigned")}
+                if let Some(name) = &row.covering_name {
+                    div { class: "muted", if row.coverage_accepted { "Covered by {name}" } else { "Asked {name} to cover" } }
+                }
+            }
+            td { class: "small",
+                div { class: "court-dates__tags",
+                    for flag in &row.flags {
+                        span { class: "tag {flag_tag(*flag).0}", {flag_tag(*flag).1} }
+                    }
+                    for gap in &missing { span { class: "tag red", "{gap}" } }
+                    if row.flags.is_empty() && missing.is_empty() && open.is_empty() { span { class: "tag green", "Ready" } }
+                }
+                if !open.is_empty() { div { class: "muted", "Still to record: {open.join(\", \")}" } }
+            }
+        }
+    }
+}
+
+fn board_body(board: &Board) -> Element {
+    let mut days: Vec<(chrono::NaiveDate, Vec<&model::hearing_coverage::Row>)> = Vec::new();
+    let mut rows: Vec<_> = board.rows.iter().collect();
+    rows.sort_by_key(|row| (row.starts_at.date_naive(), row.starts_at));
+    for row in rows {
+        let day = row.starts_at.date_naive();
+        match days.last_mut() {
+            Some((last, rows)) if *last == day => rows.push(row),
+            _ => days.push((day, vec![row])),
+        }
+    }
+    rsx! {
+        {board_filters(board)}
         if !board.unreadable_calendars.is_empty() {
-            p { role: "status", "Some Project Calendars could not be read. Calendar-only hearings may be missing." }
+            div { class: "callout warn", role: "status", style: "margin-bottom:12px",
+                "Some matter calendars could not be read, so court dates recorded only in Google Calendar may be missing: {board.unreadable_calendars.join(\", \")}."
+            }
         }
-        if board.rows.is_empty() { p { "No hearings in this date range." } }
-        for day in days {
-            section {
-                h2 { {day.format("%A, %B %-d").to_string()} }
-                table { class: "nav-table",
-                    thead { tr { th { "Time" } th { "Matter and hearing" } th { "Court" } th { "Mode" } th { "Lawyers" } th { "Coverage" } th { "Readiness" } } }
+        div { class: "card table-wrap",
+            if days.is_empty() {
+                div { class: "empty", "No court dates in this date range." }
+            } else {
+                table { class: "table court-dates",
+                    thead { tr { th { "Time" } th { "Court date" } th { class: "hide-sm", "Court" } th { class: "hide-sm", "Attendance" } th { "Lawyer" } th { "Needs attention" } } }
                     tbody {
-                        for row in board.rows.iter().filter(|row| row.starts_at.date_naive() == day) {
-                            tr {
-                                td { {row.starts_at.format("%H:%M %:z").to_string()} if let Some(zone) = &row.zone { div { "{zone}" } } }
-                                td {
-                                    if let Some(href) = row.href() { a { href, "{row.project}" } }
-                                    else { "{row.project}" }
-                                    div { "{row.title}" }
-                                    if let Some(evidence) = &row.setting_evidence { div { "{evidence}" } }
-                                }
-                                td { {row.court.as_deref().unwrap_or("Unverified")} if let Some(judge) = &row.judicial_officer { div { "{judge}" } } }
-                                td { {row.mode.label()} if let Some(travel) = row.travel_minutes { div { "{travel} min travel" } } }
-                                td {
-                                    div { "Responsible: " {row.responsible_name.as_deref().unwrap_or("Unassigned")} }
-                                    div { "Covering: " {row.covering_name.as_deref().unwrap_or("—")} }
-                                }
-                                td { {row.coverage_status()}
-                                    for flag in &row.flags { div { {Flag::label(*flag)} } }
-                                }
-                                td {
-                                    for (item, status) in row.readiness() {
-                                        div { "{item}: {status}" }
-                                    }
-                                }
-                            }
+                        for (day, rows) in days {
+                            tr { class: "grp", td { colspan: "6", {day.format("%A, %B %-d").to_string()} } }
+                            for row in rows { {board_row(row)} }
                         }
                     }
                 }
@@ -248,73 +368,165 @@ pub fn HearingPage() -> Element {
     let data = use_server_future(load_page)?;
     let data = data.read();
     rsx! {
-        document::Title { "Hearing · Navigator" }
+        document::Title { "Court date · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        main { class: "workspace-agenda nav-theme",
-            match data.as_ref() {
-                Some(Ok(Some(page))) => page_body(page),
-                Some(Ok(None)) => rsx! { h1 { "Hearing not found" } },
-                Some(Err(_)) => rsx! { h1 { "Hearing could not be loaded" } },
-                None => rsx! { p { "Loading hearing…" } }
+        crate::redesign::AppShell { active: "Court Dates", path: HEARINGS_PATH,
+            div { class: "court-date nav-theme",
+                match data.as_ref() {
+                    Some(Ok(Some(page))) => page_body(page),
+                    Some(Ok(None)) => rsx! { h1 { "Court date not found" } },
+                    Some(Err(_)) => rsx! { h1 { "Court date could not be loaded" } },
+                    None => rsx! { p { "Loading court date…" } }
+                }
             }
         }
     }
 }
 
+/// The page in two columns: the work on the left, when and where and who on the right.
 fn page_body(page: &Page) -> Element {
+    let start = page
+        .sections
+        .iter()
+        .flat_map(|section| &section.facts)
+        .find(|fact| fact.label == "Start")
+        .and_then(|fact| fact.value.as_deref());
+    let (side, work): (Vec<_>, Vec<_>) = page
+        .sections
+        .iter()
+        .partition(|section| matches!(section.title.as_str(), "When and where" | "Who"));
+    // What happened comes first once the date has passed: the form to record it, then the report itself.
+    let reporting = page.forms.as_ref().is_some_and(|forms| forms.can_report);
+    let (first, rest): (Vec<_>, Vec<_>) = work
+        .into_iter()
+        .partition(|section| section.title == "After" && (reporting || !section.facts.is_empty()));
+    let columns = if first.is_empty() {
+        "two"
+    } else {
+        "two court-date__reporting"
+    };
     rsx! {
-        a { href: "{page.back}", "Back" }
-        h1 { "{page.heading}" }
-        for section in &page.sections {
-            section {
-                h2 { "{section.title}" }
-                if let Some(prompt) = &section.prompt { p { "{prompt}" } }
-                if let Some(forms) = &page.forms {
-                    if section.title == "Objectives" && forms.can_edit_objectives {
-                        {objectives_form(forms)}
-                    }
-                    if section.title == "Who" {
-                        if let Some(coverage) = &forms.coverage {
-                            {coverage_forms(forms, coverage)}
-                        }
-                    }
-                    if section.title == "Bring and say" {
-                        if let Some(brief) = &forms.brief {
-                            {brief_form(forms, brief)}
-                        }
-                    }
-                    if section.title == "After" && forms.can_report {
-                        {report_form(forms)}
-                    }
-                }
-                dl {
-                    for fact in &section.facts {
-                        dt { "{fact.label}" }
-                        dd {
-                            if let Some(href) = &fact.href { a { href, {fact.value.as_deref().unwrap_or("Unverified")} } }
-                            else { {fact.value.as_deref().unwrap_or("Unverified")} }
-                            if fact.value.is_some() {
-                                small { " · " {fact.source.as_deref().unwrap_or("Unverified")} }
+        crate::components::BackBreadcrumb {
+            href: page.back.clone(),
+            label: if page.back == HEARINGS_PATH { "Court Dates".to_string() } else { "Matter".to_string() },
+        }
+        div { class: "page-head",
+            div {
+                h1 { "{page.heading}" }
+                if let Some(start) = start { p { "{start}" } }
+            }
+        }
+        div { class: "{columns}",
+            div { class: "court-date__column",
+                for section in first.into_iter().chain(rest) { {section_card(section, &page.heading, page.forms.as_ref())} }
+            }
+            div { class: "court-date__column",
+                for section in side { {section_card(section, &page.heading, page.forms.as_ref())} }
+            }
+        }
+    }
+}
+
+fn section_card(section: &Section, heading: &str, forms: Option<&HearingForms>) -> Element {
+    let title = match section.title.as_str() {
+        "After" => "Outcome report",
+        "Bring and say" => "Preparation",
+        "History" => "Earlier dates",
+        title => title,
+    };
+    // The page's heading already says what the event is.
+    let (known, missing): (Vec<_>, Vec<_>) = section
+        .facts
+        .iter()
+        .filter(|fact| fact.value.as_deref() != Some(heading))
+        .partition(|fact| fact.value.is_some());
+    let unverified: Vec<_> = known
+        .iter()
+        .filter(|fact| fact.source.is_none())
+        .map(|fact| fact.label.as_str())
+        .collect();
+    let missing: Vec<_> = missing.iter().map(|fact| fact.label.as_str()).collect();
+    let form = forms.and_then(|forms| section_form(&section.title, forms));
+    // "Add up to three outcomes" is for the lawyer who can; the report's own form needs no introduction.
+    let prompt = section
+        .prompt
+        .as_ref()
+        .filter(|_| match section.title.as_str() {
+            "Objectives" => form.is_some(),
+            "After" => form.is_none(),
+            _ => true,
+        });
+    let empty = known.is_empty() && missing.is_empty() && prompt.is_none() && form.is_none();
+    rsx! {
+        section { class: "card",
+            div { class: "card-head", h2 { "{title}" } }
+            div { class: "card-body",
+                if let Some(prompt) = prompt { p { class: "muted small", "{prompt}" } }
+                if !known.is_empty() {
+                    dl { class: "facts",
+                        for fact in known {
+                            dt { "{fact.label}" }
+                            dd {
+                                if let Some(href) = &fact.href { a { class: "link", href: "{href}", {fact.value.as_deref().unwrap_or_default()} } }
+                                else { {fact.value.as_deref().unwrap_or_default()} }
+                                if let Some(source) = fact.source.as_ref().filter(|source| *source != title) { span { class: "muted small", "{source}" } }
                             }
                         }
                     }
                 }
+                if !unverified.is_empty() {
+                    p { class: "muted small", "Unverified: {unverified.join(\", \")}" }
+                }
+                if !missing.is_empty() {
+                    p { class: "muted small", "Not recorded: {missing.join(\", \")}" }
+                }
+                if empty { p { class: "muted small", "Nothing recorded." } }
+                {form}
             }
         }
     }
 }
 
+/// The form a section carries for this reader, closed until it is wanted; the outcome report opens by itself.
+fn section_form(title: &str, forms: &HearingForms) -> Option<Element> {
+    match title {
+        "Objectives" if forms.can_edit_objectives => {
+            let summary = if forms.objectives.is_empty() {
+                "Add objectives"
+            } else {
+                "Edit objectives"
+            };
+            Some(rsx! { details { summary { "{summary}" } {objectives_form(forms)} } })
+        }
+        "Who" => forms.coverage.as_ref().map(|coverage| {
+            let offered = coverage.accept_offer_id.is_some();
+            let summary = if offered { "Accept coverage" } else { "Ask another lawyer to cover" };
+            rsx! { details { open: offered, summary { "{summary}" } {coverage_forms(forms, coverage)} } }
+        }),
+        "Bring and say" => forms.brief.as_ref().map(|brief| brief_form(forms, brief)),
+        "After" if forms.can_report => Some(report_form(forms)),
+        _ => None,
+    }
+}
+
+fn source_choices(brief: &BriefForm) -> Vec<Choice> {
+    std::iter::once(Choice::new("", "Choose a document"))
+        .chain(
+            brief
+                .documents
+                .iter()
+                .map(|(id, name)| Choice::new(id.to_string(), name.clone())),
+        )
+        .collect()
+}
+
 fn brief_form(forms: &HearingForms, brief: &BriefForm) -> Element {
     let details = &brief.details;
-    let source_document_id = if details.source_document_id.is_nil() {
-        String::new()
-    } else {
-        details.source_document_id.to_string()
-    };
-    let mut fields = vec![Field::text(
-        "Source document ID",
+    let mut fields = vec![Field::select(
+        "Source document",
         "source_document_id",
-        source_document_id,
+        source_choices(brief),
+        (!details.source_document_id.is_nil()).then(|| details.source_document_id.to_string()),
     )
     .required()];
     fields.extend(
@@ -371,30 +583,33 @@ fn brief_form(forms: &HearingForms, brief: &BriefForm) -> Element {
             .client_confirmed
             .map(|confirmed| confirmed.to_string()),
     ));
-    fields.push(
-        Field::textarea(
-            "File-Ready document IDs",
-            "paper_ids",
-            details
-                .paper_ids
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n"),
-            3,
-        )
-        .help("Enter one document ID per line."),
-    );
     let start = brief.revision.starts_at.to_rfc3339();
     rsx! {
         FormCard {
-            title: "Edit hearing brief".to_owned(),
+            title: "Edit details and what to bring".to_owned(),
             action: forms.action.clone(),
             csrf_token: Some(forms.csrf.clone()),
-            submit_label: "Save hearing brief".to_owned(),
+            submit_label: "Save details".to_owned(),
             disclosure: Some(false),
             fields,
             extra_fields: Some(rsx! {
+                if !brief.papers.is_empty() {
+                    fieldset { class: "court-date__papers",
+                        legend { "File-Ready papers and exhibits" }
+                        for (id, name) in &brief.papers {
+                            label { class: "check-label",
+                                input {
+                                    class: "nav-checkbox",
+                                    r#type: "checkbox",
+                                    name: "paper",
+                                    value: "{id}",
+                                    checked: details.paper_ids.contains(id),
+                                }
+                                "{name}"
+                            }
+                        }
+                    }
+                }
                 input { r#type: "hidden", name: "action", value: "brief" }
                 input { r#type: "hidden", name: "brief_starts_at", value: "{start}" }
                 if let Some(sequence) = brief.revision.calendar_sequence {
@@ -408,7 +623,7 @@ fn brief_form(forms: &HearingForms, brief: &BriefForm) -> Element {
 fn coverage_forms(forms: &HearingForms, coverage: &CoverageForms) -> Element {
     rsx! {
         if !coverage.candidates.is_empty() {
-            form { method: "post", action: "{forms.action}",
+            form { class: "court-date__form", method: "post", action: "{forms.action}",
                 input { r#type: "hidden", name: "action", value: "offer_coverage" }
                 input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
                 input { r#type: "hidden", name: "offer_id", value: "{coverage.offer_id}" }
@@ -424,7 +639,7 @@ fn coverage_forms(forms: &HearingForms, coverage: &CoverageForms) -> Element {
             }
         }
         if let Some(offer_id) = coverage.accept_offer_id {
-            form { method: "post", action: "{forms.action}",
+            form { class: "court-date__form", method: "post", action: "{forms.action}",
                 input { r#type: "hidden", name: "action", value: "accept_coverage" }
                 input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
                 input { r#type: "hidden", name: "offer_id", value: "{offer_id}" }
@@ -436,7 +651,7 @@ fn coverage_forms(forms: &HearingForms, coverage: &CoverageForms) -> Element {
 
 fn objectives_form(forms: &HearingForms) -> Element {
     rsx! {
-        form { method: "post", action: "{forms.action}",
+        form { class: "court-date__form", method: "post", action: "{forms.action}",
             input { r#type: "hidden", name: "action", value: "objectives" }
             input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
             for index in 1..=3 {
@@ -454,31 +669,50 @@ fn objectives_form(forms: &HearingForms) -> Element {
 
 fn report_form(forms: &HearingForms) -> Element {
     rsx! {
-        form { method: "post", action: "{forms.action}",
+        form { class: "court-date__form", method: "post", action: "{forms.action}",
             input { r#type: "hidden", name: "action", value: "report" }
             input { r#type: "hidden", name: "_csrf", value: "{forms.csrf}" }
-            label { input { class: "nav-checkbox", r#type: "checkbox", name: "appeared", value: "true", required: true } "I appeared at this hearing" }
-            label { "Appearance mode"
-                select { class: "nav-select", name: "mode", required: true,
-                    option { value: "", "Choose a mode" }
-                    option { value: "in_person", "In person" }
-                    option { value: "remote", "Remote" }
+            fieldset {
+                legend { "Appearance" }
+                label { class: "check-label",
+                    input { class: "nav-checkbox", r#type: "checkbox", name: "appeared", value: "true", required: true }
+                    " I appeared"
+                }
+                label { "How"
+                    select { class: "nav-select", name: "mode", required: true,
+                        option { value: "", "Choose one" }
+                        option { value: "in_person", "In person" }
+                        option { value: "remote", "Remote" }
+                    }
+                }
+                label { "Who appeared"
+                    textarea { class: "nav-input", name: "appearances", rows: 2, maxlength: "500", required: true, placeholder: "Each person who appeared, and whether in person or remotely" }
                 }
             }
-            label { "Who appeared and how" textarea { class: "nav-input", name: "appearances", maxlength: "500", required: true } }
-            for (index, objective) in forms.objectives.iter().enumerate() {
-                label { "{objective}"
-                    select { class: "nav-select", name: format!("result{}", index + 1), required: true,
-                        option { value: "", "Choose an outcome" }
-                        option { value: "met", "Met" }
-                        option { value: "partly_met", "Partly met" }
-                        option { value: "not_met", "Not met" }
+            if !forms.objectives.is_empty() {
+                fieldset {
+                    legend { "Objectives" }
+                    for (index, objective) in forms.objectives.iter().enumerate() {
+                        label { "{objective}"
+                            select { class: "nav-select", name: format!("result{}", index + 1), required: true,
+                                option { value: "", "Choose an outcome" }
+                                option { value: "met", "Met" }
+                                option { value: "partly_met", "Partly met" }
+                                option { value: "not_met", "Not met" }
+                            }
+                        }
                     }
                 }
             }
-            label { "What the court ordered" textarea { class: "nav-input", name: "order", maxlength: "4000", required: true } }
-            label { "Next date stated in court"
-                input { class: "nav-input", name: "next_at", placeholder: "YYYY-MM-DDTHH:MM:SS±HH:MM" }
+            fieldset {
+                legend { "Result" }
+                label { "What the court ordered"
+                    textarea { class: "nav-input", name: "order", rows: 4, maxlength: "4000", required: true }
+                }
+                label { "Next date, if the court set one"
+                    input { class: "nav-input", name: "next_at", r#type: "datetime-local" }
+                }
+                p { class: "muted small", "A next date goes to court date review before it reaches the calendar." }
             }
             button { class: "nav-btn nav-btn--primary", r#type: "submit", "File outcome report" }
         }
@@ -488,6 +722,67 @@ fn report_form(forms: &HearingForms) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_names_people_and_what_needs_attention() {
+        let lawyer = uuid::Uuid::now_v7();
+        let row = model::hearing_coverage::Row {
+            deadline_id: Some(uuid::Uuid::now_v7()),
+            project: "sample-litigation".into(),
+            matter_name: "Cruller v. Prine".into(),
+            title: "Status conference".into(),
+            starts_at: "2030-05-01T09:30:00-07:00".parse().unwrap(),
+            zone: Some("America/Los_Angeles".into()),
+            responsible: Some(lawyer),
+            responsible_name: Some("Synthetic Lawyer".into()),
+            objectives_missing: true,
+            papers_ready: Some(true),
+            flags: vec![Flag::Uncovered],
+            ..Default::default()
+        };
+        let calendar_only = model::hearing_coverage::Row {
+            deadline_id: None,
+            title: "Calendar call".into(),
+            ..row.clone()
+        };
+        let ready = model::hearing_coverage::Row {
+            objectives_written: true,
+            client_confirmed: Some(true),
+            mode: Mode::InPerson,
+            flags: vec![],
+            ..row.clone()
+        };
+        let board = Board {
+            filter: model::hearing_coverage::Filter {
+                lawyer: Some(lawyer),
+                ..Default::default()
+            },
+            rows: vec![row, calendar_only, ready],
+            lawyers: vec![(lawyer, "Synthetic Lawyer".into())],
+            states: vec!["NV".into()],
+            unreadable_calendars: vec!["sample-estate".into()],
+        };
+        let html = dioxus_ssr::render_element(board_body(&board));
+        for shown in [
+            "Wednesday, May 1",
+            "9:30 AM",
+            ">PT<",
+            "Cruller v. Prine",
+            "Needs coverage",
+            "Objectives missing",
+            "Still to record: client, remote request",
+            ">Ready<",
+            "data-facts",
+            "sample-estate",
+            ">Clear<",
+            &format!(r#"value="{lawyer}" selected"#),
+        ] {
+            assert!(html.contains(shown), "{shown}: {html}");
+        }
+        assert!(!html.contains("Person ID") && !html.contains("Unverified"));
+        let empty = dioxus_ssr::render_element(board_body(&Board::default()));
+        assert!(empty.contains("No court dates in this date range.") && !empty.contains(">Clear<"));
+    }
 
     #[test]
     fn the_hearing_brief_uses_a_native_revision_bound_form() {
@@ -511,18 +806,33 @@ mod tests {
                     department: Some("Department A".into()),
                     ..Default::default()
                 },
+                documents: vec![(source, "Order setting conference.pdf".into())],
+                papers: vec![(paper, "Exhibit list.pdf".into())],
             }),
         };
-        let html = dioxus_ssr::render_element(page_body(&Page {
+        let page = Page {
             heading: "Synthetic Hearing".into(),
             back: "/app/lawyer/hearings".into(),
-            sections: vec![Section {
-                title: "Bring and say".into(),
-                facts: vec![],
-                prompt: None,
-            }],
+            sections: vec![
+                Section {
+                    title: "Bring and say".into(),
+                    facts: vec![],
+                    prompt: None,
+                },
+                Section {
+                    title: "Who".into(),
+                    facts: vec![Fact {
+                        label: "Client attendance".into(),
+                        value: None,
+                        source: None,
+                        href: None,
+                    }],
+                    prompt: None,
+                },
+            ],
             forms: Some(forms),
-        }));
+        };
+        let html = dioxus_ssr::render_element(page_body(&page));
         for value in [
             "name=\"_csrf\"",
             "local-form-proof",
@@ -530,6 +840,7 @@ mod tests {
             "2030-07-16T10:00:00-04:00",
             "Department A",
             "What to bring (client-visible)",
+            "Order setting conference.pdf",
         ] {
             assert!(html.contains(value), "{value}");
         }

@@ -106,6 +106,8 @@
     document.querySelectorAll(".pdf-viewer[data-pdf-src]").forEach(mountViewer);
   }
 
+  // The shell's drawer shows a document's page over the current one, after this script has run.
+  document.addEventListener("navigator:drawer", enhance);
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", enhance);
   } else {

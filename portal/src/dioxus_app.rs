@@ -1002,6 +1002,7 @@ fn title_for_path_with_firm(path: &str, firm_name: &str) -> String {
                 (true, "projects") => "Matters".to_string(),
                 (true, "finances" | "portal") => "Billing".to_string(),
                 (true, "forms") => "Notations".to_string(),
+                (true, "hearings") => "Court Dates".to_string(),
                 _ => title_segment(segment),
             }),
     );

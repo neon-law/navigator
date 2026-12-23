@@ -741,7 +741,6 @@ mod control_contract {
         ("notations_about.rs", 2),
         ("person_show.rs", 2),
         ("playbooks.rs", 3),
-        ("project_document_detail.rs", 1),
         ("project_participation.rs", 1),
         ("retainer_start.rs", 2),
         ("review.rs", 1),

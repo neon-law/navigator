@@ -22,6 +22,14 @@ pub fn item_key(kind: &str, id: &str) -> String {
     format!("{kind}:{id}")
 }
 
+/// The `data-facts` a row carries when its item has no page of its own (a docket court date, a Google Calendar
+/// meeting, an invoice, an expense): the shell script shows them in the drawer, with a link to the row's own address.
+#[must_use]
+pub fn facts(tag: &str, title: &str, rows: &[(&str, &str)], open: &str) -> String {
+    let rows: Vec<_> = rows.iter().filter(|(_, value)| !value.is_empty()).collect();
+    serde_json::json!({ "tag": tag, "title": title, "rows": rows, "open": open }).to_string()
+}
+
 /// One item as the drawer shows it.
 #[allow(clippy::struct_excessive_bools)] // Independent facts about one item: all day, done, deleted, own reminders.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,9 +53,32 @@ pub struct ItemDrawerView {
     pub matter_code: String,
     pub matter_name: String,
     pub owner: Option<String>,
+    /// The owner's id, and everyone the edit form offers as owner: the firm's people on the matter.
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub team: Vec<(String, String)>,
+    /// What a deadline rests on, as stored; empty for a task.
+    #[serde(default)]
+    pub authority_kind: String,
+    #[serde(default)]
+    pub authority_text: String,
     pub effort: Option<String>,
     pub authority: Option<String>,
     pub source_href: Option<String>,
+    /// A timed court date's own page, with its preparation, coverage and outcome.
+    #[serde(default)]
+    pub court_page: Option<String>,
+    /// Where an appearance is held: a courtroom, an address or a remote link.
+    #[serde(default)]
+    pub location: Option<String>,
+    /// How long an appearance holds the calendar, in minutes; empty when it is not recorded.
+    #[serde(default)]
+    pub duration: String,
+    /// The category the edit form offers to change; empty for a task, a trial day or a deposition, whose kinds carry
+    /// details of their own.
+    #[serde(default)]
+    pub category: String,
     pub done: bool,
     pub deleted: bool,
     /// Where the check-off posts, and the hidden fields it carries.
@@ -120,6 +151,13 @@ pub fn body(view: &ItemDrawerView) -> Element {
                 h2 { id: "item-drawer-title", "{view.title}" }
                 dl { class: "facts",
                     dt { "When" } dd { "{view.when}" }
+                    if let Some(place) = &view.location {
+                        dt { "Where" }
+                        dd {
+                            if place.starts_with("https://") { a { class: "link", href: "{place}", target: "_blank", rel: "noopener noreferrer", "{place}" } }
+                            else { "{place}" }
+                        }
+                    }
                     dt { "Matter" } dd { a { class: "link", href: "{matter}", "{view.matter_name}" } " " span { class: "code", "{view.matter_code}" } }
                     if let Some(owner) = &view.owner { dt { if view.kind == "task" { "Assignee" } else { "Owner" } } dd { "{owner}" } }
                     if let Some(effort) = &view.effort { dt { "Effort" } dd { "{effort}" } }
@@ -151,6 +189,13 @@ pub fn body(view: &ItemDrawerView) -> Element {
                         }
                     }
                     {edit_section(view)}
+                }
+                if let Some(page) = &view.court_page {
+                    section { class: "item-drawer__court",
+                        h3 { "Court date page" }
+                        p { class: "muted small", "Preparation, objectives, coverage and the outcome report." }
+                        a { class: "nav-btn", href: "{page}", "data-full-page": "true", "Open court date page" }
+                    }
                 }
                 if !view.history.is_empty() {
                     section { class: "item-drawer__history",
@@ -192,16 +237,62 @@ fn edit_section(view: &ItemDrawerView) -> Element {
                 input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
                 label { "Title" input { class: "nav-input", r#type: "text", name: "title", value: "{view.title}", required: true, maxlength: 300 } }
                 label { "Description" textarea { class: "nav-input", name: "description", rows: 4, "{view.description.clone().unwrap_or_default()}" } }
+                if !view.category.is_empty() {
+                    label { "Kind"
+                        select { class: "nav-select", name: "category",
+                            if !editable_kinds().any(|(value, _)| *value == view.category) {
+                                option { value: "{view.category}", selected: true, "{view.kind_label}" }
+                            }
+                            for (value, label) in editable_kinds() {
+                                option { value: "{value}", selected: *value == view.category, "{label}" }
+                            }
+                        }
+                    }
+                }
                 div { class: "row-2",
                     label { "Date" input { class: "nav-input", r#type: "date", name: "date", value: "{date}", required: view.kind != "task" } }
                     if view.kind != "task" {
                         label { "Time" input { class: "nav-input", r#type: "time", name: "time", value: "{time}", required: view.needs_time, "data-all-day-time": "true" } }
                     }
                 }
+                if view.needs_time {
+                    div { class: "row-2",
+                        label { "Where" input { class: "nav-input", r#type: "text", name: "location", value: "{view.location.clone().unwrap_or_default()}", maxlength: 500, placeholder: "Courtroom, address or remote link" } }
+                        label { "Length (minutes)" input { class: "nav-input", r#type: "number", name: "duration", value: "{view.duration}", min: 1, max: 1440, step: 1 } }
+                    }
+                }
                 if view.kind != "task" && !view.needs_time {
                     label { class: "check-label",
                         input { class: "nav-checkbox", r#type: "checkbox", name: "all_day", value: "1", checked: view.all_day, "data-all-day": "true" }
                         " All day"
+                    }
+                }
+                label { if view.kind == "task" { "Assignee" } else { "Owner" }
+                    select { class: "nav-select", name: "owner",
+                        option { value: "", selected: view.owner_id.is_empty(), "No one" }
+                        if !view.owner_id.is_empty() && !view.team.iter().any(|(id, _)| *id == view.owner_id) {
+                            option { value: "{view.owner_id}", selected: true, {view.owner.as_deref().unwrap_or("Former owner")} }
+                        }
+                        for (id, name) in view.team.iter() {
+                            option { value: "{id}", selected: *id == view.owner_id, "{name}" }
+                        }
+                    }
+                }
+                if !view.authority_kind.is_empty() {
+                    div { class: "row-2",
+                        label { "Rests on"
+                            select { class: "nav-select", name: "authority_kind",
+                                if !NEW_AUTHORITY_KINDS.iter().any(|(value, _)| *value == view.authority_kind) {
+                                    option { value: "{view.authority_kind}", selected: true, {crate::project_deadlines::authority_kind_label(&view.authority_kind)} }
+                                }
+                                for (value, label) in NEW_AUTHORITY_KINDS.iter() {
+                                    option { value: "{value}", selected: *value == view.authority_kind, "{label}" }
+                                }
+                            }
+                        }
+                        label { "Rule, order or source"
+                            input { class: "nav-input", r#type: "text", name: "authority", value: "{view.authority_text}" }
+                        }
                     }
                 }
                 if let Some(hours) = &view.effort_hours {
@@ -263,9 +354,17 @@ pub const NEW_DEADLINE_KINDS: &[(&str, &str)] = &[
     ("court", "Court deadline"),
     ("discovery", "Discovery deadline"),
     ("hearing", "Hearing"),
+    ("status_conference", "Status conference"),
     ("deposition", "Deposition"),
     ("trial_day", "Trial day"),
 ];
+
+/// The kinds a saved deadline can change to. A trial day and a deposition carry details the edit form does not ask for.
+pub fn editable_kinds() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    NEW_DEADLINE_KINDS
+        .iter()
+        .filter(|(value, _)| !matches!(*value, "deposition" | "trial_day"))
+}
 
 /// What a new deadline rests on, as the form offers it.
 pub const NEW_AUTHORITY_KINDS: &[(&str, &str)] = &[
@@ -414,6 +513,21 @@ mod tests {
     }
 
     #[test]
+    fn a_rows_facts_leave_out_what_is_blank() {
+        let facts: serde_json::Value = serde_json::from_str(&facts(
+            "Court date",
+            "Status conference",
+            &[("When", "March 4"), ("Owner", "")],
+            "Open matter",
+        ))
+        .unwrap();
+        assert_eq!(
+            facts,
+            serde_json::json!({"tag": "Court date", "title": "Status conference", "rows": [["When", "March 4"]], "open": "Open matter"})
+        );
+    }
+
+    #[test]
     fn the_drawer_shows_the_whole_item_and_its_actions() {
         let html = render(&deadline());
         for expected in [
@@ -548,7 +662,26 @@ mod tests {
     fn an_appearance_always_has_a_time() {
         let mut hearing = deadline();
         hearing.needs_time = true;
+        hearing.location = Some("Example courtroom".into());
+        hearing.duration = "30".into();
+        hearing.court_page = Some("/app/hearings/d1".into());
+        hearing.owner_id = "p1".into();
+        hearing.team = vec![("p1".into(), "Synthetic Lawyer".into())];
+        hearing.authority_kind = "court_setting".into();
+        hearing.authority_text = "Synthetic order".into();
         let html = render(&hearing);
+        for shown in [
+            r#"name="location" value="Example courtroom""#,
+            r#"name="duration" value="30""#,
+            "<dt>Where</dt>",
+            "<h3>Court date page</h3>",
+            r#"href="/app/hearings/d1" data-full-page="true""#,
+            r#"value="p1" selected"#,
+            r#"value="court_setting" selected"#,
+            r#"value="Synthetic order""#,
+        ] {
+            assert!(html.contains(shown), "{shown}: {html}");
+        }
         assert!(
             !html.contains(r#"name="all_day""#) && html.contains(r#"name="time""#),
             "{html}"

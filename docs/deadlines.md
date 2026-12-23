@@ -37,12 +37,13 @@ tells the reader what to expect.
 - **Where it was read.** `source_document_id` is the optional Document ([Asset](glossary/asset.md)) that records the
   date. It is not `source`: `source` is still the producing workflow, or `lawyer` for a hand-entered date.
 - **Category.** A Deadline may be `court`, `hearing`, `discovery`, `internal`, `tickler`, `trial_day`, `deposition`,
-  `conference`, `consult`, or `call`. Creation defaults to `hearing` for the hearing role and `internal` for internal
-  authority. Supply the category when neither default applies. Google Calendar uses Tomato for court, Grape for hearings
-  and trial days, Banana for discovery and depositions, and Graphite for internal work and ticklers. ICS and Google
-  Calendar use the Project code and supplied title. An untitled Deadline uses its category and role to form a title.
-  `navigator project deadline list` marks any unset category with `category_review_required: true`. After review, use
-  `navigator project deadline update <id> --category <category>` to select the appropriate closed category.
+  `conference`, `consult`, `call`, or `status_conference`. Creation defaults to `hearing` for the hearing role and
+  `internal` for internal authority. Supply the category when neither default applies. Google Calendar uses Tomato for
+  court, Grape for hearings, status conferences and trial days, Banana for discovery and depositions, and Graphite for
+  internal work and ticklers. ICS and Google Calendar use the Project code and supplied title. An untitled Deadline uses
+  its category and role to form a title. `navigator project deadline list` marks any unset category with
+  `category_review_required: true`. After review, use `navigator project deadline update <id> --category <category>` to
+  select the appropriate closed category.
 - **Calendar revision.** `calendar_sequence` is an internal, monotonic RFC 5545 integer. A new row starts at zero;
   updates and status changes increment it atomically. Historical rows keep their timestamp-based exported version until
   the next write increments from that version. Values above 2147483647 are refused.
@@ -183,7 +184,7 @@ The Firm Owner configures hearing buffers and the per-attorney daily limit with 
 The Deadline brief and dated agenda show each hearing's mode and the daily count. The configured limits apply to a
 proposed or revised slot before publication.
 
-Open **Hearings** in the lawyer workspace or run `navigator project deadline coverage --json` for upcoming court
+Open **Court Dates** in the lawyer workspace or run `navigator project deadline coverage --json` for upcoming court
 appearances on visible matters in the current Firm. The board defaults to 14 days in court-local time. It marks
 conflicts against the hearing buffer, pending Court date review, and court events on a Project Calendar without a linked
 Deadline. A calendar read failure leaves the recorded dates visible and identifies the missing coverage.

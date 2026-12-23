@@ -77,7 +77,7 @@ fn seg(
 pub(super) const KINDS: [(&str, &str); 6] = [
     ("filing", "Filing deadlines"),
     ("court", "Court deadlines"),
-    ("hearing", "Hearings"),
+    ("hearing", "Court Dates"),
     ("discovery", "Discovery"),
     ("meeting", "Meetings"),
     ("task", "Tasks"),
@@ -116,7 +116,7 @@ pub(super) fn item_type(entry: &Entry) -> (&'static str, String) {
 /// A deadline's kind from its category alone, for an entry built without one.
 fn deadline_tone(category: Option<&str>) -> &'static str {
     match category {
-        Some("hearing" | "trial_day") => "hearing",
+        Some("hearing" | "status_conference" | "trial_day") => "hearing",
         Some("discovery" | "deposition") => "discovery",
         Some("conference" | "consult" | "call") => "meeting",
         Some("internal" | "tickler") => "task",
@@ -143,6 +143,40 @@ pub(super) fn code_of(entry: &Entry) -> Option<&str> {
         .split(['/', '?', '#'])
         .next()
         .filter(|c| !c.is_empty())
+}
+
+/// The drawer facts of a docket court date or a Google Calendar meeting. A deadline or task opens its own drawer.
+pub(super) fn entry_facts(entry: &Entry) -> Option<String> {
+    if matches!(entry.kind.as_str(), "Deadline" | "Task") {
+        return None;
+    }
+    let mut when = entry
+        .date
+        .map(|d| d.format("%A, %B %-d, %Y").to_string())
+        .unwrap_or_default();
+    if let Some(time) = entry.when.clone().or_else(|| {
+        entry
+            .time
+            .as_deref()
+            .map(crate::matter_redesign::time_label)
+    }) {
+        when = format!("{when} · {time}");
+    }
+    let source = if entry.kind == "Court date" {
+        "Court docket"
+    } else {
+        "Google Calendar"
+    };
+    Some(crate::item_drawer::facts(
+        &item_type(entry).1,
+        &entry.title,
+        &[
+            ("When", &when),
+            ("Matter", &entry.project),
+            ("Source", source),
+        ],
+        "Open matter",
+    ))
 }
 
 pub(super) fn is_hard(entry: &Entry) -> bool {
@@ -221,7 +255,7 @@ pub(super) fn item_row(
         }),
     };
     rsx! {
-        div { class: if is_done { "item done" } else { "item" }, "data-href": "{entry.href}",
+        div { class: if is_done { "item done" } else { "item" }, "data-href": "{entry.href}", "data-facts": entry_facts(entry),
             if let Some((href, next)) = action {
                 form { method: "post", action: "{href}", style: "display:contents",
                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
@@ -307,7 +341,7 @@ fn agenda_card(
     let range_s = range.to_string();
     let chips = [
         ("Deadline", "filing", "Deadlines"),
-        ("Court date", "hearing", "Court dates"),
+        ("Court date", "hearing", "Court Dates"),
         ("Task", "task", "Tasks"),
     ];
     let chip_carry = carry.hidden("kind");
@@ -485,7 +519,7 @@ fn stats(
                 span { class: "s", "{hard} hard · {week.len() - hard} soft" }
             }
             a { class: "card stat", href: "/app/calendar?{firm_query}",
-                span { class: "label", i { style: "background:var(--t-hearing)" } "Court dates" }
+                span { class: "label", i { style: "background:var(--t-hearing)" } "Court Dates" }
                 span { class: "v", "{court(false)}" small { " / {court(true)} firm" } }
                 span { class: "s", "Next 14 days" }
             }
@@ -574,10 +608,10 @@ fn court_card(view: &Agenda) -> Element {
     court.sort_by_key(|e| e.date);
     rsx! {
         div { class: "card",
-            div { class: "card-head", h2 { "Court dates" } span { class: "sub", "Next 14 days · firm" } }
+            div { class: "card-head", h2 { "Court Dates" } span { class: "sub", "Next 14 days · firm" } }
             if court.is_empty() { div { class: "empty", "No court dates." } }
             for e in court.into_iter().take(6) {
-                a { class: "item", style: "grid-template-columns:44px minmax(0,1fr) auto", href: "{e.href}",
+                a { class: "item", style: "grid-template-columns:44px minmax(0,1fr) auto", href: "{e.href}", "data-facts": entry_facts(e),
                     div { style: "text-align:center;line-height:1.1",
                         div { class: "label", style: "color:var(--t-hearing)", {e.date.map(|d| d.format("%b").to_string())} }
                         div { style: "font-size:18px;font-weight:650", {e.date.map(|d| d.day().to_string())} }

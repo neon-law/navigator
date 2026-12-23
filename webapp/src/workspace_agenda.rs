@@ -826,11 +826,6 @@ fn recorded_deadline_entry(
         .filter(|offer| offer.accepted_at.is_some())
         .map(|offer| offer.substitute)
         .or(d.owner_person_id);
-    let href = if d.is_court_hearing() && d.due_on.is_none() {
-        model::hearing_coverage::hearing_href(d.id)
-    } else {
-        item_href(&p.code, "deadlines", d.id)
-    };
     Ok(Entry {
         slot,
         overdue: d.status == store::project_deadlines::STATUS_OPEN && past_cutoff,
@@ -842,7 +837,7 @@ fn recorded_deadline_entry(
         category: d.category,
         title,
         project: p.name.clone(),
-        href,
+        href: item_href(&p.code, "deadlines", d.id),
         state: d.status,
         done_href: None,
         time,
@@ -1388,11 +1383,11 @@ pub(super) mod tests {
             ),
             (
                 crate::hearing_coverage::HearingBoard,
-                "Hearings could not be loaded.",
+                "Court dates could not be loaded.",
             ),
             (
                 crate::hearing_coverage::HearingPage,
-                "Hearing could not be loaded",
+                "Court date could not be loaded",
             ),
             (crate::notation_run::NotationRun, "Failed to load this run."),
             (
@@ -2503,6 +2498,14 @@ pub(super) mod tests {
             assert!(hearing.slot.needs_time && hearing.slot.minutes == Some(90));
             assert!(hearing.time.is_some(), "a timed deadline shows its time");
             assert_eq!(hearing.deadline.as_ref().unwrap().owner, "Unassigned");
+            assert!(
+                hearing.href.starts_with(&format!(
+                    "/app/projects/{}/deadlines#deadline-",
+                    matter.code
+                )),
+                "a hearing opens in the drawer like every other deadline: {}",
+                hearing.href
+            );
             let court = view
                 .entries
                 .iter()
@@ -2511,6 +2514,12 @@ pub(super) mod tests {
             assert_eq!(court.title, "Status conference");
             assert_eq!(court.href, format!("/app/projects/{}", matter.code));
             assert_eq!(court.date, NaiveDate::from_ymd_opt(2099, 3, 4));
+            let facts = home::entry_facts(court).unwrap();
+            assert!(
+                facts.contains("Status conference") && facts.contains("Court docket"),
+                "a docket court date opens in the drawer: {facts}"
+            );
+            assert!(home::entry_facts(hearing).is_none());
             let task = view.entries.iter().find(|e| e.kind == "Task").unwrap();
             assert!(task.mine && task.slot.item.as_deref().unwrap().starts_with("task:"));
             assert!(task.done_href.as_deref().unwrap().ends_with("/transition"));
@@ -2531,6 +2540,13 @@ pub(super) mod tests {
                 .entries
                 .iter()
                 .all(|e| e.project == "Agenda matter"));
+            assert!(
+                calendar
+                    .entries
+                    .iter()
+                    .any(|e| e.title == "Scheduling order"),
+                "the matter filter keeps its timed hearings"
+            );
             assert!(
                 !calendar.calendar_unavailable,
                 "a matter with no calendar reads nothing"
