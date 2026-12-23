@@ -289,6 +289,7 @@ pub async fn latest_for_project_state(
            AND a.state_name = $2
            AND a.notation_id <> $3
            AND a.source <> 'extracted'
+           AND NOT starts_with(COALESCE(n.template_source_commit_sha, ''), $4)
            AND (a.expires_at IS NULL OR a.expires_at > now())
          ORDER BY a.inserted_at DESC, a.id DESC
          LIMIT 1",
@@ -296,6 +297,7 @@ pub async fn latest_for_project_state(
     .bind(person_id)
     .bind(state_name)
     .bind(notation_id)
+    .bind(crate::templates::COUNSEL_PREVIEW_PREFIX)
     .fetch_optional(pg.pool())
     .await
     .map_err(matter::MatterAuthorityError::from)?;
@@ -345,8 +347,8 @@ pub struct MatterAnswer {
     pub source: String,
     pub author: Option<String>,
     pub recorded_at: DateTime<Utc>,
-    /// Template title of the Notation that first recorded this value on the
-    /// Project, when this row confirms that Project Answer.
+    /// Template title of the matching Project Answer available when this row
+    /// was recorded.
     #[serde(default)]
     pub reused_from: Option<String>,
 }
@@ -413,26 +415,26 @@ const CURRENT_ANSWERS_SQL: &str = "WITH scoped_notations AS (
            SELECT n.id AS notation_id, n.title AS notation, p.name AS respondent,
                   q.prompt AS question, a.state_name AS step, a.value, a.source,
                   author.name AS author, a.inserted_at AS recorded_at, q.id AS question_id,
-                  reuse.reused_from
+                  prior.title AS reused_from
            FROM current_answers a JOIN scoped_notations n ON n.id = a.notation_id
            JOIN person p ON p.id = a.person_id JOIN question q ON q.id = a.question_id
            LEFT JOIN person author ON author.id = a.authored_by_person_id
            LEFT JOIN LATERAL (
-             SELECT t.title AS reused_from
+             SELECT t.title, earlier.value
              FROM answer earlier
              JOIN notation earlier_n ON earlier_n.id = earlier.notation_id
              JOIN template t ON t.id = earlier_n.template_id
              WHERE earlier_n.project_id = $1
                AND earlier.person_id = a.person_id
-               AND earlier.state_name IS NOT DISTINCT FROM a.state_name
+               AND earlier.state_name = a.state_name
                AND earlier.notation_id IS DISTINCT FROM a.notation_id
                AND earlier.source <> 'extracted'
-               AND (earlier.expires_at IS NULL OR earlier.expires_at > now())
-               AND earlier.value = a.value
+               AND NOT starts_with(COALESCE(earlier_n.template_source_commit_sha, ''), $4)
+               AND (earlier.expires_at IS NULL OR earlier.expires_at > a.inserted_at)
                AND (earlier.inserted_at, earlier.id) < (a.inserted_at, a.id)
              ORDER BY earlier.inserted_at DESC, earlier.id DESC
              LIMIT 1
-           ) reuse ON true
+           ) prior ON prior.value = a.value AND a.source <> 'extracted'
            WHERE $3::uuid IS NULL OR (a.person_id = $3 AND a.source <> 'extracted')
            UNION ALL
            SELECT n.id, n.title, p.name,
@@ -1674,6 +1676,31 @@ mod tests {
             assert_eq!(
                 second_row.reused_from.as_deref(),
                 Some("Synthetic answer template")
+            );
+
+            record(
+                &db,
+                &NewAnswer::new(question_id, person_id, primitive("Libra Stone"))
+                    .in_notation(second, "person__client"),
+            )
+            .await
+            .unwrap();
+            let third = a_notation_on(&db, person_id, project_id, "Third petition").await;
+            record(
+                &db,
+                &NewAnswer::new(question_id, person_id, primitive("Libra Jones"))
+                    .in_notation(third, "person__client"),
+            )
+            .await
+            .unwrap();
+
+            let rows = super::current_for_notation(&db, project_id, third)
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                rows[0].reused_from, None,
+                "an older matching answer was no longer the Project Answer"
             );
         })
         .await;
