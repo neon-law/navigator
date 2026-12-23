@@ -1,15 +1,16 @@
 //! `hudson ops forgejo logs <owner>/<repository> --run <n>`: print every
 //! job log of one Actions run (ENG-1238).
 //!
-//! Forgejo 15.0.9 serves job logs only through a web route that refuses token
-//! authentication. A finished job's log is a zstd file on the Forgejo
-//! volume, `actions_log/<owner>/<repository>/<task % 256, hex>/<task>.log.zst`,
-//! so this verb lists the run's tasks through the API and reads each file
+//! The verb reads each job's log through the Forgejo API, with the operator's
+//! Git credential and no cluster access. When the API does not serve the
+//! log and `--context` names the cluster, it reads the finished job's zstd
+//! file on the Forgejo volume instead,
+//! `actions_log/<owner>/<repository>/<task % 256, hex>/<task>.log.zst`,
 //! through the Forgejo pod, read-only.
 
 use std::process::Stdio;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use super::cluster::Kube;
@@ -86,19 +87,41 @@ async fn listed_tasks(forgejo: &Forgejo, repository: &str, number: u64) -> Resul
     Ok(tasks)
 }
 
+/// Print run `number`'s job logs through the Forgejo API.
+async fn print_from_api(url: &str, repository: &str, number: u64) -> Result<()> {
+    let credential = cli::forgejo_release::Credential::operator(url);
+    let forge = cli::projects::forge_forgejo::ForgejoForge::new(
+        url,
+        repository,
+        credential.read()?.into_owned(),
+    )?;
+    let mut logs = Vec::new();
+    cli::projects::runs::write_logs(&forge, number, &mut logs).await?;
+    std::io::Write::write_all(&mut std::io::stdout(), &logs)?;
+    Ok(())
+}
+
 pub(in crate::devx) fn run(
     repository: &str,
     number: u64,
     url: &str,
-    context: &str,
+    context: Option<&str>,
     namespace: &str,
 ) -> Result<()> {
     super::runner::repository_scope(repository)?;
-    ensure!(!context.trim().is_empty(), "Kubernetes context is required");
-    let forgejo = Forgejo::new(url, cli::forgejo_release::Credential::operator(url))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let Err(refused) = runtime.block_on(print_from_api(url, repository, number)) else {
+        return Ok(());
+    };
+    let Some(context) = context.filter(|context| !context.trim().is_empty()) else {
+        return Err(refused.context(
+            "the Forgejo API did not serve the log; pass --context to read it from the Forgejo volume",
+        ));
+    };
+    eprintln!("the Forgejo API did not serve the log; reading the Forgejo volume");
+    let forgejo = Forgejo::new(url, cli::forgejo_release::Credential::operator(url))?;
     let tasks = runtime.block_on(listed_tasks(&forgejo, repository, number))?;
     let found = tasks_of_run(&tasks, number);
     if found.is_empty() {
@@ -291,32 +314,40 @@ mod tests {
     }
 
     #[test]
-    fn printing_logs_requires_one_repository_and_a_context_before_the_cluster() {
-        let error = run("firm", 4, "http://127.0.0.1:9", "kind", "navigator").unwrap_err();
+    fn printing_logs_requires_one_repository_and_a_context_for_the_volume() {
+        let error = run("firm", 4, "http://127.0.0.1:9", Some("kind"), "navigator").unwrap_err();
         assert!(error.to_string().contains("owner/repository"), "{error}");
         let error = run(
             "firm/repo/extra",
             4,
             "http://127.0.0.1:9",
-            "kind",
+            Some("kind"),
             "navigator",
         )
         .unwrap_err();
         assert!(error.to_string().contains("owner/repository"), "{error}");
-        let error = run("firm/repo", 4, "http://127.0.0.1:9", " \n", "navigator").unwrap_err();
-        assert!(
-            error.to_string().contains("Kubernetes context is required"),
-            "{error}"
-        );
+        for context in [None, Some(" \n")] {
+            let error =
+                run("firm/repo", 4, "http://127.0.0.1:9", context, "navigator").unwrap_err();
+            assert!(error.to_string().contains("pass --context"), "{error}");
+        }
         if std::env::var_os("FORGEJO_TOKEN").is_none() {
-            let error = run("firm/repo", 4, "http://127.0.0.1:9", "kind", "navigator").unwrap_err();
+            let error = run(
+                "firm/repo",
+                4,
+                "http://127.0.0.1:9",
+                Some("kind"),
+                "navigator",
+            )
+            .unwrap_err();
             assert!(error.to_string().contains("navigator-release"), "{error}");
         }
     }
 
-    /// One whole `logs` invocation: the run's tasks come from the loopback
-    /// Forgejo, and each log is read through `kubectl exec` on `PATH`, which
-    /// here holds task 300 uncompressed only.
+    /// Whole `logs` invocations. Run 5's log is served by the loopback
+    /// Forgejo's API and no pod is touched. Run 4 is not served there, so its
+    /// tasks are listed and each log is read through `kubectl exec` on
+    /// `PATH`, which here holds task 300 uncompressed only.
     #[test]
     fn every_started_job_of_the_run_is_read_through_the_forgejo_pod() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -336,6 +367,31 @@ mod tests {
                 )
                 .mount(&server)
                 .await;
+            for (route, body) in [
+                (
+                    "actions/runs",
+                    ResponseTemplate::new(200).set_body_json(
+                        json!({"workflow_runs": [{"id": 50, "index_in_repo": 5, "workflow_id": "cd.yml",
+                            "commit_sha": "abc", "status": "failure", "html_url": "", "created": null}]}),
+                    ),
+                ),
+                (
+                    "actions/runs/50/jobs",
+                    ResponseTemplate::new(200).set_body_json(
+                        json!([{"id": 8, "name": "seeds", "status": "failure", "attempt": 1}]),
+                    ),
+                ),
+                (
+                    "actions/jobs/8/logs",
+                    ResponseTemplate::new(200).set_body_string("served by the API\n"),
+                ),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(format!("/api/v1/repos/example/sample/{route}")))
+                    .respond_with(body)
+                    .mount(&server)
+                    .await;
+            }
             server
         });
         let bin = tempfile::tempdir().unwrap();
@@ -364,15 +420,19 @@ echo "log of $last"
         std::env::set_var("PATH", format!("{d}:/bin:/usr/bin"));
         let url = format!("{}/", server.uri());
 
-        let printed = run("example/sample", 4, &url, "gke", "forgejo");
-        let unstarted = run("example/sample", 9, &url, "gke", "forgejo");
+        let from_api = run("example/sample", 5, &url, None, "forgejo");
+        let untouched = !bin.path().join("log").exists();
+        let printed = run("example/sample", 4, &url, Some("gke"), "forgejo");
+        let unstarted = run("example/sample", 9, &url, Some("gke"), "forgejo");
         std::fs::write(bin.path().join("gone"), "").unwrap();
-        let unwritten = run("example/sample", 4, &url, "gke", "forgejo");
+        let unwritten = run("example/sample", 4, &url, Some("gke"), "forgejo");
         match previous {
             Some(value) => std::env::set_var("PATH", value),
             None => std::env::remove_var("PATH"),
         }
 
+        from_api.expect("the API serves run 5's log");
+        assert!(untouched, "an API read needs no cluster access");
         printed.expect("both logs are on the volume");
         let unstarted = unstarted.unwrap_err().to_string();
         assert!(unstarted.contains("has no started job"), "{unstarted}");

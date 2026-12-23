@@ -2362,10 +2362,10 @@ See docs/forgejo-deployment.md."
         #[arg(long)]
         repository: String,
     },
-    /// Print every job log of one Actions run, read from the Forgejo volume.
+    /// Print every job log of one Actions run, read through the Forgejo API.
     #[command(
-        after_help = "Needs the Git OAuth helper on the trusted operator host and kubectl exec on the Forgejo pod. \
-A queued job has no log yet; a running job's log appears when it finishes."
+        after_help = "Needs the operator's Git credential for the Forgejo origin. With --context, a log the API \
+does not serve is read from the Forgejo volume through kubectl exec. A queued job has no log yet."
     )]
     Logs {
         /// Explicit owner/repository.
@@ -2376,9 +2376,9 @@ A queued job has no log yet; a running job's log appears when it finishes."
         /// HTTPS Forgejo origin.
         #[arg(long)]
         url: String,
-        /// Explicit Kubernetes context of the Forgejo installation.
+        /// Kubernetes context of the Forgejo installation, for the volume fallback.
         #[arg(long)]
-        context: String,
+        context: Option<String>,
         /// Namespace of the `navigator-forgejo` `StatefulSet`.
         #[arg(long, default_value = "navigator")]
         namespace: String,

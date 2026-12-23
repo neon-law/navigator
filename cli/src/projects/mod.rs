@@ -72,6 +72,7 @@ pub(crate) mod repoint;
 pub mod repository;
 pub mod retainer;
 mod reviews;
+pub mod runs;
 pub mod scaffold;
 pub mod search;
 pub mod service;

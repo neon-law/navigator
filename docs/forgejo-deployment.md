@@ -553,12 +553,13 @@ exact run. Use the staging dataset and the existing Slack route for the `forgejo
 
 ### Reading a run's log
 
-`hudson ops forgejo logs <owner>/<repository> --run <n> --url <forgejo> --context <context>` prints every job log of run
-`<n>`, the number on the run's page. The verb lists the run's tasks through the API using the Git OAuth helper, then
-reads each finished log through `kubectl exec` into `navigator-forgejo-0`. Forgejo 17.0.2 also serves logs at
-`/api/v1/repos/<owner>/<repository>/actions/jobs/<job>/logs`; the verb does not use that route yet. A job that is still
-running has no file yet. Shared telemetry records the run number and outcome so an authorized operator can find the job
-in Forgejo. See [observability](observability.md#forgejo-actions).
+`hudson ops forgejo logs <owner>/<repository> --run <n> --url <forgejo>` prints every job log of run `<n>`, the number
+on the run's page. The verb resolves the number to the run's API id and reads each job's log at
+`/api/v1/repos/<owner>/<repository>/actions/jobs/<job>/logs` with the operator's Git credential, so it needs no cluster
+access. With `--context <context>`, a log the API does not serve is read through `kubectl exec` into
+`navigator-forgejo-0`; a job that is still running has no file there yet. From a Project checkout, `navigator jj runs`
+lists, reads and re-runs the same runs. Shared telemetry records the run number and outcome so an authorized operator
+can find the job in Forgejo. See [observability](observability.md#forgejo-actions).
 
 ## Git bundle archive and restore
 

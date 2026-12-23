@@ -261,9 +261,8 @@ impl ForgejoForge {
         let response = request.send().await?;
         ensure!(
             !matches!(response.status().as_u16(), 401 | 403),
-            "Forgejo refused {}; the `{}` token for this host is revoked or missing a scope: create it again and store it with `git credential approve`",
-            self.credential,
-            super::release_review::TOKEN_NAME
+            "{}",
+            self.refusal()
         );
         response
             .error_for_status()
@@ -271,6 +270,39 @@ impl ForgejoForge {
             .json()
             .await
             .context("decode Forgejo response")
+    }
+
+    /// What a `401` or `403` means for this credential, naming the sign-in step.
+    pub(super) fn refusal(&self) -> String {
+        format!(
+            "Forgejo refused {}; the `{}` token for this host is revoked or missing a scope: create it again and store it with `git credential approve`",
+            self.credential,
+            super::release_review::TOKEN_NAME
+        )
+    }
+
+    /// One call on this repository's API, answered whatever its status. An
+    /// error never repeats the address, which can carry a caller's filter.
+    pub(super) async fn repository_call(
+        &self,
+        method: Method,
+        suffix: &str,
+    ) -> Result<reqwest::Response> {
+        let call = self.http.request(
+            method.clone(),
+            format!("{}/api/v1/repos/{}/{suffix}", self.root, self.repository),
+        );
+        // The proxy in front of Forgejo refuses a POST that states no length.
+        let call = if method == Method::GET {
+            call
+        } else {
+            call.header(reqwest::header::CONTENT_LENGTH, 0)
+        };
+        call.bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("reach the Forgejo API")
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, suffix: &str) -> Result<T> {
@@ -858,6 +890,14 @@ impl Forge for ForgejoForge {
     async fn verification(&self, review: &ReviewRef) -> Result<Option<DeploymentRun>> {
         self.workflow_run(&review.head_sha, "pull_request", "gate.yml", None)
             .await
+    }
+
+    async fn failure_detail(&self, run: &DeploymentRun) -> Option<String> {
+        let mut detail = Vec::new();
+        super::runs::write_failure(self, &run.url, &mut detail)
+            .await
+            .ok()?;
+        String::from_utf8(detail).ok()
     }
 }
 
