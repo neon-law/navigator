@@ -62,7 +62,7 @@ bands:
             body:
               - - text: Contact Neon Law
                   href: /contact
-                - text: " to confirm Client MCP availability and request access for ChatGPT."
+                - text: " to check availability and request access for ChatGPT."
           - title: Connect your Navigator account
             body:
               - - text: "In "

@@ -577,8 +577,8 @@ their Navigator permissions. Clients use their Brand’s `/portal` links without
 ---
 
 From outside the tailnet, sign in as the synthetic client and open the matter, its conversations and a sample document.
-Follow the links from the Portal and confirm that the browser makes no `/app` requests. If you connect Client MCP, use
-the Brand’s `/portal/mcp` URL and an authorized client account.
+Follow the portal links and confirm that the browser makes no `/app` requests. To test the client connector, use
+`/portal/mcp` on the same host with the synthetic client account.
 
 Open the same Project through `/app` from an enrolled device. On a hosted deployment with the Firm policy attached, an
 off-tailnet request to `/app` receives HTTP 403. Use an authorized test account for each view.
