@@ -12,8 +12,8 @@
 //! | state `reask__client` | sent back for changes — re-collect |
 //! | otherwise | intake started |
 //!
-//! No document is generated until a person approves, and the envelope goes out
-//! only on the deliberate send. Both remain separate `POST`s.
+//! Approval saves the rendered PDF, and sending dispatches the envelope.
+//! The PDF download renders a review copy before either action.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -204,6 +204,9 @@ pub struct IntakeReviewData {
     pub signature_request_id: Option<String>,
     /// The assembled document, rendered to HTML — what actually gets signed.
     pub rendered_html: String,
+    /// Data placeholders and empty schedules that remain in the rendered body.
+    #[serde(default)]
+    pub unanswered: Vec<String>,
     /// True when governing law was filled as Nevada because no answer was stored.
     #[serde(default)]
     pub governing_law_defaulted: bool,
@@ -429,9 +432,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
             { review_navigation(&notation_id, data.counsel_preview_digest.as_deref()) }
             if can_approve {
                 p { class: "nav-muted",
-                    "Intake is complete and the matter parks here for an attorney — no "
-                    "document is generated until a person approves. The exact document "
-                    "below is what gets signed. Review it before approving the PDF."
+                    "Review the document before approving the PDF."
                 }
             }
             { approval_notice(data.approval_notice) }
@@ -497,16 +498,33 @@ fn review_body(view: &IntakeReviewView) -> Element {
                     "Governing law defaulted to Nevada; confirm or change"
                 }
             }
-            h2 { "Rendered document" }
-            // The assembled document, already rendered and sanitized by
-            // `views::notation`. This is the artifact that gets signed, so it is
-            // emitted as HTML rather than escaped into visible tags.
-            div { dangerous_inner_html: "{data.rendered_html}" }
+            { rendered_document(data, phase == Phase::AwaitingReview) }
             p {
                 a { href: "/app/lawyer/retainers/new", "Start another intake" }
             }
         }
         }
+    }
+}
+
+fn rendered_document(data: &IntakeReviewData, awaiting_review: bool) -> Element {
+    let notation_id = &data.notation_id;
+    rsx! {
+        h2 { "Rendered document" }
+        if awaiting_review {
+            p { a { href: "/app/lawyer/notations/{notation_id}/review?format=pdf", "Download PDF review copy" } }
+            if !data.unanswered.is_empty() {
+                ul { "aria-label": "Unanswered placeholders",
+                    for code in &data.unanswered {
+                        li { code { "{code}" } " — unanswered" }
+                    }
+                }
+            }
+        }
+        // The assembled document, already rendered and sanitized by
+        // `views::notation`. This is the artifact that gets signed, so it is
+        // emitted as HTML rather than escaped into visible tags.
+        div { dangerous_inner_html: "{data.rendered_html}" }
     }
 }
 
@@ -776,6 +794,7 @@ mod tests {
                 approval_notice: None,
                 signature_request_id: signature.map(str::to_string),
                 rendered_html: "<article class=\"notation\"><p>body</p></article>".to_string(),
+                unanswered: Vec::new(),
                 governing_law_defaulted: false,
                 drafting_decisions: Vec::new(),
                 answers: Vec::new(),
@@ -1000,8 +1019,20 @@ mod tests {
 
     #[test]
     fn awaiting_review_offers_approve_and_the_request_changes_panel() {
-        let html = render(&view("lawyer_review", None));
+        let mut review = view("lawyer_review", None);
+        review.data.unanswered = vec!["custom_text__terms".to_string()];
+        let html = render(&review);
         assert!(html.contains("Awaiting attorney review"), "{html}");
+        assert!(
+            html.contains(&format!(
+                "href=\"/app/lawyer/notations/{NOTATION}/review?format=pdf\""
+            )),
+            "{html}"
+        );
+        assert!(
+            html.contains("<code>custom_text__terms</code> — unanswered"),
+            "{html}"
+        );
         assert!(
             html.contains(&format!(
                 "action=\"/app/lawyer/notations/{NOTATION}/approve-send\""
