@@ -139,6 +139,32 @@ pub async fn shared_mailbox_for_envelope(routes: &[String]) -> Result<Option<Mai
     }
 }
 
+/// The admitted lawyer-tier or clerk Person in the mailbox's Firm who owns
+/// `address`, primary or alias. Their mail through a shared mailbox is the
+/// Firm's own outgoing correspondence.
+pub async fn firm_author(
+    db: &ApplicationStore,
+    mailbox: &Mailbox,
+    address: &str,
+) -> Result<Option<Uuid>, InboxError> {
+    let Some(person) = crate::persons::find_by_any_email(db, address)
+        .await?
+        .filter(|person| person.role.is_lawyer_tier() || person.role.is_clerk())
+    else {
+        return Ok(None);
+    };
+    let pg = inbox_authority().await?;
+    sqlx::query_scalar(
+        "SELECT p.id FROM person p JOIN person_firm_role f ON f.person_id = p.id
+         WHERE p.id = $1 AND f.firm_id = $2 AND p.is_admitted",
+    )
+    .bind(person.id)
+    .bind(mailbox.firm_id)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(|error| InboxError::Db(error.to_string()))
+}
+
 /// The list of personal, delegated and shared mailboxes this viewer can reach.
 pub async fn visible_mailboxes(actor: Uuid) -> Result<Vec<Mailbox>, InboxError> {
     let pg = inbox_authority().await?;

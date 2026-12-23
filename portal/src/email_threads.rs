@@ -1417,7 +1417,7 @@ fn parse_command_line(line: &str) -> Option<Command> {
 /// signatures. We require an explicit `pass` for the target firm domain;
 /// any other domain's result, a `fail`/`none`, or an empty/absent field
 /// is untrusted.
-fn dkim_passes_for_domain(dkim_field: &str, domain: &str) -> bool {
+pub(crate) fn dkim_passes_for_domain(dkim_field: &str, domain: &str) -> bool {
     let target = domain.trim().trim_start_matches('@').to_lowercase();
     if target.is_empty() {
         return false;

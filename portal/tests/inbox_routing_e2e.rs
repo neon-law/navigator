@@ -355,9 +355,20 @@ async fn federal_notice_filing_replays_the_same_docket_entry() {
 }
 
 async fn forward(app: &Router, secret: &str, receiving_route: &str, raw: &str) -> StatusCode {
+    deliver(app, secret, receiving_route, raw, "").await
+}
+
+async fn deliver(
+    app: &Router,
+    secret: &str,
+    receiving_route: &str,
+    raw: &str,
+    dkim: &str,
+) -> StatusCode {
     let envelope = json!({"from": "forwarder@example.test", "to": [receiving_route]});
     let body = format!(
         "--synthetic-forward\r\nContent-Disposition: form-data; name=\"envelope\"\r\n\r\n{envelope}\r\n\
+         --synthetic-forward\r\nContent-Disposition: form-data; name=\"dkim\"\r\n\r\n{dkim}\r\n\
          --synthetic-forward\r\nContent-Disposition: form-data; name=\"email\"\r\n\r\n{raw}\r\n\
          --synthetic-forward--\r\n"
     );
@@ -480,6 +491,91 @@ async fn forwarded_copies_follow_the_receiving_envelope_and_wait_for_project_rev
             .await
             .unwrap()
             .is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_group_relay_keeps_its_author_and_a_teammates_reply_is_outgoing() {
+    with_required_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        let (firm, actor) = seed_firm_with_new_brand(&db, "synthetic-group-relay").await;
+        let teammate = persons::find_by_id(&db, actor).await.unwrap().unwrap();
+        let group = "desk@group.example.test";
+        let route = "desk@receiver.example.test";
+        let mailbox = inbox::mailboxes::create_shared_mailbox(actor, firm, group, route)
+            .await
+            .unwrap();
+        inbox::mailboxes::set_mailbox_grant(actor, mailbox.id, actor, None, true)
+            .await
+            .unwrap();
+        let mut state = portal::test_support::app_state(db.clone()).await;
+        state.inbound_email_secret = Some("synthetic-inbound".into());
+        let webhook = portal::router(state);
+        let send = |raw: String, dkim: &'static str| {
+            let webhook = webhook.clone();
+            async move { deliver(&webhook, "synthetic-inbound", route, &raw, dkim).await }
+        };
+
+        // The Group rewrote From for a strict-DMARC author.
+        let relayed = format!(
+            "From: 'Synthetic Client' via Desk <{group}>\r\n\
+             X-Original-From: Synthetic Client <client@strict.example.test>\r\n\
+             To: {group}\r\nDate: Thu, 01 Jan 2026 12:00:00 +0000\r\n\
+             Message-ID: <question@strict.example.test>\r\n\
+             Subject: Synthetic question\r\n\r\nSynthetic question body.\r\n"
+        );
+        assert_eq!(send(relayed, "").await, StatusCode::ACCEPTED);
+        let review = store::inbox_triage::list_for_review(&db, actor)
+            .await
+            .unwrap();
+        assert_eq!(review.len(), 1);
+        assert_eq!(review[0].sender, "client@strict.example.test");
+        let conversation = review[0].conversation_id;
+
+        let reply = |id: &str| {
+            format!(
+                "From: Synthetic Teammate <{}>\r\n\
+                 To: client@strict.example.test, {group}\r\n\
+                 Date: Thu, 01 Jan 2026 13:00:00 +0000\r\n\
+                 Message-ID: <{id}@example.com>\r\n\
+                 In-Reply-To: <question@strict.example.test>\r\n\
+                 Subject: Re: Synthetic question\r\n\r\nSynthetic answer.\r\n",
+                teammate.email
+            )
+        };
+        // Authenticated teammate mail joins the thread as outgoing, unreviewed.
+        assert_eq!(
+            send(reply("answer"), "{@example.com : pass}").await,
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            store::inbox_triage::list_for_review(&db, actor)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let detail = inbox::intake_detail(&db, actor, conversation)
+            .await
+            .unwrap();
+        assert_eq!(detail.messages.len(), 2);
+        assert_eq!(detail.messages[1].direction, inbox::direction::OUTBOUND);
+        assert_eq!(detail.messages[1].author_person_id, Some(actor));
+        assert_eq!(
+            detail.conversation.external_address,
+            "client@strict.example.test"
+        );
+
+        // The same address without a DKIM pass stays inbound and is reviewed.
+        assert_eq!(send(reply("unsigned"), "").await, StatusCode::ACCEPTED);
+        assert_eq!(
+            store::inbox_triage::list_for_review(&db, actor)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
     })
     .await;
 }
