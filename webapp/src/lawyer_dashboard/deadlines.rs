@@ -385,6 +385,26 @@ mod tests {
             assert_eq!(entries[2].title, "Deadline");
             assert_eq!(entries[2].authority, "Standing order");
             assert!(entries.iter().all(|entry| entry.project_code == open.code));
+
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::test_support::hide_table(&pg, "project_deadlines").await;
+            let refused = crate::workspace_agenda::server_harness::serve(
+                crate::people::ViewerRole::Admin,
+                None,
+                "",
+                db.clone(),
+                async {
+                    load(std::slice::from_ref(&open), today, 0)
+                        .await
+                        .map(|_| ())
+                },
+            )
+            .await;
+            store::test_support::restore_table(&pg, "project_deadlines").await;
+            assert!(refused
+                .unwrap_err()
+                .to_string()
+                .contains("Could not load Deadlines"));
         })
         .await;
     }

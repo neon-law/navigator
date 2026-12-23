@@ -702,4 +702,23 @@ mod tests {
             "{html}"
         );
     }
+
+    /// An item keeps the kind and owner it was saved with, even when neither is offered any more.
+    #[test]
+    fn an_edit_keeps_a_retired_kind_and_a_former_owner_selected() {
+        let mut view = deadline();
+        view.category = "retired-kind".into();
+        view.kind_label = "Retired kind".into();
+        view.owner_id = "former".into();
+        view.owner = None;
+        view.all_day = true;
+        let html = render(&view);
+        for kept in [
+            r#"<option value="retired-kind" selected"#,
+            r#"<option value="former" selected"#,
+            "Former owner",
+        ] {
+            assert!(html.contains(kept));
+        }
+    }
 }

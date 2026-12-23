@@ -462,4 +462,22 @@ mod tests {
         let doc = parse(raw, "x").expect("parses");
         assert!(doc.metadata.is_empty(), "got: {:?}", doc.metadata);
     }
+
+    /// Metadata keeps only named scalars, and an untitled page still loads.
+    #[test]
+    fn an_untitled_page_takes_a_default_title_and_drops_unnamed_metadata() {
+        let raw = "---\n1: numbered\nlisted: [a]\norder: 2\nlive: true\n---\nBody\n";
+        let doc = parse(raw, "sample").unwrap();
+        assert_eq!(
+            (doc.title.as_str(), doc.slug.as_str()),
+            ("Untitled", "sample")
+        );
+        let mut kept: Vec<_> = doc.metadata.into_iter().collect();
+        kept.sort();
+        let expected = [("live", "true"), ("order", "2")];
+        assert_eq!(
+            kept,
+            expected.map(|(key, value)| (key.into(), value.into()))
+        );
+    }
 }

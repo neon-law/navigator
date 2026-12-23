@@ -181,4 +181,19 @@ mod tests {
              the arrival-distance estimate"
         );
     }
+
+    #[test]
+    fn motion_near_light_speed_is_refused_instead_of_returning_an_unsettled_position() {
+        let velocity = 0.99 * C_KM_S;
+        let t = DAY / 2.0;
+        let ephemeris = moving_body_ephemeris(1_000.0 * C_KM_S - velocity * t, velocity);
+        let solution = light_time_corrected(&ephemeris, Body::Moon, TdbSeconds(t), &[0.0; 3]);
+        assert!(matches!(
+            solution,
+            Err(EphemerisError::LightTimeNoConvergence {
+                naif_id: 301,
+                iterations: MAX_ITERATIONS,
+            })
+        ));
+    }
 }

@@ -2972,6 +2972,26 @@ mod tests {
         assert_eq!(name, "from-ci");
     }
 
+    /// With no usable CI name and no declared Project, the folder names itself.
+    #[test]
+    fn repository_name_falls_back_to_the_folder() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::repository_name_falls_back_to_the_folder"
+        )) {
+            return;
+        }
+        std::env::set_var("GITHUB_REPOSITORY", "org/");
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("sample-estate");
+        std::fs::create_dir(&checkout).unwrap();
+        for contents in ["host: www.neonlaw.com\n", "project: [\n"] {
+            std::fs::write(checkout.join(PROJECT_MANIFEST), contents).unwrap();
+            assert_eq!(repository_name(&checkout, None), "sample-estate");
+        }
+        assert_eq!(repository_name(Path::new("/"), None), "<unknown>");
+    }
+
     #[test]
     fn repository_name_uses_the_manifest_when_github_is_unset() {
         let dir = tempfile::tempdir().unwrap();

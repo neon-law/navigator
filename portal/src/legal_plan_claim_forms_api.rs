@@ -325,6 +325,20 @@ mod tests {
                 .unwrap();
                 assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
             }
+            let mut scoped = session.clone();
+            scoped.scope = Some(crate::session::SessionScope::Document(
+                crate::session::DocumentScope {
+                    project_id: Uuid::now_v7(),
+                    project_code: "synthetic".into(),
+                },
+            ));
+            let hidden = list(
+                State(state.clone()),
+                LawyerSession(scoped),
+                Path((firm, plan)),
+            )
+            .await;
+            assert!(matches!(hidden, Err(ApiError::NotFound)));
             store::test_support::hide_table(&pg, "legal_plan").await;
             let listed = list(
                 State(state.clone()),

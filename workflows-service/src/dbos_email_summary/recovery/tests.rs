@@ -1153,3 +1153,93 @@ async fn a_restored_receipt_owner_without_its_controller_history_cannot_reopen_d
     })
     .await;
 }
+
+impl Case {
+    async fn rerun(
+        &self,
+        id: &str,
+        request: workflows::EmailSummaryRequest,
+    ) -> dbos::Result<EmailSummaryReport, EmailSummaryError> {
+        self.summary
+            .run_with(
+                request,
+                dbos::RunOptions {
+                    workflow_id: Some(id),
+                    ..Default::default()
+                },
+            )
+            .await
+    }
+}
+
+#[tokio::test]
+async fn a_run_refuses_a_foreign_receipt_or_digest_and_never_reposts_an_unconfirmed_delivery() {
+    with_case(|case| async move {
+        case.failed_summary().await;
+        let mut missing = case.request.clone();
+        missing.receipt_id = Uuid::now_v7();
+        assert!(matches!(
+            case.rerun("missing-receipt", missing).await,
+            Err(dbos::Error::Application(EmailSummaryError::Receipt))
+        ));
+        let mut foreign = case.request.clone();
+        foreign.gemini.input_digest = "a".repeat(64);
+        assert!(matches!(
+            case.rerun("foreign-digest", foreign).await,
+            Err(dbos::Error::Application(EmailSummaryError::Config))
+        ));
+        sqlx::query("UPDATE email_delivery SET state='unknown' WHERE receipt_id=$1")
+            .bind(case.request.receipt_id)
+            .execute(case.pg.pool())
+            .await
+            .unwrap();
+        // The archive no longer matches the digest intake recorded.
+        cloud::FsStorage::new(case.files.path())
+            .await
+            .unwrap()
+            .put(
+                "inbound/synthetic.eml",
+                b"From: sender@example.test\r\n\r\nReplaced\r\n",
+                "message/rfc822",
+            )
+            .await
+            .unwrap();
+        let report = case
+            .rerun("unconfirmed-delivery", case.request.clone())
+            .await
+            .unwrap();
+        assert_eq!(report.delivery_state, store::email_deliveries::UNKNOWN);
+        assert_eq!(case.slack.posted_messages().len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_recovery_must_name_the_operation_that_owns_the_receipt() {
+    with_case(|case| async move {
+        case.failed_summary().await;
+        let mut unowned = case.command();
+        unowned.from_recovery = Some(Uuid::now_v7());
+        assert_eq!(case.submit(&unowned, true).await, StatusCode::CONFLICT);
+        let owner = case.command();
+        assert_eq!(case.submit(&owner, true).await, StatusCode::ACCEPTED);
+        case.complete(&owner).await;
+        assert_eq!(
+            case.submit(&case.command(), true).await,
+            StatusCode::CONFLICT
+        );
+        let mut oversized = case.command();
+        oversized.after_failed_result = Some("x".repeat(17 * 1024));
+        assert_eq!(
+            case.submit(&oversized, true).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            ownership::current_operation(&case.pg, case.request.receipt_id)
+                .await
+                .unwrap(),
+            Some(owner.operation_id)
+        );
+    })
+    .await;
+}

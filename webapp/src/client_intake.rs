@@ -627,4 +627,16 @@ mod tests {
         // Nothing on the finished page invites another answer.
         assert!(!html.contains("<form"), "{html}");
     }
+
+    /// A request the portal attached no step to lands on the finished page, never on a question.
+    #[test]
+    fn an_unresolved_intake_shows_no_question() {
+        let state = IntakeState::default();
+        assert!(matches!(&state, IntakeState::Complete { total: 0, .. }));
+        let html = render(&ClientIntakeView {
+            state,
+            ..step("string", "", &[])
+        });
+        assert!(!html.contains("<form"));
+    }
 }

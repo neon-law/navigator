@@ -1018,3 +1018,27 @@ async fn age_rebuild_converges_after_duplicate_and_stale_relationship_replays() 
         assert_eq!(projected_sources, [source_id.as_str()]);
     }
 }
+
+/// An edge or row the reader does not know stops the view. A partial graph
+/// would read as "no conflict".
+#[test]
+fn an_unknown_edge_or_unreadable_row_stops_the_view() {
+    let row = |edge_type: &str| {
+        let row = serde_json::json!({
+            "edge_id": 7, "edge_type": edge_type, "kind": null, "role": "lawyer", "confidence_pct": null,
+            "source_kind": null, "from_id": "a", "from_label": "Person", "to_id": "b", "to_label": "Matter",
+            "from_name": null, "to_name": null
+        });
+        super::decode::<super::EdgeRow>(&row.to_string(), "edge").unwrap()
+    };
+    let known = super::edge_from_row(&row("WORKS_ON")).unwrap();
+    assert_eq!(known.role.as_deref(), Some("lawyer"));
+    assert!(matches!(
+        super::edge_from_row(&row("SITS_NEAR")),
+        Err(super::GraphError::Traversal)
+    ));
+    assert!(matches!(
+        super::decode::<super::EdgeRow>("{", "edge"),
+        Err(super::GraphError::Traversal)
+    ));
+}

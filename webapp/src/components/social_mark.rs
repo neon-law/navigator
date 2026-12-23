@@ -50,4 +50,15 @@ mod tests {
         }
         assert!(mark_path("X").is_none());
     }
+
+    #[test]
+    fn an_unknown_provider_draws_no_mark() {
+        use dioxus::prelude::*;
+        let draw = |label: &str| {
+            let label = label.to_owned();
+            dioxus_ssr::render_element(rsx! { super::SocialMarkGlyph { label } })
+        };
+        assert!(draw("TikTok").contains(r#"data-social-mark="TikTok""#));
+        assert!(!draw("X").contains("svg"));
+    }
 }

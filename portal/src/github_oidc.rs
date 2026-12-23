@@ -537,4 +537,75 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, GitHubOidcError::Invalid(_)));
     }
+
+    /// A key document that cannot be fetched, read, or used verifies nothing.
+    #[tokio::test]
+    async fn an_unusable_key_document_verifies_no_token() {
+        let server = MockServer::start().await;
+        let load = async |route: &str| {
+            let cache = tokio::sync::Mutex::new(None);
+            super::load_jwks(&format!("{}{route}", server.uri()), &cache, false).await
+        };
+        Mock::given(path("/prose"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not keys"))
+            .mount(&server)
+            .await;
+        for route in ["/missing", "/prose"] {
+            assert!(matches!(
+                load(route).await,
+                Err(GitHubOidcError::Invalid(_))
+            ));
+        }
+        let cache = tokio::sync::Mutex::new(None);
+        let unreachable = super::load_jwks("not a url", &cache, false).await;
+        assert!(matches!(unreachable, Err(GitHubOidcError::Invalid(_))));
+
+        let audience = "synthetic-audience";
+        let signed = sign_rs256_claims(
+            TEST_OIDC_KID,
+            &signed_claims(GITHUB_ACTIONS_ISSUER, audience),
+        );
+        let key = |n: Option<&str>, e: Option<&str>| JwksDocument {
+            keys: vec![JwksKey {
+                kid: Some(TEST_OIDC_KID.into()),
+                n: n.map(str::to_owned),
+                e: e.map(str::to_owned),
+                ..serde_json::from_value(serde_json::json!({"kty": "RSA"})).unwrap()
+            }],
+        };
+        for document in [
+            JwksDocument { keys: Vec::new() },
+            key(None, Some("AQAB")),
+            key(Some("AQAB"), None),
+            key(Some("!"), Some("AQAB")),
+        ] {
+            let refused = decode_with_jwks(
+                &signed,
+                audience,
+                GITHUB_ACTIONS_ISSUER,
+                TEST_OIDC_KID,
+                &document,
+            );
+            assert!(matches!(refused, Err(GitHubOidcError::Invalid(_))));
+        }
+        let unnamed = jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &signed_claims(GITHUB_ACTIONS_ISSUER, audience),
+            &jsonwebtoken::EncodingKey::from_secret(b"synthetic").unwrap(),
+        )
+        .unwrap();
+        let refused = super::verify_jwks(
+            &unnamed,
+            audience,
+            GITHUB_ACTIONS_ISSUER,
+            "not a url",
+            &cache,
+            &tokio::sync::Mutex::new(None),
+        )
+        .await;
+        assert!(matches!(
+            refused,
+            Err(GitHubOidcError::Invalid(message)) if message.contains("no kid")
+        ));
+    }
 }

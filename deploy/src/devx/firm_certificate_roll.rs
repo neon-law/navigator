@@ -1479,4 +1479,17 @@ mod tests {
         assert!(!log.contains(" delete "), "{log}");
         assert_eq!(kubectl.read("applied"), "");
     }
+
+    /// A certificate issued for other domains is not the one this roll waits for.
+    #[test]
+    fn a_certificate_for_other_domains_is_not_issued_for_the_roll() {
+        let active = serde_json::json!({
+            "spec": {"domains": ["www.example.test"]},
+            "status": {"certificateStatus": "Active",
+                "domainStatus": [{"domain": "www.example.test", "status": "Active"}]},
+        });
+        let domains = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+        assert!(issued_for(&active, &domains(&["www.example.test"])).unwrap());
+        assert!(!issued_for(&active, &domains(&["www.example.test", "new.example.test"])).unwrap());
+    }
 }

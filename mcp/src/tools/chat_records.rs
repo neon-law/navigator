@@ -274,3 +274,121 @@ fn result(data: Value) -> Value {
     response["structuredContent"] = data;
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use store::documents::{source, visibility, IngestArgs};
+
+    fn who(m: &crate::test_fixtures::FirmMatter) -> Identity {
+        Identity {
+            person_id: m.lawyer,
+            role: Role::Lawyer,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_search_is_bounded_by_its_phrase_its_project_and_its_result_limit() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let find = async |arguments: Value| {
+                search(&m.db, who(&m), m.firm, None, &arguments)
+                    .await
+                    .map(|found| found["structuredContent"]["records"].as_array().unwrap().len())
+            };
+            let long = find(json!({"kind":"notes","query":"x".repeat(201)})).await;
+            assert!(matches!(long, Err(ToolError::InvalidArguments(m)) if m == "Search phrase is too long."));
+
+            for index in 0..=RESULT_LIMIT {
+                let body = format!("Synthetic note {index}");
+                store::communications::log_participant_note(
+                    Some(m.firm),
+                    m.lawyer,
+                    m.project,
+                    None,
+                    &body,
+                )
+                .await
+                .unwrap();
+            }
+            let notes = |project: Uuid| json!({"kind":"notes","query":"","project_id":project});
+            assert_eq!(find(notes(m.project)).await.unwrap(), RESULT_LIMIT);
+            assert_eq!(find(notes(Uuid::new_v4())).await.unwrap(), 0);
+
+            for (table, kind) in [
+                ("communication", "notes"),
+                ("project_deadlines", "deadlines"),
+                ("asset", "documents"),
+            ] {
+                store::test_support::hide_table(&m.pg, table).await;
+                let failed = find(json!({"kind":kind,"query":""})).await;
+                assert!(matches!(failed, Err(ToolError::Database(_))));
+                store::test_support::restore_table(&m.pg, table).await;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_document_is_read_as_text_or_named_unreadable() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let memory = Arc::new(store::test_support::MemoryStorage::default());
+            let storage: Arc<dyn cloud::StorageService> = memory.clone();
+            let mut state =
+                crate::McpState::new(m.db.clone(), Arc::new(workflows::InMemoryRuntime::new()));
+            let file = async |filename: &str, content_type: &str, bytes: &[u8]| {
+                store::documents::ingest_bytes(
+                    &m.db,
+                    &storage,
+                    &IngestArgs {
+                        project_id: m.project,
+                        source: source::UPLOAD,
+                        filename,
+                        kind: "unclassified",
+                        content_type,
+                        description: None,
+                        visibility: visibility::INTERNAL,
+                        secondary_storage_key: None,
+                    },
+                    bytes,
+                )
+                .await
+                .unwrap()
+            };
+            let words = file("notes.txt", "text/plain", b"Synthetic words").await;
+            let image = file("scan.png", "image/png", b"\x89PNG synthetic").await;
+            let broken = file("broken.pdf", "application/pdf", b"%PDF-1.7 synthetic").await;
+            let read_one = async |state: &crate::McpState, id: Uuid| {
+                read(
+                    state,
+                    who(&m),
+                    m.firm,
+                    None,
+                    &json!({"project_id":m.project,"document_id":id}),
+                )
+                .await
+            };
+            assert!(matches!(
+                read_one(&state, words.asset_id).await,
+                Err(ToolError::NotFound(m)) if m == "visible document"
+            ));
+            state.storage = Some(storage.clone());
+            let text = read_one(&state, words.asset_id).await.unwrap();
+            assert_eq!(text["structuredContent"]["text"], "Synthetic words");
+            for unreadable in [image.asset_id, broken.asset_id] {
+                assert!(matches!(
+                    read_one(&state, unreadable).await,
+                    Err(ToolError::NotFound(m)) if m == "readable document text"
+                ));
+            }
+            memory.remove(&words.storage_key);
+            assert!(matches!(
+                read_one(&state, words.asset_id).await,
+                Err(ToolError::NotFound(m)) if m == "visible document"
+            ));
+        })
+        .await;
+    }
+}

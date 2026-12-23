@@ -428,6 +428,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One seeded matter, read through each view.
     async fn matter_activity_includes_communications_deadline_changes_and_only_this_matters_signatures(
     ) {
         store::test_support::with_required_postgres(async {
@@ -499,6 +500,55 @@ pub(crate) mod tests {
             assert_eq!(other.len(), 1);
             assert_eq!(other[0].event, "order.pdf");
             assert_eq!(other[0].status, "Document filed");
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(store::test_support::MemoryStorage::default());
+            let filed = store::assets::ingest_content(&db, &storage, b"synthetic", "text/plain")
+                .await
+                .unwrap();
+            let mut filed = store::assets::find_by_id(&db, filed).await.unwrap().unwrap();
+            filed.filename = None;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query(
+                "INSERT INTO project_calendar_event_backup (project_id,firm_id,calendar_id,resource_href,etag,ics) \
+                 VALUES ($1,$2,'cal','/a.ics','1',$3)",
+            )
+            .bind(project.id)
+            .bind(store::test_support::seed_firm_with_new_brand(&db, "timeline-backup").await.0)
+            .bind("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.test\r\nSUMMARY:Client meeting\r\nDTSTART:20261212T170000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let mut with_document = Vec::new();
+            super::matter_activity(
+                &db,
+                project.id,
+                &mut with_document,
+                &[],
+                &[filed],
+                std::iter::once(&communication),
+                store::projects::FIRM_CLOCK,
+            )
+            .await
+            .unwrap();
+            assert!(with_document
+                .iter()
+                .any(|e| e.event == "Document" && e.status == "Document filed"));
+            assert!(with_document.iter().any(|e| e.event == "Client meeting"));
+            for table in ["project_calendar_event_backup", "notation", "signature", "template"] {
+                store::test_support::hide_table(&pg, table).await;
+                let refused = super::matter_activity(
+                    &db,
+                    project.id,
+                    &mut Vec::new(),
+                    &[],
+                    &[],
+                    std::iter::once(&communication),
+                    store::projects::FIRM_CLOCK,
+                )
+                .await;
+                assert!(refused.is_err());
+                store::test_support::restore_table(&pg, table).await;
+            }
         })
         .await;
     }

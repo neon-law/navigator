@@ -1993,4 +1993,74 @@ mod tests {
         assert!(card.detail.is_none());
         assert!(card.profile_image_url.is_none());
     }
+
+    #[test]
+    fn company_fees_add_the_first_package_to_the_daily_plan() {
+        fn app() -> Element {
+            rsx! {
+                HomePage {
+                    chrome: PublicChrome::default(),
+                    content: HomeContent {
+                        path: "/company".to_string(),
+                        company: Some(CompanyContent {
+                            membership_price: "$250".to_string(),
+                            retainer_amount: 10_000,
+                            drafting_packages: vec![[
+                                "Contract".to_string(),
+                                "$1,500".to_string(),
+                                String::new(),
+                            ]],
+                            ..CompanyContent::default()
+                        }),
+                        ..HomeContent::default()
+                    },
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        for shown in ["10 days × $250 = $2,500", "$4,000", "$6,000", "$10,000"] {
+            assert!(html.contains(shown));
+        }
+    }
+
+    #[test]
+    fn a_home_under_a_path_names_that_path() {
+        let content = HomeContent {
+            path: "/company".to_string(),
+            ..HomeContent::default()
+        };
+        assert_eq!(content.page_path(), "/company");
+        assert_eq!(HomeContent::default().page_path(), "/");
+    }
+
+    /// Only a video or a video-bearing social link makes a Post a home video.
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_post_joins_the_videos_only_with_a_video_or_a_reel() {
+        let post = |video: Option<&str>, links: serde_json::Value| -> store::posts::Post {
+            serde_json::from_value(serde_json::json!({
+                "id": uuid::Uuid::nil(), "brand_key": views::brand::BrandKey::Neon.as_str(),
+                "slug": "sample-post", "title": "Sample post", "description": "", "body_html": "",
+                "status": "published", "inserted_at": "2026-12-03T20:00:00Z", "updated_at": "2026-12-03T20:00:00Z",
+                "video_asset": video, "vertical_video": false, "selected_social_accounts": [], "social_links": links,
+            }))
+            .unwrap()
+        };
+        let link = |provider: &str, id: &str, permalink: &str| serde_json::json!([{"provider": provider, "account": "sample", "post_id": id, "permalink": permalink}]);
+        assert!(
+            home_video_post_with_publications(post(None, serde_json::json!([])), &[]).is_none()
+        );
+        let article = link(
+            "linkedin",
+            "1",
+            "https://www.linkedin.com/feed/update/urn:li:share:1",
+        );
+        assert!(home_video_post_with_publications(post(None, article), &[]).is_none());
+        let shown =
+            home_video_post_with_publications(post(Some("sample.mp4"), serde_json::json!([])), &[])
+                .unwrap();
+        assert!(shown.video_url.is_some() && shown.social_links.is_empty());
+    }
 }

@@ -234,4 +234,17 @@ mod tests {
         assert!(!json.contains("code"));
         assert!(!json.contains("name"));
     }
+
+    #[test]
+    fn a_notation_already_gone_counts_as_neither_deleted_nor_kept() {
+        let mut report = NotationResetReport::default();
+        for outcome in [
+            ResetOutcome::Deleted,
+            ResetOutcome::Kept,
+            ResetOutcome::AlreadyGone,
+        ] {
+            report.absorb(outcome);
+        }
+        assert_eq!((report.notations_deleted, report.kept), (1, 1));
+    }
 }

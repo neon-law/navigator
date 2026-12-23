@@ -756,4 +756,10 @@ mod tests {
         assert!(refused("questionnaire: 7\n").contains("a list or a state map"));
         assert!(refused("prompts: 7\nquestionnaire: []\n").contains("map of role to wording"));
     }
+
+    #[test]
+    fn signer_boxes_refuse_unreadable_frontmatter() {
+        assert!(super::signer_boxes("questionnaire: [").is_err());
+        assert_eq!(super::signer_boxes("title: T"), Ok(Vec::new()));
+    }
 }

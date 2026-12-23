@@ -332,4 +332,120 @@ mod tests {
             "Recorded."
         );
     }
+
+    async fn grant_principal(m: &crate::test_fixtures::FirmMatter) {
+        sqlx::query("UPDATE person_firm_role SET is_principal=true WHERE person_id=$1")
+            .bind(m.lawyer)
+            .execute(m.pg.pool())
+            .await
+            .unwrap();
+    }
+
+    fn actor(m: &crate::test_fixtures::FirmMatter) -> Identity {
+        Identity {
+            person_id: m.lawyer,
+            role: store::persons::Role::Lawyer,
+        }
+    }
+
+    #[tokio::test]
+    async fn time_is_recorded_only_for_a_visible_project_and_a_timekeeper_the_caller_answers_for() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let who = actor(&m);
+            let base = json!({"project_id":m.project,"request_id":Uuid::new_v4(),
+                "performed_on":"2026-01-15","narrative":"Review a synthetic filing",
+                "charge":"no-charge"});
+            let refused = record(&m.db, who, m.firm, &base).await.unwrap_err();
+            assert!(matches!(refused, ToolError::InvalidArguments(m) if m == "Provide minutes or hours_tenths."));
+            let mut unknown = base.clone();
+            unknown["unknown"] = json!(true);
+            let refused = record(&m.db, who, m.firm, &unknown).await.unwrap_err();
+            assert!(matches!(refused, ToolError::InvalidArguments(_)));
+
+            let colleague = store::persons::create(
+                &m.db,
+                &store::persons::NewPerson::with_role(
+                    "Synthetic Colleague",
+                    crate::test_fixtures::email(),
+                    store::persons::Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap()
+            .id;
+            sqlx::query("INSERT INTO person_firm_role (person_id, firm_id, membership) VALUES ($1, $2, 'lawyer')")
+                .bind(colleague)
+                .bind(m.firm)
+                .execute(m.pg.pool())
+                .await
+                .unwrap();
+            let rate_for = json!({"project_id":m.project,"performed_on":"2026-01-15",
+                "timekeeper_id":colleague});
+            let refused = rate(&m.db, who, m.firm, &rate_for).await.unwrap_err();
+            assert!(matches!(refused, ToolError::NotFound(m) if m == "Timekeeper"));
+            grant_principal(&m).await;
+            let read = rate(&m.db, who, m.firm, &rate_for).await.unwrap();
+            assert_eq!(read["structuredContent"], json!({"rate":null}));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_time_entry_is_edited_only_through_its_own_project() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let who = actor(&m);
+            let recorded = record(
+                &m.db,
+                who,
+                m.firm,
+                &json!({"project_id":m.project,"request_id":Uuid::new_v4(),"minutes":12,
+                    "performed_on":"2026-01-15","narrative":"Review a synthetic filing",
+                    "charge":"no-charge"}),
+            )
+            .await
+            .unwrap();
+            let entry = recorded["structuredContent"]["entry"]["id"].clone();
+            let other =
+                store::test_support::seed_project_on_firm(&m.db, Some(m.firm), "Second matter")
+                    .await
+                    .id;
+            crate::test_fixtures::participate(&m.db, other, m.lawyer).await;
+            let change =
+                |project: Uuid| json!({"project_id":project,"entry_id":entry,"minutes":18});
+            let refused = edit(&m.db, who, m.firm, &change(other)).await.unwrap_err();
+            assert!(matches!(refused, ToolError::NotFound(m) if m == "Time Entry"));
+            let mut absent = change(m.project);
+            absent["entry_id"] = json!(Uuid::new_v4());
+            let refused = edit(&m.db, who, m.firm, &absent).await.unwrap_err();
+            assert!(matches!(refused, ToolError::NotFound(_)));
+
+            store::test_support::refuse_writes(&m.pg, "time_entry").await;
+            assert!(edit(&m.db, who, m.firm, &change(m.project)).await.is_err());
+            store::test_support::accept_writes(&m.pg, "time_entry").await;
+            let listed = list(&m.db, who, m.firm, &json!({"project_id":m.project}))
+                .await
+                .unwrap();
+            assert!(listed["structuredContent"]
+                .to_string()
+                .contains("\"minutes\":12"));
+
+            store::test_support::hide_table(&m.pg, "time_entry").await;
+            let failed = list(&m.db, who, m.firm, &json!({"project_id":m.project})).await;
+            assert!(matches!(failed, Err(ToolError::Database(_))));
+            store::test_support::restore_table(&m.pg, "time_entry").await;
+            store::test_support::hide_table(&m.pg, "attorney_rate").await;
+            let failed = rate(
+                &m.db,
+                who,
+                m.firm,
+                &json!({"project_id":m.project,"performed_on":"2026-01-15"}),
+            )
+            .await;
+            assert!(matches!(failed, Err(ToolError::Database(_))));
+            store::test_support::restore_table(&m.pg, "attorney_rate").await;
+        })
+        .await;
+    }
 }

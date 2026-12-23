@@ -807,4 +807,10 @@ lenses:\n      1: [deadline_board]\n      lawyer: [deadline_board]\n";
         assert_eq!((starts.len(), end), (0, 2));
         assert!(declared_pages("pages:\n  - just text\n").is_empty());
     }
+
+    #[test]
+    fn an_entry_that_is_not_a_map_declares_no_page() {
+        assert!(declared_pages("version: 1\npages:\n  - timeline\n").is_empty());
+        assert!(declared_pages("version: 1\n\"pages\":\n  - timeline\n").is_empty());
+    }
 }

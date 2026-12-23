@@ -118,6 +118,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one correction walked through each refusal
     async fn a_correction_answers_with_the_refusal_the_store_names() {
         store::test_support::with_postgres(async {
             let db = store::application_store::ApplicationStore::uninitialized();
@@ -210,6 +211,19 @@ mod tests {
                 refused,
                 Err(ApiError::NotFound | ApiError::Forbidden)
             ));
+
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::test_support::hide_table(&pg, "project_reference").await;
+            let unread = list(
+                State(state.clone()),
+                LawyerSession(session.clone()),
+                Path(project.id),
+            )
+            .await;
+            let unchanged = send(session.clone(), project.id, agent_body(remove())).await;
+            store::test_support::restore_table(&pg, "project_reference").await;
+            assert!(matches!(unread, Err(ApiError::Db(_))));
+            assert!(matches!(unchanged, Err(ApiError::Db(_))));
 
             let removed = send(session, project.id, agent_body(remove()))
                 .await

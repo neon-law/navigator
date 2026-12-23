@@ -10062,6 +10062,61 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 .unwrap();
         }
 
+        /// `--no-attachments` files the message alone, and `--body-as receipt`
+        /// files its body as a printed Receipt Document beside it.
+        #[tokio::test]
+        async fn a_local_message_can_leave_its_attachment_and_file_its_body_as_a_receipt() {
+            if crate::test_paths::run_in_subprocess(concat!(
+                module_path!(),
+                "::a_local_message_can_leave_its_attachment_and_file_its_body_as_a_receipt"
+            )) {
+                return;
+            }
+            let desk = Desk::open().await;
+            let printed = write_file(
+                desk.dir.path(),
+                "printed.pdf",
+                &pdf::render("Synthetic receipt").unwrap(),
+            );
+            let chrome = crate::media_transcribe::tests::fake_tool(
+                desk.dir.path(),
+                "chrome",
+                &format!(
+                    r#"for arg; do case "$arg" in --print-to-pdf=*) cp '{}' "${{arg#--print-to-pdf=}}" ;; esac; done"#,
+                    printed.display()
+                ),
+            );
+            std::env::set_var("CHROME_BINARY", chrome);
+            let documents = desk.door("documents");
+            mock_signing_documents(&desk.server, &documents, SIGNING_QUESTION).await;
+            let filed = json!({ "source_ref": "eml:signing-1@example.test", "deduped": false });
+            desk.answer("POST", &desk.door("mail/eml"), filed).await;
+            let saved = write_file(
+                desk.dir.path(),
+                "2025.10.09_signing-question.eml",
+                SIGNING_QUESTION,
+            );
+            let parse = [
+                "parse",
+                saved.to_str().unwrap(),
+                "--project",
+                PROJECT,
+                "--no-attachments",
+                "--body-as",
+                "receipt",
+            ];
+            desk.run(&parse).await.unwrap();
+            let uploads = desk.bodies(&documents).await;
+            assert_eq!(uploads.len(), 2, "the message and its receipt");
+            assert!(uploads
+                .iter()
+                .all(|upload| !upload["slug"].as_str().unwrap().contains("sample-notebook")));
+            let receipt = &uploads[1];
+            assert_eq!(receipt["kind"], "receipt");
+            assert_eq!(receipt["visibility"], "internal");
+            assert_eq!(receipt["filename"], "2025.10.09_email-body.pdf");
+        }
+
         #[tokio::test]
         async fn client_draft_uses_the_signed_in_mobile_and_never_the_office_number() {
             let mobile = concat!("+1202", "5550101");
@@ -12216,5 +12271,41 @@ mod provider_selection_tests {
         let (server, _login) = firm_on(json!({"provider": "gmail"})).await;
         assert!(run_selected(search()).await.is_err());
         server.verify().await;
+    }
+
+    /// A recipient the sender named without an address keeps the name, so the
+    /// filed message still shows who it was written to.
+    #[test]
+    fn a_recipient_without_an_address_files_under_its_name() {
+        let raw = b"From: Sample Contact <sample@example.com>\r\n\
+To: Sample Client <client@example.com>, plain@example.com\r\n\
+Cc: Sample Clerk <>\r\n\
+Date: Thu, 09 Oct 2025 00:03:00 +0100\r\nSubject: Names\r\n\r\nBody.";
+        let filed = parse_eml_for_filing(raw).unwrap();
+        assert_eq!(
+            filed.to,
+            "Sample Client <client@example.com>, plain@example.com"
+        );
+        assert_eq!(filed.cc, "Sample Clerk");
+    }
+
+    /// Choosing Gmail's signature or none needs no Navigator session at all.
+    #[tokio::test]
+    async fn an_explicit_signature_choice_reads_no_stored_login() {
+        let empty = tempfile::tempdir().unwrap();
+        let _signed_out = crate::test_paths::Override::new(
+            &crate::test_paths::CREDENTIALS,
+            empty.path().to_path_buf(),
+        );
+        let choose = |gmail_signature, no_signature| DraftSignatureOptions {
+            host: None,
+            gmail_signature,
+            no_signature,
+        };
+        let omitted = announced_signature(&choose(false, true)).await.unwrap();
+        assert!(matches!(omitted, ResolvedSignature::Omit));
+        let gmail = announced_signature(&choose(true, false)).await.unwrap();
+        assert!(matches!(gmail, ResolvedSignature::Gmail));
+        assert!(announced_signature(&choose(false, false)).await.is_err());
     }
 }

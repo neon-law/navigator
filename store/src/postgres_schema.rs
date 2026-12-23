@@ -2087,4 +2087,14 @@ mod tests {
         );
         assert!(!format!("{differences:?}").contains("synthetic@example.invalid"));
     }
+
+    #[test]
+    fn a_table_opened_twice_or_a_reference_to_nothing_is_unsupported() {
+        for sql in [
+            "CREATE TABLE item (\n id UUID PRIMARY KEY,\nCREATE TABLE other (\n id UUID PRIMARY KEY\n);\n",
+            "CREATE TABLE item (\n id UUID PRIMARY KEY\n);\nALTER TABLE item ADD COLUMN owner UUID REFERENCES\n",
+        ] {
+            assert!(matches!(parse_schema(sql), Err(Error::UnsupportedSql(_))));
+        }
+    }
 }

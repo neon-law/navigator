@@ -633,4 +633,14 @@ mod tests {
         assert!(scan("See section [2 of the agreement\n").is_empty());
         assert!(scan("{{#if ready}}Ready{{/if}} {{}}\n").is_empty());
     }
+
+    #[test]
+    fn a_loop_header_without_its_variable_or_state_is_not_an_empty_loop() {
+        assert_eq!(super::empty_loop("#for  in people__members"), None);
+        assert_eq!(super::empty_loop("#for m in  "), None);
+        assert_eq!(
+            super::empty_loop("#for m in people__members"),
+            Some(("m".into(), "people__members".into()))
+        );
+    }
 }

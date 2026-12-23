@@ -124,3 +124,14 @@ pub struct ProjectHandles {
     #[serde(default)]
     pub dangling_dri_person_ids: Vec<Uuid>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::DriveFolderCheck;
+
+    #[test]
+    fn a_skipped_folder_check_is_never_reported_as_verified() {
+        assert_eq!(DriveFolderCheck::Skipped.as_str(), "skipped");
+        assert_eq!(DriveFolderCheck::Verified.as_str(), "verified");
+    }
+}

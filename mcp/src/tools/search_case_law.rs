@@ -149,4 +149,13 @@ mod tests {
             "https://www.courtlistener.com/opinion/1/"
         );
     }
+
+    #[tokio::test]
+    async fn a_search_without_a_query_is_refused() {
+        let refused = call(None, &json!({"limit": 3})).await;
+        assert!(matches!(
+            refused,
+            Err(crate::tools::ToolError::InvalidArguments(_))
+        ));
+    }
 }

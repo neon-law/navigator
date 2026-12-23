@@ -864,4 +864,79 @@ mod tests {
         })
         .await;
     }
+
+    struct RefusingBots(fn() -> LaneError);
+
+    #[async_trait::async_trait]
+    impl ProjectSlackBots for RefusingBots {
+        async fn for_project(
+            &self,
+            _: &ApplicationStore,
+            _: Uuid,
+        ) -> Result<Arc<dyn workflows::SlackBot>, LaneError> {
+            Err((self.0)())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_change_or_an_unavailable_firm_bot_posts_nothing() {
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "sample-brand").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Change refusal").await;
+            projects::set_internal_slack_channel_id(&db, project.id, "CPRIVATE")
+                .await
+                .unwrap();
+            let pg = PostgresDb::application().await.unwrap();
+            let started = Utc::now();
+            record_fixture_changes(&db, &pg, project.id, lawyer_id, started).await;
+            let notices = candidates(&pg, started + LOOKBACK).await.unwrap();
+            let delivery = |error: fn() -> LaneError| Delivery {
+                store: db.clone(),
+                bots: Arc::new(RefusingBots(error)),
+                portal_origin: None,
+            };
+            let refused = delivery(|| LaneError::Refused("no Slack".into()));
+            let unknown = Notice {
+                item: ChangedItem::Task,
+                event_id: Uuid::now_v7(),
+            };
+            assert_eq!(refused.send(&pg, &unknown).await.unwrap(), Outcome::Gone);
+            let changes = store::project_changes::since(&pg, started - LOOKBACK)
+                .await
+                .unwrap();
+            let quiet = changes
+                .iter()
+                .find(|change| classify(change).is_none())
+                .expect("starting a Task is recorded");
+            let quiet = Notice {
+                item: quiet.item,
+                event_id: quiet.event_id,
+            };
+            assert_eq!(
+                refused.send(&pg, &quiet).await.unwrap(),
+                Outcome::NotNoticed
+            );
+            assert_eq!(
+                refused.send(&pg, &notices[0]).await.unwrap(),
+                Outcome::SlackNotConnected
+            );
+            assert_eq!(
+                delivery(|| LaneError::ProjectGone("gone".into()))
+                    .send(&pg, &notices[0])
+                    .await
+                    .unwrap(),
+                Outcome::Gone
+            );
+            assert!(matches!(
+                delivery(|| LaneError::Store("unavailable".into()))
+                    .send(&pg, &notices[0])
+                    .await,
+                Err(NoticeError::Delivery)
+            ));
+        })
+        .await;
+    }
 }

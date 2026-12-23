@@ -339,4 +339,64 @@ mod tests {
         assert!(!own.contains("The assistant wrote this draft"));
         assert!(!own.contains(r#"name="visibility""#));
     }
+
+    /// A lawyer's words reach the review only by the button, come back edited, and an empty message opens nothing.
+    #[test]
+    fn the_lawyers_words_open_in_the_review_and_return_as_edited() {
+        let mut page = crate::test_events::Mounted::new(VirtualDom::new(|| {
+            rsx! { Composer { target: target(None) } }
+        }));
+        page.click(0);
+        let refused = page.html();
+        assert!(refused.contains("Write a message first."));
+        assert!(!refused.contains("Review before sending"));
+        page.form("input", 0, " See you Monday. ");
+        page.click(0);
+        let review = page.html();
+        assert!(review.contains("Review before sending"));
+        assert!(review.contains("See you Monday."));
+        assert!(!review.contains("The assistant wrote this draft"));
+    }
+
+    #[test]
+    fn going_back_keeps_the_edits_made_in_the_review() {
+        let mut page = crate::test_events::Mounted::new(VirtualDom::new(|| {
+            rsx! { ReviewHarness {} }
+        }));
+        assert!(page.html().contains("Reviewing"));
+        page.form("input", 0, "Edited in review.");
+        page.click(0);
+        let html = page.html();
+        assert!(html.contains("Returned: Edited in review."));
+    }
+
+    #[component]
+    fn ReviewHarness() -> Element {
+        let mut returned = use_signal(|| None::<String>);
+        rsx! {
+            p { if let Some(body) = returned() { "Returned: {body}" } else { "Reviewing" } }
+            ReplyReview {
+                target: target(None),
+                body: "First words.",
+                drafted: false,
+                on_back: move |body| returned.set(Some(body)),
+            }
+        }
+    }
+
+    /// A draft that cannot be fetched says so, opens no review, and leaves the button ready to try again.
+    #[tokio::test]
+    async fn an_unavailable_assistant_explains_itself_and_opens_no_review() {
+        let mut page = crate::test_events::Mounted::new(VirtualDom::new(|| {
+            rsx! { Composer { target: target(Some("/app/inbox/c1/assistant-reply")) } }
+        }));
+        page.click(1);
+        assert!(page.html().contains("What should the reply say?"));
+        page.click(0);
+        page.dom.process_events();
+        page.dom.render_immediate_to_vec();
+        let html = page.html();
+        assert!(html.contains(UNAVAILABLE));
+        assert!(!html.contains("Review before sending") && !html.contains("Drafting"));
+    }
 }

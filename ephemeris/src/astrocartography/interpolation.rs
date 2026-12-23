@@ -306,4 +306,25 @@ mod tests {
             Err(ChartError::InvalidGeometry)
         ));
     }
+
+    #[test]
+    fn an_edge_that_leaves_the_horizon_or_cannot_be_divided_is_refused() {
+        let refinement = Refinement {
+            declination: 20.0,
+            meridian: 0.0,
+            rising: true,
+            points_left: MAX_POINTS,
+            max_depth: MAX_DEPTH,
+        };
+        // At declination 20 no point north of latitude 70 ever sees the body rise.
+        assert!(matches!(
+            refinement.midpoint([-170.0, 80.0], [-170.1, 89.0]),
+            Err(ChartError::InvalidGeometry)
+        ));
+        let point = [10.0, 5.0];
+        assert!(matches!(
+            refinement.midpoint(point, point),
+            Err(ChartError::InvalidGeometry)
+        ));
+    }
 }

@@ -305,4 +305,18 @@ mod tests {
             Err(LinkRefusal::Invalid)
         );
     }
+
+    #[test]
+    fn a_signature_that_does_not_decode_is_refused() {
+        let href = signer().href(PATH, "sample-estate", "D", SHA, NOW, "");
+        let mut params = params_of(&href);
+        params.sig = Some("not base64!".into());
+        let verdict = signer().verify(&params, "sample-estate", "D", SHA, NOW);
+        assert_eq!(verdict, Err(LinkRefusal::Invalid));
+    }
+
+    #[test]
+    fn a_logged_signer_shows_no_key_material() {
+        assert_eq!(format!("{:?}", signer()), "DocumentLinkSigner(..)");
+    }
 }

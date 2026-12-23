@@ -229,6 +229,14 @@ mod tests {
             assert!(lawyer
                 .iter()
                 .any(|row| row.label == "custom_yes_no__witness" && row.detail.is_empty()));
+
+            // An unreadable record refuses the rows instead of reporting an unmet condition.
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            for table in ["notation", "template", "answer", "question"] {
+                store::test_support::hide_table(&pg, table).await;
+                assert!(load(&db, &storage, project.id, PageLens::Client).await.is_err());
+                store::test_support::restore_table(&pg, table).await;
+            }
         })
         .await;
     }

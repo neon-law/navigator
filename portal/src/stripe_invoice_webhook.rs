@@ -892,6 +892,13 @@ mod tests {
                 .await,
                 StatusCode::NO_CONTENT
             );
+            // A chargeback the ledger cannot look up is left for Stripe to retry.
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::test_support::hide_table(&pg, "matter_invoice_payment").await;
+            let signature = sign(secret, &dispute, now);
+            let lost = post(&state, firm, &account, &dispute, Some(&signature)).await;
+            store::test_support::restore_table(&pg, "matter_invoice_payment").await;
+            assert_eq!(lost, StatusCode::SERVICE_UNAVAILABLE);
             let mismatch = serde_json::to_vec(&serde_json::json!({
                 "type": "invoice.created",
                 "account": "acct_other",

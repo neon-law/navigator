@@ -156,4 +156,31 @@ mod tests {
             ],
         );
     }
+
+    /// Links published with `.html`, and retired practice names, land on the current page for good.
+    #[tokio::test]
+    async fn earlier_links_redirect_to_the_current_pages() {
+        use tower::ServiceExt as _;
+        let state = portal::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        let routes = new_routes(&views::brand::DEFAULT_BRANDING, &state);
+        for (from, to) in [
+            ("/index.html", "/"),
+            ("/contact.html", "/contact"),
+            ("/practice/estate-planning-trusts", "/practice/probate"),
+            ("/practice/estate-planning-trusts.html", "/practice/probate"),
+        ] {
+            let request = axum::http::Request::get(from)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = routes.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::PERMANENT_REDIRECT
+            );
+            assert_eq!(response.headers()["location"], to);
+        }
+    }
 }

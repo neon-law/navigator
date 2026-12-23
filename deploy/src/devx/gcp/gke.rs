@@ -484,4 +484,20 @@ mod tests {
             "{error}"
         );
     }
+
+    /// A cluster created between the read and the create is the outcome asked for.
+    #[test]
+    fn a_create_that_finds_the_cluster_already_there_is_not_a_failure() {
+        let result = |stderr: &str| ShellResult {
+            command_line: "gcloud container clusters create-auto".to_owned(),
+            exit: 1,
+            stderr: stderr.to_owned(),
+        };
+        let raced = super::classify(
+            result("ERROR: code=409, message=Already exists: the cluster"),
+            "create",
+        );
+        assert_eq!(raced.unwrap(), EnsureOutcome::AlreadyExists);
+        assert!(super::classify(result("ERROR: PERMISSION_DENIED"), "create").is_err());
+    }
 }

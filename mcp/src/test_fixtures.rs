@@ -75,3 +75,72 @@ pub async fn seed_entity_named(
     .expect("seed entity")
     .id
 }
+
+/// A Firm with its own Brand, one Project on it, and a lawyer who works there.
+pub struct FirmMatter {
+    pub db: store::application_store::ApplicationStore,
+    pub pg: store::postgres::PostgresDb,
+    pub firm: Uuid,
+    pub project: Uuid,
+    pub lawyer: Uuid,
+    pub email: String,
+}
+
+pub async fn firm_matter() -> FirmMatter {
+    let db = handle();
+    seed_brands(&db).await;
+    let brand = format!("firm{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, &brand).await;
+    let project = store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic matter")
+        .await
+        .id;
+    let email = email();
+    let lawyer = store::persons::create(
+        &db,
+        &store::persons::NewPerson::with_role(
+            "Synthetic Lawyer",
+            email.clone(),
+            store::persons::Role::Lawyer,
+        ),
+    )
+    .await
+    .unwrap()
+    .id;
+    let pg = db.postgres().await.unwrap();
+    sqlx::query(
+        "INSERT INTO person_firm_role (person_id, firm_id, membership) VALUES ($1, $2, 'lawyer')",
+    )
+    .bind(lawyer)
+    .bind(firm)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    participate(&db, project, lawyer).await;
+    FirmMatter {
+        db,
+        pg,
+        firm,
+        project,
+        lawyer,
+        email,
+    }
+}
+
+/// Make `person_id` a firm-side participant on `project_id`.
+pub async fn participate(
+    db: &store::application_store::ApplicationStore,
+    project_id: Uuid,
+    person_id: Uuid,
+) {
+    store::participation::add_participant(
+        db,
+        &store::participation::AddParticipantCommand {
+            project_id,
+            person_id,
+            dri: store::participation::DriRequest::Unchanged,
+            actor: store::participation::DriActor::System,
+        },
+    )
+    .await
+    .unwrap();
+}

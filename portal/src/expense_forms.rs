@@ -791,4 +791,52 @@ pub(crate) mod tests {
         })
         .await;
     }
+
+    /// A receipt posted without a file name or type is still read as the
+    /// receipt, and a form with a mismatched token never reaches the store.
+    #[tokio::test]
+    async fn an_unnamed_receipt_is_read_and_a_forged_form_is_refused() {
+        use axum::extract::FromRequest as _;
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let body = "--sep\r\nContent-Disposition: form-data; name=\"receipt\"\r\n\r\n\
+                        synthetic\r\n--sep--\r\n";
+            let form = async |body: &'static str| {
+                let request = axum::http::Request::post("/")
+                    .header("content-type", "multipart/form-data; boundary=sep")
+                    .body(axum::body::Body::from(body))
+                    .unwrap();
+                Multipart::from_request(request, &()).await.unwrap()
+            };
+            let fields = read_fields(&mut form(body).await).await.unwrap();
+            let (bytes, kind, name) = fields.receipt.unwrap();
+            assert_eq!(bytes, b"synthetic");
+            assert_eq!(
+                (kind.as_str(), name.as_str()),
+                ("application/octet-stream", "receipt")
+            );
+
+            let (_, session) =
+                lawyer_on_matter(&db, "forged expense", "forged-expense@example.com").await;
+            let state = admin_state(db.clone()).await;
+            let cookies = Cookies::default();
+            cookies.add(tower_cookies::Cookie::new(
+                crate::session::SESSION_COOKIE_NAME,
+                "synthetic",
+            ));
+            let post = |cookies: Cookies, form: Multipart| {
+                create(
+                    State(state.clone()),
+                    cookies,
+                    Some(Extension(session.clone())),
+                    None,
+                    form,
+                )
+            };
+            let forged = post(cookies, form(body).await).await;
+            assert_eq!(forged.status(), StatusCode::FORBIDDEN);
+            let torn = post(Cookies::default(), form("not multipart").await).await;
+            assert_eq!(torn.status(), StatusCode::BAD_REQUEST);
+        })
+        .await;
+    }
 }

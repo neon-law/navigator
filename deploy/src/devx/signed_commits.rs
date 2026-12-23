@@ -264,4 +264,20 @@ signed
             .trim()
             .to_string()
     }
+
+    /// Text that is not a commit object carries no signature, whatever it says.
+    #[test]
+    fn text_without_a_header_block_is_unsigned() {
+        assert!(!commit_object_is_signed(
+            "gpgsig -----BEGIN SSH SIGNATURE-----"
+        ));
+    }
+
+    /// A failing git call is an error, never an empty answer a check would pass.
+    #[test]
+    fn a_git_failure_names_its_verb() {
+        let dir = tempfile::tempdir().unwrap();
+        let refused = git_stdout(dir.path(), &["cat-file", "-p", "no-such-object"]).unwrap_err();
+        assert_eq!(refused.to_string(), "git cat-file failed");
+    }
 }

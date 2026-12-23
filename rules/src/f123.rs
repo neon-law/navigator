@@ -1693,4 +1693,15 @@ mod tests {
             .contains("a stipulation needs a `# ` document title"));
         assert!(stipulation("# STIPULATION\n\nIT IS STIPULATED.").is_empty());
     }
+
+    #[test]
+    fn a_roman_agreement_that_skips_an_article_is_told_the_expected_numeral() {
+        let found = lint(
+            "agreement",
+            "# T\n\n## I. First\n\n## III. Third\n\n#### Deep\n",
+        );
+        assert!(found.iter().any(|v| v.message.contains("II.")));
+        let undeclared = file("---\ntitle: T\n---\n\n## III. Third\n");
+        assert!(F123HarvardOutlineRequired.lint(&undeclared).is_empty());
+    }
 }

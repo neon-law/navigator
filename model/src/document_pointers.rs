@@ -1470,4 +1470,24 @@ mod tests {
             ))
         );
     }
+
+    #[test]
+    fn a_folder_gives_its_files_a_kind_and_an_unknown_folder_is_named() {
+        for (folder, kind) in [
+            (MatterFolder::ClientProduction, "exhibit"),
+            (MatterFolder::Emails, "letter"),
+            (MatterFolder::Costs, "receipt"),
+            (MatterFolder::ClientCallsWorkProduct, "transcript"),
+            (MatterFolder::ResearchWorkProduct, "memo"),
+            (MatterFolder::StipulationsWorkProduct, "stipulation"),
+            (MatterFolder::Engagement, "onboarding"),
+        ] {
+            assert_eq!(folder.default_kind(), kind);
+            assert_eq!(MatterFolder::parse_checked(folder.as_str()), Ok(folder));
+        }
+        assert_eq!(
+            MatterFolder::parse_checked("Sample Folder"),
+            Err(UnknownFolderError("Sample Folder".into()))
+        );
+    }
 }

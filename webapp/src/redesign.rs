@@ -800,4 +800,15 @@ mod tests {
         assert_eq!(sidebar_entry("Notations"), Some(("form", "Notations")));
         assert_eq!(sidebar_entry("Sign out"), None);
     }
+
+    #[test]
+    fn a_destination_without_its_own_icon_still_lists_under_its_name() {
+        assert_eq!(
+            sidebar_entry("Sample page"),
+            Some(("layers", "Sample page"))
+        );
+        assert_eq!(sidebar_entry("Sign out"), None);
+        assert!(icon_paths("eye").contains("<circle"));
+        assert_eq!(icon_paths("no-such-icon"), "");
+    }
 }

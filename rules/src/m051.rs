@@ -163,4 +163,10 @@ mod tests {
             .lint(&f("# Title\n\nSee [x](#absent\n"))
             .is_empty());
     }
+
+    #[test]
+    fn a_link_that_never_closes_names_no_fragment() {
+        assert!(super::fragments_in_line("[a](#missing").is_empty());
+        assert_eq!(super::fragments_in_line("[a](#missing)"), ["missing"]);
+    }
 }

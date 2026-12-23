@@ -226,4 +226,10 @@ mod tests {
         assert!(result["structuredContent"]["clarification"].is_string());
         assert!(result["structuredContent"].get("templates").is_none());
     }
+
+    #[test]
+    fn an_unknown_argument_is_refused() {
+        let refused = call(&json!({"unknown": true}));
+        assert!(matches!(refused, Err(ToolError::InvalidArguments(_))));
+    }
 }

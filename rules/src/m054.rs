@@ -137,4 +137,11 @@ mod tests {
             .lint(&f("See [https://x](https://x\n"))
             .is_empty());
     }
+
+    #[test]
+    fn a_link_that_never_closes_is_not_an_inline_link() {
+        assert!(M054LinkImageStyle
+            .lint(&f("[https://x](https://x\n"))
+            .is_empty());
+    }
 }

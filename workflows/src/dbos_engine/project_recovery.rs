@@ -359,4 +359,21 @@ mod tests {
             "unfinished recovery archives could not be read"
         );
     }
+
+    #[tokio::test]
+    async fn a_source_without_an_inventory_reports_no_coverage() {
+        struct Bare;
+        #[async_trait::async_trait]
+        impl super::RecoverySource for Bare {
+            async fn unfinished(&self) -> Result<Vec<uuid::Uuid>, RecoveryError> {
+                Ok(Vec::new())
+            }
+            async fn advance(&self, _: uuid::Uuid) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        use super::RecoverySource as _;
+        assert!(Bare.coverage().await.unwrap().is_none());
+        assert_eq!(Bare.archive_soft_deleted().await.unwrap(), "not configured");
+    }
 }

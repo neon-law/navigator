@@ -287,6 +287,10 @@ mod tests {
                 .await
                 .unwrap();
             assert!(!client.found && client.role == ViewerRole::Client);
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::test_support::hide_table(&pg, "template").await;
+            assert!(show("synthetic-letter").await.is_err());
+            store::test_support::restore_table(&pg, "template").await;
         })
         .await;
     }

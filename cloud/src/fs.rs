@@ -434,4 +434,33 @@ mod tests {
         assert!(matches!(refused, Err(StorageError::Io { key, .. }) if key == "sealed/one"));
         assert!(storage.list("sealed/").await.unwrap().is_empty());
     }
+
+    /// A key that collides with a stored object or a directory fails as an
+    /// I/O error naming the key. It never reads as a missing object.
+    #[tokio::test]
+    async fn a_colliding_key_is_an_io_error_naming_the_key() {
+        let (s, dir) = fs().await;
+        s.put("a", b"x", "text/plain").await.unwrap();
+        std::fs::create_dir_all(dir.path().join("folder.bin/child")).unwrap();
+        for key in ["a.bin/under", "folder"] {
+            assert!(matches!(
+                s.put(key, b"x", "text/plain").await,
+                Err(StorageError::Io { key: named, .. }) if named == key
+            ));
+            assert!(matches!(
+                s.get(key).await,
+                Err(StorageError::Io { key: named, .. }) if named == key
+            ));
+        }
+        let long = "x".repeat(400);
+        assert!(matches!(
+            s.put(&long, b"x", "text/plain").await,
+            Err(StorageError::Io { .. })
+        ));
+        assert_eq!(s.get("a").await.unwrap().bytes, b"x");
+        assert!(matches!(
+            FsStorage::new(dir.path().join("a.bin/root")).await,
+            Err(StorageError::Io { .. })
+        ));
+    }
 }

@@ -234,4 +234,10 @@ mod tests {
             "stale"
         );
     }
+
+    #[test]
+    fn a_manifest_that_is_one_quoted_string_is_not_a_mapping() {
+        let refused = with_pinned_version("\"a\nversion: 26.9.13\n\"\n", "26.10.5").unwrap_err();
+        assert!(refused.contains("must be a mapping"));
+    }
 }

@@ -76,4 +76,12 @@ mod tests {
         let v = M035HRStyle.lint(&f("---\nbody\n\n***\n"));
         assert_eq!(v.len(), 1);
     }
+
+    #[test]
+    fn an_underscore_rule_is_a_different_style_from_dashes() {
+        assert_eq!(
+            M035HRStyle.lint(&f("body\n\n---\n\nmore\n\n___\n")).len(),
+            1
+        );
+    }
 }

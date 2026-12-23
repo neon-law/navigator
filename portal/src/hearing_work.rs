@@ -373,4 +373,38 @@ mod tests {
         }
         assert!(super::next_date("tomorrow", zone).is_err());
     }
+
+    /// A Project's documents that cannot be read stop a brief as an outage.
+    #[tokio::test]
+    async fn an_unreadable_store_saves_no_hearing_work() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Heard matter",
+                "hearing-lawyer@example.test",
+            )
+            .await;
+            let new = crate::item_drawer::drawer_tests::new_deadline(
+                project.id,
+                ("hearing", "hearing"),
+                "2031-03-10T14:00:00Z",
+            );
+            let hearing = store::project_deadlines::create(&db, &new).await.unwrap().id;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let brief = format!(
+                "action=brief&source_document_id={}&brief_starts_at=2026-09-14T09%3A00%3A00%2B00%3A00",
+                Uuid::now_v7()
+            );
+            let post = async || {
+                let form = WorkForm::read(brief.clone().into()).await?;
+                apply(&state, &session, project.id, hearing, form.into_brief()?).await
+            };
+            assert!(matches!(post().await, Err(ApiError::DeadlineInvalid(_))));
+            store::test_support::hide_table(&pg, "asset").await;
+            let lost = post().await;
+            store::test_support::restore_table(&pg, "asset").await;
+            assert!(matches!(lost, Err(ApiError::Db(_))));
+        })
+        .await;
+    }
 }

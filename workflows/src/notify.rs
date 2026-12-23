@@ -3342,4 +3342,99 @@ mod tests {
                 .map(|_| ())
         ));
     }
+
+    #[tokio::test]
+    async fn an_unreachable_or_garbled_slack_is_a_transport_error() {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        for origin in ["http://127.0.0.1:1".to_owned(), server.uri()] {
+            let bot = SlackBotClient::with_base_url("synthetic", origin);
+            assert!(matches!(
+                bot.post_message("C1", "notice").await,
+                Err(SlackBotError::Transport(_))
+            ));
+            assert!(matches!(
+                bot.message_receipt_by_correlation("C1", "none").await,
+                Err(SlackBotError::Transport(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn blocks_post_with_their_fallback_text_and_a_missing_scope_names_itself() {
+        use wiremock::matchers::{body_partial_json, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let blocks = [serde_json::json!({
+            "type": "section", "text": {"type": "mrkdwn", "text": "Court date moved"}
+        })];
+        Mock::given(path("/chat.postMessage"))
+            .and(body_partial_json(serde_json::json!({
+                "channel": "C1", "text": "Court date moved", "blocks": blocks
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"ok": true, "channel": "C1", "ts": "1.000000"}),
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/conversations.history"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"ok": false, "error": "channel_not_found"})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/users.lookupByEmail"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"ok": false, "error": "missing_scope"})),
+            )
+            .mount(&server)
+            .await;
+        let bot = SlackBotClient::with_base_url("synthetic", server.uri());
+        let receipt = bot.post_blocks("C1", &blocks).await.unwrap();
+        assert_eq!(receipt.timestamp, "1.000000");
+        assert!(matches!(
+            bot.message_receipt_by_correlation("C1", "none").await,
+            Err(SlackBotError::Api(code)) if code == "channel_not_found"
+        ));
+        assert!(matches!(
+            bot.user_id_by_email("sample@example.com").await,
+            Err(SlackBotError::MissingScope { needed, provided, .. })
+                if needed == "unspecified" && provided == "unspecified"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_channel_holds_one_canvas_and_an_unset_ops_channel_captures() {
+        let bot = Arc::new(CapturingSlackBot::new());
+        bot.create_channel_canvas("C1", "Title", "body")
+            .await
+            .unwrap();
+        assert!(matches!(
+            bot.create_channel_canvas("C1", "Title", "body").await,
+            Err(SlackBotError::Api(code)) if code == super::CHANNEL_CANVAS_EXISTS
+        ));
+        assert!(!bot.remove_from_channel("C1", "U1").await.unwrap());
+        super::ops_notifier(bot.clone(), |_| Some(" ".into()))
+            .notify("kept in process".into())
+            .await
+            .unwrap();
+        assert!(bot.posted_messages().is_empty());
+        super::ops_notifier(bot.clone(), |_| Some(" COPS ".into()))
+            .notify("delivered".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            bot.posted_messages(),
+            [("COPS".to_owned(), "delivered".to_owned())]
+        );
+    }
 }

@@ -845,6 +845,24 @@ pub(crate) mod tests {
         assert!(!html.contains("matter-section__empty"), "{html}");
     }
 
+    /// An invoice whose PDF this reader may not open says nothing about a PDF.
+    #[test]
+    fn a_hidden_invoice_pdf_is_not_mentioned() {
+        use crate::portal_project_detail::{InvoicePdfView, InvoiceView};
+        let invoice = |pdf| {
+            render(SectionView::Invoice(vec![InvoiceView {
+                reference: "Sample invoice".into(),
+                amount: "$100.00".into(),
+                status: "Due".into(),
+                issued_on: "2026-12-01".into(),
+                pdf,
+            }]))
+        };
+        let hidden = invoice(InvoicePdfView::Hidden);
+        assert!(hidden.contains("$100.00") && !hidden.contains("PDF"));
+        assert!(invoice(InvoicePdfView::Unavailable).contains("Invoice PDF unavailable"));
+    }
+
     #[test]
     fn project_costs_show_unavailable_instead_of_claiming_no_costs() {
         let html = render(SectionView::ProjectCosts(super::ProjectCostsView {

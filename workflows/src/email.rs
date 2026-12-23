@@ -110,4 +110,10 @@ mod tests {
     fn strip_frontmatter_passthrough_when_absent() {
         assert_eq!(strip_frontmatter("just a body"), "just a body");
     }
+
+    #[test]
+    fn strip_frontmatter_leaves_an_unclosed_block_alone() {
+        let open = "---\nsubject: x\nbody\n";
+        assert_eq!(strip_frontmatter(open), open);
+    }
 }

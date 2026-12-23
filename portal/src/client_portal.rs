@@ -142,4 +142,17 @@ mod tests {
             );
         }
     }
+
+    /// Only a lawyer's address leaves the client namespace.
+    #[test]
+    fn a_client_address_moves_to_the_workspace_only_for_a_lawyer() {
+        use store::persons::Role;
+        for (role, path, expected) in [
+            (Role::Client, "/portal/projects/a", "/portal/projects/a"),
+            (Role::Lawyer, "/portal/projects/a", "/app/projects/a"),
+            (Role::Lawyer, "/contact", "/contact"),
+        ] {
+            assert_eq!(super::path_for_role(role, path.into()), expected);
+        }
+    }
 }

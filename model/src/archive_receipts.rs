@@ -417,4 +417,14 @@ mod tests {
         assert_eq!(State::parse("lost"), None);
         assert_eq!(VerificationScope::parse("tape"), None);
     }
+
+    #[test]
+    fn a_failure_without_a_recorded_reason_is_still_a_failure() {
+        let mut failed = receipt(Phase::Post, State::Failed, None);
+        failed.failure = None;
+        assert_eq!(
+            verified(Some(&failed), expected(Phase::Post)).unwrap_err(),
+            Blocked::Failed("unspecified".into())
+        );
+    }
 }

@@ -1544,4 +1544,12 @@ mod tests {
         }
         assert!(super::parse_library("[unclosed").is_err());
     }
+
+    #[test]
+    fn a_clause_reference_of_the_wrong_shape_is_refused() {
+        let doc: serde_yaml::Value = serde_yaml::from_str("clauses: 7").unwrap();
+        assert!(super::references(&doc).is_err());
+        let none: serde_yaml::Value = serde_yaml::from_str("title: T").unwrap();
+        assert!(super::references(&none).is_ok_and(|found| found.is_empty()));
+    }
 }

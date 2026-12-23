@@ -2091,6 +2091,34 @@ mod tests {
             )
             .await;
             assert!(clerk.is_err(), "billing is for the lawyer tier");
+
+            // Each page needs a known attorney, a disputed invoice says so, and two matters' ledgers read in order.
+            assert!(serve(
+                ViewerRole::Admin,
+                None,
+                "",
+                db.clone(),
+                get_billing_matters()
+            )
+            .await
+            .is_err());
+            store::matter_invoices::record(
+                hourly.id,
+                Some(lawyer),
+                &record("INV-7", Status::Disputed, 10),
+            )
+            .await
+            .unwrap();
+            let sent = as_lawyer!("tab=sent", get_billing_invoices());
+            assert!(sent
+                .sent
+                .iter()
+                .any(|i| i.reference == "INV-7" && i.status == "disputed"));
+            assert_eq!(
+                as_lawyer!("which=bogus", get_billing_reports()).which,
+                "cur"
+            );
+            assert_eq!(rate_text(None), "No default rate");
         })
         .await;
     }

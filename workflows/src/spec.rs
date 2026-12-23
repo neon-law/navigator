@@ -1058,4 +1058,19 @@ END: {}\n";
         assert_eq!(MachineKind::Questionnaire.as_str(), "questionnaire");
         assert_eq!(MachineKind::Workflow.as_str(), "workflow");
     }
+
+    #[test]
+    fn a_condition_route_without_a_default_is_a_gate_error() {
+        const YAML: &str = "\
+BEGIN:\n  _: custom_yes_no__first\n\
+custom_yes_no__first:\n  elements_met: custom_text__ready\n\
+custom_text__ready:\n  _: END\n\
+END: {}\n";
+        let spec = QuestionnaireSpec::from_yaml(YAML).unwrap();
+        let conditions = BTreeSet::from(["elements_met".to_string()]);
+        assert!(matches!(
+            spec.validate_routes_with_conditions(&BTreeMap::new(), &conditions),
+            Err(WorkflowSpecError::QuestionnaireRouteUncovered { choice, .. }) if choice == "_"
+        ));
+    }
 }

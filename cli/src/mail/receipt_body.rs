@@ -477,4 +477,14 @@ Content-Type: text/html\r\n\r\n\
             .contains("CHROME_BINARY"));
         std::env::remove_var("CHROME_BINARY");
     }
+
+    /// A printed receipt carries no link a reader could follow out of it.
+    #[test]
+    fn a_receipt_page_keeps_its_text_and_drops_its_links() {
+        let raw = b"From: vendor@example.test\r\nContent-Type: text/html\r\n\r\n<a href=\"cid:logo\" title=\"Order\">Total due</a>";
+        let page = print_html(raw).unwrap();
+        assert!(page.contains("Total due"));
+        assert!(page.contains("title=\"Order\""));
+        assert!(!page.contains("href"));
+    }
 }

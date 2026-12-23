@@ -449,4 +449,14 @@ mod tests {
             Err(PlacementError::Unmeasured(anchor)) if anchor == "nlsig-client-date-1"
         ));
     }
+
+    #[test]
+    fn no_placements_need_no_geometry_and_a_shared_page_is_measured_once() {
+        assert_eq!(validate_fixed_placements(b"not a pdf", []), Ok(()));
+        let blank = crate::blank_acroform(&[]);
+        let near = placement("near", 1, 40, Some(100));
+        let far = placement("far", 1, 5_000, None);
+        let refused = validate_fixed_placements(&blank, [near, far]).unwrap_err();
+        assert!(refused.contains("far: outside page 1"));
+    }
 }

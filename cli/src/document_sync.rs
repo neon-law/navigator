@@ -5637,6 +5637,35 @@ mod tests {
                 .unwrap_err();
         assert!(error.to_string().contains("retired pointer suffix"));
     }
+
+    /// A legacy pointer whose bytes already sit in `blobs/` is a leftover: it is
+    /// removed and the Blob stays as it was.
+    #[test]
+    fn a_leftover_legacy_pointer_is_removed_when_its_blob_agrees() {
+        let root = tempfile::tempdir().unwrap();
+        let pointer = legacy_pointer_yaml();
+        for relative in ["documents/a.pdf.yaml", "blobs/a.pdf.yaml"] {
+            write_under(root.path(), relative, &pointer);
+        }
+        assert_eq!(migrate_legacy_layout(root.path()).unwrap(), 1);
+        assert!(!root.path().join("documents/a.pdf.yaml").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("blobs/a.pdf.yaml")).unwrap(),
+            pointer
+        );
+    }
+
+    /// The note names the live folder, or says the kind decides.
+    #[test]
+    fn a_live_folder_note_names_the_folder_or_the_kinds_default() {
+        let mut plan = bare_plan(Decision::Nothing);
+        assert_eq!(
+            super::live_folder_note(&plan),
+            "its kind's default placement"
+        );
+        plan.live_folder = Some("Licenses and Renewals".into());
+        assert_eq!(super::live_folder_note(&plan), "Licenses and Renewals");
+    }
 }
 
 #[cfg(test)]

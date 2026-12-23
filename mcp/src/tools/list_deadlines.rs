@@ -247,4 +247,23 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_scope_without_a_participation_boundary_reads_no_deadline() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            for scope in [
+                ReadScope::Deployment,
+                ReadScope::Unlinked,
+                ReadScope::Directory {
+                    person_id: uuid::Uuid::now_v7(),
+                    role: store::persons::Role::Admin,
+                },
+            ] {
+                let read = call(&db, &scope, &json!({})).await.unwrap();
+                assert_eq!(read["structuredContent"]["count"], 0);
+            }
+        })
+        .await;
+    }
 }

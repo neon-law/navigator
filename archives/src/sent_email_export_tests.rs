@@ -718,3 +718,20 @@ async fn a_snapshotless_table_lists_no_manifests_and_pending_days_are_readable()
     let hint = format!("{TABLE_PREFIX}/metadata/version-hint.text");
     assert_eq!(source.storage.get(&hint).await.unwrap().bytes, b"1");
 }
+
+/// A refused write names the object, on a locked bucket and an open one.
+#[tokio::test]
+async fn a_refused_write_names_the_object_it_could_not_persist() {
+    let locked = crate::test_support::CollisionStorage::locked();
+    let rel = "metadata/probe.json";
+    persist(locked.as_ref(), true, rel, b"one").await.unwrap();
+    let refused = persist(locked.as_ref(), true, rel, b"two").await;
+    assert!(refused.unwrap_err().to_string().contains(rel));
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = cloud::FsStorage::new(dir.path()).await.unwrap();
+    let blocked = dir.path().join(format!("{TABLE_PREFIX}/{rel}.bin/child"));
+    std::fs::create_dir_all(blocked).unwrap();
+    let refused = persist(&open, false, rel, b"one").await;
+    assert!(refused.unwrap_err().to_string().contains(rel));
+}

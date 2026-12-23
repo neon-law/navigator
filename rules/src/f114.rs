@@ -272,4 +272,24 @@ questionnaire:
         let bare = "---\nquestionnaire:\n  BEGIN:\n    _: person__for_\n  person__for_:\n    _: END\n---\n";
         assert!(F114ForParentOrdering.lint(&file(bare)).is_empty());
     }
+
+    #[test]
+    fn a_parent_that_only_loops_back_to_itself_does_not_precede_the_child() {
+        let route = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(from, to)| {
+                    let to =
+                        std::collections::BTreeMap::from([("_".to_string(), (*to).to_string())]);
+                    ((*from).to_string(), to)
+                })
+                .collect()
+        };
+        let looping = route(&[
+            ("person__a", "custom_text__b"),
+            ("custom_text__b", "person__a"),
+        ]);
+        assert!(!super::reaches(&looping, "person__a", "address__for_a"));
+        assert!(super::reaches(&looping, "person__a", "custom_text__b"));
+    }
 }

@@ -273,4 +273,33 @@ mod tests {
         assert!(staged.join("index.html").is_file());
         assert!(!staged.join("stale.js").exists());
     }
+
+    /// A destination that is a plain file cannot be cleared as a stale bundle.
+    #[test]
+    fn staging_over_a_plain_file_is_refused_and_leaves_it_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bundle, dest) = (dir.path().join("out"), dir.path().join("dioxus"));
+        fs::create_dir_all(&bundle).unwrap();
+        fs::write(bundle.join("index.html"), "<html>").unwrap();
+        fs::write(&dest, "not a directory").unwrap();
+        let refused = stage_bundle(&bundle, &dest).unwrap_err().to_string();
+        assert!(refused.contains("clearing stale bundle at"));
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "not a directory");
+    }
+
+    /// Every step of the copy names the path it could not copy.
+    #[test]
+    fn a_copy_that_cannot_finish_names_the_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, file) = (dir.path().join("src"), dir.path().join("file"));
+        fs::write(&file, "plain").unwrap();
+        let absent = copy_dir_all(&src, &dir.path().join("a")).unwrap_err();
+        assert!(absent.to_string().starts_with("reading "));
+        fs::create_dir_all(&src).unwrap();
+        let blocked = copy_dir_all(&src, &file.join("below")).unwrap_err();
+        assert!(blocked.to_string().starts_with("creating "));
+        std::os::unix::fs::symlink(dir.path().join("gone"), src.join("dangling")).unwrap();
+        let dangling = copy_dir_all(&src, &dir.path().join("b")).unwrap_err();
+        assert!(dangling.to_string().starts_with("copying "));
+    }
 }

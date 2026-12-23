@@ -2808,4 +2808,37 @@ mod tests {
         assert!(out.contains("one-dollar-bill.jpg"), "{out}");
         assert!(out.contains("just $1 a day"), "{out}");
     }
+
+    /// A home that already dials from its own button shows no second call.
+    #[test]
+    fn a_home_hero_that_already_dials_is_not_given_a_second_call() {
+        fn page(href: &str) -> String {
+            let content = PageContent {
+                skin: PageSkin::Home,
+                title: "Sample Firm".to_string(),
+                hero_cta: Some(HeroCta {
+                    label: "Reach us".to_string(),
+                    href: href.to_string(),
+                }),
+                ..PageContent::default()
+            };
+            let mut dom = VirtualDom::new_with_props(
+                MarketingPage,
+                MarketingPageProps {
+                    chrome: chrome(),
+                    content,
+                    lead_capture: LeadCaptureContext::default(),
+                    query: String::new(),
+                    path: String::new(),
+                    hero_phone: "+1 510 800 2090".to_string(),
+                },
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        }
+        let dials = page("tel:+15108002090");
+        assert!(dials.contains("fm-page--home"));
+        assert!(!dials.contains("Call +1 510 800 2090"));
+        assert!(page("/contact").contains("Call +1 510 800 2090"));
+    }
 }

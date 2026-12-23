@@ -366,4 +366,15 @@ mod tests {
             assert_eq!(envelope.signers, ["Pat Client (completed)"]);
         }
     }
+
+    #[test]
+    fn a_filed_letter_without_an_envelope_says_none_is_recorded() {
+        let html = render(vec![LetterPreview {
+            heading: "Engagement letter".into(),
+            filed: Some(filed(None)),
+            docusign: true,
+            envelope: None,
+        }]);
+        assert!(html.contains("No DocuSign envelope is recorded for this letter."),);
+    }
 }

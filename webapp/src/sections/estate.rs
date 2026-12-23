@@ -798,6 +798,38 @@ pub mod derive {
         }
 
         #[test]
+        fn shares_without_a_percentage_keep_the_name_and_stages_read_in_order() {
+            let read = distribution(&[trust(store::answers::primitive(
+                "Sample One: 60%\nSample Two",
+            ))]);
+            let names: Vec<_> = read.shares.iter().map(|s| s.beneficiary.as_str()).collect();
+            assert_eq!(names, ["Sample One", "Sample Two"]);
+            let mut waiting = will("generate_pdf");
+            waiting.workflow = [
+                "lawyer_review",
+                "lawyer_review",
+                "generate_pdf",
+                "notarization",
+                "witnesses",
+            ]
+            .map(String::from)
+            .to_vec();
+            let shown: Vec<_> = stages(&[waiting.clone()])
+                .stages
+                .into_iter()
+                .map(|stage| stage.state)
+                .collect();
+            assert_eq!(shown, ["Done", "Now", "Next", "Later"]);
+            waiting.state = "reask".into();
+            let before: Vec<_> = stages(&[waiting])
+                .stages
+                .into_iter()
+                .map(|stage| stage.state)
+                .collect();
+            assert_eq!(before, ["Next", "Later", "Later", "Later"]);
+        }
+
+        #[test]
         fn a_blocked_card_names_its_open_term_and_hides_hold_words_from_a_client() {
             let mut blocked = will("generate_pdf");
             blocked.open_terms.push(OpenTerm {

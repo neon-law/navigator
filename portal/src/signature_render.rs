@@ -256,4 +256,11 @@ mod tests {
         let pdf = pdf::render(&typst_source).expect("expanded signature blocks must compile");
         assert!(pdf.starts_with(b"%PDF"), "renders a real PDF");
     }
+
+    /// A signer role with a doubled separator still gets a readable caption.
+    #[test]
+    fn an_unusual_signer_role_is_captioned_word_by_word() {
+        assert_eq!(super::signer_label("co_trustee", None), "Co Trustee");
+        assert_eq!(super::signer_label("co__trustee", None), "Co  Trustee");
+    }
 }

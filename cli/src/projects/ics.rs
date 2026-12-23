@@ -668,4 +668,40 @@ mod tests {
             assert!(render(&calendar(), &[original.clone()]).is_err());
         }
     }
+
+    /// A cancelled deposition releases its reserved time, and reminders shorter
+    /// than a day are written in hours or minutes.
+    #[test]
+    fn a_cancelled_deposition_releases_its_buffer_and_short_reminders_keep_their_units() {
+        let mut deposition = row();
+        deposition["due_at"] = json!("2028-07-12T10:00:00-07:00");
+        deposition["category"] = json!("deposition");
+        deposition["hearing"] = json!({"duration_minutes": 120, "location": "Remote"});
+        deposition["status"] = json!("cancelled");
+        let text = render(&calendar(), &[deposition]).unwrap();
+        let buffer = text.split("BEGIN:VEVENT").last().unwrap();
+        assert!(buffer.contains("(reserved time)"));
+        assert!(buffer.contains("STATUS:CANCELLED"));
+        assert!(!text.contains("STATUS:CONFIRMED"));
+
+        let mut call = row();
+        call["category"] = json!("call");
+        call["internal_lead_days"] = Value::Null;
+        let text = render(&calendar(), &[call]).unwrap();
+        let reminders = model::project_deadlines::default_reminders(
+            "open",
+            Some(model::project_deadlines::Category::Call),
+            "court_order",
+            None,
+        )
+        .unwrap();
+        for minutes in reminders {
+            let trigger = match minutes {
+                day if day % 1_440 == 0 => format!("TRIGGER:-P{}D\r\n", day / 1_440),
+                hour if hour % 60 == 0 => format!("TRIGGER:-PT{}H\r\n", hour / 60),
+                _ => format!("TRIGGER:-PT{minutes}M\r\n"),
+            };
+            assert!(text.contains(&trigger));
+        }
+    }
 }

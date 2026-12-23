@@ -113,3 +113,21 @@ impl Role {
         matches!(self, Self::Clerk)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Role;
+
+    #[test]
+    fn authority_falls_from_owner_to_client() {
+        let roles = [
+            Role::Owner,
+            Role::Admin,
+            Role::Lawyer,
+            Role::Clerk,
+            Role::Client,
+        ];
+        let ranks = roles.map(Role::authority_rank);
+        assert!(ranks.windows(2).all(|pair| pair[0] > pair[1]));
+    }
+}

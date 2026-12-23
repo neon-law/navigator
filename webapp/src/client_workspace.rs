@@ -1487,6 +1487,37 @@ mod tests {
                 ]
             );
             assert_eq!(thread.messages[0].when, "2026-12-01 10:00 UTC");
+            // A nameless author reads as the firm, and a time the provider sent in words is kept as sent.
+            sqlx::query("UPDATE person SET name = ' ' WHERE id = $1")
+                .bind(lawyer)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            for body in ["Bring the lease.", "And the receipt."] {
+                sqlx::query(
+                    "INSERT INTO message (id, conversation_id, direction, body, author_person_id, \
+                     delivery_state, occurred_at, inserted_at, updated_at) \
+                     VALUES ($1, $2, 'outbound', $3, $4, 'delivered', 'Tuesday morning', now(), now())",
+                )
+                .bind(uuid::Uuid::now_v7())
+                .bind(conversation)
+                .bind(body)
+                .bind(lawyer)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            let thread = client_thread(&db, &projects, client, conversation, "Synthetic Firm")
+                .await
+                .unwrap()
+                .unwrap();
+            let undated: Vec<_> = thread
+                .messages
+                .iter()
+                .filter(|m| m.when == "Tuesday morning")
+                .collect();
+            assert_eq!(undated.len(), 2);
+            assert!(undated.iter().all(|m| m.from == "Synthetic Firm"));
             assert!(
                 client_thread(&db, &projects, lawyer, conversation, "Synthetic Firm")
                     .await
@@ -1629,5 +1660,161 @@ mod tests {
             Some(rows[1].person_id)
         );
         assert_eq!(previewed_client(ClientPreview::Client, &rows[..1]), None);
+    }
+
+    /// A lawyer previewing a matter sees the client's own dated work: only Deadlines with a client lead, soonest
+    /// first. A matter with no client shows an empty page, and a missing matter or thread is not found.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One seeded matter, read through each address.
+    async fn a_preview_shows_the_clients_dated_work_and_refuses_what_is_missing() {
+        use crate::people::ViewerRole;
+        use crate::workspace_agenda::server_harness::serve_at;
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "client-preview").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Preview matter").await;
+            let alone = seed_project_on_firm(&db, Some(firm), "No client yet").await;
+            let second = seed_project_on_firm(&db, Some(firm), "Second matter").await;
+            let client = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Sample Client",
+                    "sample.client@example.com",
+                    store::persons::Role::Client,
+                ),
+            )
+            .await
+            .unwrap()
+            .id;
+            for project in [matter.id, alone.id, second.id] {
+                store::projects::designate_dri(
+                    &db,
+                    project,
+                    lawyer,
+                    store::projects::DriSide::Lawyer,
+                )
+                .await
+                .unwrap();
+            }
+            for project in [matter.id, second.id] {
+                store::projects::designate_dri(
+                    &db,
+                    project,
+                    client,
+                    store::projects::DriSide::Client,
+                )
+                .await
+                .unwrap();
+                sqlx::query("UPDATE project SET booking_url = $2 WHERE id = $1")
+                    .bind(project)
+                    .bind("https://calendar.example.com/book")
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+            }
+            for (title, due, lead) in [
+                ("Later step", "2099-07-01T17:00:00Z", Some(7)),
+                ("Sooner step", "2099-05-01T17:00:00Z", Some(7)),
+                ("Internal step", "2099-04-01T17:00:00Z", None),
+            ] {
+                store::project_deadlines::create(
+                    &db,
+                    &store::project_deadlines::NewDeadline {
+                        project_id: matter.id,
+                        title: Some(title.into()),
+                        description: None,
+                        due_at: due.into(),
+                        due_on: None,
+                        hearing: None,
+                        effort_minutes: None,
+                        authority_kind: "court_order".into(),
+                        authority: "Standing order".into(),
+                        source: "lawyer".into(),
+                        source_document_id: None,
+                        owner_person_id: None,
+                        calendar_role: "firm".into(),
+                        category: Some("court".into()),
+                        internal_lead_days: lead,
+                        client_lead_days: lead,
+                        replay_key: None,
+                        filing: None,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            let load = |uri: String| {
+                let db = db.clone();
+                async move {
+                    serve_at(
+                        &uri,
+                        (),
+                        ViewerRole::Lawyer,
+                        Some(lawyer),
+                        db,
+                        client_workspace_data(),
+                    )
+                    .await
+                }
+            };
+            let lens = "as=client-dri&of";
+            let view = load(format!("/app/client/deadlines?{lens}={}", matter.code))
+                .await
+                .unwrap();
+            assert_eq!(view.person_name, "Sample Client");
+            let titles: Vec<_> = view.deadlines.iter().map(|d| d.title.as_str()).collect();
+            assert_eq!(titles, ["Sooner step", "Later step"]);
+            assert_eq!(view.deadlines[0].matter, matter.name);
+            assert_eq!(view.bookings.len(), 2);
+            assert!(view
+                .bookings
+                .iter()
+                .all(|booking| !booking.lawyer.is_empty()));
+
+            let empty = load(format!("/app/client/home?{lens}={}", alone.code))
+                .await
+                .unwrap();
+            assert!(empty.matters.is_empty() && empty.person_name.is_empty());
+            let thread = uuid::Uuid::now_v7();
+            for missing in [
+                format!("/app/client/inbox/{thread}?{lens}={}", alone.code),
+                format!("/app/client/inbox/{thread}?{lens}={}", matter.code),
+                format!("/app/client/home?{lens}=no-such-matter"),
+                format!("/app/client/inbox/not-an-id?{lens}={}", matter.code),
+            ] {
+                assert!(load(missing).await.is_err());
+            }
+        })
+        .await;
+    }
+
+    /// Finished work leaves the client's home and calendar.
+    #[test]
+    fn a_finished_task_is_on_neither_the_home_page_nor_the_calendar() {
+        let task = |title: &str, state: &str| DatedLine {
+            title: title.into(),
+            date: "2026-12-10".into(),
+            state: state.into(),
+            ..DatedLine::default()
+        };
+        for page in [ClientPage::Home, ClientPage::Calendar] {
+            let view = ClientWorkspace {
+                page,
+                person_name: "Sample Client".into(),
+                tasks: vec![
+                    task("Sign the form", "Open"),
+                    task("Send the lease", "Done"),
+                ],
+                ..ClientWorkspace::default()
+            };
+            let html = dioxus_ssr::render_element(workspace(&view));
+            assert!(html.contains("Sign the form"));
+            assert!(!html.contains("Send the lease"));
+        }
     }
 }

@@ -58,3 +58,22 @@ pub(crate) fn chart_body_label(body: LineBody) -> &'static str {
         _ => body_display_name(body),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{body_display_name, body_symbol};
+    use ephemeris::lines::LineBody;
+
+    /// Both conventions of a node wear one name, and the south node and Lilith wear their own.
+    #[test]
+    fn the_lunar_points_are_named_apart_from_the_north_node() {
+        for (body, symbol, name) in [
+            (LineBody::MeanNode, "☊", "North Node"),
+            (LineBody::MeanSouthNode, "☋", "South Node"),
+            (LineBody::TrueSouthNode, "☋", "South Node"),
+            (LineBody::MeanLilith, "⚸", "Lilith"),
+        ] {
+            assert_eq!((body_symbol(body), body_display_name(body)), (symbol, name));
+        }
+    }
+}

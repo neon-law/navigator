@@ -735,4 +735,11 @@ mod tests {
         assert!(prompt.contains("<email-body>\nPlease review this request\n</email-body>"));
         assert!(prompt.contains("untrusted email text"));
     }
+
+    #[test]
+    fn html_text_drops_script_and_style_bodies_and_decodes_entities() {
+        let html = "<style>p { color: red }</style><p>Fees &amp; costs</p>\
+                <SCRIPT>steal()</SCRIPT><b>5 &lt; 6</b>";
+        assert_eq!(super::html_to_safe_text(html), "Fees & costs5 < 6");
+    }
 }

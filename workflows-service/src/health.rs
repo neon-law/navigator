@@ -302,4 +302,46 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
+
+    #[tokio::test]
+    async fn the_probe_reports_a_running_executor_ok_and_a_stopped_one_stopped() {
+        use workflows::dbos_engine::{Executor, Settings};
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let options = pg.pool().connect_options();
+            let settings = Settings::from_lookup(|key| {
+                Some(match key {
+                    workflows::dbos_engine::HOST_ENV => "127.0.0.1".into(),
+                    workflows::dbos_engine::PORT_ENV => options.get_port().to_string(),
+                    workflows::dbos_engine::USER_ENV => "postgres".into(),
+                    workflows::dbos_engine::PASSWORD_ENV => "synthetic".into(),
+                    workflows::dbos_engine::DATABASE_ENV => {
+                        options.get_database().unwrap_or_default().to_owned()
+                    }
+                    workflows::dbos_engine::SSLMODE_ENV => "disable".into(),
+                    workflows::dbos_engine::RELEASE_ENV => "health-test".into(),
+                    workflows::dbos_engine::EXECUTOR_ID_ENV => "local".into(),
+                    _ => return None,
+                })
+            })
+            .unwrap();
+            let executor =
+                Executor::launch(&settings, Arc::new(workflows::CapturingNotifier::new()))
+                    .await
+                    .unwrap();
+            let probe = executor.probe();
+            let sampled = |expected: &'static str| {
+                let readiness = DbosReadiness::monitor(probe.clone());
+                async move {
+                    let mut snapshot = readiness.snapshot.unwrap();
+                    let status = snapshot.wait_for(|health| health.status != "starting");
+                    assert_eq!(status.await.unwrap().status, expected);
+                }
+            };
+            sampled("ok").await;
+            executor.shutdown().await;
+            sampled("stopped").await;
+        })
+        .await;
+    }
 }

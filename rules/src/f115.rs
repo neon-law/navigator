@@ -1121,6 +1121,24 @@ mod tests {
         let found = F115PathResolution.lint(&file(body));
         assert!(found.is_empty(), "{found:?}");
     }
+
+    #[test]
+    fn a_choice_without_declared_options_is_left_to_the_choices_rule() {
+        let states = "  BEGIN:\n    _: custom_single_choice__path\n  custom_single_choice__path:\n    _: END\n  END: {}\n";
+        let body = "{{#if custom_single_choice__path = a}}A{{/if}}";
+        assert!(F115PathResolution
+            .lint(&file(&tmpl(states, body)))
+            .is_empty());
+    }
+
+    #[test]
+    fn an_else_if_path_resolves_like_an_if_path() {
+        let states =
+            "  BEGIN:\n    _: custom_yes_no__ok\n  custom_yes_no__ok:\n    _: END\n  END: {}\n";
+        let body = "{{#if custom_yes_no__ok}}A{{else if person__missing.name}}B{{/if}}";
+        let found = F115PathResolution.lint(&file(&tmpl(states, body)));
+        assert!(found.iter().any(|v| v.message.contains("person__missing")));
+    }
 }
 
 #[test]

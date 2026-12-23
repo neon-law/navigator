@@ -1410,6 +1410,22 @@ pub(super) mod tests {
                 crate::communication_dashboard::Communications,
                 "Communications are unavailable.",
             ),
+            (crate::admin_landing::AdminLandingEntry, "Failed to load."),
+            (
+                crate::intake_review::IntakeReview,
+                "Failed to load this notation.",
+            ),
+            (
+                crate::portal_project_list::ClientProjects,
+                "Failed to load your projects.",
+            ),
+            (crate::reask::Reask, "Failed to load the flagged answers."),
+            (
+                crate::schedules::LawyerSchedules,
+                "Failed to load schedules.",
+            ),
+            (crate::team_home::TeamHome, "Failed to load the team home."),
+            (crate::walker_step::WalkerStep, "Failed to load this step."),
         ];
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2590,6 +2606,75 @@ pub(super) mod tests {
             )
             .await;
             assert!(bad_firm.is_err());
+
+            // The covering lawyer, the matter's stage and its booking page reach the agenda.
+            let substitute = store::test_support::dri_person(&db).await;
+            sqlx::query(
+                "UPDATE project_deadlines SET owner_person_id = $2, hearing_work = jsonb_build_object('coverage', \
+                 jsonb_build_array(jsonb_build_object('id', $3::uuid, 'responsible', $2::uuid, 'substitute', $4::uuid, \
+                 'calendar_sequence', calendar_sequence, 'starts_at', '2099-05-06T15:00:00Z', \
+                 'offered_at', '2026-12-01T00:00:00Z', 'accepted_at', '2026-12-02T00:00:00Z'))) \
+                 WHERE project_id = $1 AND calendar_role = 'hearing'",
+            )
+            .bind(matter.id)
+            .bind(lawyer)
+            .bind(Uuid::now_v7())
+            .bind(substitute)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            store::project_deadlines::create(
+                &db,
+                &deadline(None, "2099-06-06T15:00:00Z", "hearing", "hearing", None),
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE project SET booking_url = 'https://calendar.example.com/book' WHERE id = $1")
+                .bind(matter.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let mut discovery = None;
+            for (position, label) in [(1, "Pleadings"), (2, "Discovery")] {
+                discovery = Some(
+                    store::case_stages::create_definition(
+                        &pg,
+                        firm,
+                        &store::case_stages::NewStageDefinition {
+                            label: label.into(),
+                            position,
+                            case_type: None,
+                        },
+                    )
+                    .await
+                    .unwrap(),
+                );
+            }
+            store::case_stages::set_stage(&pg, matter.id, lawyer, discovery.unwrap().id, None)
+                .await
+                .unwrap();
+            let staged = server_harness::serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "",
+                db.clone(),
+                load_agenda_data(),
+            )
+            .await
+            .unwrap();
+            let covered = staged
+                .entries
+                .iter()
+                .find(|e| e.slot.coverage.is_some())
+                .unwrap();
+            assert!(covered.slot.coverage_released && !covered.mine);
+            assert!(covered.slot.coverage.as_deref().unwrap().contains("Accepted coverage"));
+            assert_eq!(staged.bookings.len(), 1);
+            assert_eq!(staged.bookings[0].0, matter.name);
+            let row = staged.matter_rows.iter().find(|r| r.code == matter.code).unwrap();
+            assert_eq!(row.stage.as_deref(), Some("Discovery"));
+            let (step, of) = row.stage_step.unwrap();
+            assert!(step + 1 == of && of >= 2);
         })
         .await;
     }
@@ -2692,6 +2777,133 @@ pub(super) mod tests {
             assert!(down.calendar_unavailable);
         })
         .await;
+    }
+
+    /// Two calendars holding one private event show it once as Busy, and an event with no readable start is left out.
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_private_copy_hides_the_shared_title_and_a_startless_event_is_dropped() {
+        let event = |id: &str, visibility: &str, summary: serde_json::Value, start: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "iCalUID": "shared", "visibility": visibility, "summary": summary,
+                "start": {"dateTime": start}, "end": {"dateTime": "2026-12-01T16:00:00Z"},
+            }))
+            .unwrap()
+        };
+        let start = "2026-12-01T15:00:00Z";
+        let rows = calendar_rows(
+            "synthetic",
+            "Synthetic matter",
+            vec![
+                event("open", "default", "Consultation".into(), start),
+                event("private", "private", "Consultation".into(), start),
+                event(
+                    "untitled",
+                    "default",
+                    serde_json::Value::Null,
+                    "2026-12-01T14:00:00Z",
+                ),
+                event("startless", "default", "Lost".into(), "soon"),
+            ],
+            &std::collections::HashSet::new(),
+        );
+        let titles: Vec<_> = rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles, ["Busy", "Calendar event"]);
+    }
+
+    /// A row on a matter outside the reader's scope never reaches the agenda.
+    #[cfg(feature = "server")]
+    #[test]
+    fn tasks_and_court_dates_off_the_readers_matters_are_left_out() {
+        let at = chrono::DateTime::UNIX_EPOCH;
+        let task = store::tasks::ProjectTask {
+            id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            title: "Elsewhere".into(),
+            body: None,
+            assignee_id: None,
+            due_on: None,
+            due_at: None,
+            state: store::tasks::TaskState::Todo,
+            deadline_id: None,
+            filing: None,
+            resolution: None,
+            blocker: None,
+            inserted_at: at,
+            updated_at: at,
+        };
+        let appearance = store::cases::Appearance {
+            id: Uuid::nil(),
+            case_id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            kind: "hearing".into(),
+            title: "Elsewhere".into(),
+            scheduled_on: at,
+        };
+        let shown = task_and_court_entries(
+            vec![task],
+            vec![appearance],
+            &std::collections::HashMap::new(),
+            None,
+            &std::collections::HashMap::new(),
+        );
+        assert!(shown.is_empty());
+    }
+
+    #[test]
+    fn an_offered_range_is_kept_and_any_other_reads_as_a_week() {
+        let mut view = sample_agenda();
+        view.filters.mode = Some("detailed".into());
+        let mut render = |range| {
+            view.filters.range = range;
+            dioxus_ssr::render_element(agenda_body(&view, Surface::Home))
+        };
+        let week = render(None);
+        assert_eq!(render(Some(9)), week);
+        assert_ne!(render(Some(30)), week);
+    }
+
+    /// Home lists the coming court dates with their day, and its links keep the firm and day the reader chose.
+    #[test]
+    fn home_shows_each_court_dates_day_and_keeps_the_chosen_firm() {
+        let mut view = sample_agenda();
+        let firm = Uuid::from_u128(7);
+        view.filters.mode = Some("detailed".into());
+        view.firm = Some(firm);
+        view.filters.day = Some(view.today);
+        let mut court = view.entries[0].clone();
+        court.kind = "Court date".into();
+        court.tone = "hearing".into();
+        court.title = "Status conference".into();
+        court.overdue = false;
+        court.date = NaiveDate::from_ymd_opt(2026, 12, 3);
+        view.entries.push(court);
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Home));
+        let (_, card) = html.split_once("Court Dates</h2>").unwrap();
+        assert!(card.contains(">Dec</div>") && card.contains(">3</div>"));
+        assert!(html.contains(&format!("firm={firm}")));
+    }
+
+    #[test]
+    fn completed_deadlines_read_newest_first_and_an_empty_owner_filter_is_ignored() {
+        let mut view = sample_agenda();
+        let template = view.entries[0].clone();
+        view.entries = [("Earlier", 1), ("Later", 2)]
+            .into_iter()
+            .map(|(title, day)| {
+                let mut entry = template.clone();
+                entry.title = title.into();
+                entry.state = "complete".into();
+                entry.overdue = false;
+                entry.date = NaiveDate::from_ymd_opt(2026, 11, day);
+                entry
+            })
+            .collect();
+        view.filters.status = Some("complete".into());
+        view.filters.owner = Some(String::new());
+        view.filters.assignee = Some("everyone".into());
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        assert!(html.find("Later").unwrap() < html.find("Earlier").unwrap());
     }
 }
 

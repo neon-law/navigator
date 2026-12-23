@@ -592,6 +592,13 @@ mod tests {
                     .unwrap()
                     .is_empty());
             }
+            for table in ["deadline_proposal", "asset"] {
+                store::test_support::hide_table(&pg, table).await;
+                assert!(load_rows(&db, Role::Lawyer, Some(lawyer), matter.id, true)
+                    .await
+                    .is_err());
+                store::test_support::restore_table(&pg, table).await;
+            }
         })
         .await;
     }

@@ -701,4 +701,30 @@ mod tests {
         })
         .await;
     }
+
+    /// A foreign table's rows live on another server, so the inventory names
+    /// it as its own kind.
+    #[tokio::test]
+    async fn the_inventory_names_a_foreign_table() {
+        store::test_support::with_postgres(async {
+            let db = store::postgres::PostgresDb::application().await.unwrap();
+            let mut tx = db.pool().begin().await.unwrap();
+            sqlx::raw_sql(
+                "CREATE FOREIGN DATA WRAPPER archive_probe;
+                 CREATE SERVER archive_probe FOREIGN DATA WRAPPER archive_probe;
+                 CREATE FOREIGN TABLE public.archive_probe (id INT) SERVER archive_probe",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let relations = super::inventory(&mut tx).await.unwrap();
+            tx.rollback().await.unwrap();
+            let probe = relations
+                .iter()
+                .find(|relation| relation.name == "archive_probe")
+                .unwrap();
+            assert_eq!(probe.kind, super::RelationKind::ForeignTable);
+        })
+        .await;
+    }
 }

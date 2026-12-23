@@ -684,4 +684,22 @@ mod tests {
         let error = TwilioStudio::from_lookup(|_| None).err().unwrap();
         assert!(error.to_string().contains("TWILIO_ACCOUNT_SID"), "{error}");
     }
+
+    /// An outage and a page that is not JSON are different operator problems.
+    #[tokio::test]
+    async fn an_unreachable_or_unreadable_answer_names_the_step() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+            .mount(&server)
+            .await;
+        let studio = TwilioStudio::new("AC1", "token");
+        let client = reqwest::Client::new();
+        let unreadable = studio.json(client.get(server.uri()), "read the flow").await;
+        let message = unreadable.unwrap_err().to_string();
+        assert_eq!(message, "read the flow: Twilio's answer was not JSON");
+        let refused = studio.json(client.get("http://127.0.0.1:1/"), "read the flow");
+        let message = refused.await.unwrap_err().to_string();
+        assert_eq!(message, "read the flow: Twilio was unreachable");
+    }
 }

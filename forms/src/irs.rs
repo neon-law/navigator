@@ -319,4 +319,22 @@ mod tests {
             "enter an approved amount or leave it blank"
         );
     }
+
+    #[test]
+    fn w9_splits_an_employer_number_and_refuses_both_numbers() {
+        let ein = ["00", "0000001"].join("-");
+        let ssn = ["000", "00", "0000"].join("-");
+        let out = form_answers("us__form_w9", &answers(&[(W9_EIN, &ein)]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(out["entity__taxpayer.ein_prefix"], "00");
+        assert_eq!(out["entity__taxpayer.ein_suffix"], "0000001");
+        assert_eq!(
+            reason(form_answers(
+                "us__form_w9",
+                &answers(&[(W9_EIN, &ein), (W9_SSN, &ssn)])
+            )),
+            "enter either an EIN or a Social Security number"
+        );
+    }
 }

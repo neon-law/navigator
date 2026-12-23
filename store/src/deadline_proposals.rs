@@ -956,3 +956,169 @@ mod hearing_tests {
         }).await;
     }
 }
+
+#[cfg(test)]
+mod citation_tests {
+    use super::*;
+    use model::deadline_proposals::{Evidence, ForgejoPin, ForgejoRepository};
+
+    fn evidence(role: Role, id: Uuid, digest: &str) -> Evidence {
+        Evidence {
+            role,
+            id,
+            sha256_hex: digest.into(),
+            page: 1,
+            rects: Vec::new(),
+            excerpt: None,
+            forgejo: None,
+        }
+    }
+
+    /// Replace what a revision saved, as a row written by another release holds it.
+    async fn rewrite(pg: &PostgresDb, id: Uuid, receipts: serde_json::Value) {
+        let mut tx = pg.pool().begin().await.unwrap();
+        sqlx::raw_sql("SET LOCAL session_replication_role=replica")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE deadline_proposal SET source_receipts=NULLIF($2,'null'::jsonb) WHERE id=$1",
+        )
+        .bind(id)
+        .bind(receipts)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// A citation opens only the original its own revision verified, and the
+    /// name of an Authority shows only to someone who may read Authorities.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One proposal carries every state of its citations.
+    async fn a_citation_opens_only_its_verified_original_and_names_an_authority_to_its_readers() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = PostgresDb::application().await.unwrap();
+            let (firm, _) =
+                crate::test_support::seed_firm_with_new_brand(&db, "sample-brand").await;
+            let project =
+                crate::test_support::seed_project_on_firm(&db, Some(firm), "Sample matter").await;
+            let digest = "a".repeat(64);
+            let [document, archive, authority, message, id] =
+                std::array::from_fn(|_| Uuid::now_v7());
+            for (asset, on, content_type) in [
+                (document, Some(project.id), "application/pdf"),
+                (archive, None, "application/pdf"),
+                (message, Some(project.id), "message/rfc822"),
+            ] {
+                sqlx::query(
+                    "INSERT INTO asset (id,storage_key,filename,content_type,byte_size,sha256_hex,project_id,visibility)
+                     VALUES ($1,$2,'order.pdf',$4,100,$3,$5,'internal')",
+                )
+                .bind(asset)
+                .bind(format!("synthetic/{asset}"))
+                .bind(&digest)
+                .bind(content_type)
+                .bind(on)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO authority (id,class,citation,title,archived_asset_id)
+                 VALUES ($1,'rule','Sample Rule 6','Sample Rule',$2)",
+            )
+            .bind(authority)
+            .bind(archive)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let mut draft: Draft = serde_json::from_value(serde_json::json!({
+                "kind": "signed_order", "title": "Sample deadline", "timezone": "America/Los_Angeles",
+                "due_on": "2026-12-30", "due_at": null, "cutoff": null, "category": null,
+                "calendar_role": null, "hearing": null, "calculation": null
+            }))
+            .unwrap();
+            draft.evidence = vec![
+                evidence(Role::Trigger, document, &digest),
+                evidence(Role::Authority, authority, &digest),
+            ];
+            let proposal = stage(&pg, project.id, id, None, &draft).await.unwrap();
+            let proposals = [proposal];
+            let named = (true, authority, digest.clone());
+            let lawyer = source_labels(&pg, project.id, &proposals, true).await.unwrap();
+            assert_eq!(lawyer.get(&named).map(String::as_str), Some("Sample Rule 6"));
+            let clerk = source_labels(&pg, project.id, &proposals, false).await.unwrap();
+            assert!(!clerk.contains_key(&named));
+            assert_eq!(clerk.len(), 1);
+
+            let receipt = async |index| evidence_receipt(&pg, project.id, id, 1, index).await.unwrap();
+            assert_eq!(receipt(0).await.unwrap().asset_id, document);
+            assert_eq!(receipt(1).await.unwrap().asset_id, archive);
+            assert!(receipt(2).await.is_none());
+            assert!(receipt(usize::MAX).await.is_none());
+
+            let assets = [document, archive];
+            let check = async |draft: &Draft| {
+                let mut conn = pg.pool().acquire().await.unwrap();
+                receipts::check(&mut conn, project.id, id, 1, draft, &assets).await
+            };
+            check(&draft).await.unwrap();
+            let mut pinned = draft.clone();
+            pinned.evidence[0].forgejo = Some(ForgejoPin {
+                repository: ForgejoRepository::Project,
+                commit: "c".repeat(40),
+                path: "orders/order.pdf".into(),
+            });
+            assert!(matches!(check(&pinned).await, Err(Error::Invalid(_))));
+            // A revision that predates receipts opens its own document, and
+            // proves nothing about a Forgejo commit.
+            rewrite(&pg, id, serde_json::Value::Null).await;
+            check(&draft).await.unwrap();
+            assert!(matches!(
+                check(&pinned).await,
+                Err(Error::Invalid("the Forgejo citation has no verification receipt"))
+            ));
+            assert_eq!(receipt(0).await.unwrap().asset_id, document);
+
+            let hearing: Draft = serde_json::from_value(serde_json::json!({
+                "kind": "court_setting", "title": "Sample hearing", "timezone": "America/Los_Angeles",
+                "due_on": null, "due_at": "2026-12-30T10:00:00-08:00", "cutoff": null,
+                "category": "hearing", "calendar_role": "hearing", "hearing": {}, "calculation": null,
+                "evidence": [Evidence {
+                    excerpt: Some("Sample".into()),
+                    ..evidence(Role::ClerkConfirmation, message, &digest)
+                }]
+            }))
+            .unwrap();
+            let [spine, confirmed] = std::array::from_fn(|_| Uuid::now_v7());
+            sqlx::query(
+                "INSERT INTO communication (id,project_id,channel,direction,body,occurred_at,asset_id,inserted_at,updated_at)
+                 VALUES ($1,$2,'email_inbound','inbound','Sample',now(),$3,now(),now())",
+            )
+            .bind(spine)
+            .bind(project.id)
+            .bind(message)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            stage(&pg, project.id, confirmed, None, &hearing).await.unwrap();
+            let opened = async || evidence_receipt(&pg, project.id, confirmed, 1, 0).await.unwrap();
+            assert_eq!(opened().await.unwrap().asset_id, message);
+            rewrite(&pg, confirmed, serde_json::json!([{ "asset_id": document }])).await;
+            assert!(opened().await.is_none());
+            rewrite(&pg, confirmed, serde_json::json!([{ "asset_id": message }])).await;
+            sqlx::query(
+                "UPDATE communication SET retired_at=now(), retirement_reason='Sample refiling',
+                 retired_by=(SELECT id FROM person LIMIT 1) WHERE id=$1",
+            )
+                .bind(spine)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(opened().await.is_none());
+        })
+        .await;
+    }
+}

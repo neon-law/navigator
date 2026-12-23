@@ -1623,4 +1623,41 @@ mod tests {
             "example-law/sample-litigation"
         );
     }
+
+    #[tokio::test]
+    async fn a_commit_without_a_pull_request_names_none() {
+        let server = serve(Fixture::default()).await;
+        let sha = "c".repeat(40);
+        // The fixture answers every other path with a repository, which is not a merged pull.
+        let found = server.client.merged_pull_for_commit("example/sample", &sha);
+        assert_eq!(found.await.unwrap(), None);
+        let short = server.client.merged_pull_for_commit("example/sample", "c0");
+        assert!(short.await.unwrap_err().to_string().contains("full SHA"));
+        let gone = Router::new().fallback(|| async { StatusCode::NOT_FOUND });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, gone).await });
+        let client = Forgejo::new(&origin, "synthetic-token").unwrap();
+        let missing = client.merged_pull_for_commit("example/sample", &sha).await;
+        assert_eq!(missing.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_review_without_its_comment_count_blocks_merge() {
+        let server = serve(Fixture {
+            reviews: vec![json!({"id": 12})],
+            ..Fixture::default()
+        })
+        .await;
+        let client = &server.client;
+        client
+            .reconcile("example/sample", "ci", false)
+            .await
+            .unwrap();
+        let error = client
+            .schedule("example/sample", "ci", 7)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("code-comment count"));
+    }
 }

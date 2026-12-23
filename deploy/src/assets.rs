@@ -4568,4 +4568,46 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         assert!(error.contains("1 missing, 1 could not be checked"));
         assert!(error.contains("unknown: img/odd.png: "));
     }
+
+    /// A nested key comes back below the output directory with its own bytes.
+    #[tokio::test]
+    async fn a_pull_restores_nested_images_byte_for_byte() {
+        let root = TempDir::new().unwrap();
+        let storage = FsStorage::new(root.path().join("store")).await.unwrap();
+        storage
+            .put("img/deep/er/hero.png", b"png", "image/png")
+            .await
+            .unwrap();
+        let out = root.path().join("out");
+        assert_eq!(download(&storage, &out).await.unwrap(), 1);
+        assert_eq!(fs::read(out.join("deep/er/hero.png")).unwrap(), b"png");
+    }
+
+    #[test]
+    fn a_stub_is_written_below_folders_that_do_not_exist_yet() {
+        let root = TempDir::new().unwrap();
+        let dest = root.path().join("a/b/stub.png");
+        super::write_stub(&dest, b"stub").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"stub");
+        let blocked = super::write_stub(&dest.join("below"), b"stub").unwrap_err();
+        assert!(blocked.to_string().starts_with("create `"));
+        let folder = super::write_stub(root.path(), b"stub").unwrap_err();
+        assert!(folder.to_string().starts_with("write `"));
+    }
+
+    /// The origin comes from the flag, then the environment; a blank one is refused.
+    #[test]
+    fn the_public_origin_falls_back_to_the_environment() {
+        std::env::set_var("NAVIGATOR_ASSET_BASE_URL", "https://assets.example.test");
+        let resolved =
+            |flag: Option<&str>| super::resolve_public_origin(flag.map(str::to_owned), "verify");
+        assert_eq!(resolved(None).unwrap(), "https://assets.example.test");
+        assert_eq!(
+            resolved(Some("http://127.0.0.1")).unwrap(),
+            "http://127.0.0.1"
+        );
+        assert_eq!(resolved(Some(" ")), Err(2));
+        std::env::remove_var("NAVIGATOR_ASSET_BASE_URL");
+        assert_eq!(resolved(None), Err(2));
+    }
 }

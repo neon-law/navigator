@@ -395,4 +395,15 @@ mod tests {
         assert_eq!(rows[1].net, Decimal::new(15, 1));
         assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
+
+    /// A blank label is absent. An amount that is missing or not a number is
+    /// an error, never a zero cost.
+    #[test]
+    fn a_blank_label_is_absent_and_an_unreadable_amount_is_refused() {
+        assert_eq!(nested(&json!({"f":[{"v":null}]})).unwrap(), None);
+        assert!(nested(&json!({"f":[]})).is_err());
+        assert_eq!(amount(Some("1.5e-1")).unwrap(), Decimal::new(15, 2));
+        assert!(amount(Some("free")).is_err());
+        assert!(amount(None).is_err());
+    }
 }

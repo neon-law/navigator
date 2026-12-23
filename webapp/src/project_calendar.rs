@@ -575,4 +575,38 @@ mod tests {
         sort_events(&mut events, "unknown", "asc");
         assert_eq!(events[0].entity, "Zed");
     }
+
+    /// An event Google sends with an unreadable time keeps that text, and one with no start is left out.
+    #[cfg(feature = "server")]
+    #[test]
+    fn an_event_keeps_an_unreadable_time_and_a_startless_one_is_left_out() {
+        let event = |start: serde_json::Value| {
+            serde_json::from_value::<cloud::ProjectCalendarEvent>(
+                serde_json::json!({"id": "one", "start": start, "end": {}}),
+            )
+            .unwrap()
+        };
+        let shown = scheduled_events(
+            Ok(vec![
+                event(serde_json::json!({"dateTime": "after lunch"})),
+                event(serde_json::json!({"date": "some day"})),
+                event(serde_json::json!({})),
+            ]),
+            |_| store::projects::FIRM_CLOCK,
+        );
+        let ScheduledEvents::Listed(list) = shown else {
+            panic!("events were read");
+        };
+        let read: Vec<_> = list
+            .iter()
+            .map(|event| (event.when.as_str(), event.summary.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("after lunch", "Calendar event"),
+                ("some day", "Calendar event")
+            ]
+        );
+    }
 }

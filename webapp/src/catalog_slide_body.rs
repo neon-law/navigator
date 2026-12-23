@@ -254,4 +254,15 @@ mod tests {
         );
         assert!(!html.contains(NAVIGATOR_PRODUCT_MARKER), "{html}");
     }
+
+    /// A marker whose key could not be a Brand key names no brand, so the slide stays ordinary.
+    #[test]
+    fn a_malformed_brand_marker_leaves_the_slide_unbranded() {
+        for key in ["", "Sample Brand", "x\" onload=\""] {
+            let body = format!("<h3>Face</h3><p>{{{{slide-brand:{key}}}}}</p>");
+            let html = render("Face", &body, Vec::new());
+            assert!(!html.contains("data-slide-brand"));
+            assert!(html.contains("<h3>Face</h3>"));
+        }
+    }
 }

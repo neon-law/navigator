@@ -373,4 +373,18 @@ mod tests {
             "sample-litigation"
         );
     }
+
+    #[test]
+    fn a_manifest_that_is_not_a_mapping_names_no_project() {
+        for yaml in ["project: [", "- project", "project: {name: [a]}"] {
+            assert!(matches!(
+                project_code_from_manifest(yaml),
+                Err(ManifestError::Unparsable(_))
+            ));
+        }
+        assert_eq!(
+            project_code_from_manifest("project: sample-estate").unwrap(),
+            "sample-estate"
+        );
+    }
 }

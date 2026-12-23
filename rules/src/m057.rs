@@ -271,4 +271,15 @@ mod tests {
             "`CommonMark` leftover words are not a destination"
         );
     }
+
+    #[test]
+    fn an_anchor_into_a_page_that_is_not_text_is_not_reported_as_missing() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("other.md"), [0xff, 0xfe]).unwrap();
+        let contents = "See [other](other.md#part).\n";
+        let page = write(&dir, "a.md", contents);
+        assert!(M057RelativeLinkResolves
+            .lint(&source(page, contents))
+            .is_empty());
+    }
 }

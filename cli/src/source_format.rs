@@ -580,4 +580,19 @@ mod tests {
         let escaped = super::gate(root.path(), |_| true);
         assert!(escaped[0].message.contains("resolves outside"));
     }
+
+    /// The gate names each file whose layout would change, and nothing else.
+    #[test]
+    fn the_gate_names_the_file_that_needs_formatting() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("clauses/library.yaml");
+        std::fs::create_dir(library.parent().unwrap()).unwrap();
+        std::fs::write(&library, "example@1:\n      body: |-\n          Plain.\n").unwrap();
+        let findings = super::gate(root.path(), |_| true);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].location.ends_with("clauses/library.yaml"));
+        assert!(findings[0].message.contains("run navigator format"));
+        apply(root.path(), false).unwrap();
+        assert!(super::gate(root.path(), |_| true).is_empty());
+    }
 }

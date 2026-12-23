@@ -844,4 +844,33 @@ mod tests {
         });
         assert!(blank.query.is_none());
     }
+
+    #[tokio::test]
+    async fn a_refusal_at_any_window_stops_the_report() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let tables = ["example.billing.gcp_billing_export_v1_000000_AAAAAA_000000".to_owned()];
+        for answered in 0..4 {
+            let server = MockServer::start().await;
+            if answered > 0 {
+                Mock::given(method("POST"))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({"jobComplete": true, "rows": []})),
+                    )
+                    .up_to_n_times(answered)
+                    .mount(&server)
+                    .await;
+            }
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(403))
+                .mount(&server)
+                .await;
+            let client = billing::gcp_cost::BillingClient::new(
+                "example-project",
+                std::sync::Arc::new(billing::gcp_cost::StaticToken("synthetic".into())),
+            )
+            .with_base_url(server.uri());
+            assert!(super::report_from(&client, &tables, 7).await.is_err());
+        }
+    }
 }

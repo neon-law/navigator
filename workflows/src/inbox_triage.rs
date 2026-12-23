@@ -604,4 +604,16 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn limits_change_the_bounds_and_keep_the_run_identity() {
+        let config = run_config(&"a".repeat(64));
+        let bounded = config.clone().with_limits(100, 7);
+        assert_eq!(
+            (bounded.max_input_chars, bounded.max_output_tokens),
+            (100, 7)
+        );
+        assert_eq!(bounded.input_digest, config.input_digest);
+        assert_eq!(bounded.model, config.model);
+    }
 }

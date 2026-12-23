@@ -308,4 +308,28 @@ mod tests {
         assert_eq!(blocks[1].start, at("2028-07-12T12:30:00Z"));
         assert_eq!(blocks[1].end, at("2028-07-12T13:00:00Z"));
     }
+
+    #[test]
+    fn a_free_slot_no_longer_than_the_buffer_holds_no_work() {
+        let window = Window {
+            start: at("2028-07-12T09:00:00Z"),
+            end: at("2028-07-12T12:00:00Z"),
+        };
+        let busy = [Window {
+            start: at("2028-07-12T09:10:00Z"),
+            end: at("2028-07-12T10:00:00Z"),
+        }];
+        let work = Work {
+            deadline: Uuid::from_u128(1),
+            window,
+            minutes: 30,
+            buffer_minutes: 15,
+        };
+        let schedule = allocate(vec![work], &[window], &busy);
+        let blocks = &schedule.blocks[&Uuid::from_u128(1)];
+        assert!(blocks
+            .iter()
+            .all(|block| block.start >= at("2028-07-12T10:00:00Z")));
+        assert_eq!(blocks.len(), 1);
+    }
 }

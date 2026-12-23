@@ -234,4 +234,36 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_reason_the_matter_never_reached_and_a_failed_write_leave_the_matter_open() {
+        store::test_support::with_postgres(async {
+            let application_store = crate::test_fixtures::handle();
+            let id = project(&application_store).await;
+            let close = async |reason: &str| {
+                call(
+                    &application_store,
+                    &json!({"project_id":id,"attestation":true,"reason":reason}),
+                )
+                .await
+            };
+            assert!(matches!(
+                close("engagement_completed").await,
+                Err(ToolError::InvalidArguments(_))
+            ));
+            let pg = application_store.postgres().await.unwrap();
+            store::test_support::refuse_writes(&pg, "project").await;
+            assert!(matches!(
+                close("pitch_declined").await,
+                Err(ToolError::Database(_))
+            ));
+            store::test_support::accept_writes(&pg, "project").await;
+            let row = store::projects::find_by_id(&application_store, id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, "open");
+        })
+        .await;
+    }
 }

@@ -254,4 +254,93 @@ mod tests {
         assert!(message.contains("workflow host stopped"), "{message}");
         assert!(!message.contains("before readiness"), "{message}");
     }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ends {
+        Signal,
+        SignalBeforeReadiness,
+        WorkerBeforeReadiness,
+        ReadinessDropped,
+        Worker,
+        Application,
+    }
+
+    /// Run both hosts until `ends` stops one of them. Returns the outcome,
+    /// and whether the application and the worker each drained.
+    async fn stopped_by(ends: Ends) -> (Option<String>, bool, bool) {
+        let stop = CancellationToken::new();
+        let app_stop = stop.clone();
+        let serving = Arc::new(tokio::sync::Notify::new());
+        let signalled = serving.clone();
+        let app = Arc::new(AtomicBool::new(false));
+        let worker = Arc::new(AtomicBool::new(false));
+        let (app_drained, worker_drained) = (app.clone(), worker.clone());
+        let result = serve(
+            stop,
+            async move {
+                match ends {
+                    Ends::SignalBeforeReadiness => {}
+                    Ends::Signal => signalled.notified().await,
+                    _ => std::future::pending().await,
+                }
+            },
+            move |_| async move {
+                serving.notify_one();
+                if ends == Ends::Application {
+                    anyhow::bail!("listener failed");
+                }
+                app_stop.cancelled().await;
+                app_drained.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            move |stop, ready| async move {
+                match ends {
+                    Ends::WorkerBeforeReadiness => return Ok(()),
+                    Ends::SignalBeforeReadiness => {
+                        let _held = ready;
+                        stop.cancelled().await;
+                    }
+                    Ends::ReadinessDropped => {
+                        drop(ready);
+                        stop.cancelled().await;
+                    }
+                    Ends::Worker => {
+                        assert!(ready.send(test_readiness()).is_ok());
+                        tokio::task::yield_now().await;
+                        return Ok(());
+                    }
+                    Ends::Signal | Ends::Application => {
+                        assert!(ready.send(test_readiness()).is_ok());
+                        stop.cancelled().await;
+                    }
+                }
+                worker_drained.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        (
+            result.err().map(|error| error.to_string()),
+            app.load(Ordering::SeqCst),
+            worker.load(Ordering::SeqCst),
+        )
+    }
+
+    /// Whichever host stops first, the other drains before the process
+    /// returns, and only a signal counts as a clean stop.
+    #[tokio::test]
+    async fn either_host_stopping_drains_the_other_and_only_a_signal_is_clean() {
+        for (ends, clean, app, worker) in [
+            (Ends::Signal, true, true, true),
+            (Ends::SignalBeforeReadiness, true, false, true),
+            (Ends::WorkerBeforeReadiness, false, false, false),
+            (Ends::ReadinessDropped, false, false, true),
+            (Ends::Worker, false, true, false),
+            (Ends::Application, false, false, true),
+        ] {
+            let (error, app_drained, worker_drained) = stopped_by(ends).await;
+            assert_eq!(error.is_none(), clean);
+            assert_eq!((app_drained, worker_drained), (app, worker));
+        }
+    }
 }

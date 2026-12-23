@@ -395,4 +395,55 @@ mod tests {
         })
         .await;
     }
+
+    /// A preference the store cannot keep is reported on the tab.
+    #[tokio::test]
+    async fn a_lost_store_reports_contacts_unavailable() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            use crate::expense_forms::tests::{lawyer_on_matter, location};
+            let (project, session) =
+                lawyer_on_matter(&db, "Contacted matter", "contact-lawyer@example.test").await;
+            let new = store::persons::NewPerson::new("Sample Client", "edited@example.test");
+            let client = store::persons::create(&db, &new).await.unwrap().id;
+            store::projects::add_participation(&db, project.id, client, "client")
+                .await
+                .unwrap();
+            let create = || {
+                add(
+                    State(db.clone()),
+                    Some(Extension(session.clone())),
+                    Path(project.code.clone()),
+                    Form(form(
+                        "Sample Contact",
+                        "added@example.test",
+                        "opposing_counsel",
+                    )),
+                )
+            };
+            let change = || {
+                let input = EditContactForm {
+                    phone: String::new(),
+                    prefers: "email".into(),
+                };
+                edit(
+                    State(db.clone()),
+                    Some(Extension(session.clone())),
+                    Path((project.code.clone(), client)),
+                    Form(input),
+                )
+            };
+            for table in ["person_contact_preference", "project_reference"] {
+                store::test_support::hide_table(&pg, table).await;
+                let refused = create().await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(location(&refused).contains("error="));
+            }
+            store::test_support::hide_table(&pg, "person_contact_preference").await;
+            let refused = change().await;
+            store::test_support::restore_table(&pg, "person_contact_preference").await;
+            assert!(location(&refused).contains("error="));
+            assert!(location(&change().await).contains("flash="));
+        })
+        .await;
+    }
 }

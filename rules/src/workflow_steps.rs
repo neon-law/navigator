@@ -324,4 +324,11 @@ mod tests {
             s.summary
         );
     }
+
+    #[test]
+    fn a_step_another_system_performs_is_not_labeled_as_built() {
+        use super::StepStatus;
+        assert!(StepStatus::Seam.label().starts_with("External seam"));
+        assert!(StepStatus::Human.label().contains("no worker automation"));
+    }
 }

@@ -285,4 +285,64 @@ mod tests {
             assert!(is_official(&db, project.id, &project.code).await.unwrap());
         }).await;
     }
+
+    /// A Draft or onboarding Template whose wording cannot be read refuses the pitch rather than showing it
+    /// without its fees.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn an_unreadable_draft_or_fee_source_refuses_the_pitch() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let storage: Arc<dyn cloud::StorageService> =
+                Arc::new(store::test_support::MemoryStorage::default());
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let project = store::test_support::seed_project(&db, "Synthetic pitch").await;
+            let person = store::test_support::dri_person(&db).await;
+            let draft = Some("drafts/synthetic-pitch.md");
+            for table in ["template", "notation"] {
+                file_draft(
+                    &db,
+                    &storage,
+                    project.id,
+                    "synthetic-pitch",
+                    None,
+                    "## Recommendation\n\nReview.",
+                )
+                .await;
+                store::test_support::hide_table(&pg, table).await;
+                assert!(load(&db, &storage, project.id, draft).await.is_err());
+                store::test_support::restore_table(&pg, table).await;
+            }
+
+            let unread = store::test_support::seed_unpinned_project_template(
+                &db,
+                project.id,
+                "synthetic-engagement",
+                "Unread engagement",
+                "person",
+                Some("onboarding"),
+            )
+            .await;
+            assert!(load(&db, &storage, project.id, draft).await.is_err());
+            store::notations::create(
+                &db,
+                &store::notations::NewNotation::new(unread.id, person, project.id, "BEGIN"),
+            )
+            .await
+            .unwrap();
+            assert!(load(&db, &storage, project.id, draft).await.is_err());
+
+            store::test_support::seed_unpinned_project_template(
+                &db,
+                project.id,
+                "synthetic-unread-pitch",
+                "Unread pitch",
+                "person",
+                None,
+            )
+            .await;
+            let unread_pitch = Some("drafts/synthetic-unread-pitch.md");
+            assert!(load(&db, &storage, project.id, unread_pitch).await.is_err());
+        })
+        .await;
+    }
 }

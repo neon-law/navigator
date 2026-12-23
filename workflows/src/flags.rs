@@ -107,6 +107,17 @@ mod tests {
             Err(SettingsError::Invalid("FLAG"))
         );
     }
+
+    #[test]
+    fn only_a_live_schedule_follows_its_own_switch() {
+        let on = |_: &str| Some("true".to_owned());
+        assert!(super::schedule_enabled("NAVIGATOR_DBOS_SYNTHETIC", &on).unwrap());
+        assert!(!super::schedule_enabled("NAVIGATOR_DBOS_SYNTHETIC", &|_| None).unwrap());
+        assert_eq!(
+            super::schedule_enabled("NAVIGATOR_DBOS_SYNTHETIC", &|_| Some("on".to_owned())),
+            Err(SettingsError::Invalid("NAVIGATOR_DBOS_SYNTHETIC"))
+        );
+    }
 }
 
 #[cfg(test)]

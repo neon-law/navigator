@@ -453,4 +453,45 @@ mod tests {
             "uncertain clocks cannot acquire precise houses through the display adapter"
         );
     }
+
+    /// One meridian line reaches the projected map once per requested world, under its own body and source.
+    #[test]
+    fn projected_chart_lines_keep_their_body_source_and_angle() {
+        use crate::astrocartography::mercator::project_lines;
+        let mut exact = response(false, false);
+        exact.provenance.manifest.files = vec![ephemeris::EphemerisFile {
+            upstream_version: "synthetic".into(),
+            retrieved_at: chrono::DateTime::UNIX_EPOCH,
+            name: "synthetic.bsp".into(),
+            sha256: "0".repeat(64),
+            bytes: 1,
+            source: "synthetic".into(),
+            coverage_start: "1900-01-01".into(),
+            coverage_end: "2100-01-01".into(),
+        }];
+        let geometry = ephemeris::AstrocartographyGeometry::from_response(&exact)
+            .expect("the synthetic response is well formed")
+            .expect("an exact clock has angles");
+        let projected = project_lines(geometry.lines(), &[0, 1]).expect("finite geometry projects");
+        let named = |angle: &str| {
+            let lines = projected.iter().filter(|line| line.angle == angle);
+            lines
+                .map(|line| (line.body, line.source_id, line.world_copy))
+                .collect::<Vec<_>>()
+        };
+        for angle in ["mc", "ic"] {
+            assert_eq!(
+                named(angle),
+                [("mercury", Some(199), 0), ("mercury", Some(199), 1)]
+            );
+        }
+    }
+
+    #[test]
+    fn adapter_refuses_non_finite_house_cusps() {
+        let mut response = response(false, false);
+        let angles = response.angles.as_mut().expect("the fixture has angles");
+        angles.house_cusps_deg.as_mut().expect("twelve cusps")[3] = f64::NAN;
+        assert!(CalculatedChart::from_response(&response).is_err());
+    }
 }

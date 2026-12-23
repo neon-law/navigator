@@ -214,4 +214,16 @@ mod tests {
             assert!(parse(refused).receipt_facts(now).is_err());
         }
     }
+
+    #[test]
+    fn a_pair_that_names_one_database_twice_or_cannot_be_read_yields_no_receipt() {
+        let now = chrono::Utc::now();
+        let mut twice = verification("file:///archive");
+        twice["restore_scope"]["paired_manifest"]["databases"][1]["database"] = "navigator".into();
+        let refused = parse(twice).receipt_facts(now).err().unwrap();
+        assert!(refused.to_string().contains("must name"));
+        let mut unreadable = verification("file:///archive");
+        unreadable["restore_scope"]["paired_manifest"] = serde_json::json!({"databases": 7});
+        assert!(parse(unreadable).receipt_facts(now).is_err());
+    }
 }

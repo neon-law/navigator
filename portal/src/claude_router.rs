@@ -445,4 +445,17 @@ mod tests {
         assert!(matches!(error, RouterError::Transport(_)), "{error}");
         assert!(!error.to_string().contains("private"));
     }
+
+    /// A tool result without text is still shown, and a provider reply that
+    /// cannot be read is not reported as an outage.
+    #[test]
+    fn an_untexted_result_is_shown_whole_and_a_bad_reply_is_not_an_outage() {
+        let shown = tool_result("toolu_1", &json!({"content": [], "isError": true}));
+        assert_eq!(shown.content, r#"{"content":[],"isError":true}"#);
+        assert!(shown.is_error);
+        assert!(matches!(
+            router_error(VertexError::InvalidModelOutput),
+            RouterError::InvalidResponse(_)
+        ));
+    }
 }

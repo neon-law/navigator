@@ -1190,4 +1190,26 @@ mod tests {
             "a chosen Nevada must not show the defaulted notice: {chosen}"
         );
     }
+
+    #[test]
+    fn every_other_envelope_outcome_reads_in_words_and_a_preview_names_its_digest() {
+        for (state, said) in [
+            (
+                "voided",
+                "Voided — the envelope was voided before completion.",
+            ),
+            (
+                "expired",
+                "Expired — the envelope expired before completion.",
+            ),
+            ("paused", "Unknown envelope state."),
+        ] {
+            let mut v = view("sent_for_signature__pending", Some("fake-42-1"));
+            v.data.envelope = Some(envelope_card_fixture(state, &[]));
+            let html = render(&v);
+            assert!(html.contains(said));
+        }
+        let preview = dioxus_ssr::render_element(super::review_navigation(NOTATION, Some("0a1b")));
+        assert!(preview.contains("Counsel preview.") && preview.contains("<code>0a1b</code>"),);
+    }
 }

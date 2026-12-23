@@ -1597,4 +1597,18 @@ mod tests {
         // A raw-text tag with an odd suffix is not a block of its own.
         assert!(super::html_block_start("<script/x>").is_none());
     }
+
+    #[test]
+    fn a_fence_line_is_never_packed_into_prose() {
+        for line in ["```rust", "~~~", "  ```"] {
+            assert!(super::is_non_prose(line));
+        }
+        assert!(!super::is_non_prose("Prose with `code`."));
+    }
+
+    #[test]
+    fn a_code_span_split_across_lines_is_rejoined_with_one_space() {
+        let packed = fixed("Run the\n`first\nsecond` command.\n");
+        assert_eq!(packed, "Run the `first second` command.\n");
+    }
 }

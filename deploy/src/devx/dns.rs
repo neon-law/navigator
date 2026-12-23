@@ -2355,4 +2355,98 @@ mod tests {
         assert!(no_account.is_some_and(|message| message.contains("DNS_ACCT")));
         assert!(complete);
     }
+
+    /// An order or issue answer that is not a certificate is an error, never "issued".
+    #[tokio::test]
+    async fn a_garbled_certificate_answer_is_an_error_that_names_the_call() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(201).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let provider = DnsimpleProvider::new("T", "123").with_base_url(server.uri());
+        let ordered = provider.order_letsencrypt("example.test", true).await;
+        assert!(matches!(ordered, Err(DnsError::Http(message))
+            if message.starts_with("decode order-letsencrypt response")));
+        let issued = provider.issue_letsencrypt("example.test", 9).await;
+        assert!(matches!(issued, Err(DnsError::Http(message))
+            if message.starts_with("decode issue-letsencrypt response")));
+    }
+
+    /// An answer that breaks off is an error on every call; a partial record
+    /// list would otherwise read as records that do not exist.
+    #[tokio::test]
+    async fn an_answer_that_breaks_off_is_an_error_on_every_call() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0_u8; 4096]);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-length: 64\r\nconnection: close\r\n\r\nshort",
+                );
+            }
+        });
+        let provider = DnsimpleProvider::new("T", "123").with_base_url(&base);
+        let record = DesiredRecord {
+            record_type: RecordType::Txt,
+            name: String::new(),
+            content: "v=spf1 -all".into(),
+            priority: None,
+            ttl: 3600,
+        };
+        let zone = "example.test";
+        let failed = [
+            provider.list_records(zone).await.err(),
+            provider.create_record(zone, &record).await.err(),
+            provider.latest_certificate(zone).await.err(),
+            provider.order_letsencrypt(zone, true).await.err(),
+            provider.issue_letsencrypt(zone, 9).await.err(),
+        ];
+        for error in failed {
+            assert!(matches!(error, Some(DnsError::Http(_))));
+        }
+    }
+
+    /// A host that is a CNAME today cannot also become a redirect; the refusal
+    /// names the host rather than the apex.
+    #[tokio::test]
+    async fn a_redirect_over_an_existing_name_names_that_host() {
+        let provider = FakeProvider {
+            existing: vec![ExistingRecord {
+                id: 1,
+                record_type: RecordType::Cname,
+                name: "old".into(),
+                content: "elsewhere.example.test".into(),
+                priority: None,
+            }],
+            ..FakeProvider::default()
+        };
+        let desired = [DesiredRecord {
+            record_type: RecordType::Url,
+            name: "old".into(),
+            content: "https://www.example.test".into(),
+            priority: None,
+            ttl: 3600,
+        }];
+        let refused = plan_setup(&provider, "example.test", &desired).await;
+        assert!(matches!(refused, Err(DnsError::Conflict { name, .. }) if name == "old"));
+    }
+
+    #[test]
+    fn a_dmarc_policy_is_published_by_its_own_name() {
+        use clap::ValueEnum as _;
+        for policy in DmarcPolicy::value_variants() {
+            let config = DnsSetupConfig {
+                dmarc: Some(*policy),
+                ..DnsSetupConfig::default()
+            };
+            let name = policy.to_possible_value().unwrap().get_name().to_owned();
+            let records = desired_records("example.test", &config);
+            assert_eq!(records.len(), 1);
+            assert!(records[0].content.contains(&format!("p={name};")));
+        }
+    }
 }

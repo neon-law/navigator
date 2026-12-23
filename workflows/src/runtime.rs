@@ -821,4 +821,32 @@ END: {}
             None
         );
     }
+
+    /// Going back from the first question has nowhere to go: the answer
+    /// position and the history both stay as they are.
+    #[tokio::test]
+    async fn back_at_the_start_of_a_questionnaire_changes_nothing() {
+        let rt = InMemoryRuntime::new();
+        StateMachineRuntime::start(
+            &rt,
+            MachineKind::Questionnaire,
+            N42,
+            questionnaire().inner(),
+        )
+        .await
+        .unwrap();
+        let at = StateMachineRuntime::current_state(&rt, MachineKind::Questionnaire, N42).await;
+        let context = SignalContext {
+            acting_person_id: N7,
+        };
+        let back = StateMachineRuntime::back(&rt, MachineKind::Questionnaire, N42, context)
+            .await
+            .unwrap();
+        assert_eq!(Some(back), at);
+        assert!(
+            StateMachineRuntime::events(&rt, MachineKind::Questionnaire, N42)
+                .await
+                .is_empty()
+        );
+    }
 }

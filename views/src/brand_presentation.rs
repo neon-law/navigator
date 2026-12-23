@@ -1403,4 +1403,10 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_short_hex_is_not_a_color() {
+        assert_eq!(parse_hex("#fff"), None);
+        assert_eq!(parse_hex("#ffffff"), Some([0xff; 3]));
+    }
 }

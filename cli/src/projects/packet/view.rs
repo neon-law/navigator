@@ -389,4 +389,13 @@ service_papers: [petition]",
         std::fs::create_dir(dir.path().join(PAGE)).unwrap();
         assert_eq!(run(dir.path(), false), ExitCode::from(2));
     }
+
+    /// A packet opened through a path with no folder name still gets a title.
+    #[test]
+    fn a_packet_folder_named_only_by_dots_still_gets_a_title() {
+        let dir = packet();
+        let inner = dir.path().join("Drafts").join("..");
+        let html = render(&inner).unwrap();
+        assert!(html.contains("<title>Filing packet</title>"));
+    }
 }

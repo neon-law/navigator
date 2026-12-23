@@ -1259,3 +1259,226 @@ mod door_tests {
         .await;
     }
 }
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use store::test_support::{hide_table, refuse_writes, restore_table};
+    use tower::ServiceExt as _;
+
+    const HOST: &str = "https://app.example.test";
+    const VERIFIER: &str = "synthetic-verifier-synthetic-verifier-synthetic";
+
+    async fn oauth(db: store::application_store::ApplicationStore) -> OAuth {
+        OAuth::new(&crate::test_support::app_state(db).await, HOST)
+    }
+
+    fn query() -> String {
+        url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("client_id", CLIENT),
+                ("redirect_uri", REDIRECT),
+                ("resource", &format!("{HOST}/app/mcp")),
+                ("response_type", "code"),
+                ("code_challenge_method", "S256"),
+                ("code_challenge", &crate::oauth::pkce_challenge(VERIFIER)),
+                ("state", "synthetic-state"),
+            ])
+            .finish()
+    }
+
+    async fn send(
+        oauth: &OAuth,
+        user: Option<&SessionData>,
+        path: &str,
+        form: Option<String>,
+    ) -> (StatusCode, String) {
+        let mut request = match form {
+            Some(_) => Request::post(path),
+            None => Request::get(path),
+        }
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(user) = user {
+            let session = oauth.app.sessions.encode(user);
+            request = request.header(header::COOKIE, format!("{SESSION_COOKIE_NAME}={session}"));
+        }
+        let response = oauth
+            .routes()
+            .layer(tower_cookies::CookieManagerLayer::new())
+            .oneshot(request.body(Body::from(form.unwrap_or_default())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 65_536).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    fn exchange_form(code: &str) -> String {
+        url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("client_id", CLIENT),
+                ("redirect_uri", REDIRECT),
+                ("grant_type", "authorization_code"),
+                ("resource", &format!("{HOST}/app/mcp")),
+                ("code", code),
+                ("code_verifier", VERIFIER),
+            ])
+            .finish()
+    }
+
+    /// Only an admitted person's own browser session grants access, only for a
+    /// Project they can see, and a store that cannot answer grants nothing.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One grant walked through each refusal to its token.
+    async fn a_grant_needs_the_admitted_browser_session_and_a_project_it_can_see() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, mut user) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Granted matter",
+                "grant-lawyer@example.test",
+            )
+            .await;
+            user.source = SessionSource::Browser;
+            let person = user.person_id.unwrap();
+            let oauth = oauth(db.clone()).await;
+            let page = format!("/auth/mcp/authorize?{}", query());
+            let invalid = page.replace("S256", "plain");
+            let form = |project: &str, decision: &str| {
+                Some(format!(
+                    "csrf={}&project={project}&decision={decision}",
+                    user.csrf_token
+                ))
+            };
+            let ask = |user: Option<&SessionData>, path: &str, form: Option<String>| {
+                let (oauth, user, path) = (oauth.clone(), user.cloned(), path.to_string());
+                async move { send(&oauth, user.as_ref(), &path, form).await }
+            };
+            let me = Some(&user);
+
+            for refused in [
+                ask(me, &invalid, None).await,
+                ask(me, &invalid, form("", "allow")).await,
+                ask(me, &page, form("not-a-project", "allow")).await,
+            ] {
+                assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+            }
+            assert_eq!(ask(None, &page, None).await.0, StatusCode::SEE_OTHER);
+            let signed_out = ask(None, &page, form("", "allow")).await;
+            assert_eq!(signed_out.0, StatusCode::UNAUTHORIZED);
+            let forged = ask(me, &page, Some("csrf=forged".into())).await;
+            assert_eq!(forged.0, StatusCode::FORBIDDEN);
+            let unseen = ask(me, &page, form(&Uuid::now_v7().to_string(), "allow")).await;
+            assert_eq!(unseen.0, StatusCode::FORBIDDEN);
+            let cancelled = ask(me, &page, form("", "cancel")).await;
+            assert!(cancelled.1.contains("access_denied") && !cancelled.1.contains("code="));
+
+            store::mcp_authorization_codes::set_access(person, false)
+                .await
+                .unwrap();
+            assert_eq!(ask(me, &page, None).await.0, StatusCode::FORBIDDEN);
+            let withdrawn = ask(me, &page, form("", "allow")).await;
+            assert_eq!(withdrawn.0, StatusCode::FORBIDDEN);
+            store::mcp_authorization_codes::set_access(person, true)
+                .await
+                .unwrap();
+
+            let shown = ask(me, &page, None).await;
+            assert_eq!(shown.0, StatusCode::OK);
+            hide_table(&pg, "project_list").await;
+            let unread = ask(me, &page, None).await.0;
+            let ungranted = ask(me, &page, form(&project.id.to_string(), "allow"))
+                .await
+                .0;
+            restore_table(&pg, "project_list").await;
+            assert_eq!(unread, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(ungranted, StatusCode::SERVICE_UNAVAILABLE);
+
+            // A matter with one client is offered on its own Brand's host.
+            let new = store::persons::NewPerson::new("Sample Client", "grant@example.test");
+            let client = store::persons::create(&db, &new).await.unwrap().id;
+            store::participation::add_participant(
+                &db,
+                &store::participation::AddParticipantCommand {
+                    project_id: project.id,
+                    person_id: client,
+                    dri: store::participation::DriRequest::Designate(
+                        store::projects::DriSide::Client,
+                    ),
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE project SET brand=$2 WHERE id=$1")
+                .bind(project.id)
+                .bind(views::brand::brand_key().as_str())
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let offered = ask(me, &page, None).await;
+            assert!(offered
+                .1
+                .contains(&format!("<option value='{}'>", project.id)));
+            let granted = ask(me, &page, form(&project.id.to_string(), "allow")).await;
+            assert_eq!(granted.0, StatusCode::OK);
+            refuse_writes(&pg, "mcp_authorization_code").await;
+            let unsaved = ask(me, &page, form("", "allow")).await;
+            store::test_support::accept_writes(&pg, "mcp_authorization_code").await;
+            assert_eq!(unsaved.0, StatusCode::SERVICE_UNAVAILABLE);
+
+            let granted = ask(me, &page, form("", "allow")).await;
+            assert_eq!(granted.0, StatusCode::OK);
+            let code = granted.1.split("code=").nth(1).unwrap();
+            let code = code.split(['&', '"']).next().unwrap().to_string();
+
+            hide_table(&pg, "mcp_authorization_code").await;
+            let unread = ask(None, "/auth/mcp/token", Some(exchange_form(&code))).await;
+            restore_table(&pg, "mcp_authorization_code").await;
+            assert_eq!(unread.0, StatusCode::SERVICE_UNAVAILABLE);
+            let wrong = Some(exchange_form(&code).replace(CLIENT, "another-client"));
+            for refused in [
+                ask(None, "/auth/mcp/token", wrong).await,
+                ask(None, "/auth/mcp/token", Some(exchange_form("synthetic"))).await,
+            ] {
+                assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+            }
+            let exchanged = ask(None, "/auth/mcp/token", Some(exchange_form(&code))).await;
+            assert!(exchanged.0 == StatusCode::OK && exchanged.1.contains(PREFIX));
+            let replayed = ask(None, "/auth/mcp/token", Some(exchange_form(&code))).await;
+            assert_eq!(replayed.0, StatusCode::BAD_REQUEST);
+        })
+        .await;
+    }
+
+    /// The connector's resource follows the host it was reached on: the shared
+    /// host, a Brand's own host on the standard port, and nothing else.
+    #[tokio::test]
+    async fn a_resource_is_named_only_for_the_shared_host_or_a_brands_own() {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let mut oauth = oauth(db).await;
+        let named = |oauth: &OAuth, host: Option<&str>, root| {
+            let mut headers = HeaderMap::new();
+            if let Some(host) = host {
+                headers.insert(header::HOST, host.parse().unwrap());
+            }
+            firm_resource(oauth, &headers, root).map(|(resource, _)| resource)
+        };
+        let shared = Some(format!("{HOST}/mcp"));
+        assert_eq!(named(&oauth, Some("app.example.test:8443"), true), None);
+        assert_eq!(named(&oauth, Some("APP.example.test:443"), true), shared);
+        assert_eq!(named(&oauth, Some("other.example.test"), true), None);
+        assert_eq!(named(&oauth, None, true), None);
+        assert_eq!(named(&oauth, None, false), Some(format!("{HOST}/app/mcp")));
+        oauth.issuer = "http://localhost".into();
+        assert_eq!(
+            named(&oauth, Some("localhost:80"), true).as_deref(),
+            Some("http://localhost/mcp")
+        );
+        oauth.issuer = "custom://localhost".into();
+        assert_eq!(
+            named(&oauth, Some("localhost"), true).as_deref(),
+            Some("custom://localhost/mcp")
+        );
+    }
+}

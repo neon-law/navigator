@@ -519,6 +519,16 @@ mod tests {
         );
         headers.insert(
             header::REFERER,
+            "http://localhost/app/calendar?item=task:old"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            back_with_item(&headers, "task:x"),
+            "/app/calendar?item=task%3Ax"
+        );
+        headers.insert(
+            header::REFERER,
             "https://evil.example/elsewhere".parse().unwrap(),
         );
         assert_eq!(
@@ -596,6 +606,36 @@ mod tests {
                 assert_eq!(kept.due_on, None);
             }
 
+            let moved = place(&state, &session, ("task", open.id), "date=2031-03-05").await;
+            assert_eq!(moved.unwrap(), StatusCode::NO_CONTENT);
+            let moved = store::tasks::find_by_id(&pg, open.id).await.unwrap();
+            assert_eq!(moved.due_on, NaiveDate::from_ymd_opt(2031, 3, 5));
+
+            let hearing = crate::item_drawer::drawer_tests::new_deadline(
+                project.id,
+                ("consult", "hearing"),
+                "2031-03-04T21:30:00Z",
+            );
+            let hearing = store::project_deadlines::create(&db, &hearing)
+                .await
+                .unwrap();
+            let item = ("deadline", hearing.id);
+            let resized = "date=2031-03-05&time=09:00&minutes=30";
+            place(&state, &session, item, resized).await.unwrap();
+            let resized = store::project_deadlines::find(&db, project.id, hearing.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let length = resized.hearing.unwrap().duration_minutes;
+            assert_eq!(length.map(std::num::NonZeroU32::get), Some(30));
+            store::project_deadlines::cancel(&db, project.id, hearing.id)
+                .await
+                .unwrap();
+            assert!(matches!(
+                place(&state, &session, item, "date=2031-03-06&time=09:00").await,
+                Err(ApiError::DeadlineInvalid(_))
+            ));
+
             let cutoff = NaiveTime::from_hms_opt(16, 30, 0);
             let mut new = crate::item_drawer::drawer_tests::new_deadline(
                 project.id,
@@ -661,6 +701,17 @@ mod tests {
                 .unwrap();
             assert_eq!(tasks, 0);
 
+            let made = post(format!("kind=task&matter={code}&title=Synthetic&date=2031-03-04"))
+                .await
+                .unwrap();
+            let shown = made.headers()[header::LOCATION].to_str().unwrap().to_owned();
+            assert!(shown.starts_with("/app/calendar?item=task%3A"));
+            let timed = post(format!(
+                "kind=deadline&matter={code}&title=Timed&date=2031-03-04&time=noon&category=court"
+            ))
+            .await;
+            assert!(matches!(timed, Err(ApiError::DeadlineInvalid(_))));
+
             let made = post(format!(
                 "kind=deadline&matter={code}&title=Synthetic&date=2031-03-04&all_day=1&category=court&authority_kind=internal"
             ))
@@ -670,6 +721,44 @@ mod tests {
             let rows = store::project_deadlines::list(&db, project.id).await.unwrap();
             let due = rows[0].due_on.as_ref().unwrap();
             assert_eq!(due.date, NaiveDate::from_ymd_opt(2031, 3, 4).unwrap());
+        })
+        .await;
+    }
+
+    /// A new item opens on today when the address names no day, and offers the
+    /// lawyer's open matters by name.
+    #[tokio::test]
+    async fn a_new_item_offers_the_lawyers_open_matters_by_name() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (_, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Zebra matter",
+                "offer-lawyer@example.test",
+            )
+            .await;
+            let lawyer = session.person_id.unwrap();
+            let second = store::test_support::seed_project(&db, "Alpha matter").await;
+            store::projects::add_participation(&db, second.id, lawyer, "lawyer")
+                .await
+                .unwrap();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let query = NewQuery {
+                date: Some("someday".into()),
+                ..NewQuery::default()
+            };
+            let before = chrono::Utc::now().date_naive();
+            let shown = new_form(State(state), LawyerSession(session), Query(query))
+                .await
+                .unwrap();
+            let body = axum::body::to_bytes(shown.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            assert!(body.find("Alpha matter").unwrap() < body.find("Zebra matter").unwrap());
+            let after = chrono::Utc::now().date_naive();
+            assert!([before, after]
+                .iter()
+                .any(|day| body.contains(&day.to_string())));
         })
         .await;
     }

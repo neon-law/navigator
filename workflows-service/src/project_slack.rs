@@ -1323,4 +1323,132 @@ mod tests {
         let run_attempt = push("abc1234", 0);
         assert!(run_attempt.validate().is_err(), "attempt zero");
     }
+
+    #[test]
+    fn a_failed_gate_without_a_repository_shows_a_bare_commit() {
+        let mut event = push("abc1234", 1);
+        event.gate = CiOutcome::Fail;
+        event.run_url = "https://ci.example.com/runs/1".into();
+        let message = render_main_push(&event, None);
+        assert!(message.starts_with("Push to main: `abc1234` by octocat — gate fail"));
+    }
+
+    /// Slack answers each method with its scripted body, in order.
+    async fn scripted_slack(
+        answers: &[(&str, serde_json::Value)],
+    ) -> (wiremock::MockServer, Arc<dyn workflows::SlackBot>) {
+        let server = wiremock::MockServer::start().await;
+        for (method, body) in answers {
+            wiremock::Mock::given(wiremock::matchers::path(format!("/{method}")))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        let bot = workflows::SlackBotClient::with_base_url("synthetic", server.uri());
+        (server, Arc::new(bot))
+    }
+
+    #[tokio::test]
+    async fn a_slack_refusal_records_no_channel_and_a_taken_name_is_adopted() {
+        use serde_json::json;
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm, _) =
+                store::test_support::seed_firm_with_new_brand(&db, "sample-brand").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Slack refusal").await;
+            let none = || ("conversations.list", json!({"ok": true, "channels": []}));
+            let taken = || {
+                (
+                    "conversations.create",
+                    json!({"ok": false, "error": "name_taken"}),
+                )
+            };
+            for answers in [
+                vec![],
+                vec![none()],
+                vec![
+                    none(),
+                    (
+                        "conversations.create",
+                        json!({"ok": false, "error": "restricted_action"}),
+                    ),
+                ],
+                vec![none(), taken()],
+            ] {
+                let (_server, slack) = scripted_slack(&answers).await;
+                let refused = ensure_internal_channel(&db, &slack, project.id, false).await;
+                assert!(matches!(refused, Err(LaneError::Slack(_))));
+            }
+            let (_server, slack) = scripted_slack(&[none(), none(), taken()]).await;
+            assert!(matches!(
+                ensure_internal_channel(&db, &slack, project.id, false).await,
+                Err(LaneError::ChannelNameInvisible)
+            ));
+            assert!(post_client_view_notice(&slack, "C1").await.is_err());
+
+            let name = workflows::project_channel_name(false, &project.code);
+            let winner = json!({"ok": true, "channels": [{"id": "CWINNER", "name": name}]});
+            let (_server, slack) =
+                scripted_slack(&[none(), ("conversations.list", winner), taken()]).await;
+            assert_eq!(
+                ensure_internal_channel(&db, &slack, project.id, false)
+                    .await
+                    .unwrap(),
+                "CWINNER"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_main_push_finds_no_destination_for_a_missing_project_or_an_unreadable_store() {
+        use super::{main_push_destination, main_push_destination_on};
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let slack: Arc<dyn workflows::SlackBot> = Arc::new(CapturingSlackBot::new());
+            let id = Uuid::now_v7();
+            assert!(matches!(
+                main_push_destination_on(&pg, &slack, id, false).await,
+                Err(LaneError::ProjectGone(_))
+            ));
+            assert!(matches!(
+                main_push_destination(&db, &slack, id, false).await,
+                Err(LaneError::ProjectGone(_))
+            ));
+            store::test_support::hide_table(&pg, "project").await;
+            let native = main_push_destination_on(&pg, &slack, id, false).await;
+            let facade = main_push_destination(&db, &slack, id, false).await;
+            let channel = ensure_internal_channel(&db, &slack, id, false).await;
+            store::test_support::restore_table(&pg, "project").await;
+            assert!(matches!(native, Err(LaneError::Store(_))));
+            assert!(facade.is_err_and(|error| !error.terminal()));
+            assert!(channel.is_err_and(|error| !error.terminal()));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_project_removed_or_unwritable_while_its_channel_is_made_is_an_error() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm, _) =
+                store::test_support::seed_firm_with_new_brand(&db, "sample-brand").await;
+            let mut project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Slack write").await;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let slack: Arc<dyn workflows::SlackBot> = Arc::new(CapturingSlackBot::new());
+            store::test_support::refuse_writes(&pg, "project").await;
+            let unwritable = super::ensure_channel(&db, &slack, &project, false).await;
+            store::test_support::accept_writes(&pg, "project").await;
+            assert!(unwritable.is_err());
+            project.id = Uuid::now_v7();
+            assert!(super::ensure_channel(&db, &slack, &project, false)
+                .await
+                .is_err_and(|error| error.terminal()));
+        })
+        .await;
+    }
 }

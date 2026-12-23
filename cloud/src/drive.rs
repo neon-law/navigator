@@ -3393,4 +3393,38 @@ mod tests {
             Err(DriveError::Response { action, .. }) if action == "downloading project file"
         ));
     }
+
+    fn workspace(
+        pairs: &[(&'static str, &'static str)],
+    ) -> Result<DriveWorkspaceConfig, DriveError> {
+        let values: std::collections::HashMap<_, _> = pairs.iter().copied().collect();
+        DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, move |key| {
+            values.get(key).map(ToString::to_string)
+        })
+    }
+
+    #[test]
+    fn a_partial_configuration_names_only_what_it_lacks() {
+        let drive = ("NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID", "drive-id");
+        let user = (
+            "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER",
+            "operator@example.com",
+        );
+        let account = (
+            "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT",
+            "drive@example.iam.gserviceaccount.com",
+        );
+        let complete = workspace(&[drive, user, account]).unwrap();
+        assert_eq!(complete.projects_root_folder_id, "drive-id");
+        for (pairs, missing) in [
+            ([user, account], drive.0),
+            ([drive, account], user.0),
+            ([drive, user], account.0),
+        ] {
+            assert!(matches!(
+                workspace(&pairs),
+                Err(DriveError::MissingConfig(names)) if names == missing
+            ));
+        }
+    }
 }

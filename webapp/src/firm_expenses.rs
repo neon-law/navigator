@@ -351,6 +351,37 @@ mod tests {
             assert_eq!(charged.matters[0].code, project.code);
             assert_eq!(charged.matters[0].groups[0].total, "$270.00");
             assert!(charged.matters[0].groups[0].costs[0].receipt_id.is_some());
+
+            let second = seed_project_on_firm(&db, Some(firm_id), "Another expense matter").await;
+            store::projects::designate_dri(
+                &db,
+                second.id,
+                lawyer_id,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            store::project_costs::create_hand_entered(
+                &db,
+                &storage,
+                &pg,
+                second.id,
+                lawyer_id,
+                &store::project_costs::HandExpense {
+                    key: Uuid::now_v7(),
+                    ..expense
+                },
+            )
+            .await
+            .unwrap();
+            let both = load(&db, Some(lawyer_id), Role::Admin, firm_id).await;
+            let names: Vec<_> = both.matters.iter().map(|m| m.name.as_str()).collect();
+            assert_eq!(names, ["Another expense matter", "Expense matter"]);
+
+            store::test_support::hide_table(&pg, "project_costs").await;
+            let refused = load(&db, Some(lawyer_id), Role::Admin, firm_id).await;
+            store::test_support::restore_table(&pg, "project_costs").await;
+            assert!(refused.unavailable && refused.matters.is_empty());
         })
         .await;
     }

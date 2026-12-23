@@ -961,6 +961,8 @@ mod backend_tests {
         assert_eq!(config.bucket, "navigator-archived-projects");
         assert_eq!(config.access_key, "archive-access");
         assert!(archived_projects_from_lookup(lookup(&own)).await.is_ok());
+        own[0] = ("NAVIGATOR_STORAGE_BACKEND", "gcs");
+        assert!(archived_projects_from_lookup(lookup(&own)).await.is_ok());
         assert_eq!(
             GcsStorageConfig::archived_projects_from_lookup(lookup(&own))
                 .unwrap()

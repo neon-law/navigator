@@ -191,3 +191,60 @@ pub(super) async fn search(
     .map_err(db)?;
     Ok(Json(serde_json::json!({"hits": hits})).into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A client reads the index but never asks for a refresh, and a store that
+    /// cannot answer is an error for every door.
+    #[tokio::test]
+    async fn a_client_cannot_refresh_and_a_lost_store_is_an_error() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Indexed matter",
+                "index-lawyer@example.test",
+            )
+            .await;
+            let new = store::persons::NewPerson::new("Sample Client", "index-client@example.test");
+            let person = store::persons::create(&db, &new).await.unwrap().id;
+            store::projects::add_participation(&db, project.id, person, "client")
+                .await
+                .unwrap();
+            let mut client =
+                crate::SessionData::fresh("synthetic-client", store::persons::Role::Client);
+            client.person_id = Some(person);
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let ask = |session: &crate::SessionData| {
+                let command = Refresh {
+                    all: true,
+                    dry_run: true,
+                };
+                refresh(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    Path(project.id),
+                    Json(command),
+                )
+            };
+            let read = |session: &crate::SessionData| {
+                list(
+                    State(state.clone()),
+                    AuthedSession(session.clone()),
+                    Path(project.id),
+                    Query(Filter::default()),
+                )
+            };
+            assert!(matches!(ask(&client).await, Err(ApiError::NotFound)));
+            assert_eq!(ask(&session).await.unwrap().status(), StatusCode::OK);
+            assert_eq!(read(&client).await.unwrap().status(), StatusCode::OK);
+            store::test_support::hide_table(&pg, "document_index").await;
+            let (unasked, unread) = (ask(&session).await, read(&client).await);
+            store::test_support::restore_table(&pg, "document_index").await;
+            assert!(matches!(unasked, Err(ApiError::Db(_))));
+            assert!(matches!(unread, Err(ApiError::Db(_))));
+        })
+        .await;
+    }
+}

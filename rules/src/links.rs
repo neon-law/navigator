@@ -401,4 +401,10 @@ mod tests {
             vec!["b.md"]
         );
     }
+
+    #[test]
+    fn a_reference_needs_a_label() {
+        assert_eq!(reference_definition("[ ]: a.md"), None);
+        assert_eq!(reference_definition("[a]: a.md").as_deref(), Some("a.md"));
+    }
 }

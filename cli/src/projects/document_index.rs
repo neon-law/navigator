@@ -327,4 +327,89 @@ mod tests {
             "lease.pdf v1 page 2\n    The tenant may park"
         );
     }
+
+    use crate::projects::test_login::{answer, site};
+
+    const PROJECT: &str = "0192f0a0-0000-7000-8000-000000000001";
+
+    fn route(tail: &str) -> String {
+        format!("/app/api/projects/{PROJECT}/document-index{tail}")
+    }
+
+    async fn one_project() -> (wiremock::MockServer, crate::projects::test_login::Login) {
+        site(json!([{"id": PROJECT, "code": "sample-estate", "name": "Sample"}])).await
+    }
+
+    async fn sent(server: &wiremock::MockServer) -> Value {
+        let requests = server.received_requests().await.unwrap();
+        serde_json::from_slice(&requests.last().unwrap().body).unwrap()
+    }
+
+    /// A refresh asks the site for exactly what the flags say; a dry run is
+    /// the site's to honor, so it has to arrive.
+    #[tokio::test]
+    async fn a_refresh_sends_its_flags_and_succeeds_whether_or_not_anything_is_stale() {
+        for documents in [json!([]), json!([row(1), row(2)])] {
+            let (server, _login) = one_project().await;
+            let host = server.uri();
+            let body = json!({"documents": documents});
+            answer(&server, "POST", &route("/refresh"), 200, body).await;
+            for (all, dry_run) in [(true, true), (false, false)] {
+                let code = refresh(Some(&host), Some("sample-estate"), all, dry_run).await;
+                assert_eq!(code, ExitCode::SUCCESS);
+                assert_eq!(sent(&server).await, json!({"all": all, "dry_run": dry_run}));
+            }
+        }
+    }
+
+    /// The question travels in the body, never the address, and each shape of
+    /// answer is a success.
+    #[tokio::test]
+    async fn a_semantic_search_posts_its_question_and_reads_every_answer() {
+        let hit = json!({"slug": "lease.pdf", "version": 1, "page": null, "excerpt": "Quiet"});
+        for (hits, json) in [
+            (json!([]), false),
+            (json!([hit]), false),
+            (json!([hit]), true),
+        ] {
+            let (server, _login) = one_project().await;
+            let host = server.uri();
+            answer(
+                &server,
+                "POST",
+                &route("/search"),
+                200,
+                json!({"hits": hits}),
+            )
+            .await;
+            let project = Some("sample-estate");
+            let code = search(Some(&host), project, "who may park", Some("lease"), 3, json).await;
+            assert_eq!(code, ExitCode::SUCCESS);
+            assert_eq!(
+                sent(&server).await,
+                json!({"question": "who may park", "words": "lease", "limit": 3})
+            );
+            let requests = server.received_requests().await.unwrap();
+            assert!(requests.last().unwrap().url.query().is_none());
+        }
+    }
+
+    /// A refusal, an answer without its rows, or no answer at all fails the command.
+    #[tokio::test]
+    async fn an_unusable_answer_fails_every_index_command() {
+        for (status, body) in [(200, json!({})), (403, json!({"error": "refused"}))] {
+            let (server, _login) = one_project().await;
+            let host = server.uri();
+            for tail in ["/refresh", "/search"] {
+                answer(&server, "POST", &route(tail), status, body.clone()).await;
+            }
+            let project = Some("sample-estate");
+            let refreshed = refresh(Some(&host), project, false, true).await;
+            let searched = search(Some(&host), project, "park", None, 5, false).await;
+            assert_eq!([refreshed, searched], [ExitCode::FAILURE; 2]);
+        }
+        let nowhere = reqwest::Client::new().get("http://127.0.0.1:1/");
+        let refused = call(nowhere, "read the document index").await.unwrap_err();
+        assert_eq!(refused.to_string(), "read the document index");
+    }
 }

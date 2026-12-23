@@ -607,4 +607,12 @@ mod tests {
         );
         assert_eq!(metadata_keys_for_state("person__spouse"), vec!["spouse"]);
     }
+
+    #[test]
+    fn choice_labels_refuse_malformed_yaml_and_a_choice_list_of_the_wrong_shape() {
+        assert!(choice_labels_from_yaml("choices: [").is_err());
+        assert!(choice_labels_from_yaml("choices: 7").is_err());
+        let labels = choice_labels_from_yaml("choices: {plan: {a: First}}").unwrap();
+        assert_eq!(labels["plan"]["a"], "First");
+    }
 }

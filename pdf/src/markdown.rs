@@ -1376,4 +1376,25 @@ mod tests {
         assert!(!is_pagebreak_comment("pagebreak -->"));
         assert!(is_pagebreak_comment(" <!-- PageBreak --> "));
     }
+
+    #[test]
+    fn a_footnote_without_a_definition_stays_as_written() {
+        let out = to_typst("Text[^gone] and[^kept].\n\n[^kept]: A note.\n\n[^other]: Another.");
+        assert!(!out.contains("navigator-note-2"));
+        let direct = convert_to_typst(
+            "[^a]: See[^b].\n\nText[^a].\n\n[^b]: Deep.",
+            false,
+            false,
+            None,
+        );
+        assert!(direct.contains("[^b]") || direct.contains("\\[^b\\]"));
+    }
+
+    #[test]
+    fn a_rule_draws_a_line_and_an_unclosed_keep_group_still_compiles() {
+        assert!(to_typst("a\n\n---\n\nb").contains("#line(length: 100%)"));
+        let out = to_typst("<!-- keep -->\n\nSigned together.\n");
+        assert!(out.contains("Signed together."));
+        crate::render(&out).expect("the group is closed at the end of the document");
+    }
 }

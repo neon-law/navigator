@@ -171,4 +171,43 @@ mod tests {
         })
         .await;
     }
+
+    /// One Project that cannot reconcile, or no readable inventory at all.
+    struct Failing {
+        inventory: Option<Uuid>,
+    }
+
+    #[async_trait::async_trait]
+    impl Source for Failing {
+        async fn projects(&self) -> anyhow::Result<Vec<Uuid>> {
+            self.inventory
+                .map(|project| vec![project])
+                .ok_or_else(|| anyhow::anyhow!("synthetic outage"))
+        }
+
+        async fn reconcile(&self, _: Uuid) -> anyhow::Result<Outcome> {
+            anyhow::bail!("synthetic outage")
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_inventory_or_an_unreconciled_project_fails_the_day() {
+        use sqlx::ConnectOptions;
+
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            for inventory in [None, Some(Uuid::new_v4())] {
+                let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "retainers-down"));
+                let workflow = register_workflow(&dbos, Arc::new(Failing { inventory })).unwrap();
+                dbos.launch().await.unwrap();
+                assert!(workflow
+                    .run_with((), dbos::RunOptions::default())
+                    .await
+                    .is_err());
+                dbos.shutdown().await;
+            }
+        })
+        .await;
+    }
 }

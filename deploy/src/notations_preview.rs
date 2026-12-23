@@ -1173,4 +1173,47 @@ mod tests {
             .unwrap_err();
         assert!(pushed.to_string().contains("--offline"), "{pushed}");
     }
+
+    /// A Project that has written no blueprints falls back to the bundled catalog.
+    #[test]
+    fn a_project_without_blueprints_still_resolves_a_bundled_template() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("navigator.yaml"), "project:\n").unwrap();
+        let found = resolve_template(dir.path(), Path::new("onboarding")).unwrap();
+        assert!(found.bundled);
+    }
+
+    #[test]
+    fn a_template_that_is_not_text_is_named_not_linted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("letter.md");
+        std::fs::write(&file, [0xff, 0xfe]).unwrap();
+        let by_path = resolve_template(dir.path(), &file).err().unwrap();
+        assert!(by_path.to_string().starts_with("reading the template at"));
+        std::fs::create_dir(dir.path().join("templates")).unwrap();
+        std::fs::rename(&file, dir.path().join("templates/letter.md")).unwrap();
+        let by_name = resolve_template(dir.path(), Path::new("letter"))
+            .err()
+            .unwrap();
+        assert!(by_name.to_string().starts_with("reading the template at"));
+    }
+
+    /// A port already in use is named instead of leaving the author waiting.
+    #[tokio::test]
+    async fn offline_lint_names_a_port_already_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("letter.md");
+        std::fs::write(&file, "# Sample letter\n").unwrap();
+        let found = resolve_template(dir.path(), &file).unwrap();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            run_offline_lint(&found, "letter", port),
+        )
+        .await
+        .expect("the command returns instead of serving")
+        .unwrap_err();
+        assert!(refused.to_string().starts_with("binding 127.0.0.1:"));
+    }
 }

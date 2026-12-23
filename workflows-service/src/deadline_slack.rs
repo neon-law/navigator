@@ -1411,4 +1411,112 @@ mod tests {
         })
         .await;
     }
+
+    /// A zone where it is now about noon, so a date due today is in its
+    /// reminder window whenever the suite runs.
+    fn noon_zone(now: DateTime<Utc>) -> chrono_tz::Tz {
+        use chrono::Timelike as _;
+        let west = i64::from(now.hour()) - 12;
+        format!("Etc/GMT{west:+}").parse().unwrap()
+    }
+
+    fn due_today(project: Uuid, owner: Uuid, title: &str) -> project_deadlines::NewDeadline {
+        let zone = noon_zone(Utc::now());
+        let on = project_deadlines::DueOn {
+            date: Utc::now().with_timezone(&zone).date_naive(),
+            timezone: zone,
+            cutoff: None,
+        };
+        project_deadlines::NewDeadline {
+            project_id: project,
+            title: Some(title.into()),
+            description: None,
+            due_at: on.instant().unwrap().to_rfc3339(),
+            due_on: Some(on),
+            hearing: None,
+            effort_minutes: None,
+            authority_kind: "court_order".into(),
+            authority: "Scheduling order".into(),
+            source: "lawyer".into(),
+            source_document_id: None,
+            owner_person_id: Some(owner),
+            calendar_role: "firm".into(),
+            category: Some("court".into()),
+            internal_lead_days: None,
+            client_lead_days: None,
+            replay_key: None,
+            filing: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_date_due_today_uses_its_own_zone_and_mentions_its_lawyer() {
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "sample-brand").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Due today fixture").await;
+            projects::set_internal_slack_channel_id(&db, project.id, "CTODAY")
+                .await
+                .unwrap();
+            projects::designate_dri(&db, project.id, lawyer_id, projects::DriSide::Lawyer)
+                .await
+                .unwrap();
+            for title in ["File reply", "Serve reply"] {
+                project_deadlines::create(&db, &due_today(project.id, lawyer_id, title))
+                    .await
+                    .unwrap();
+            }
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query("UPDATE project_deadlines SET calendar_review_pending=false")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let due = candidates(&db, Utc::now()).await.unwrap();
+            assert_eq!(due.len(), 2);
+            assert!(due.iter().all(|reminder| reminder.stage == Stage::DueToday));
+            let lawyer = persons::find_by_id(&db, lawyer_id).await.unwrap().unwrap();
+            let slack =
+                Arc::new(workflows::CapturingSlackBot::new().with_member(&lawyer.email, "UDUE"));
+            let delivery = Delivery {
+                store: db.clone(),
+                bots: Arc::new(crate::firm_slack::SharedSlackBot(slack.clone())),
+                portal_origin: None,
+            };
+            delivery.send(&due[0]).await.unwrap();
+            let posted = slack.posted_messages();
+            assert_eq!(posted.len(), 1);
+            assert!(posted[0].1.contains("<@UDUE>"));
+
+            // A DRI whose role became Client is no longer named in the channel.
+            sqlx::query("UPDATE person SET role='client' WHERE id=$1")
+                .bind(lawyer_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let deadline = project_deadlines::find(&db, project.id, due[1].deadline_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                delivery.mentions(slack.as_ref(), &deadline).await.unwrap(),
+                ""
+            );
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_midweek_date_is_reminded_the_day_before() {
+        let mut deadline = deadline();
+        deadline.due_on.as_mut().unwrap().date = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        deadline.due_at = "2026-12-09T17:00:00-08:00".into();
+        deadline.internal_lead_days = None;
+        assert_eq!(
+            stage(&deadline, at("2026-12-08T16:00:00Z")),
+            Some(Stage::BusinessDayBefore)
+        );
+        assert_eq!(stage(&deadline, at("2026-12-07T16:00:00Z")), None);
+    }
 }

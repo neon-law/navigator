@@ -624,4 +624,11 @@ mod tests {
         assert_eq!(ranges.len(), 1, "{ranges:?}");
         assert!(text[ranges[0].clone()].starts_with("Ex. B"));
     }
+
+    #[test]
+    fn a_run_of_four_capitals_is_a_word_and_not_an_exhibit_label() {
+        assert!(super::take_label("ABCD at 2").is_none());
+        assert!(super::take_label("at 2").is_none());
+        assert_eq!(super::take_label("AB at 2").unwrap().0, "AB");
+    }
 }

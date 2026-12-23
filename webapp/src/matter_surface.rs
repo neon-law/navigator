@@ -386,4 +386,43 @@ mod server_tests {
             assert!(kind == expected, "{role:?}");
         }
     }
+
+    /// An address that names no matter, and one naming a matter that does not exist, answer alike; an unreadable
+    /// matter table is an error, never "not found".
+    #[tokio::test]
+    async fn an_unknown_matter_is_nobodys_and_an_unreadable_one_is_an_error() {
+        use super::{matter_viewer_kind, MatterViewerKind};
+        use crate::workspace_agenda::server_harness::serve_at;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, owner) =
+                store::test_support::seed_firm_with_new_brand(&db, "matter-surface").await;
+            let matter =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Surface matter").await;
+            let kind = |query: String| {
+                let db = db.clone();
+                async move {
+                    let uri = format!("/portal{query}");
+                    serve_at(
+                        &uri,
+                        (),
+                        ViewerRole::Owner,
+                        Some(owner),
+                        db,
+                        matter_viewer_kind(),
+                    )
+                    .await
+                }
+            };
+            for query in ["", "?as=client&of=no-such-matter"] {
+                assert_eq!(kind(query.into()).await.unwrap(), MatterViewerKind::None);
+            }
+            let own = format!("?as=client&of={}", matter.code);
+            for table in ["person_project_role", "project"] {
+                store::test_support::hide_table(&pg, table).await;
+                assert!(kind(own.clone()).await.is_err());
+                store::test_support::restore_table(&pg, table).await;
+            }
+        })
+        .await;
+    }
 }

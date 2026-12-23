@@ -144,6 +144,39 @@ mod tests {
         assert_eq!(Mode::from_hearing(None), Mode::Unknown);
     }
 
+    #[test]
+    fn a_hearing_without_a_lawyer_is_never_an_overlap() {
+        let lawyer = Uuid::new_v4();
+        let mut unassigned = row("2030-01-02T10:00:00-08:00", lawyer);
+        unassigned.responsible = None;
+        let rows = vec![unassigned, row("2030-01-02T10:00:00-08:00", lawyer)];
+        let rows = board(rows, SchedulingPolicy::default());
+        assert!(rows.iter().all(|row| !row.flags.contains(&Flag::Overlap)));
+    }
+
+    #[test]
+    fn each_flag_and_appearance_mode_reads_in_plain_words() {
+        assert_eq!(
+            [
+                Flag::Overlap,
+                Flag::Uncovered,
+                Flag::Unrecorded,
+                Flag::Unverified
+            ]
+            .map(Flag::label),
+            ["Overlap", "Uncovered", "Unrecorded", "Unverified"]
+        );
+        let mode = |attendance: serde_json::Value| {
+            let hearing = Hearing {
+                attendance: Some(serde_json::from_value(attendance).unwrap()),
+                ..Hearing::default()
+            };
+            Mode::from_hearing(Some(&hearing)).label()
+        };
+        assert_eq!(mode(serde_json::json!({"mode":"in_person"})), "In person");
+        assert_eq!(mode(serde_json::json!({})), "Unknown");
+    }
+
     fn row(start: &str, lawyer: Uuid) -> Row {
         Row {
             deadline_id: Some(Uuid::new_v4()),

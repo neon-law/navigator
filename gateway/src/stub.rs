@@ -248,4 +248,9 @@ mod tests {
         assert_eq!(provider.price_micros(&usage), 1_250_000);
         assert_eq!(provider.price_cents(&usage), 125);
     }
+
+    #[test]
+    fn the_stub_names_itself_as_the_model() {
+        assert_eq!(StubModelProvider::new().model_id(), "stub-model");
+    }
 }

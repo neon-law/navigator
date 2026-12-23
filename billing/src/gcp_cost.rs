@@ -907,4 +907,15 @@ mod tests {
             "{garbled}"
         );
     }
+
+    #[tokio::test]
+    async fn an_unreachable_bigquery_reports_the_query_it_could_not_send() {
+        use super::{BillingClient, StaticToken};
+        use std::sync::Arc;
+
+        let client = BillingClient::new("test-proj", Arc::new(StaticToken("fake-token".into())))
+            .with_base_url("http://127.0.0.1:1");
+        let error = client.cost_by_service("ok.ds.t", 30).await.unwrap_err();
+        assert!(error.to_string().contains("POST http://127.0.0.1:1"));
+    }
 }

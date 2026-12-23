@@ -2853,4 +2853,20 @@ services:
         assert!(will.package.is_none() && will.plan_price.is_none());
         assert!(will.audience.contains("family"));
     }
+
+    #[test]
+    fn a_card_naming_a_brand_wears_that_brands_mark() {
+        let logo = |yaml: &str| super::card(serde_yaml::from_str(yaml).unwrap()).logo_href;
+        let key = views::brand::BrandKey::Vesta;
+        let named = logo(&format!(
+            "title: Sample\nbody: []\nbrand: {}\n",
+            key.as_str()
+        ));
+        let mark = key
+            .resolve_branding(&views::brand::DEFAULT_BRANDING)
+            .firm
+            .logo_href;
+        assert_eq!(named.as_deref(), Some(mark));
+        assert_eq!(logo("title: Sample\nbody: []\n"), None);
+    }
 }

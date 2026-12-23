@@ -2071,6 +2071,36 @@ mod guieb_shook_home_tests {
         assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
     }
 
+    /// Neon's contact page moved: a visit is redirected, a form post and another Brand's page are served.
+    #[tokio::test]
+    async fn only_a_visit_to_neons_moved_page_is_redirected() {
+        use axum::http::StatusCode;
+        use tower::ServiceExt as _;
+        let page = axum::Router::new()
+            .route("/contact", axum::routing::any(|| async { "served" }))
+            .layer(axum::middleware::from_fn(|request, next| {
+                super::redirect_neon_page(request, next, "https://example.com/contact")
+            }));
+        for (method, brand, status) in [
+            (
+                "GET",
+                views::brand::BrandKey::Neon,
+                StatusCode::MOVED_PERMANENTLY,
+            ),
+            ("POST", views::brand::BrandKey::Neon, StatusCode::OK),
+            ("GET", views::brand::BrandKey::Vesta, StatusCode::OK),
+        ] {
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri("/contact")
+                .extension(brand)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = page.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status);
+        }
+    }
+
     #[test]
     fn guieb_shook_home_does_not_open_the_account_invitation() {
         let content = super::resolve_firm_home_content(&views::brand::GUIEB_SHOOK_BRANDING);

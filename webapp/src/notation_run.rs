@@ -349,4 +349,19 @@ mod tests {
         let html = dioxus_ssr::render_element(run_body(&view));
         assert!(html.contains("This render is stale: rendered on neon, not daybridge."));
     }
+
+    /// A run with no recorded client says so with a dash, and its envelope reads beside its status.
+    #[test]
+    fn an_envelope_reads_with_its_status_and_a_missing_client_as_a_dash() {
+        let mut view = view();
+        view.data.header.as_mut().unwrap().client = None;
+        view.data.signature_request_id = Some("envelope-1".into());
+        view.data.envelope_status = Some("completed".into());
+        let html = dioxus_ssr::render_element(run_body(&view));
+        assert!(html.contains("<dd>—</dd>"));
+        assert!(html.contains("<code>envelope-1</code> — completed"),);
+        view.data.envelope_status = None;
+        let html = dioxus_ssr::render_element(run_body(&view));
+        assert!(!html.contains("completed"));
+    }
 }

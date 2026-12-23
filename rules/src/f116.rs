@@ -361,4 +361,11 @@ workflow:
         use crate::{severity_for_code, Severity};
         assert_eq!(severity_for_code("N116"), Severity::Error);
     }
+
+    #[test]
+    fn an_unreviewed_submission_is_reported_on_its_own_line() {
+        let body = "---\ntitle: T\nworkflow:\n  BEGIN:\n    created: mailroom_send__out\n  mailroom_send__out:\n    sent: END\n  END: {}\n---\n";
+        let v = F116LawyerReviewGatesSubmission.lint(&file(body));
+        assert_eq!(v.iter().map(|v| v.line).collect::<Vec<_>>(), [6]);
+    }
 }

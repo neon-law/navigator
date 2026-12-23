@@ -1756,4 +1756,84 @@ mod tests {
         let refused = super::serve(port).await.unwrap_err();
         assert!(refused.to_string().contains("names no project.host"));
     }
+
+    /// A finding's own text is shown as text, and its severity is the one the gate gave it.
+    #[tokio::test]
+    async fn warnings_and_markup_in_a_finding_render_as_text() {
+        let host = fake_host().await;
+        let dir = checkout("Case timeline");
+        std::fs::write(
+            dir.path().join("notes/<b>.md"),
+            "Synthetic call note.\n\n\n\nMore.\n",
+        )
+        .unwrap();
+        // A stray file beside the pointers is not a document.
+        std::fs::write(dir.path().join("blobs/filed/stray.txt"), "note").unwrap();
+        let app = preview(dir.path(), &host);
+        let (_, html, _) = get(&app, "/app/projects/acme/timeline").await;
+        assert!(html.contains("warning: <code>notes/&lt;b&gt;.md</code>"));
+        assert!(!html.contains("notes/<b>.md"));
+        assert!(!html.contains("stray"));
+    }
+
+    /// The root sends the lawyer to the matter; a page the manifest does not
+    /// declare, or an unknown lens, never answers as another page.
+    #[tokio::test]
+    async fn the_root_redirects_and_an_undeclared_page_is_not_found() {
+        let host = fake_host().await;
+        let dir = checkout("Case timeline");
+        let app = preview(dir.path(), &host);
+        let (status, _, _) = get(&app, "/").await;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        for path in ["/app/projects/acme/absent", "/app/projects/other/timeline"] {
+            assert_eq!(get(&app, path).await.0, StatusCode::NOT_FOUND);
+        }
+        assert_eq!(super::parse_lens("owner"), None);
+    }
+
+    /// Host answers that never came, or were not JSON, name the route.
+    #[tokio::test]
+    async fn an_unreadable_host_answer_names_its_route() {
+        let host = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+            .mount(&host)
+            .await;
+        let read = |base: String| async move {
+            let host = ReadOnlyHost::new(base, "local-token".to_string());
+            host.get("/app/api/projects").await.unwrap_err().to_string()
+        };
+        assert_eq!(read(host.uri()).await, "parse GET /app/api/projects");
+        let refused = read("http://127.0.0.1:1".to_string()).await;
+        assert_eq!(refused, "GET /app/api/projects");
+    }
+
+    #[tokio::test]
+    async fn a_checkout_whose_manifest_is_gone_says_so() {
+        let host = fake_host().await;
+        let dir = checkout("Case timeline");
+        std::fs::remove_file(dir.path().join("navigator.yaml")).unwrap();
+        let app = preview(dir.path(), &host);
+        let (_, html, _) = get(&app, "/").await;
+        assert!(html.contains("cannot read navigator.yaml"));
+    }
+
+    #[test]
+    fn a_remote_that_is_not_owner_and_name_has_no_pull_request_page() {
+        assert_eq!(
+            new_pull_request_url("git@forge.example.com:solo.git", "main"),
+            None
+        );
+        assert_eq!(
+            new_pull_request_url("https://forge.example.com/a/b/c", "main"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_without_a_draft_reports_it_missing() {
+        let dir = checkout("Case timeline");
+        let draft = super::local_page_draft(dir.path(), None).await;
+        assert!(matches!(draft, webapp::sections::PageDraft::Missing));
+    }
 }

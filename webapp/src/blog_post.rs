@@ -284,4 +284,13 @@ mod tests {
         assert!(out.contains("site-footer__legal"), "footer chrome");
         assert!(out.contains(r#"class="blog-post""#), "post article class");
     }
+
+    #[test]
+    fn a_post_is_found_only_by_its_own_slug() {
+        let posts = BlogPostSet(std::sync::Arc::new(
+            [("sample-post".to_string(), BlogPostContent::default())].into(),
+        ));
+        assert!(posts.get("sample-post").is_some());
+        assert!(posts.get("another-post").is_none());
+    }
 }

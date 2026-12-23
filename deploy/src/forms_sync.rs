@@ -2095,4 +2095,22 @@ mod tests {
         std::fs::write(&pin, "a".repeat(64)).unwrap();
         assert_eq!(run_verify_source(Some(sources.path())), ExitCode::from(1));
     }
+
+    /// Away from the checkout, the names a bucket object must carry come from
+    /// the manifest this binary was built with.
+    #[test]
+    fn a_registered_form_without_a_sibling_file_uses_the_compiled_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, names) = forms::registry()
+            .unwrap()
+            .into_iter()
+            .find_map(|form| Some((form.code, forms::manifest(form.code)?)))
+            .expect("a registered form has a compiled manifest");
+        let registered = SyncItem {
+            code: code.to_string(),
+            ..item(dir.path(), None, "")
+        };
+        let tracked = tracked_manifest(&registered).unwrap();
+        assert_eq!(tracked, names);
+    }
 }

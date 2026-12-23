@@ -2184,4 +2184,97 @@ pub(crate) mod tests {
         })
         .await;
     }
+
+    /// A dropped and recreated table is a different relation. Its rows never
+    /// continue the archived table's history, and an unsupported column type
+    /// publishes nothing.
+    #[tokio::test]
+    async fn a_recreated_table_or_an_unsupported_column_publishes_nothing() {
+        let Some(pool) = postgres().await else { return };
+        let create = "CREATE TABLE archive_identity_probe (id INT PRIMARY KEY, ratio REAL);
+                      INSERT INTO archive_identity_probe VALUES (1, 0.5)";
+        sqlx::raw_sql(create).execute(&pool).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let storage = FsStorage::new(dir.path()).await.unwrap();
+        let table = "archive_identity_probe";
+        let first = export_generation(&pool, &storage, &[table], None)
+            .await
+            .unwrap();
+        let entry = &first.tables[0];
+        let batch = parquet(object(&storage, &entry.key).await);
+        let ratio = batch.column_by_name("ratio").unwrap();
+        let ratio = ratio
+            .as_any()
+            .downcast_ref::<arrow::array::Float32Array>()
+            .unwrap();
+        assert!((ratio.value(0) - 0.5).abs() < f32::EPSILON);
+        crate::author_iceberg_for_prefix(
+            &storage,
+            crate::PromotionRequest {
+                lane: POSTGRES_LANE,
+                table,
+                location_base: "gs://example",
+                run_date: first.cutoff_at.date_naive(),
+                data_key: Some(&entry.key),
+                snapshot_id: 1,
+                timestamp_ms: first.cutoff_at.timestamp_millis(),
+                expire_before_ms: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let published = storage.list("").await.unwrap().len();
+
+        sqlx::raw_sql("DROP TABLE archive_identity_probe")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(create).execute(&pool).await.unwrap();
+        let error = export_generation(&pool, &storage, &[table], None)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("PostgreSQL relation identity changed"));
+
+        sqlx::raw_sql("CREATE TABLE archive_shape_probe (id INT PRIMARY KEY, place POINT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let error = export_generation(&pool, &storage, &["archive_shape_probe"], None)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("column `place` has unsupported PostgreSQL type"));
+        assert_eq!(storage.list("").await.unwrap().len(), published);
+    }
+
+    /// On a locked bucket each run claims its own attempt, even for one slot.
+    /// Without its manifest a generation is not published.
+    #[tokio::test]
+    async fn a_locked_lane_claims_a_new_attempt_and_a_refused_manifest_fails_the_run() {
+        let Some(pool) = postgres().await else { return };
+        seed_brand(&pool, "sample-brand").await;
+        let slot = Some(Utc::now());
+        let locked = crate::test_support::CollisionStorage::locked();
+        let first = export_generation(&pool, locked.as_ref(), &["brand"], slot)
+            .await
+            .unwrap();
+        let second = export_generation(&pool, locked.as_ref(), &["brand"], slot)
+            .await
+            .unwrap();
+        assert!(first.manifest_key.contains("/attempt="));
+        assert_ne!(first.manifest_key, second.manifest_key);
+        assert!(locked.contains(&first.manifest_key));
+        assert!(locked.contains(&second.manifest_key));
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = RefuseKey {
+            inner: FsStorage::new(dir.path()).await.unwrap(),
+            refused: "_generations/",
+        };
+        let error = export_generation(&pool, &storage, &["brand"], None)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("synthetic outage"));
+        assert!(error.to_string().contains("publish postgres/navigator/"));
+    }
 }

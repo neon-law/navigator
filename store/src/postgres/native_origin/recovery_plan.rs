@@ -1170,4 +1170,96 @@ mod tests {
         })
         .await;
     }
+
+    /// Lift the guards that keep lineage rows immutable, inside one transaction.
+    const UNLOCK: &str = "SET LOCAL session_replication_role=replica;
+        DO $$ DECLARE t text; c text; BEGIN
+        FOREACH t IN ARRAY ARRAY['database_origin','database_recovery'] LOOP
+        FOR c IN SELECT conname FROM pg_constraint WHERE conrelid=('public.'||t)::regclass AND contype<>'n' LOOP
+        EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT IF EXISTS %I CASCADE',t,c); END LOOP; END LOOP; END $$;";
+
+    /// A backup that cannot be proved whole is refused at the source, before
+    /// anyone depends on it.
+    #[tokio::test]
+    async fn a_source_with_broken_lineage_catalog_or_references_is_never_captured() {
+        let recovery = "INSERT INTO public.database_recovery(singleton,recovery_operation,creation_operation,manifest_sha256,manifest_bytes,source_identity_bytes) \
+             SELECT true,gen_random_uuid(),creation_operation,repeat('0',64),'x','x' FROM public.database_origin;";
+        let defects = [
+            "UPDATE ag_catalog.ag_label SET seq_name='missing_'||id".to_owned(),
+            "CREATE FOREIGN DATA WRAPPER sample NO HANDLER; CREATE SERVER sample FOREIGN DATA WRAPPER sample; \
+             CREATE FOREIGN TABLE public.recovery_elsewhere(id bigint) SERVER sample"
+                .to_owned(),
+            "ALTER TABLE public.project DISABLE TRIGGER ALL".to_owned(),
+            "CREATE TABLE public.recovery_parent(a int,b int,UNIQUE(a,b)); \
+             CREATE TABLE public.recovery_child(a int,b int); \
+             INSERT INTO public.recovery_child VALUES(1,NULL); \
+             ALTER TABLE public.recovery_child ADD FOREIGN KEY(a,b) REFERENCES public.recovery_parent(a,b) \
+             MATCH FULL NOT VALID"
+                .to_owned(),
+            "UPDATE pg_catalog.pg_index SET indisready=false WHERE indrelid='public.project'::regclass".to_owned(),
+            format!("{UNLOCK} INSERT INTO public.database_origin SELECT * FROM public.database_origin"),
+            format!("{UNLOCK} UPDATE public.database_origin SET database_name='elsewhere'"),
+            format!("{UNLOCK} {recovery}"),
+            format!("{UNLOCK} {recovery} {recovery}"),
+        ];
+        crate::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            for defect in defects {
+                let mut tx = pg.pool().begin().await.unwrap();
+                assert!(capture(&mut tx).await.unwrap().is_some());
+                sqlx::raw_sql(AssertSqlSafe(defect))
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                assert!(matches!(capture(&mut tx).await, Err(OriginError::Recovery)));
+                tx.rollback().await.unwrap();
+            }
+            let mut tx = pg.pool().begin().await.unwrap();
+            let emptied = format!("{UNLOCK} DELETE FROM public.database_origin");
+            sqlx::raw_sql(AssertSqlSafe(emptied))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            assert!(capture(&mut tx).await.unwrap().is_none());
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    /// A restored target holds exactly the captured relations, and none of its
+    /// generated identities can be handed out twice.
+    #[tokio::test]
+    async fn a_target_with_other_relations_or_a_reusable_identity_is_refused() {
+        crate::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let mut tx = pg.pool().begin().await.unwrap();
+            let plan = capture(&mut tx).await.unwrap().unwrap();
+            verify_target(&mut tx, &plan).await.unwrap();
+            let mut missing = plan.clone();
+            missing.relations.pop();
+            let mut renamed = plan.clone();
+            renamed.relations.last_mut().unwrap().name = "recovery_renamed".into();
+            for altered in [missing, renamed] {
+                assert!(matches!(
+                    verify_target(&mut tx, &altered).await,
+                    Err(OriginError::Recovery)
+                ));
+            }
+            tx.rollback().await.unwrap();
+            for reusable in [
+                "CREATE TABLE public.recovery_serial(id bigserial); INSERT INTO public.recovery_serial VALUES(5)",
+                "CREATE SEQUENCE public.recovery_exhausted MAXVALUE 2; SELECT setval('public.recovery_exhausted',2)",
+            ] {
+                let mut tx = pg.pool().begin().await.unwrap();
+                sqlx::raw_sql(reusable).execute(&mut *tx).await.unwrap();
+                let plan = capture(&mut tx).await.unwrap().unwrap();
+                assert!(matches!(
+                    verify_target(&mut tx, &plan).await,
+                    Err(OriginError::Recovery)
+                ));
+                tx.rollback().await.unwrap();
+            }
+        })
+        .await;
+    }
 }

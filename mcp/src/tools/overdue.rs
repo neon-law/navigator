@@ -323,7 +323,7 @@ fn response(message: &str, payload: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use store::persons::{NewPerson, Role};
+    use store::persons::Role;
 
     struct Matter {
         db: ApplicationStore,
@@ -334,49 +334,17 @@ mod tests {
     }
 
     async fn matter() -> Matter {
-        let db = crate::test_fixtures::handle();
-        crate::test_fixtures::seed_brands(&db).await;
-        let brand = format!("overdue{}", &Uuid::new_v4().simple().to_string()[..8]);
-        let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, &brand).await;
-        let project = store::test_support::seed_project_on_firm(&db, Some(firm), "Overdue matter")
-            .await
-            .id;
-        let lawyer = store::persons::create(
-            &db,
-            &NewPerson::with_role(
-                "Synthetic Lawyer",
-                crate::test_fixtures::email(),
-                Role::Lawyer,
-            ),
-        )
-        .await
-        .unwrap();
-        participate(&db, project, lawyer.id).await;
-        let pg = db.postgres().await.unwrap();
+        let fixture = crate::test_fixtures::firm_matter().await;
         Matter {
-            db,
-            pg,
-            firm,
-            project,
+            db: fixture.db,
+            pg: fixture.pg,
+            firm: fixture.firm,
+            project: fixture.project,
             actor: Identity {
-                person_id: lawyer.id,
+                person_id: fixture.lawyer,
                 role: Role::Lawyer,
             },
         }
-    }
-
-    async fn participate(db: &ApplicationStore, project_id: Uuid, person_id: Uuid) {
-        store::participation::add_participant(
-            db,
-            &store::participation::AddParticipantCommand {
-                project_id,
-                person_id,
-                dri: store::participation::DriRequest::Unchanged,
-                actor: store::participation::DriActor::System,
-            },
-        )
-        .await
-        .unwrap();
     }
 
     async fn task(m: &Matter, title: &str, due_on: &str, state: tasks::TaskState) -> Uuid {
@@ -589,7 +557,7 @@ mod tests {
             let other = store::test_support::seed_project_on_firm(&m.db, Some(m.firm), "Other")
                 .await
                 .id;
-            participate(&m.db, other, m.actor.person_id).await;
+            crate::test_fixtures::participate(&m.db, other, m.actor.person_id).await;
             let started = task(&m, "Started", "2026-11-01", tasks::TaskState::InProgress).await;
             let mut selection = item(&m, started, "task");
             selection["project_id"] = json!(other);
@@ -693,5 +661,56 @@ mod tests {
             Some(NaiveDate::from_ymd_opt(2026, 11, 2).unwrap())
         );
         assert_eq!(due_date("not a date", eastern), None);
+    }
+
+    #[tokio::test]
+    async fn the_list_names_the_records_it_could_not_read() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            task(&m, "Listed", "2026-11-01", tasks::TaskState::Todo).await;
+            let arguments = json!({"timezone": "America/Los_Angeles", "cutoff": "2026-11-03"});
+            let read = async || {
+                list(&m.db, m.actor, m.firm, &arguments).await.unwrap()["structuredContent"].clone()
+            };
+            let all = read().await;
+            assert_eq!(all["total"], 1);
+            assert_eq!(all["read_failures"], json!([]));
+
+            store::test_support::hide_table(&m.pg, "project_task").await;
+            let partial = read().await;
+            assert_eq!(partial["total"], 0);
+            assert_eq!(partial["read_failures"], json!(["tasks"]));
+            store::test_support::restore_table(&m.pg, "project_task").await;
+
+            store::test_support::hide_table(&m.pg, "project_deadlines").await;
+            let partial = read().await;
+            assert_eq!(partial["total"], 1);
+            assert_eq!(partial["read_failures"], json!(["deadlines"]));
+            store::test_support::restore_table(&m.pg, "project_deadlines").await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_completion_is_refused_and_leaves_the_work_open() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            let started = task(&m, "Started", "2026-11-01", tasks::TaskState::InProgress).await;
+            let overdue = deadline(&m, PAST, "statute").await;
+            for table in ["project_task", "project_deadlines"] {
+                store::test_support::refuse_writes(&m.pg, table).await;
+            }
+            for (id, kind) in [(started, "task"), (overdue, "deadline")] {
+                let refused = complete_one(&m, item(&m, id, kind), false).await;
+                assert_eq!(refused["outcome"], "refused");
+                assert!(refused["record"].is_null());
+            }
+            for table in ["project_task", "project_deadlines"] {
+                store::test_support::accept_writes(&m.pg, table).await;
+            }
+            let state = tasks::find_by_id(&m.pg, started).await.unwrap().state;
+            assert_eq!(state, tasks::TaskState::InProgress);
+        })
+        .await;
     }
 }

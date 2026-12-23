@@ -1238,4 +1238,17 @@ mod tests {
         assert!(html.contains("role=\"img\""), "{html}");
         assert!(html.contains("Weekly visits trend"), "{html}");
     }
+
+    #[test]
+    fn an_unmeasured_value_prints_nothing_and_an_empty_area_draws_nothing() {
+        assert_eq!(format_value(f64::NAN), "");
+        assert_eq!(format_value(f64::INFINITY), "");
+        assert_eq!(area_path(&[], 10.0), "");
+        assert!(area_path(&[(0.0, 1.0), (4.0, 2.0)], 10.0).ends_with("L 4.00 10.00 L 0.00 10.00 Z"));
+    }
+
+    #[test]
+    fn a_falling_figure_wears_the_down_tone() {
+        assert_eq!(DeltaTone::Down.class(), "nav-chart__delta--down");
+    }
 }

@@ -660,4 +660,22 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn choosing_a_project_needs_a_signed_in_person() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            let refused = call(
+                &db,
+                &ReadScope::Deployment,
+                &json!({"participating_only":true}),
+            )
+            .await;
+            assert!(matches!(
+                refused,
+                Err(crate::tools::ToolError::Forbidden(m)) if m == "Project selection requires a signed-in Navigator person"
+            ));
+        })
+        .await;
+    }
 }

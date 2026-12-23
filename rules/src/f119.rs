@@ -613,4 +613,14 @@ choices:
         use crate::{severity_for_code, Severity};
         assert_eq!(severity_for_code("N119"), Severity::Error);
     }
+
+    #[test]
+    fn an_unreadable_questionnaire_still_reports_the_wrong_location() {
+        let fm = "kind: github\ntitle: T\nquestionnaire: 7\n";
+        let found = F119GithubNotation.lint(&at("notes/issue.md", fm));
+        assert!(!found.is_empty());
+        assert!(found
+            .iter()
+            .all(|v| !v.message.contains("must declare a `questionnaire:`")));
+    }
 }

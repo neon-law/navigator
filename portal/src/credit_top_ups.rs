@@ -506,4 +506,123 @@ mod tests {
         })
         .await;
     }
+
+    /// A client's checkout opens once on their Firm's trust account, and only
+    /// that account's own unexpired session can go on to credit it.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One Purchase from the profile form to its expiry.
+    async fn a_checkout_opens_once_and_an_expired_one_credits_nothing() {
+        use crate::stripe_customers_api::tests::{Restore, STRIPE_ENV};
+        use serde_json::json;
+        use store::firm_secrets::{self, IntegrationProvider, IntegrationSecretKind};
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let server = MockServer::start().await;
+            let _restore = Restore::set(&server.uri());
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let brand = BrandKey::ALL[0];
+            let firm = store::firms::firm_id_for_brand_key(&db, brand.as_str())
+                .await
+                .unwrap()
+                .unwrap();
+            store::entity_types::find_or_create(&db, "Human")
+                .await
+                .unwrap();
+            for (name, code, kind) in [
+                ("United States", "US", "country"),
+                ("Nevada", "NV", "state"),
+            ] {
+                let new = store::jurisdictions::NewJurisdiction::new(name, code, kind);
+                store::jurisdictions::create(&db, &new).await.unwrap();
+            }
+            let new = store::persons::NewPerson::new("Sample Client", "checkout@example.test");
+            let client = store::persons::create(&db, &new).await.unwrap().id;
+            let mut session = crate::SessionData::fresh("synthetic", Role::Client);
+            session.person_id = Some(client);
+            let kms = std::sync::Arc::new(cloud::FakeKms::new("top-up-test"));
+            let state = ProfileCredit {
+                db: db.clone(),
+                kms: kms.clone(),
+            };
+            let account = "acct_Synthetic";
+            let route =
+                json!([{"firm": firm, "state": "NV", "account": account, "dedicated": true}]);
+            std::env::set_var("NAVIGATOR_STRIPE_TRUST_ROUTES", route.to_string());
+            let dri = store::firms::memberships_for_firm(&db, firm)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.is_dri && row.membership == store::firms::FirmMembership::Admin)
+                .unwrap();
+            firm_secrets::put(
+                &db,
+                firm_secrets::SecretPutRequest {
+                    actor_role: Role::Admin,
+                    actor_person_id: Some(dri.person_id),
+                    firm_id: firm,
+                    provider: IntegrationProvider::Stripe,
+                    kind: IntegrationSecretKind::StripeNevadaAppKey,
+                    value: "rk_test_example",
+                },
+                kms.as_ref(),
+            )
+            .await
+            .unwrap();
+            Mock::given(path("/v1/account"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": account})))
+                .mount(&server)
+                .await;
+            let submit = async |dollars: i64| {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::HOST, "www.example.test".parse().unwrap());
+                let response = profile_top_up(
+                    State(state.clone()),
+                    Extension(session.clone()),
+                    Extension(brand),
+                    headers,
+                    Form(ProfileTopUp { dollars }),
+                )
+                .await;
+                let location = response.headers()[header::LOCATION].to_str().unwrap();
+                location.to_owned()
+            };
+            // Stripe has no answer yet: the reserved Purchase is kept.
+            assert!(submit(15).await.contains("top_up=unavailable"));
+            assert!(submit(16).await.contains("top_up=open"));
+            let purchase: Uuid = sqlx::query_scalar("SELECT id FROM purchase")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            let checkout = "https://checkout.stripe.com/c/pay/cs_test_synthetic";
+            let answer = |status: &str| {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "cs_test_synthetic", "status": status, "payment_status": "unpaid",
+                    "livemode": false, "client_reference_id": purchase, "url": checkout,
+                }))
+            };
+            Mock::given(path("/v1/checkout/sessions"))
+                .respond_with(answer("open"))
+                .mount(&server)
+                .await;
+            assert_eq!(submit(15).await, checkout);
+
+            let waiting = credit_top_ups::get(&pg, purchase).await.unwrap().unwrap();
+            let mut elsewhere = waiting.clone();
+            elsewhere.account_id = "acct_Another".into();
+            let refused = refresh(&db, &pg, kms.as_ref(), &elsewhere).await;
+            assert!(matches!(refused, Err(TopUpRefusal::Stripe)));
+            Mock::given(path("/v1/checkout/sessions/cs_test_synthetic"))
+                .respond_with(answer("expired"))
+                .mount(&server)
+                .await;
+            let expired = refresh(&db, &pg, kms.as_ref(), &waiting).await;
+            assert!(matches!(expired, Ok(false)));
+            let closed = credit_top_ups::get(&pg, purchase).await.unwrap().unwrap();
+            assert!(closed.state != "invoiced" && closed.state != "active");
+            std::env::remove_var("NAVIGATOR_STRIPE_TRUST_ROUTES");
+        })
+        .await;
+    }
 }

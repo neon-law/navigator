@@ -191,3 +191,26 @@ pub struct ContingencyTier {
     pub stage: String,
     pub fee_bps: i32,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ClaimBilling;
+
+    fn label(filing: &str, status: &str) -> Option<&'static str> {
+        let claim: ClaimBilling = serde_json::from_value(serde_json::json!({
+            "project": "sample-estate", "id": uuid::Uuid::nil(), "benefit": "Consultation",
+            "performed_on": "2030-01-02", "status": status, "net_cash_received_cents": 0,
+            "filing": {"status": filing, "destination": "Plan portal", "filer": "Firm"},
+        }))
+        .unwrap();
+        claim.filing_label()
+    }
+
+    #[test]
+    fn a_claim_label_says_when_it_can_be_filed_and_when_that_window_has_closed() {
+        assert_eq!(label("accruing", "completed"), Some("Accruing"));
+        assert_eq!(label("ready", "completed"), Some("Fileable"));
+        assert_eq!(label("ready", "scheduled"), None);
+        assert_eq!(label("expired", "completed"), Some("Filing window expired"));
+    }
+}

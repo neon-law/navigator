@@ -1368,4 +1368,28 @@ mod tests {
             })
         ));
     }
+
+    /// A rerun finds the subnet it made before and carries on.
+    #[tokio::test]
+    async fn an_existing_subnetwork_is_already_converged() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/compute/v1/projects/p/regions/us-west4/subnetworks"))
+            .respond_with(ResponseTemplate::new(409))
+            .expect(1)
+            .mount(&server)
+            .await;
+        super::ensure_named_subnetwork(&client_for(&server), "p", "us-west4", "n", "s")
+            .await
+            .unwrap();
+    }
+
+    /// A router that names no network is never taken for the expected one.
+    #[test]
+    fn a_router_without_a_network_does_not_match() {
+        let expected = json!({"network": "projects/p/global/networks/n"});
+        assert!(super::network_matches(&expected, &expected));
+        assert!(!super::network_matches(&json!({}), &expected));
+        assert!(!super::network_matches(&json!({}), &json!({})));
+    }
 }

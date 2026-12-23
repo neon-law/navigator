@@ -705,4 +705,18 @@ mod tests {
             })
         ));
     }
+
+    /// A version that comes back without its data reads as no value, not as an empty one.
+    #[tokio::test]
+    async fn a_version_without_payload_data_reads_as_no_value() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "payload": {}
+            })))
+            .mount(&server)
+            .await;
+        let read = access_version(&client(&server), "example-proj", "sample", "latest").await;
+        assert!(read.unwrap().is_none());
+    }
 }

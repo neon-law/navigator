@@ -151,3 +151,59 @@ fn pinned_versions<'a>(sources: &'a [String], code: &'a str) -> impl Iterator<It
         (clause == code).then(|| version.parse().ok()).flatten()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use store::test_support::{
+        hide_table, restore_table, seed_firm_with_new_brand, seed_project_on_firm,
+        seed_unpinned_project_template,
+    };
+
+    /// A Template whose body cannot be read is counted, not silently dropped, and an unreadable ledger is an error
+    /// rather than an empty list.
+    #[tokio::test]
+    async fn an_unreadable_template_is_counted_and_an_unreadable_ledger_is_an_error() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "clause-usage").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Clause matter").await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            seed_unpinned_project_template(
+                &db,
+                matter.id,
+                "sample-letter",
+                "Letter",
+                "person",
+                None,
+            )
+            .await;
+            let storage: Arc<dyn cloud::StorageService> =
+                Arc::new(store::test_support::MemoryStorage::default());
+            let usage = || {
+                read(
+                    &db,
+                    &storage,
+                    Some(lawyer),
+                    store::persons::Role::Admin,
+                    "governing_law",
+                )
+            };
+            let read = usage().await.unwrap();
+            assert_eq!(read.unreadable_templates, 1);
+            assert!(read.versions.is_empty());
+            for table in ["notation", "template"] {
+                hide_table(&pg, table).await;
+                assert!(usage().await.is_err());
+                restore_table(&pg, table).await;
+            }
+        })
+        .await;
+    }
+}

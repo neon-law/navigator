@@ -556,4 +556,21 @@ mod tests {
         // LAW-319: one "Questionnaire" heading, not the page's and the demo's.
         assert_eq!(out.matches(">Questionnaire</h2>").count(), 1, "{out}");
     }
+
+    /// A Draft with an unknown Clause still opens as written, and its declared workflow is drawn.
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_draft_with_an_unknown_clause_shows_its_source_and_workflow() {
+        let source = "---\ntitle: Letter\nclauses: {}\nworkflow:\n  BEGIN:\n    intake_submitted: END\n  END: {}\n---\n\n\
+                      # I. Scope\n\n{{> synthetic_absent}}\n";
+        assert!(rules::clauses::compile(source).is_err());
+        let content = project_draft_source(source);
+        assert_eq!(content.title, "Letter");
+        assert!(content.stage_html.contains("synthetic_absent"));
+        assert_eq!(content.demo_workflow[0].name, "BEGIN");
+        assert_eq!(
+            content.demo_workflow[0].transitions,
+            [("intake_submitted".to_owned(), "END".to_owned())]
+        );
+    }
 }

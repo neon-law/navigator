@@ -1785,4 +1785,80 @@ mod tests {
             format!("Shares:{signer} done")
         );
     }
+
+    const TABLE: &str = "| Service | Fee |\n| --- | --- |\n| Filing | $200 |\n";
+
+    /// A table Word merged, nested, or split into more than a paragraph per cell has no Markdown form, so it is
+    /// refused rather than flattened.
+    #[test]
+    fn a_table_markdown_cannot_hold_is_refused() {
+        const EXTRA: &str = "<w:p><w:r><w:t>More</w:t></w:r></w:p>";
+        for (from, to) in [
+            ("</w:tc>", format!("{EXTRA}</w:tc>")),
+            ("</w:tr>", format!("<w:tc>{EXTRA}</w:tc></w:tr>")),
+            ("<w:tc>", "<w:tc><w:vMerge/>".to_string()),
+        ] {
+            let docx = export_then_edit(TABLE, |document| {
+                *document = replace_paragraph_text(document, from, &to);
+            });
+            assert!(matches!(
+                plan_import(TABLE, TABLE.as_bytes(), &docx),
+                Err(ImportError::UnsupportedTable)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_column_added_to_every_row_widens_the_markdown_table() {
+        let docx = export_then_edit(TABLE, |document| {
+            *document = document.replace(
+                "</w:tr>",
+                "<w:tc><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:tc></w:tr>",
+            );
+        });
+        let (_, applied) = dry_run_import(TABLE, TABLE.as_bytes(), &docx).unwrap();
+        assert_eq!(applied.lines().nth(1), Some("| --- | --- | --- |"));
+        assert_eq!(applied.lines().nth(2), Some("| Filing | $200 | Note |"));
+    }
+
+    #[test]
+    fn a_plan_past_the_end_of_the_template_is_refused() {
+        let plan = ImportPlan {
+            template_path: "t.md".into(),
+            hunks: vec![Hunk {
+                source: 0..99,
+                kind: HunkKind::Deleted { old: "one".into() },
+            }],
+        };
+        assert!(matches!(
+            apply_import("one\n", &plan),
+            Err(ImportError::HunkOutOfBounds)
+        ));
+    }
+
+    /// A comments part cut short still refuses the import; it lists the comments it could read.
+    #[test]
+    fn a_truncated_comments_part_lists_only_whole_comments() {
+        let whole = "<w:comment w:id=\"1\" w:author=\"Sample\"><w:p><w:r><w:t>One</w:t></w:r></w:p></w:comment>";
+        let anchors = std::collections::HashMap::new();
+        let read = |tail: &str| {
+            let docx =
+                with_comment_part(&export_then_edit(TABLE, |_| {}), &format!("{whole}{tail}"));
+            super::read_comments(&docx, &anchors)
+        };
+        for tail in ["<w:comment w:id=\"2\"", "<w:comment w:id=\"2\"><w:p>"] {
+            let comments = read(tail);
+            assert_eq!(comments.len(), 1);
+            assert_eq!(comments[0].text, "One");
+        }
+        assert!(super::read_comments(b"not a package", &anchors).is_empty());
+    }
+
+    #[test]
+    fn accepted_text_reads_paragraphs_past_other_markup() {
+        let docx = export_then_edit("One.\n\nTwo.\n", |document| {
+            *document = document.replacen("<w:p>", "<w:permStart w:id=\"1\"/><w:p>", 1);
+        });
+        assert_eq!(super::accepted_text(&docx).unwrap(), "One.\nTwo.");
+    }
 }

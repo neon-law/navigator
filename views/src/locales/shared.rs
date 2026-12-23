@@ -457,4 +457,11 @@ mod tests {
             "text {unclosed"
         );
     }
+
+    #[test]
+    fn a_document_that_is_not_a_catalog_is_refused_by_name() {
+        assert!(SharedCatalog::parse("- one\n- two\n")
+            .unwrap_err()
+            .starts_with("shared: "));
+    }
 }

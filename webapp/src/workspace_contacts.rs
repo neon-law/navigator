@@ -1005,6 +1005,32 @@ mod tests {
             assert_eq!(by_phone.sections[0].contacts[0].name, "Dana Doe");
             let elsewhere = load("project=another-matter").await.unwrap();
             assert!(elsewhere.sections.is_empty() && elsewhere.total == 0);
+
+            // An organization's phone reads from its own record, and matters list by name.
+            sqlx::query("UPDATE entity SET phone = '+17025550177' WHERE id = $1")
+                .bind(court)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let earlier = seed_project_on_firm(&db, Some(firm), "A first matter").await;
+            store::projects::designate_dri(
+                &db,
+                earlier.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            reference(&db, earlier.id, Party::entity(court), "court")
+                .await
+                .unwrap();
+            let both = load("").await.unwrap();
+            assert_eq!(both.sections.len(), 2);
+            assert_eq!(both.sections[0].contacts.len(), 1);
+            assert_eq!(
+                both.sections[0].contacts[0].phone.as_deref(),
+                Some("+17025550177")
+            );
         })
         .await;
     }

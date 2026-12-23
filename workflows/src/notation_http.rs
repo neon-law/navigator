@@ -850,4 +850,50 @@ END: {}
             .unwrap();
         assert_eq!(s.as_str(), "client_email");
     }
+
+    #[tokio::test]
+    async fn an_unreachable_or_unreadable_worker_is_a_transport_error() {
+        let start = |runtime: NotationHttpRuntime| async move {
+            runtime
+                .start(MachineKind::Workflow, N7, &spec())
+                .await
+                .map(drop)
+        };
+        let refused = |result: Result<(), WorkflowRuntimeError>| {
+            assert!(matches!(result, Err(WorkflowRuntimeError::Transport(_))));
+        };
+        let closed = || NotationHttpRuntime::new("http://127.0.0.1:1", "notation");
+        refused(start(closed()).await);
+        let context = SignalContext {
+            acting_person_id: PERSON,
+        };
+        refused(
+            closed()
+                .back(MachineKind::Questionnaire, N7, context)
+                .await
+                .map(drop),
+        );
+        assert!(closed()
+            .current_state(MachineKind::Workflow, N7)
+            .await
+            .is_none());
+
+        let broker = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&broker)
+            .await;
+        let garbled = NotationHttpRuntime::new(broker.uri(), "notation");
+        refused(
+            garbled
+                .back(MachineKind::Questionnaire, N7, context)
+                .await
+                .map(drop),
+        );
+        assert!(garbled
+            .current_state(MachineKind::Workflow, N7)
+            .await
+            .is_none());
+        assert!(garbled.events(MachineKind::Workflow, N7).await.is_empty());
+    }
 }

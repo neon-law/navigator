@@ -403,3 +403,25 @@ pub async fn expire_stripe_checkout(
     .ok_or(PurchaseError::NotFound)?;
     from_row(&row)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Cadence, PurchaseState};
+
+    #[test]
+    fn a_stored_state_or_cadence_reads_back_and_an_unknown_state_is_refused() {
+        for state in [
+            PurchaseState::Complimentary,
+            PurchaseState::Invoicing,
+            PurchaseState::Invoiced,
+            PurchaseState::Active,
+            PurchaseState::Expired,
+        ] {
+            assert_eq!(PurchaseState::parse(state.as_str()).unwrap(), state);
+        }
+        for cadence in [Cadence::Once, Cadence::Month, Cadence::Year] {
+            assert_eq!(Cadence::parse(cadence.as_str()), cadence);
+        }
+        assert!(PurchaseState::parse("refunded").is_err());
+    }
+}

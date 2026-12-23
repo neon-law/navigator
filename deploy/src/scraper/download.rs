@@ -640,4 +640,42 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
     }
+
+    impl DownloadSink {
+        /// The same staged bytes behind a handle that refuses every write.
+        pub(crate) fn read_only(self) -> Self {
+            let file = std::fs::File::open(&self.part_path).expect("the part file opens");
+            Self { file, ..self }
+        }
+    }
+
+    /// A part file that stops accepting writes fails by its own path, and the
+    /// bytes already staged stay where a later run resumes them.
+    #[test]
+    fn a_part_file_that_refuses_writes_is_named_and_keeps_its_bytes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let part = root.path().join(format!("{}.part", staging_name(&key())));
+        let mut sink =
+            DownloadSink::open(root.path(), root.path().join("final.pdf"), key()).unwrap();
+        sink.extend(b"%PDF-").unwrap();
+        let mut sink = sink.read_only();
+        assert!(matches!(
+            sink.extend(b"1.7"),
+            Err(DownloadError::Io { path, .. }) if path == part
+        ));
+        assert!(matches!(
+            sink.restart(),
+            Err(DownloadError::Io { path, .. }) if path == part
+        ));
+        assert_eq!(sink.resume_offset(), 5);
+        assert_eq!(std::fs::read(&part).unwrap(), b"%PDF-");
+        let mut write_only = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&part)
+            .unwrap();
+        assert!(matches!(
+            super::read_chunks(&mut write_only),
+            Err(DownloadError::Io { .. })
+        ));
+    }
 }

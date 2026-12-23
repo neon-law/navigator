@@ -1415,4 +1415,158 @@ pub(crate) mod drawer_tests {
         })
         .await;
     }
+
+    /// A deadline's drawer saves what it can hold, refuses the rest before
+    /// anything changes, and never reads a failed store as an empty one.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One appearance walked through every field of its drawer.
+    async fn a_deadline_edit_saves_its_owner_length_and_authority_or_refuses() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Edited matter",
+                "edit-lawyer@example.test",
+            )
+            .await;
+            let lawyer = session.person_id.unwrap();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let new = new_deadline(project.id, ("consult", "hearing"), "2031-03-10T14:00:00Z");
+            let row = store::project_deadlines::create(&db, &new).await.unwrap();
+            let item = ("deadline", row.id);
+            let read = || async {
+                store::project_deadlines::find_by_id(&db, row.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+            for (body, reason) in [
+                ("title=Edited&date=2031-03-11&time=09:00&owner=someone", "on this matter"),
+                (
+                    "title=Edited&date=2031-03-11&time=09:00&owner=0190a5b0-0000-7000-8000-000000000001",
+                    "on this matter",
+                ),
+                ("title=Edited&date=2031-03-11&time=09:00&duration=1441", "1 to 1440"),
+                ("title=Edited&date=2031-03-11&time=09:00&duration=long", "1 to 1440"),
+                ("title=Edited&date=2031-03-11", "needs a time"),
+                ("title=Edited&date=2031-03-11&time=noon", "time could not be read"),
+                ("title=Edited&date=soon", "date could not be read"),
+                ("title=Edited", "needs a date"),
+            ] {
+                let refused = save(&state, &session, item, body).await;
+                assert!(matches!(
+                    refused,
+                    Err(ApiError::DeadlineInvalid(message)) if message.contains(reason)
+                ));
+            }
+            assert_eq!(read().await.title.as_deref(), Some("Synthetic item"));
+
+            let body: &'static str = Box::leak(
+                format!(
+                    "title=Edited&date=2031-03-11&time=09:00&duration=45&location=Room+1&owner={lawyer}\
+                     &authority_kind=court_order&authority=Synthetic+order&effort_hours=2"
+                )
+                .into_boxed_str(),
+            );
+            for _ in 0..2 {
+                save(&state, &session, item, body).await.unwrap();
+                let saved = read().await;
+                assert_eq!(saved.owner_person_id, Some(lawyer));
+                assert_eq!(saved.authority_kind, "court_order");
+                assert_eq!(saved.authority, "Synthetic order");
+                assert_eq!(saved.effort_minutes, 120);
+                let length = saved.hearing.unwrap().duration_minutes;
+                assert_eq!(length.map(std::num::NonZeroU32::get), Some(45));
+            }
+            sqlx::query("UPDATE project_deadlines SET effort_source=NULL WHERE id=$1")
+                .bind(row.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(page(&state, &session, "deadline", row.id).await.contains("2 h"));
+
+            // An appearance changed to a filing leaves the hearing calendar.
+            let filing = "title=Edited&date=2031-03-12&all_day=1&category=court&owner=";
+            save(&state, &session, item, filing).await.unwrap();
+            let saved = read().await;
+            assert_eq!(saved.calendar_role, "firm");
+            assert_eq!(saved.owner_person_id, None);
+            assert!(saved.due_on.unwrap().cutoff.is_none());
+
+            store::test_support::hide_table(&pg, "project_deadlines").await;
+            let unread = show(
+                State(state.clone()),
+                LawyerSession(session.clone()),
+                Path(("deadline".into(), row.id)),
+            )
+            .await;
+            let unsaved = save(&state, &session, item, filing).await;
+            store::test_support::restore_table(&pg, "project_deadlines").await;
+            assert!(matches!(unread, Err(ApiError::Db(_))));
+            assert!(matches!(unsaved, Err(ApiError::Db(_))));
+
+            // A deadline deletes to a cancelled row, and the drawer closes.
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::REFERER,
+                "http://localhost/app/calendar?mode=week&item=deadline:1".parse().unwrap(),
+            );
+            for _ in 0..2 {
+                let closed = Box::pin(delete(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    Path(("deadline".into(), row.id)),
+                    headers.clone(),
+                ))
+                .await
+                .unwrap();
+                assert_eq!(closed.headers()[header::LOCATION], "/app/calendar?mode=week");
+                assert_eq!(read().await.status, store::project_deadlines::STATUS_CANCELLED);
+            }
+        })
+        .await;
+    }
+
+    /// A task's assignee is someone on its matter, and a refused assignment is
+    /// reported.
+    #[tokio::test]
+    async fn a_task_is_assigned_only_to_someone_on_its_matter() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Assigned matter",
+                "assign-lawyer@example.test",
+            )
+            .await;
+            let lawyer = session.person_id.unwrap();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let task = store::tasks::create(&pg, project.id, lawyer, &new_task("Synthetic task"))
+                .await
+                .unwrap();
+            let item = ("task", task.id);
+            let refused = save(&state, &session, item, "title=Renamed&owner=someone").await;
+            assert!(matches!(refused, Err(ApiError::DeadlineInvalid(_))));
+            let kept = store::tasks::find_by_id(&pg, task.id).await.unwrap();
+            assert_eq!(kept.title, "Synthetic task");
+            let body: &'static str =
+                Box::leak(format!("title=Renamed&owner={lawyer}").into_boxed_str());
+            for _ in 0..2 {
+                save(&state, &session, item, body).await.unwrap();
+                let saved = store::tasks::find_by_id(&pg, task.id).await.unwrap();
+                assert_eq!(saved.assignee_id, Some(lawyer));
+            }
+            store::test_support::hide_table(&pg, "project_task").await;
+            let unread = save(&state, &session, item, body).await;
+            store::test_support::restore_table(&pg, "project_task").await;
+            assert!(matches!(unread, Err(ApiError::NotFound)));
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_calendar_link_without_a_day_opens_the_calendar_itself() {
+        assert_eq!(
+            google_href(Some("sample"), None).as_deref(),
+            Some("https://calendar.google.com/calendar/r?cid=sample")
+        );
+    }
 }

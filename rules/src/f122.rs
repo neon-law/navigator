@@ -422,4 +422,11 @@ mod tests {
         assert_eq!(violations[0].line, 1, "{violations:?}");
         assert_eq!(F122QuestionnaireStateIsRead.code(), "N122");
     }
+
+    #[test]
+    fn a_questionnaire_this_rule_cannot_read_is_left_to_the_shape_rule() {
+        assert!(F122QuestionnaireStateIsRead
+            .lint(&file("---\ntitle: T\nquestionnaire: 7\n---\n\nBody.\n"))
+            .is_empty());
+    }
 }

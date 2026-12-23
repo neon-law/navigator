@@ -1730,4 +1730,12 @@ mod tests {
         );
         assert!(!is_court_hearing("filing", Some(Category::Court)));
     }
+
+    #[test]
+    fn an_estimate_names_its_source_and_a_status_conference_names_itself() {
+        assert_eq!(EffortSource::CategoryDefault.label(), "Category default");
+        assert_eq!(EffortSource::Entered.label(), "Entered estimate");
+        let title = default_calendar_title("firm", "court_rule", Some(Category::StatusConference));
+        assert!(title.contains("STATUS CONFERENCE"));
+    }
 }

@@ -338,4 +338,16 @@ mod tests {
             "a leap-second civil clock needs explicit supported conversion semantics"
         );
     }
+
+    #[test]
+    fn an_unambiguous_clock_still_refuses_an_offset_the_zone_does_not_use() {
+        let mut input = local(2007, 7, 4, 12, 0);
+        input.offset_seconds = Some(-18_000);
+        assert!(matches!(
+            BirthTime::Exact(input.clone()).resolve(),
+            Err(BirthTimeError::OffsetMismatch)
+        ));
+        input.offset_seconds = Some(-14_400);
+        assert!(BirthTime::Exact(input).resolve().is_ok());
+    }
 }

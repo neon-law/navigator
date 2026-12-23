@@ -642,4 +642,21 @@ mod tests {
         assert!(missing.contains(&"custom_yes_no__item_4_petitioner"));
         assert!(!missing.contains(&"custom_yes_no__item_2_order_yes"));
     }
+
+    #[test]
+    fn a_separate_residence_is_listed_and_not_marked_the_same() {
+        let out = form_answers(
+            CONFIDENTIAL_INFORMATION,
+            &[],
+            &answers(&[
+                (HOME[0].basis, "separate"),
+                (HOME[0].residence, "4 Example Way"),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(out[HOME[0].listed], "yes");
+        assert_eq!(out[HOME[0].residence], "4 Example Way");
+        assert!(!out.contains_key(HOME[0].same));
+    }
 }

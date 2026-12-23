@@ -77,3 +77,19 @@ pub struct CredentialEdit {
     pub status: CredentialStatus,
     pub license_url: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::CredentialStatus;
+
+    #[test]
+    fn a_credential_status_round_trips_and_an_unrecognized_one_is_refused() {
+        for status in ["active", "inactive", "unknown"] {
+            assert_eq!(
+                CredentialStatus::parse(status).map(CredentialStatus::as_str),
+                Some(status)
+            );
+        }
+        assert_eq!(CredentialStatus::parse("suspended"), None);
+    }
+}

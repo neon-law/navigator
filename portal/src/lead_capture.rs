@@ -1256,4 +1256,19 @@ mod tests {
             axum::http::StatusCode::INTERNAL_SERVER_ERROR
         );
     }
+
+    /// Without the cookie layer no form token can be minted, so no page is served.
+    #[tokio::test]
+    async fn a_page_without_a_cookie_jar_is_refused() {
+        let state = (SessionStore::new("synthetic"), false);
+        let app = Router::new()
+            .route("/", axum::routing::get(|| async { "page" }))
+            .layer(axum::middleware::from_fn_with_state(
+                state,
+                inject_page_context,
+            ));
+        let request = HttpRequest::get("/").body(Body::empty()).unwrap();
+        let refused = app.oneshot(request).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 }

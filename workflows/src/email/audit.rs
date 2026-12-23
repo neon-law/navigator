@@ -179,4 +179,19 @@ mod tests {
         assert_eq!(person_uuid(Some("not-a-person")), None);
         assert_eq!(person_uuid(None), None);
     }
+
+    #[tokio::test]
+    async fn a_message_already_sent_stays_sent_when_its_audit_row_is_refused() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::test_support::refuse_writes(&pg, "sent_email").await;
+            let sent = logging()
+                .send(OutboundEmail::new("sample@example.com", "s", "b"))
+                .await;
+            store::test_support::accept_writes(&pg, "sent_email").await;
+            assert!(sent.is_ok());
+            assert!(store::sent_emails::all().await.unwrap().is_empty());
+        })
+        .await;
+    }
 }

@@ -558,4 +558,21 @@ mod tests {
         std::env::remove_var("DESCRYBE_API_KEY");
         assert!(SearchBackends::from_env().legal_aid.is_none());
     }
+
+    #[tokio::test]
+    async fn an_unreachable_provider_reads_as_a_search_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let terms = SearchTerms::new("lease", 3).unwrap();
+        let case_law = CourtListener::new(closed.clone(), None)
+            .search(&terms)
+            .await;
+        assert!(case_law
+            .unwrap_err()
+            .0
+            .contains("CourtListener request failed"));
+        let legal_aid = Descrybe::new(closed, "sample".into()).search(&terms).await;
+        assert!(legal_aid.unwrap_err().0.contains("Descrybe request failed"));
+    }
 }
