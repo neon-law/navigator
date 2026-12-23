@@ -735,7 +735,8 @@ mod tests {
                     let slack =
                         crate::SlackBotClient::with_base_url("synthetic", "http://127.0.0.1:1");
                     let found = ["the WAL archive slot is inactive".to_owned()];
-                    alert(&slack, "C000FIXTURE", checked_at, &found).await
+                    let (text, key, day) = notice(&found, checked_at).unwrap();
+                    alert(&slack, "C000FIXTURE", &text, &key, day).await
                 })
                 .unwrap();
             dbos.launch().await.unwrap();
