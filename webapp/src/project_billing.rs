@@ -544,8 +544,7 @@ pub struct GenerateInvoiceView {
     /// time — the preview shows the fee as one line, not the covered hours.
     pub flat_fee: bool,
     /// When the compose is refused by rule rather than by emptiness, the
-    /// sentence that says why — the flat fee already billed, a future-dated
-    /// expense — rendered in place of the default empty-state copy.
+    /// reason shown in the empty state or the confirmation step.
     #[serde(default)]
     pub note: Option<String>,
     /// The fingerprint of THIS compose. The confirm step carries it back,
@@ -1702,9 +1701,18 @@ fn advance_deposit_form(code: &str, csrf: &str, advance: &AdvanceDepositView) ->
 /// draft is unsent, but this step says where the money will land before it
 /// is created.
 fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Element {
+    let destination = generate.trust_state.as_deref().map(|state| {
+        if state == "CA" {
+            "California IOLTA"
+        } else {
+            state
+        }
+    });
     rsx! {
         p { class: "nav-muted",
-            {if generate.stripe_iolta == Some(true) {
+            {if let Some(note) = generate.note.as_deref() {
+                note
+            } else if generate.stripe_iolta == Some(true) {
                 "This creates an unsent Stripe draft collected into the trust account below. Earned fees then move from trust to Operating."
             } else {
                 "No trust account receives this matter's payments: link the state's IOLTA, or, by exception, approve the Firm's Operating account for earned work with a reason."
@@ -1718,7 +1726,9 @@ fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Eleme
                 ul { for invoice in generate.open_invoices.iter() { li { "{invoice}" } } }
             }
         }
-        if let Some(state)=&generate.trust_state { p { strong { "Trust destination: {state}" } } }
+        if let Some(destination) = destination {
+            p { strong { "Trust destination: {destination}" } }
+        }
         div { class: "nav-table-wrap",
             table { class: "nav-table matter-billing-generate-preview",
                 thead {
@@ -2209,46 +2219,36 @@ pub(crate) async fn read_generate(
     let pending = store::billing_batches::pending_for_project(pg, project_id)
         .await
         .map_err(server_error)?;
-    let route = firm_secrets::stripe_trust_route(application_store, project)
-        .await
-        .map_err(server_error)?;
-    if pending.as_ref().is_some_and(|batch| {
-        batch.stripe_account_id.is_none()
-            || (batch.destination_approval_id.is_none()
-                && !firm_secrets::stripe_batch_matches_route(batch, route.as_ref()))
-    }) {
-        return Ok(GenerateInvoiceView {
-            note: Some(
-                "Review the existing draft and its payment destination before collection.".into(),
-            ),
-            ..Default::default()
-        });
-    }
-    let operating = pending
-        .as_ref()
-        .is_some_and(|batch| batch.destination_approval_id.is_some());
-    let kind = route.as_ref().filter(|_| !operating).map_or(
-        firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
-        firm_secrets::TrustRoute::credential_kind,
-    );
-    if !firm_secrets::stripe_credential_configured(application_store, firm, kind)
-        .await
-        .map_err(server_error)?
-    {
-        return Ok(GenerateInvoiceView {
-            note: Some("Configure the Firm credential for the selected Stripe account before creating a draft.".into()),
-            ..Default::default()
-        });
-    }
-    let stripe_iolta = Some(
-        pending
-            .as_ref()
-            .map_or(route.is_some(), |batch| batch.stripe_iolta),
-    );
-    // A pending batch is the matter's open invoice intent: its frozen lines
-    // and total are what the next raise sends, whatever was logged since —
-    // new work composes the NEXT batch, never this one.
+    // A pending batch resumes its frozen lines and destination.
     if let Some(batch) = pending {
+        let route = firm_secrets::stripe_trust_route(application_store, project)
+            .await
+            .map_err(server_error)?;
+        let operating = batch.destination_approval_id.is_some();
+        if batch.stripe_account_id.is_none()
+            || (!operating && !firm_secrets::stripe_batch_matches_route(&batch, route.as_ref()))
+        {
+            return Ok(GenerateInvoiceView {
+                note: Some(
+                    "Review the existing draft and its payment destination before collection."
+                        .into(),
+                ),
+                ..Default::default()
+            });
+        }
+        let kind = route.as_ref().filter(|_| !operating).map_or(
+            firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
+            firm_secrets::TrustRoute::credential_kind,
+        );
+        if !firm_secrets::stripe_credential_configured(application_store, firm, kind)
+            .await
+            .map_err(server_error)?
+        {
+            return Ok(GenerateInvoiceView {
+                note: Some("Configure the Firm credential for the selected Stripe account before creating a draft.".into()),
+                ..Default::default()
+            });
+        }
         let mut lines = Vec::new();
         if let serde_json::Value::Array(items) = &batch.line_items {
             for item in items {
@@ -2278,7 +2278,7 @@ pub(crate) async fn read_generate(
             // A pending batch is frozen: its lines and total are what the
             // next raise sends, so there is nothing fresh to fingerprint.
             digest: String::new(),
-            stripe_iolta,
+            stripe_iolta: Some(batch.stripe_iolta),
             trust_state: batch.trust_state,
             advance: None,
             ..GenerateInvoiceView::default()
@@ -2401,6 +2401,36 @@ pub(crate) async fn read_generate(
             });
         }
     }
+    let firm_secrets::InvoiceTrustRoute {
+        route,
+        requires_california,
+    } = firm_secrets::stripe_invoice_trust_route(
+        application_store,
+        project,
+        !unbilled_costs.is_empty(),
+    )
+    .await
+    .map_err(server_error)?;
+    let kind = route.as_ref().map_or(
+        firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
+        firm_secrets::TrustRoute::credential_kind,
+    );
+    if !firm_secrets::stripe_credential_configured(application_store, firm, kind)
+        .await
+        .map_err(server_error)?
+    {
+        let message = if requires_california {
+            firm_secrets::CALIFORNIA_IOLTA_REQUIRED
+        } else {
+            "Configure the Firm credential for the selected Stripe account before creating a draft."
+        };
+        return Ok(GenerateInvoiceView {
+            note: Some(message.into()),
+            ..Default::default()
+        });
+    }
+    let note = (requires_california && route.is_none())
+        .then(|| firm_secrets::CALIFORNIA_IOLTA_REQUIRED.to_owned());
     let digest = store::billing_batches::invoice_destination_digest(
         store::billing_batches::preview_digest(&entries, &unbilled_costs, flat_fee_cents),
         Some(route.is_some()),
@@ -2467,9 +2497,9 @@ pub(crate) async fn read_generate(
         total: crate::portal_project_detail::format_usd(total_cents),
         resuming: false,
         flat_fee: flat_fee_cents.is_some(),
-        note: None,
+        note,
         digest,
-        stripe_iolta,
+        stripe_iolta: Some(route.is_some()),
         trust_state: route.map(|route| route.state),
         advance,
         held: left_off,
@@ -3449,7 +3479,7 @@ mod tests {
             "missing the trust explanation"
         );
         assert!(
-            html.contains("Trust destination: CA"),
+            html.contains("California IOLTA"),
             "missing the trust destination"
         );
         assert!(

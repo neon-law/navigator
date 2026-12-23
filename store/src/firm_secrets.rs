@@ -794,9 +794,38 @@ pub async fn stripe_trust_route(
     application_store: &ApplicationStore,
     project: &crate::projects::Project,
 ) -> Result<Option<TrustRoute>, SecretStoreError> {
+    Ok(
+        stripe_invoice_trust_route(application_store, project, false)
+            .await?
+            .route,
+    )
+}
+
+/// The configuration needed to collect California Project Costs through trust.
+pub const CALIFORNIA_IOLTA_REQUIRED: &str =
+    "Configure the California IOLTA route before billing these expenses through trust.";
+
+pub struct InvoiceTrustRoute {
+    pub route: Option<TrustRoute>,
+    pub requires_california: bool,
+}
+
+/// Resolve the trust destination for a new invoice. California Project Costs
+/// require the exact California route, even when Nevada serves other invoices.
+pub async fn stripe_invoice_trust_route(
+    application_store: &ApplicationStore,
+    project: &crate::projects::Project,
+    includes_costs: bool,
+) -> Result<InvoiceTrustRoute, SecretStoreError> {
     let state = governing_state(application_store, project).await?;
     let config = std::env::var("NAVIGATOR_STRIPE_TRUST_ROUTES").ok();
-    trust_route(project.firm_id, state.as_deref(), config.as_deref())
+    let requires_california = includes_costs && state.as_deref() == Some("CA");
+    let route = trust_route(project.firm_id, state.as_deref(), config.as_deref())?
+        .filter(|route| !requires_california || route.state == "CA");
+    Ok(InvoiceTrustRoute {
+        route,
+        requires_california,
+    })
 }
 
 #[cfg(test)]

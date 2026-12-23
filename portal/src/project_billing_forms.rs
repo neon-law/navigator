@@ -2435,6 +2435,7 @@ fn flash_for_invoice(
         InvoiceGenerationError::StripeUnavailable => {
             "Stripe billing is unavailable for this Firm and jurisdiction.".to_string()
         }
+        InvoiceGenerationError::CaliforniaIoltaRouteMissing => error.to_string(),
         InvoiceGenerationError::Destination(error) => error.to_string(),
         InvoiceGenerationError::InvalidAdvance => "Enter a description and a positive USD amount for the advance deposit.".to_owned(),
         InvoiceGenerationError::NothingToInvoice => {

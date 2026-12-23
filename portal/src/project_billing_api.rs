@@ -213,6 +213,8 @@ pub(crate) struct InvoiceReceipt {
 pub(crate) enum InvoiceGenerationError {
     #[error("the Firm has no usable Stripe billing credential for this route")]
     StripeUnavailable,
+    #[error("{}", store::firm_secrets::CALIFORNIA_IOLTA_REQUIRED)]
+    CaliforniaIoltaRouteMissing,
     #[error(transparent)]
     Destination(#[from] invoice_destinations::DestinationError),
     #[error(
@@ -401,13 +403,12 @@ pub(crate) async fn generate_invoice(
         )
         .await;
     }
-    let route = store::firm_secrets::stripe_trust_route(application_store, &project)
-        .await
-        .map_err(|_| InvoiceGenerationError::StripeUnavailable)?;
-
     // A pending batch is the matter's open invoice intent: the retry resumes
     // that exact batch, pinned to the destination it was created with.
     if let Some(batch) = billing_batches::pending_for_project(pg, project_id).await? {
+        let route = store::firm_secrets::stripe_trust_route(application_store, &project)
+            .await
+            .map_err(|_| InvoiceGenerationError::StripeUnavailable)?;
         let operating = batch.destination_approval_id.is_some();
         if batch.stripe_account_id.is_none()
             || (!operating
@@ -468,6 +469,37 @@ pub(crate) async fn generate_invoice(
     if compose.total_cents == 0 {
         return Err(InvoiceGenerationError::NothingToInvoice);
     }
+    // Every invoice collects into the matter's state IOLTA; earned money then moves IOLTA → Operating. Operating
+    // is the exception: a firm lawyer on the matter asks for it with a reason, recorded as the approval, and never
+    // for a flat fee that may be unearned.
+    let operating = input
+        .operating_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(|reason| invoice_destinations::OperatingRequest {
+            reason: reason.to_owned(),
+        });
+    let store::firm_secrets::InvoiceTrustRoute {
+        route,
+        requires_california,
+    } = store::firm_secrets::stripe_invoice_trust_route(
+        application_store,
+        &project,
+        !unbilled_costs.is_empty(),
+    )
+    .await
+    .map_err(|_| InvoiceGenerationError::StripeUnavailable)?;
+    let unavailable = || {
+        if requires_california && operating.is_none() {
+            InvoiceGenerationError::CaliforniaIoltaRouteMissing
+        } else {
+            InvoiceGenerationError::StripeUnavailable
+        }
+    };
+    if requires_california && operating.is_none() && route.is_none() {
+        return Err(unavailable());
+    }
     // The confirm step's binding: the digest the lawyer reviewed must be the
     // digest of THIS compose and the destination it was shown.
     let preview_digest = bind_destination(
@@ -482,17 +514,6 @@ pub(crate) async fn generate_invoice(
     {
         return Err(InvoiceGenerationError::PreviewChanged);
     }
-    // Every invoice collects into the matter's state IOLTA; earned money then moves IOLTA → Operating. Operating
-    // is the exception: a firm lawyer on the matter asks for it with a reason, recorded as the approval, and never
-    // for a flat fee that may be unearned.
-    let operating = input
-        .operating_reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|reason| !reason.is_empty())
-        .map(|reason| invoice_destinations::OperatingRequest {
-            reason: reason.to_owned(),
-        });
     let route = invoice_destinations::choose(route, operating.as_ref(), flat_fee_cents.is_some())?;
     let kind = route.as_ref().map_or(
         store::firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
@@ -500,8 +521,13 @@ pub(crate) async fn generate_invoice(
     );
     let key = stripe_credential(application_store, kms, firm, kind)
         .await?
-        .ok_or(InvoiceGenerationError::StripeUnavailable)?;
-    let stripe = stripe_client(&key, route.as_ref()).await?;
+        .ok_or_else(unavailable)?;
+    let stripe = stripe_client(&key, route.as_ref())
+        .await
+        .map_err(|error| match error {
+            InvoiceGenerationError::StripeUnavailable => unavailable(),
+            other => other,
+        })?;
 
     let Some(party) = billed_party(application_store, project_id).await? else {
         return Err(InvoiceGenerationError::NoBilledParty);
@@ -779,6 +805,17 @@ pub(crate) fn error(error: &InvoiceGenerationError, project_id: Uuid) -> Respons
     let (status, reason) = match error {
         InvoiceGenerationError::StripeUnavailable => {
             (StatusCode::SERVICE_UNAVAILABLE, "stripe_credential_missing")
+        }
+        InvoiceGenerationError::CaliforniaIoltaRouteMissing => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({
+                    "error": "invoice_generation_refused",
+                    "reason": "california_iolta_route_missing",
+                    "message": store::firm_secrets::CALIFORNIA_IOLTA_REQUIRED,
+                })),
+            )
+                .into_response()
         }
         InvoiceGenerationError::Destination(DestinationError::TrustRouteMissing) => {
             (StatusCode::UNPROCESSABLE_ENTITY, "trust_route_missing")
