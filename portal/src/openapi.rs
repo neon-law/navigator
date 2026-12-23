@@ -6214,6 +6214,25 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/notation-answers": {
+          "get": {
+            "summary": "Read a Project's Notation Answers",
+            "description": "Lists the latest Answer for each Notation and question, along with unanswered questions on the recorded questionnaire route. The caller must be lawyer tier and participate in the Project on the Firm side, including Owners and Admins.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "notation", "in": "query", "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": {
+              "200": { "description": "Notation Answer rows and the ids of Notations whose questionnaire route could not be verified", "content": { "application/json": { "schema": { "type": "object", "properties": {
+                "rows": { "type": "array", "items": { "type": "object" } },
+                "question_routes_unavailable": { "type": "array", "items": { "type": "string", "format": "uuid" } }
+              } } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "The caller is outside the lawyer tier" },
+              "404": { "description": "The Project or selected Notation is unavailable to the caller" }
+            }
+          }
+        },
         "/app/api/projects/{id}/finance": {
           "get": {
             "summary": "Read a Project's latest finance aggregate",

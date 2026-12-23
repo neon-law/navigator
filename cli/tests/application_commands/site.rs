@@ -445,6 +445,108 @@ async fn notation_verbs_walk_one_notation_through_review() {
 }
 
 #[tokio::test]
+async fn notation_answers_lists_a_projects_answers_and_can_narrow_to_one_notation() {
+    use wiremock::matchers::{bearer_token, method, query_param, query_param_is_missing};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let site = Site::start().await;
+    let notation_id = Uuid::now_v7().to_string();
+    let missing_route_id = Uuid::now_v7();
+    let path = site.door("notation-answers");
+    let answer = json!({
+        "notation_id": notation_id,
+        "notation": "Engagement letter",
+        "question_code": "custom_text__terms",
+        "prompt": "What terms apply?",
+        "answer": "Sample terms",
+        "source": "lawyer",
+        "answered_at": "2026-12-23T10:00:00Z"
+    });
+    let unanswered = json!({
+        "notation_id": Uuid::now_v7(),
+        "notation": "Closing letter",
+        "question_code": "custom_text__next_step",
+        "prompt": "What happens next?",
+        "answer": null,
+        "source": null,
+        "answered_at": null
+    });
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path(&path))
+        .and(bearer_token("navigator-session"))
+        .and(query_param_is_missing("notation"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "rows": [answer, unanswered], "question_routes_unavailable": [missing_route_id]
+        })))
+        .expect(1)
+        .mount(&site.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path(&path))
+        .and(bearer_token("navigator-session"))
+        .and(query_param("notation", &notation_id))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "rows": [answer], "question_routes_unavailable": []
+        })))
+        .expect(1)
+        .mount(&site.server)
+        .await;
+
+    let args = ["site", "notation", "answers", "--project", "sample"];
+    let table = site.navigator(&args).await;
+    let printed = table.succeeded();
+    for expected in [
+        "Engagement letter",
+        "custom_text__terms",
+        "Sample terms",
+        "Closing letter",
+        "Unanswered",
+    ] {
+        assert!(printed.contains(expected), "missing {expected}: {printed}");
+    }
+    assert!(table.stderr.contains(&format!(
+        "Could not verify unanswered questions for Notation {missing_route_id}"
+    )));
+    let narrowed = site
+        .navigator(&[&args[..], &["--notation", &notation_id, "--json"]].concat())
+        .await;
+    let parsed: serde_json::Value = serde_json::from_str(narrowed.succeeded()).unwrap();
+    assert_eq!(
+        parsed,
+        json!({"rows": [answer], "question_routes_unavailable": []})
+    );
+
+    let empty = Uuid::now_v7().to_string();
+    let unavailable = Uuid::now_v7().to_string();
+    for (id, response) in [
+        (
+            &empty,
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"rows": [], "question_routes_unavailable": []})),
+        ),
+        (&unavailable, ResponseTemplate::new(404)),
+    ] {
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path(&path))
+            .and(query_param("notation", id))
+            .respond_with(response)
+            .expect(1)
+            .mount(&site.server)
+            .await;
+    }
+    let empty = site
+        .navigator(&[&args[..], &["--notation", &empty]].concat())
+        .await;
+    assert!(empty.succeeded().contains("No Notation Answer rows"));
+    let unavailable = site
+        .navigator(&[&args[..], &["--notation", &unavailable]].concat())
+        .await;
+    assert_ne!(unavailable.code, Some(0));
+    assert!(unavailable.stderr.contains("read Project Notation Answers"));
+    assert!(unavailable.stdout.is_empty());
+}
+
+#[tokio::test]
 async fn notation_envelope_commands_select_the_host_and_status_guides_adoption() {
     let site = Site::start().await;
     let other = wiremock::MockServer::start().await;

@@ -1235,6 +1235,41 @@ pub async fn questionnaire_chain_for_reask(
     })
 }
 
+/// Questions and pinned prompts on the review route for an already-read Answer transcript.
+pub async fn questionnaire_questions_for_review(
+    application_store: &store::application_store::ApplicationStore,
+    storage: &Arc<dyn StorageService>,
+    notation_id: Uuid,
+    answers: &[store::answers::Answer],
+    codes: &BTreeMap<Uuid, String>,
+) -> Result<Vec<QuestionDescriptor>, NotationSessionError> {
+    let (_, Some(definition)) =
+        verified_questionnaire(application_store, Some(storage), notation_id).await?
+    else {
+        return Ok(Vec::new());
+    };
+    let values = values_for_answers(
+        answers
+            .iter()
+            .filter(|answer| answer.source != store::answers::SOURCE_EXTRACTED),
+        codes,
+    );
+    let route = definition.question_order(&values);
+    let mut questions = Vec::with_capacity(route.len());
+    for step in route {
+        questions.push(
+            load_question(
+                application_store,
+                &step,
+                &definition.prompts,
+                &definition.choices,
+            )
+            .await?,
+        );
+    }
+    Ok(questions)
+}
+
 /// The answers recorded for one notation, folded latest-wins into
 /// `state name → recorded value` — the route resolver's input. Rows
 /// arrive oldest-first, so the last row per state is the latest.

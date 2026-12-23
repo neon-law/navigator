@@ -667,18 +667,25 @@ pub enum NotationAction {
         #[arg(long)]
         json: bool,
     },
-    /// Read the filed answers and their source provenance for one notation.
+    /// Read Notation Answers and their provenance on a Project.
     #[command(after_long_help = crate::answers_file::ANSWERS_FILE_HELP)]
     Answers {
-        /// Notation UUID.
-        notation_id: uuid::Uuid,
+        /// Read the filed-answer transcript for this Notation UUID.
+        #[arg(required_unless_present = "project", conflicts_with = "project")]
+        notation_id: Option<uuid::Uuid>,
+        /// Show the Project's Notation Answers together.
+        #[arg(long)]
+        project: Option<String>,
+        /// Narrow the Project table to one Notation UUID.
+        #[arg(long, requires = "project")]
+        notation: Option<uuid::Uuid>,
         #[command(flatten)]
         host: HostOpt,
         /// Emit the raw JSON answers.
         #[arg(long)]
         json: bool,
         /// Save the filed answers to this path as YAML for a later prefill.
-        #[arg(long)]
+        #[arg(long, requires = "notation_id")]
         save_answers: Option<PathBuf>,
     },
     /// Render + park a notation's document for review (`POST
@@ -899,17 +906,26 @@ pub async fn run_notation(action: NotationAction) -> ExitCode {
         } => remote::notation_status(host.host.as_deref(), notation_id, json).await,
         NotationAction::Answers {
             notation_id,
+            project,
+            notation,
             host,
             json,
             save_answers,
         } => {
-            remote::notation_answers(
-                host.host.as_deref(),
-                notation_id,
-                json,
-                save_answers.as_deref(),
-            )
-            .await
+            if let Some(project) = project {
+                remote::project_notation_answers(host.host.as_deref(), &project, notation, json)
+                    .await
+            } else if let Some(notation_id) = notation_id {
+                remote::notation_answers(
+                    host.host.as_deref(),
+                    notation_id,
+                    json,
+                    save_answers.as_deref(),
+                )
+                .await
+            } else {
+                ExitCode::from(2)
+            }
         }
         NotationAction::Approve { notation_id, host } => {
             remote::notation_approve(host.host.as_deref(), notation_id).await
@@ -1455,7 +1471,9 @@ mod tests {
                 json: false,
             },
             NotationAction::Answers {
-                notation_id: id,
+                notation_id: Some(id),
+                project: None,
+                notation: None,
                 host: host(),
                 json: true,
                 save_answers: None,
