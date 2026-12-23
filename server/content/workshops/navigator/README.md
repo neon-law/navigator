@@ -59,13 +59,14 @@ The local development fixture seeds three open Projects. This is the one the wor
 - **Seed snapshot** —
   [neon-law/sample-litigation](https://github.com/neon-law/sample-litigation)
 - **Repository on staging** — `<firm-slug>/sample-litigation` on the deployment's Forgejo
-- **Matter page** — `/app/projects/sample-litigation`
+- **Firm matter page** — `/app/projects/sample-litigation`
+- **Client matter page** — `/portal/projects/sample-litigation`
 
 The other two seeded matters are `sample-transactional` (a company on a monthly retainer) and `sample-estate` (an estate
 plan). Each carries its own repository and its own declared Matter Pages, shown the same way.
 
-The Project code is the public URL key. Codes use lowercase letters and numbers separated by single hyphens, so a
-project page is always readable as `/app/projects/<code>`.
+The Project code identifies the matter in both URLs. Open `/app/projects/<code>` in the Firm workspace. Share
+`/portal/projects/<code>` on the matter’s Brand host with a client who participates in that Project.
 
 ---
 
@@ -126,8 +127,9 @@ Clients land on `/portal/projects`. For the firm walkthrough, open the sample li
 $NAV_BASE_URL/app/projects/sample-litigation
 ```
 
-The matter page is participation-scoped. The client, lawyer, clerk, and owner rows are part of the fixture, and the
-admin account is the local administrator used to exercise the participation controls at `/app/admin`.
+To see the client view, sign in as the synthetic client and open `$NAV_BASE_URL/portal/projects/sample-litigation`. The
+matter page is participation-scoped. Use the local Admin account to exercise participation controls at `/app/admin`. The
+localhost exercise needs no Tailscale connection.
 
 ---
 
@@ -555,20 +557,31 @@ rather than adding them to Git or LFS.
 Find the run that `navigator jj push` followed, read its log, and find the notice in the Project channel. Do not upload
 a legal document to a pull request or paste it into a notification.
 
-## Reach the firm workspace over Tailscale
+## Reach the Firm workspace over Tailscale
 
-### Why the workspace needs the tailnet
+### Choose the right URL
 
-On staging and production, the firm workspace at `/app` admits requests only from the Firm's fixed egress addresses.
-Cloud Armor answers every other source with HTTP 403. Clients keep using `/portal` from anywhere.
+Use the matter’s Brand host for either view.
 
-- **Egress nodes**: `hudson ops gcp egress` runs one Tailscale VM per site, each with a reserved public address.
-- **Tailnet policy**: decides which people may route through those nodes.
-- **Navigator**: still checks your session and Project participation after Cloud Armor admits the request.
+- **Client Portal (`/portal`)**. Clients can reach their links over the public internet. They sign in to open
+  the Projects they participate in.
+- **Client MCP (`/portal/mcp`)**. Clients connect over the public internet with a client MCP credential scoped to their
+  Projects.
+- **Firm workspace and MCP (`/app` and `/app/mcp`)**. Connect through the Firm’s tailnet when enabled. Use a Firm
+  account or credential that has permission for the action.
+
+When the deployment enables the Firm boundary, Cloud Armor admits traffic to `/app` from the configured egress
+addresses. Tailscale routes enrolled devices through those addresses. Clerk, Lawyer, Admin and Owner accounts still need
+their Navigator permissions. Clients use their Brand’s `/portal` links without enrolling in the Firm network.
 
 ---
 
-The tailnet decides where your traffic comes from. Navigator still decides what you may do. A lawyer needs both.
+From outside the tailnet, sign in as the synthetic client and open the matter, its conversations and a sample document.
+Follow the portal links and confirm that the browser makes no `/app` requests. To test the client connector, use
+`/portal/mcp` on the same host with the synthetic client account.
+
+Open the same Project through `/app` from an enrolled device. On a hosted deployment with the Firm policy attached, an
+off-tailnet request to `/app` receives HTTP 403. Use an authorized test account for each view.
 
 ### Check your machine
 
@@ -590,19 +603,21 @@ things:
 
 ---
 
-Have each attendee run `tailscale exit-node list`. An empty list almost always means the policy group names another
-email address for that person.
+Have each attendee check their login with `tailscale status`. If the Firm uses selected exit nodes, confirm that its
+assigned node appears in `tailscale exit-node list`. An app connector can work without an exit node in that list.
 
 ### Route through an egress node
 
-Pick an egress node from the list, then confirm your public address matches its reserved address:
+Follow your Firm’s connection instructions. If it uses an app connector, accept the routes it advertises for the Brand
+host. If your Firm uses a selected exit node for Navigator, select the assigned node and confirm the egress with your
+operator:
 
 ```bash
 tailscale set --exit-node=<egress-node>
 curl -s https://ifconfig.me
 ```
 
-Open `/app` on the staging host and sign in. To go back to direct routing:
+Open `/app` on the staging host and sign in. Clear a manually selected exit node after the exercise:
 
 ```bash
 tailscale set --exit-node=
@@ -610,8 +625,9 @@ tailscale set --exit-node=
 
 ---
 
-Show the address change on screen. Each site has its own reserved address, so switching nodes changes it. Keep node
-names and addresses in the Firm's private inventory, not on a slide.
+Open the client’s `/portal` link separately and confirm that it works without the Firm connection. Clearing a selected
+exit node leaves app connector routes active. Use an independent off-tailnet connection for this comparison. Keep node
+names, addresses and any evidence from a live Firm in its private inventory.
 
 ## Open a real Project
 

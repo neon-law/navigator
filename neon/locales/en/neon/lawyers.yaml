@@ -24,6 +24,9 @@ bands:
     description: >-
       A Project can include one or more cases, companies, filings, and more so
       long as it's related to the best interest of our clients.
+      When your Firm enables tailnet access, connect to its Tailscale network before opening the workspace at /app
+      or using Firm MCP at /app/mcp. Share /portal links on the matter's site with clients. Clients sign in with their
+      own accounts and can open the matters they participate in without Tailscale.
     left:
       - label: Internal Slack
         detail: Firm-only Project conversation.
@@ -72,7 +75,10 @@ bands:
   - kind: cta
     heading: Explore Navigator
     body_runs:
-      - text: "Visit the "
+      - text: "Walk through Firm and client access in the "
+      - text: Using Navigator workshop
+        href: /workshops/using-navigator
+      - text: ". Visit the "
       - text: public repository
         href: https://www.github.com/neon-law/navigator
       - text: " to inspect the code and releases."

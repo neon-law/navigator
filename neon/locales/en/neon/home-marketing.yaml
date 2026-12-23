@@ -52,7 +52,9 @@ bands:
     overline: Navigator MCP
     heading: Connect Navigator to Your LLM
     description: >-
-      Set up separate connectors for Neon Law staging and Guieb & Shook. Use the server URL for your matter.
+      Clients can sign in to the Portal on their matter's site without Tailscale. Where Client MCP is available,
+      connect at /portal/mcp on that same site. Firm MCP uses /app/mcp. If your Firm has enabled tailnet access,
+      connect through its Tailscale network before using the Firm connector.
     tabs:
       - label: ChatGPT
         items:
@@ -60,7 +62,7 @@ bands:
             body:
               - - text: Contact Neon Law
                   href: /contact
-                - text: " to request Navigator access for ChatGPT."
+                - text: " to check availability and request access for ChatGPT."
           - title: Connect your Navigator account
             body:
               - - text: "In "
