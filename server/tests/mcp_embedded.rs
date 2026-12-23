@@ -25,6 +25,14 @@ async fn state_with(auth: AuthConfig) -> AppState {
     }
 }
 
+fn mcp_endpoint_for_role(role: store::persons::Role) -> &'static str {
+    if role == store::persons::Role::Client {
+        "/portal/mcp"
+    } else {
+        "/app/mcp"
+    }
+}
+
 fn mcp_request(body: &Value, bearer: Option<&str>) -> Request<Body> {
     mcp_request_at("/app/mcp", body, bearer)
 }
@@ -293,7 +301,7 @@ async fn signed_http_writes_record_the_person_and_decision() {
             session.email = Some(email.clone());
             session.source = portal::SessionSource::Cli;
             let token = state.sessions.encode(&session);
-            let path = if role == Role::Client { "/portal/mcp" } else { "/app/mcp" };
+            let path = mcp_endpoint_for_role(role);
             let response = app.clone().oneshot(mcp_request_at(path, &json!({
                 "jsonrpc":"2.0", "id":1, "method":"tools/call",
                 "params":{"name":tool,"arguments":{"name":"Sample Contact","email":"fixture-contact@example.test"}}
@@ -388,11 +396,7 @@ async fn connect_chatgpt(
     project: Option<uuid::Uuid>,
 ) -> String {
     let get = |path: &str| Request::builder().uri(path).body(Body::empty()).unwrap();
-    let path = if session.role == store::persons::Role::Client {
-        "/portal/mcp"
-    } else {
-        "/app/mcp"
-    };
+    let path = mcp_endpoint_for_role(session.role);
     let metadata = app
         .clone()
         .oneshot(get(&format!("/.well-known/oauth-protected-resource{path}")))
