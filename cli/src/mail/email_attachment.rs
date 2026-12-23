@@ -1,15 +1,43 @@
 //! File the attachments of a saved message alongside its source document.
+//!
+//! Bytes the Project already holds under another name are linked, never filed
+//! as a second document.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
 use model::document_pointers::DocumentPointer;
 use model::documents::Evidence;
+use uuid::Uuid;
 
 use crate::remote::{DocumentClient, DocumentExecution};
 
-use super::ParsedEmlFile;
+use super::{ParsedEmlAttachment, ParsedEmlFile};
+
+/// The documents one message's attachments resolve to.
+#[derive(Default)]
+pub(super) struct Filed {
+    /// Every attachment's document, once each, in message order.
+    pub documents: Vec<Uuid>,
+    /// The documents this filing uploaded, with the pointers to commit.
+    pub pointers: Vec<(String, DocumentPointer)>,
+    /// How many attachments matched a document the Project already held.
+    pub linked: usize,
+}
+
+impl Filed {
+    fn record(&mut self, document: Uuid) {
+        if !self.documents.contains(&document) {
+            self.documents.push(document);
+        }
+    }
+
+    pub(super) fn push(&mut self, slug: String, pointer: DocumentPointer) {
+        self.record(pointer.current_version.asset_id);
+        self.pointers.push((slug, pointer));
+    }
+}
 
 pub(super) async fn upload_all(
     client: &DocumentClient,
@@ -19,9 +47,9 @@ pub(super) async fn upload_all(
     kind: &str,
     mut provenance: serde_json::Value,
     evidence: &Evidence,
-) -> Result<Vec<(String, DocumentPointer)>> {
+) -> Result<Filed> {
     if parsed.attachments.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Filed::default());
     }
 
     let (directory, source_name) = source_slug
@@ -31,11 +59,8 @@ pub(super) async fn upload_all(
     let mut untyped_used = used.clone();
     let inventory = client.list_documents().await?;
     provenance["attachment"] = serde_json::Value::Bool(true);
-    let execution = DocumentExecution {
-        evidence: Some(evidence.clone()),
-        ..DocumentExecution::default()
-    };
-    let mut pointers = Vec::with_capacity(parsed.attachments.len());
+    let mut filed = Filed::default();
+    let mut held: HashMap<String, Uuid> = HashMap::new();
     let received_on = parsed
         .occurred_at
         .parse::<chrono::DateTime<chrono::Utc>>()?
@@ -44,24 +69,9 @@ pub(super) async fn upload_all(
         let filename = dated_name(&attachment.filename, parsed.dated_at, &mut used);
         let slug = format!("{directory}/{filename}");
 
-        // The names an earlier filing may hold these bytes under. An unnamed
-        // part was once filed as `attachment.bin` whatever its media type.
-        let unnamed = attachment.filename
-            == model::mail_attachments::unnamed_part_filename(&attachment.content_type);
-        let untyped = if unnamed { "" } else { &attachment.filename };
-        let mut earlier = vec![format!(
-            "{directory}/{}",
-            dated_name(untyped, parsed.dated_at, &mut untyped_used)
-        )];
-        for name in [attachment.filename.as_str(), untyped] {
-            earlier.push(format!("{directory}/{index}.{}", extension_or_bin(name)));
-            earlier.push(model::mail_attachments::slug(
-                &model::mail_attachments::eml_provenance_id(&parsed.message_ref),
-                index,
-                name,
-                received_on,
-            ));
-        }
+        let untyped = dated_name(untyped_name(attachment), parsed.dated_at, &mut untyped_used);
+        let mut earlier = earlier_slugs(attachment, index, directory, parsed, received_on);
+        earlier.push(format!("{directory}/{untyped}"));
         let digest = model::documents::sha256_hex(&attachment.bytes);
         let current = inventory
             .iter()
@@ -74,6 +84,19 @@ pub(super) async fn upload_all(
                     .as_deref()
                     .is_some_and(|held| earlier.iter().any(|name| name == held))
         });
+        if !current && prior.is_none() {
+            let elsewhere = held.get(&digest).copied().or_else(|| {
+                inventory
+                    .iter()
+                    .find(|row| row.slug.is_some() && row.sha256_hex == digest)
+                    .map(|row| row.id)
+            });
+            if let Some(document) = elsewhere {
+                filed.record(document);
+                filed.linked += 1;
+                continue;
+            }
+        }
         if let Some(existing) = prior {
             if let Some(root) = checkout {
                 crate::remote::reslug_with_local(client, existing.id, &slug, root, false).await?;
@@ -82,7 +105,14 @@ pub(super) async fn upload_all(
             }
         }
 
-        let pointer = client
+        let execution = DocumentExecution {
+            evidence: Some(Evidence {
+                attachment: Some(attachment.filename.clone()),
+                ..evidence.clone()
+            }),
+            ..DocumentExecution::default()
+        };
+        let mut pointer = client
             .upload_bytes_with_details(
                 &filename,
                 &attachment.bytes,
@@ -106,9 +136,51 @@ pub(super) async fn upload_all(
                 }),
             "the filed attachment does not resolve to its expected bytes at {slug}"
         );
-        pointers.push((slug, pointer));
+        // An upload of bytes already filed here answers with the stored block.
+        pointer
+            .evidence
+            .get_or_insert_with(Evidence::default)
+            .attachment = Some(attachment.filename.clone());
+        held.insert(digest, pointer.current_version.asset_id);
+        filed.push(slug, pointer);
     }
-    Ok(pointers)
+    Ok(filed)
+}
+
+/// The filename an earlier filing used. An unnamed part was once filed as
+/// `attachment.bin` whatever its media type.
+fn untyped_name(attachment: &ParsedEmlAttachment) -> &str {
+    let unnamed = attachment.filename
+        == model::mail_attachments::unnamed_part_filename(&attachment.content_type);
+    if unnamed {
+        ""
+    } else {
+        &attachment.filename
+    }
+}
+
+/// The other slugs an earlier filing may hold these bytes under.
+fn earlier_slugs(
+    attachment: &ParsedEmlAttachment,
+    index: usize,
+    directory: &str,
+    parsed: &ParsedEmlFile,
+    received_on: chrono::NaiveDate,
+) -> Vec<String> {
+    [attachment.filename.as_str(), untyped_name(attachment)]
+        .into_iter()
+        .flat_map(|name| {
+            [
+                format!("{directory}/{index}.{}", extension_or_bin(name)),
+                model::mail_attachments::slug(
+                    &model::mail_attachments::eml_provenance_id(&parsed.message_ref),
+                    index,
+                    name,
+                    received_on,
+                ),
+            ]
+        })
+        .collect()
 }
 
 fn extension_or_bin(filename: &str) -> &str {

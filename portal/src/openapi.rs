@@ -7119,6 +7119,69 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/document-index": {
+          "get": {
+            "summary": "Read a matter's document index",
+            "description": "One row per live document and Communication: version, digest, kind, slug, visibility, document date, source roles, page count, a summary of at most 300 characters, and key fields. A client sees only client-visible rows, and no summary drawn from an internal transcript. Authorization: any authenticated session; out-of-scope matter → 404.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "kind", "in": "query", "required": false, "schema": { "type": "string" } },
+              { "name": "since", "in": "query", "required": false, "schema": { "type": "string", "format": "date" } },
+              { "name": "until", "in": "query", "required": false, "schema": { "type": "string", "format": "date" } }
+            ],
+            "responses": {
+              "200": { "description": "The index, oldest document first", "content": { "application/json": { "schema": { "type": "object", "required": ["documents"], "properties": { "documents": { "type": "array", "items": { "type": "object" } } } } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such matter, or out of scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
+        "/app/api/projects/{id}/document-index/refresh": {
+          "post": {
+            "summary": "Ask for a matter's documents to be read again",
+            "description": "Requests a reading of every stale document, or of every document with `all`. The background job answers the request. `dry_run` names the documents and changes nothing. Authorization: lawyer tier with the Firm lens on the matter; otherwise 404.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "additionalProperties": false,
+              "properties": { "all": { "type": "boolean", "default": false }, "dry_run": { "type": "boolean", "default": false } }
+            } } } },
+            "responses": {
+              "200": { "description": "A dry run: the documents a refresh would read", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "202": { "description": "The documents the job will read", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "Not a lawyer-tier session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such matter, or out of scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
+        "/app/api/projects/{id}/document-index/search": {
+          "post": {
+            "summary": "Search a matter's documents by meaning",
+            "description": "Returns the passages closest to a question, with slug, version, page, character offsets, and a short excerpt. With `words` the search is hybrid: each passage scores 1/(60 + rank) in the ranking by meaning and in the ranking by words, and the two add. Only the embedding model the Firm has chosen reads the question. A client searches only client-visible text. Authorization: any authenticated session; out-of-scope matter → 404.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["question"], "additionalProperties": false,
+              "properties": {
+                "question": { "type": "string", "minLength": 1, "maxLength": 1000 },
+                "words": { "type": ["string", "null"], "maxLength": 1000 },
+                "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 25, "default": 10 }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "The passages, best first", "content": { "application/json": { "schema": { "type": "object", "required": ["hits"], "properties": { "hits": { "type": "array", "items": { "type": "object" } } } } } } },
+              "400": { "description": "The question is empty or too long", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No such matter, or out of scope", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "409": { "description": "The Firm has chosen no embedding model", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "502": { "description": "The embedding model did not answer", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "503": { "description": "The deployment has no document models", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
         "/app/api/projects/{id}/documents": {
           "get": {
             "summary": "List a matter's documents",

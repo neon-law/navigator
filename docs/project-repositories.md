@@ -1851,4 +1851,6 @@ source structures omitted from the new PDF. Resolve redaction annotations and op
 `--record` to file the checked copy as a separate internal Document.
 
 `navigator site document transcribe <pointer>` renders and OCRs each PDF page locally and files the text as a
-`transcript` revision. Use `--text-file` to file a reviewed UTF-8 transcript against the same source revision.
+`transcript` revision. Use `--text-file` to file a reviewed UTF-8 transcript against the same source revision. The site
+transcribes a scan that arrived as an email attachment by itself; see [Document index and semantic
+search](document-index.md).

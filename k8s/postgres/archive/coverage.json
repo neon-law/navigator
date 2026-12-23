@@ -661,6 +661,20 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "document_index",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "document_passage",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "document_upload_session",
         "kind": "table",
         "accessible": true

@@ -38,3 +38,20 @@ mcp.instructions:
     type: string
     default: null
     description: The Firm-authored instructions for its signed connector, maintained by a Firm principal.
+
+documents.model_location:
+    type: string
+    default: null
+    description: The Vertex AI location that may process the Firm's document text, or an empty string to keep every document away from a model.
+documents.summary_model:
+    type: string
+    default: null
+    description: The Gemini model that summarizes documents for the document index, or an empty string to summarize by rule on Navigator's own server.
+documents.embedding_model:
+    type: string
+    default: null
+    description: The Vertex AI embedding model behind semantic search, or an empty string to turn semantic search off.
+documents.embedding_dimensions:
+    type: integer
+    default: null
+    description: The number of dimensions each stored embedding has.

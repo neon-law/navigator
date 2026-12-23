@@ -569,6 +569,10 @@ pub struct Evidence {
     /// `source` column already records the upload lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// The filename a message gave this attachment. `source` names the
+    /// message; the document itself is filed under a dated name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<String>,
     /// How confidently the exhibit is tied to what it supports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<EvidenceConfidence>,
@@ -584,13 +588,15 @@ pub struct Evidence {
 pub enum EvidenceError {
     #[error("evidence source must not be blank")]
     Source,
+    #[error("evidence attachment filename must not be blank")]
+    Attachment,
     #[error("evidence claim reference {0} must not be blank")]
     Claim(usize),
 }
 
 impl Evidence {
-    /// Enforce what the field types cannot: a non-blank source, and
-    /// non-blank claim references.
+    /// Enforce what the field types cannot: a non-blank source and
+    /// attachment filename, and non-blank claim references.
     ///
     /// # Errors
     /// The first [`EvidenceError`].
@@ -601,6 +607,13 @@ impl Evidence {
             .is_some_and(|source| source.trim().is_empty())
         {
             return Err(EvidenceError::Source);
+        }
+        if self
+            .attachment
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            return Err(EvidenceError::Attachment);
         }
         for (index, claim) in self.supports.iter().enumerate() {
             if claim.trim().is_empty() {
@@ -1019,6 +1032,7 @@ mod execution_record_tests {
             source: Some("Email from the client".into()),
             confidence: Some(EvidenceConfidence::Exact),
             supports: vec!["Count II".into(), " ".into()],
+            attachment: None,
         };
         assert_eq!(recorded.validate(), Err(EvidenceError::Claim(1)));
         let blank_source = Evidence {

@@ -98,10 +98,11 @@ pub use slack::{
 pub use speech::{GoogleSpeechConfig, GoogleSpeechTranscriptProvider, SpeechError};
 pub use vertex::{
     ClaudeChatRequest, ClaudeMessage, ClaudeReply, ClaudeRole, ClaudeToolResult, ClaudeToolUse,
-    ClaudeVertexAdapter, GeminiVertexAdapter, MetadataTokenSource, StaticTokenSource, VertexError,
-    VertexRequest, VertexResponse, VertexTokenSource, DEFAULT_CLAUDE_CHAT_LOCATION,
-    DEFAULT_CLAUDE_CHAT_MODEL, DEFAULT_GEMINI_SUMMARY_LOCATION, DEFAULT_GEMINI_SUMMARY_MODEL,
-    DEFAULT_GEMINI_TRIAGE_LOCATION, DEFAULT_GEMINI_TRIAGE_MODEL,
+    ClaudeVertexAdapter, EmbeddingRequest, EmbeddingTask, GeminiVertexAdapter, MetadataTokenSource,
+    StaticTokenSource, VertexError, VertexRequest, VertexResponse, VertexTokenSource,
+    DEFAULT_CLAUDE_CHAT_LOCATION, DEFAULT_CLAUDE_CHAT_MODEL, DEFAULT_GEMINI_SUMMARY_LOCATION,
+    DEFAULT_GEMINI_SUMMARY_MODEL, DEFAULT_GEMINI_TRIAGE_LOCATION, DEFAULT_GEMINI_TRIAGE_MODEL,
+    DEFAULT_METADATA_TOKEN_URL,
 };
 pub use workspace::{
     documents_prefix, is_navigator_repository, is_valid_slug, DeploymentWorkspace,
