@@ -184,7 +184,7 @@ pub struct Project {
 mod timezone;
 /// A matter calendar's time zone, as [`calendar_timezone`] resolves it.
 pub use chrono_tz::Tz as CalendarZone;
-pub(crate) use timezone::court_timezone;
+pub(crate) use timezone::court_zones;
 pub use timezone::{calendar_timezone, FIRM_CLOCK};
 
 /// Errors from the Project and participation seams.

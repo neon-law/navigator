@@ -131,9 +131,9 @@ pub fn deadline_rows(
     rows: &[store::project_deadlines::Deadline],
     now: chrono::DateTime<chrono::Utc>,
     client_lens: bool,
-    zone: Option<store::projects::CalendarZone>,
+    clocks: Option<&store::deadline_clocks::DeadlineClocks>,
 ) -> Vec<DeadlineRow> {
-    deadline_groups(rows, now, client_lens, zone).open
+    deadline_groups(rows, now, client_lens, clocks).open
 }
 
 /// When a row falls: its day (`YYYY-MM-DD`), time of day (`HH:MM`), that time's zone in words, and the same moment
@@ -171,52 +171,96 @@ fn timed(local: chrono::DateTime<store::projects::CalendarZone>) -> When {
     }
 }
 
-/// When a deadline falls: from its civil `due_on` when set, else from the instant on the matter's clock (`zone`). An
-/// instant is stored in UTC, so it is never read in the offset it was loaded with.
+/// A dated deadline's cutoff on its own clock; `None` when it runs all day.
+#[cfg(feature = "server")]
+fn cutoff(
+    on: &store::project_deadlines::DueOn,
+) -> Option<chrono::DateTime<store::projects::CalendarZone>> {
+    use chrono::TimeZone;
+    on.timezone
+        .from_local_datetime(&on.date.and_time(on.cutoff?))
+        .earliest()
+}
+
+/// `local` on the clock a page shows, unless that clock is already on another day: a row never leaves its own date.
+#[cfg(feature = "server")]
+fn on_shown_clock(
+    local: chrono::DateTime<store::projects::CalendarZone>,
+    shown: Option<store::projects::CalendarZone>,
+) -> chrono::DateTime<store::projects::CalendarZone> {
+    shown
+        .map(|zone| local.with_timezone(&zone))
+        .filter(|there| there.date_naive() == local.date_naive())
+        .unwrap_or(local)
+}
+
+/// The moment a timed deadline falls, on the clock a page shows it in: a dated one's cutoff, else the stored instant,
+/// which is UTC and is never read in the offset it was loaded with. `None` all day, or for an instant without clocks.
+#[cfg(feature = "server")]
+#[must_use]
+pub fn local_moment(
+    row: &store::project_deadlines::Deadline,
+    clocks: Option<&store::deadline_clocks::DeadlineClocks>,
+) -> Option<chrono::DateTime<store::projects::CalendarZone>> {
+    let local = match &row.due_on {
+        Some(on) => cutoff(on)?,
+        None => chrono::DateTime::parse_from_rfc3339(&row.due_at)
+            .ok()?
+            .with_timezone(&clocks?.calendar()),
+    };
+    Some(on_shown_clock(
+        local,
+        clocks.map(|clocks| clocks.shown(row)),
+    ))
+}
+
+/// When a deadline falls, from its [`local_moment`]; an all-day one has only its civil date.
 #[cfg(feature = "server")]
 fn when(
     due_on: Option<&store::project_deadlines::DueOn>,
     due_at: Option<chrono::DateTime<chrono::FixedOffset>>,
-    zone: Option<store::projects::CalendarZone>,
+    local: Option<chrono::DateTime<store::projects::CalendarZone>>,
 ) -> When {
-    use chrono::TimeZone;
-    match (due_on, due_at, zone) {
-        (Some(on), _, _) => {
-            let cutoff = on.cutoff.and_then(|cutoff| {
-                on.timezone
-                    .from_local_datetime(&on.date.and_time(cutoff))
-                    .earliest()
-            });
-            cutoff.map_or_else(
-                || When {
-                    date: on.date.format("%Y-%m-%d").to_string(),
-                    ..When::default()
-                },
-                timed,
-            )
-        }
-        (None, Some(at), Some(zone)) => timed(at.with_timezone(&zone)),
-        (None, Some(at), None) => When {
+    match (local, due_on, due_at) {
+        (Some(local), _, _) => timed(local),
+        (None, Some(on), _) => When {
+            date: on.date.format("%Y-%m-%d").to_string(),
+            ..When::default()
+        },
+        (None, None, Some(at)) => When {
             date: at.format("%Y-%m-%d").to_string(),
             time: at.format("%H:%M").to_string(),
             zone: format!("UTC{}", at.format("%:z")),
             firm_time: String::new(),
         },
-        (None, None, _) => When::default(),
+        (None, None, None) => When::default(),
     }
 }
 
-/// The due date in words: the civil date and cutoff, else the instant on the matter's clock, else the stored text.
+/// The due date in words, with New York's time beside another zone's: the [`local_moment`], else the civil date, else
+/// the stored text.
 #[cfg(feature = "server")]
 fn due_label(
     row: &store::project_deadlines::Deadline,
     due_at: Option<chrono::DateTime<chrono::FixedOffset>>,
-    zone: Option<store::projects::CalendarZone>,
+    local: Option<chrono::DateTime<store::projects::CalendarZone>>,
 ) -> String {
-    match (&row.due_on, due_at) {
-        (Some(on), _) => on.display_date(),
-        (None, Some(due)) => model::project_deadlines::readable_instant(due, zone),
-        (None, None) => row.due_at.clone(),
+    match (local, &row.due_on, due_at) {
+        (Some(local), _, _) => {
+            let label = model::project_deadlines::readable_instant(
+                local.fixed_offset(),
+                Some(local.timezone()),
+            );
+            let firm_time = timed(local).firm_time;
+            if firm_time.is_empty() {
+                label
+            } else {
+                format!("{label} ({firm_time})")
+            }
+        }
+        (None, Some(on), _) => on.display_date(),
+        (None, None, Some(due)) => model::project_deadlines::readable_instant(due, None),
+        (None, None, None) => row.due_at.clone(),
     }
 }
 
@@ -237,15 +281,15 @@ fn filing_label(filing: &store::project_deadlines::FilingRecord) -> String {
 /// The open and historical Project Deadlines visible through one lens.
 ///
 /// Client visibility is applied before status grouping so neither open nor
-/// historical internal rows can reach a client panel. A timed row reads on
-/// `zone`, the matter calendar's clock.
+/// historical internal rows can reach a client panel. A row's day is the matter
+/// calendar's; its time reads on the court's clock with New York's beside it.
 #[cfg(feature = "server")]
 #[must_use]
 pub fn deadline_groups(
     rows: &[store::project_deadlines::Deadline],
     now: chrono::DateTime<chrono::Utc>,
     client_lens: bool,
-    zone: Option<store::projects::CalendarZone>,
+    clocks: Option<&store::deadline_clocks::DeadlineClocks>,
 ) -> DeadlineGroups {
     use chrono::DateTime;
 
@@ -277,13 +321,14 @@ pub fn deadline_groups(
             } else {
                 "Upcoming"
             };
-            let due = due_label(row, due_at, zone);
+            let local = local_moment(row, clocks);
+            let due = due_label(row, due_at, local);
             let When {
                 date,
                 time,
                 zone: time_zone,
                 firm_time,
-            } = when(row.due_on.as_ref(), due_at, zone);
+            } = when(row.due_on.as_ref(), due_at, local);
             let authority = row.authority.clone();
             let authority_kind = authority_kind_label(&row.authority_kind).to_string();
             let authority_preview = if authority.trim().is_empty() {
@@ -747,14 +792,16 @@ mod tests {
                 ],
                 now(),
                 false,
-                "America/Los_Angeles".parse().ok(),
+                Some(&store::deadline_clocks::DeadlineClocks::calendar_only(
+                    "America/Los_Angeles".parse().unwrap(),
+                )),
             );
             let states: Vec<_> = rows.iter().map(|r| r.state.as_str()).collect();
             assert_eq!(states, ["Overdue", "Due soon", "Upcoming"]);
             assert!(rows[0].overdue);
             assert_eq!(
                 rows[0].due,
-                "Thursday, October 1, 2026 at 5 p.m. Pacific Time"
+                "Thursday, October 1, 2026 at 5 p.m. Pacific Time (8 PM ET)"
             );
             assert_eq!(rows[0].authority_kind, "Court order");
             assert!(rows[0].filing.is_empty());
@@ -857,7 +904,10 @@ mod tests {
         /// A hearing is stored as a UTC instant; the row reads it on the matter's clock, never in UTC.
         #[test]
         fn a_utc_instant_reads_on_the_matter_clock_with_its_zone() {
-            let pacific = "America/Los_Angeles".parse().ok();
+            let clocks = store::deadline_clocks::DeadlineClocks::calendar_only(
+                "America/Los_Angeles".parse().unwrap(),
+            );
+            let pacific = Some(&clocks);
             let rows = deadline_rows(
                 &[deadline("2026-12-22T18:00:00Z", "open", None)],
                 now(),
@@ -874,7 +924,7 @@ mod tests {
             );
             assert_eq!(
                 rows[0].due,
-                "Tuesday, December 22, 2026 at 10 a.m. Pacific Time"
+                "Tuesday, December 22, 2026 at 10 a.m. Pacific Time (1 PM ET)"
             );
             assert_eq!(super::super::when_label(&rows[0]), "10 AM PT (1 PM ET)");
 
@@ -922,9 +972,50 @@ mod tests {
                 &[deadline("2026-12-22T18:00:00Z", "open", None)],
                 now(),
                 false,
-                "America/New_York".parse().ok(),
+                Some(&store::deadline_clocks::DeadlineClocks::calendar_only(
+                    "America/New_York".parse().unwrap(),
+                )),
             );
             assert_eq!(super::super::when_label(&rows[0]), "1 PM ET");
+        }
+
+        /// A New York calendar with a California court: the time reads in both zones, on the calendar's own day.
+        #[test]
+        fn a_california_court_date_on_a_new_york_calendar_reads_in_both_zones() {
+            let clocks = store::deadline_clocks::DeadlineClocks::calendar_only(
+                "America/New_York".parse().unwrap(),
+            );
+            let read = |mut row: store::project_deadlines::Deadline| {
+                row.hearing = Some(store::project_deadlines::Hearing {
+                    timezone: "America/Los_Angeles".parse().ok(),
+                    ..Default::default()
+                });
+                deadline_rows(&[row], now(), false, Some(&clocks)).remove(0)
+            };
+            let row = read(deadline("2027-01-20T18:15:00Z", "open", None));
+            assert_eq!(row.date, "2027-01-20");
+            assert_eq!(super::super::when_label(&row), "10:15 AM PT (1:15 PM ET)");
+            assert!(
+                row.due.ends_with("Pacific Time (1:15 PM ET)"),
+                "{}",
+                row.due
+            );
+
+            // A cutoff recorded in New York reads on the court's clock too.
+            let mut dated = deadline("2027-01-08T00:00:00Z", "open", None);
+            dated.due_on = Some(store::project_deadlines::DueOn {
+                date: "2027-01-07".parse().unwrap(),
+                timezone: "America/New_York".parse().unwrap(),
+                cutoff: Some("19:00:00".parse().unwrap()),
+            });
+            let row = read(dated);
+            assert_eq!(row.date, "2027-01-07");
+            assert_eq!(super::super::when_label(&row), "4 PM PT (7 PM ET)");
+
+            // Midnight in New York is the evening before in Los Angeles; the row keeps the calendar's day and clock.
+            let row = read(deadline("2027-01-20T05:30:00Z", "open", None));
+            assert_eq!(row.date, "2027-01-20");
+            assert_eq!(super::super::when_label(&row), "12:30 AM ET");
         }
 
         #[test]
@@ -942,7 +1033,9 @@ mod tests {
                     &[deadline("2026-12-22T18:00:00Z", "open", None)],
                     now(),
                     false,
-                    tz.parse().ok(),
+                    Some(&store::deadline_clocks::DeadlineClocks::calendar_only(
+                        tz.parse().unwrap(),
+                    )),
                 )[0]
                 .zone
                 .clone()

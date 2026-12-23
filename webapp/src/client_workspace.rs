@@ -599,10 +599,10 @@ async fn fill_dated_and_inbox(
             .filter(|d| d.project_id == project.id)
             .cloned()
             .collect();
-        let zone = store::projects::calendar_timezone(db, project)
+        let clocks = store::deadline_clocks::DeadlineClocks::for_matter(db, project, &rows)
             .await
             .map_err(server_error)?;
-        for row in crate::project_deadlines::deadline_groups(&rows, now, true, Some(zone)).open {
+        for row in crate::project_deadlines::deadline_groups(&rows, now, true, Some(&clocks)).open {
             let when = crate::project_deadlines::when_label(&row);
             view.deadlines.push(DatedLine {
                 matter: project.name.clone(),

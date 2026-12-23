@@ -102,3 +102,94 @@ async fn the_drawer_refuses_unreadable_edits_and_returns_to_its_page() {
         assert_eq!(status, 303);
     }).await;
 }
+
+/// A matter on New York's calendar with a California court: the drawer reads the court's time with New York's beside
+/// it, and saving the time the form shows never moves the date.
+#[tokio::test]
+async fn a_california_court_date_reads_in_both_zones_and_saves_where_it_was() {
+    with_postgres(async {
+        let fixture = fixture().await;
+        let db = store::test_support::uninitialized_store();
+        store::cases::open_case(
+            &db,
+            &store::cases::NewCase {
+                project_id: fixture.project_id,
+                caption: "Example v. Sample",
+                forum: Some(
+                    "SUPERIOR COURT OF THE STATE OF CALIFORNIA, COUNTY OF LOS ANGELES - UNLIMITED JURISDICTION",
+                ),
+                jurisdiction: None,
+                docket_number: None,
+                judge: None,
+                posture: "Plaintiff",
+            },
+        )
+        .await
+        .unwrap();
+        let lawyer = &fixture.participant;
+        for (category, due_at) in [
+            ("court", "2031-01-14T16:30:00Z"),
+            ("hearing", "2031-01-15T16:30:00Z"),
+        ] {
+            let id = store::project_deadlines::create(
+                &db,
+                &store::project_deadlines::NewDeadline {
+                    project_id: fixture.project_id,
+                    title: Some("Synthetic court date".into()),
+                    description: None,
+                    due_at: due_at.into(),
+                    due_on: None,
+                    hearing: None,
+                    effort_minutes: None,
+                    authority_kind: "court_order".into(),
+                    authority: "Synthetic setting".into(),
+                    source: "lawyer".into(),
+                    source_document_id: None,
+                    owner_person_id: None,
+                    calendar_role: "hearing".into(),
+                    category: Some(category.into()),
+                    internal_lead_days: None,
+                    client_lead_days: None,
+                    replay_key: None,
+                    filing: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+            let item = format!("/app/items/deadline/{id}");
+            let request = Request::get(&item)
+                .extension(lawyer.clone())
+                .body(Body::empty())
+                .unwrap();
+            let response = fixture.app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status().as_u16(), 200, "the drawer opens");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let html = String::from_utf8(body.to_vec()).unwrap();
+            assert!(html.contains("8:30 AM"), "{category}: {html}");
+            assert!(html.contains("PT (11:30 AM ET)"), "{category}: {html}");
+            assert!(html.contains("Time (ET)"), "{category}: {html}");
+            assert!(html.contains(r#"value="11:30""#), "{category}: {html}");
+
+            let form = format!(
+                "title=Synthetic+court+date&date={}&time=11:30&category={category}",
+                &due_at[..10]
+            );
+            let (status, _) =
+                drawer_form(&fixture, lawyer, &format!("{item}/edit"), None, &form).await;
+            assert_eq!(status, 303);
+            let saved = store::project_deadlines::find_by_id(&db, id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                chrono::DateTime::parse_from_rfc3339(&saved.due_at).unwrap(),
+                chrono::DateTime::parse_from_rfc3339(due_at).unwrap(),
+                "{category}"
+            );
+        }
+    })
+    .await;
+}

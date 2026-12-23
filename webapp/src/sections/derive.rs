@@ -29,8 +29,8 @@ pub struct DocketInputs<'a> {
     pub code: &'a str,
     pub client_lens: bool,
     pub now: DateTime<Utc>,
-    /// The matter calendar's zone, the clock a timed Deadline reads on.
-    pub zone: Option<store::projects::CalendarZone>,
+    /// The clocks a timed Deadline reads on: the matter calendar's day, the court's time.
+    pub clocks: Option<&'a store::deadline_clocks::DeadlineClocks>,
 }
 
 /// A word with its first letter capitalised and underscores spaced.
@@ -258,9 +258,9 @@ pub fn deadline_board(
     deadlines: &[store::project_deadlines::Deadline],
     now: DateTime<Utc>,
     client_lens: bool,
-    zone: Option<store::projects::CalendarZone>,
+    clocks: Option<&store::deadline_clocks::DeadlineClocks>,
 ) -> Vec<DeadlineCard> {
-    crate::project_deadlines::deadline_rows(deadlines, now, client_lens, zone)
+    crate::project_deadlines::deadline_rows(deadlines, now, client_lens, clocks)
         .into_iter()
         .map(|row| {
             let kind = deadlines
@@ -590,7 +590,7 @@ fn deadline_rows(inputs: &DocketInputs<'_>) -> Vec<Dated> {
             inputs.deadlines,
             inputs.now,
             inputs.client_lens,
-            inputs.zone,
+            inputs.clocks,
         )
         .into_iter()
         .map(|row| (row.id.clone(), row))
@@ -803,7 +803,7 @@ mod tests {
             code: "m",
             client_lens: false,
             now: now(),
-            zone: None,
+            clocks: None,
         });
         assert!(items[0].superseded);
         assert_eq!(
@@ -835,7 +835,7 @@ mod tests {
             code: "m",
             client_lens,
             now: now(),
-            zone: None,
+            clocks: None,
         };
         let Docket {
             items: lawyer,
@@ -873,7 +873,7 @@ mod tests {
             code: "m",
             client_lens: false,
             now: now(),
-            zone: None,
+            clocks: None,
         });
         assert_eq!(key_dates.len(), 2);
         assert_eq!(key_dates[0].status, "Court · Upcoming");
@@ -1229,7 +1229,7 @@ mod tests {
             code: "m",
             client_lens,
             now: now(),
-            zone: None,
+            clocks: None,
         };
         let lawyer = docket(&inputs(false)).items;
         let link = |number: &str| {
@@ -1298,7 +1298,7 @@ mod tests {
             code: "m",
             client_lens: false,
             now: now(),
-            zone: None,
+            clocks: None,
         });
         assert_eq!(items[0].document.as_ref().unwrap().label, "answer");
         assert!(items[0].number.is_empty());

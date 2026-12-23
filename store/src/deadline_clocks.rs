@@ -17,6 +17,7 @@ use crate::projects::Project;
 pub struct DeadlineClocks {
     calendar: Tz,
     court: Option<Tz>,
+    shown_court: Option<Tz>,
     published: HashMap<Uuid, Tz>,
 }
 
@@ -27,6 +28,7 @@ impl DeadlineClocks {
         Self {
             calendar,
             court: None,
+            shown_court: None,
             published: HashMap::new(),
         }
     }
@@ -56,13 +58,30 @@ impl DeadlineClocks {
                 .await
                 .map_err(|error| error.to_string())?
         };
+        let court = crate::projects::court_zones(db, project.id)
+            .await
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             calendar,
-            court: crate::projects::court_timezone(db, project.id)
-                .await
-                .map_err(|error| error.to_string())?,
+            court: court.registered,
+            shown_court: court.shown,
             published,
         })
+    }
+
+    /// [`Self::for_project`] on the matter calendar's own zone.
+    ///
+    /// # Errors
+    /// The calendar, case or review read failed.
+    pub async fn for_matter(
+        db: &ApplicationStore,
+        project: &Project,
+        rows: &[Deadline],
+    ) -> Result<Self, String> {
+        let calendar = crate::projects::calendar_timezone(db, project)
+            .await
+            .map_err(|error| error.to_string())?;
+        Self::for_project(db, project, calendar, rows).await
     }
 
     /// The zone that governs `deadline`: the one recorded on it, then the one a lawyer confirmed with the court's
@@ -73,6 +92,20 @@ impl DeadlineClocks {
             .or_else(|| self.published.get(&deadline.id).copied())
             .or(self.court.filter(|_| deadline.is_court_hearing()))
             .unwrap_or(self.calendar)
+    }
+
+    /// The zone a page shows `deadline` in: one recorded for its hearing or confirmed with the court's notice, then the
+    /// court's, for every timed item on the matter, then [`Self::zone`]. Only a label reads this. A time a lawyer edits,
+    /// a calendar event and a booking keep their own zones.
+    #[must_use]
+    pub fn shown(&self, deadline: &Deadline) -> Tz {
+        deadline
+            .hearing
+            .as_ref()
+            .and_then(|hearing| hearing.timezone)
+            .or_else(|| self.published.get(&deadline.id).copied())
+            .or(self.shown_court)
+            .unwrap_or_else(|| self.zone(deadline))
     }
 
     /// The zone of the matter's court, for an appearance on its docket.
@@ -119,6 +152,7 @@ mod tests {
         let mut clocks = DeadlineClocks {
             calendar: America::New_York,
             court: Some(America::Los_Angeles),
+            shown_court: Some(America::Los_Angeles),
             published: HashMap::new(),
         };
         assert_eq!(clocks.zone(&row), America::Los_Angeles);
@@ -126,13 +160,21 @@ mod tests {
         row.calendar_role = "firm".into();
         row.category = Some("call".into());
         assert_eq!(clocks.zone(&row), America::New_York);
+        // A page still shows the court's time beside New York's for it.
+        assert_eq!(clocks.shown(&row), America::Los_Angeles);
         clocks.published.insert(id, America::Denver);
         assert_eq!(clocks.zone(&row), America::Denver);
+        assert_eq!(clocks.shown(&row), America::Denver);
         row.hearing = Some(model::project_deadlines::Hearing {
             timezone: Some(America::Chicago),
             ..Default::default()
         });
         assert_eq!(clocks.zone(&row), America::Chicago);
+        assert_eq!(clocks.shown(&row), America::Chicago);
+        assert_eq!(
+            DeadlineClocks::calendar_only(America::Phoenix).shown(&row),
+            America::Chicago
+        );
         assert_eq!(clocks.court(), America::Los_Angeles);
         assert_eq!(
             DeadlineClocks::calendar_only(America::Phoenix).court(),

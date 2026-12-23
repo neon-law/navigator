@@ -48,12 +48,49 @@ fn court_zone(forum: &str, jurisdiction: Option<&str>) -> Option<Tz> {
     }
 }
 
-fn venue_zone<'a>(venues: impl Iterator<Item = (Option<&'a str>, Option<&'a str>)>) -> Option<Tz> {
+/// The zone of the state a pleading caption names its court by: `SUPERIOR COURT OF THE STATE OF CALIFORNIA, COUNTY OF
+/// LOS ANGELES - UNLIMITED JURISDICTION`, or `DISTRICT COURT, CLARK COUNTY, NEVADA`. A county or city that shares a
+/// state's name is not that state.
+fn caption_zone(forum: &str) -> Option<Tz> {
+    let forum = forum.to_uppercase();
+    let parts: Vec<Vec<&str>> = forum
+        .split([',', '-', '–', '—', '(', ')'])
+        .map(|part| part.split_whitespace().collect())
+        .filter(|part: &Vec<&str>| !part.is_empty())
+        .collect();
+    let named = |state: &[&str]| {
+        parts.last().is_some_and(|part| part == state)
+            || parts.iter().any(|part| {
+                (2..=part.len().saturating_sub(state.len())).any(|at| {
+                    part[at..].starts_with(state)
+                        && part[at - 1] == "OF"
+                        && !matches!(part[at - 2], "COUNTY" | "CITY")
+                        && matches!(part.get(at + state.len()), None | Some(&("IN" | "FOR")))
+                })
+            })
+    };
+    // A two-letter code is a United States jurisdiction; the longer codes are countries.
+    include_str!("jurisdiction_timezones.tsv")
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(code, _)| code.len() == 2)
+        .filter_map(|(_, rest)| rest.split('\t').next())
+        .chain(["Nevada"])
+        .find(|name| {
+            let name = name.to_uppercase();
+            named(&name.split_whitespace().collect::<Vec<_>>())
+        })
+        .and_then(|name| jurisdiction_zone(name).or_else(|| court_zone(&forum, Some(name))))
+}
+
+/// The zone every venue shares, reading each one with `read`; `None` when any is unreadable or two differ.
+fn shared_zone<'a>(
+    venues: impl Iterator<Item = (Option<&'a str>, Option<&'a str>)>,
+    read: impl Fn(Option<&str>, Option<&str>) -> Option<Tz>,
+) -> Option<Tz> {
     let mut selected = None;
     for (forum, jurisdiction) in venues {
-        let current = forum
-            .and_then(|forum| court_zone(forum, jurisdiction))
-            .or_else(|| jurisdiction.and_then(jurisdiction_zone))?;
+        let current = read(forum, jurisdiction)?;
         if selected.is_some_and(|other| other != current) {
             return None;
         }
@@ -62,21 +99,43 @@ fn venue_zone<'a>(venues: impl Iterator<Item = (Option<&'a str>, Option<&'a str>
     selected
 }
 
-pub use model::project_deadlines::FIRM_CLOCK;
+fn registered_zone(forum: Option<&str>, jurisdiction: Option<&str>) -> Option<Tz> {
+    forum
+        .and_then(|forum| court_zone(forum, jurisdiction))
+        .or_else(|| jurisdiction.and_then(jurisdiction_zone))
+}
 
-/// The zone every open case's court on the Project shares, when each names one unambiguous civil time.
-pub(crate) async fn court_timezone(
+fn venue_zone<'a>(venues: impl Iterator<Item = (Option<&'a str>, Option<&'a str>)>) -> Option<Tz> {
+    shared_zone(venues, registered_zone)
+}
+
+/// The zones a Project's open cases share: `registered` selects a calendar default, and `shown` also reads a court
+/// from its pleading caption. `shown` only labels a time on a page, so a caption never moves a calendar or a booking.
+pub(crate) struct CourtZones {
+    pub registered: Option<Tz>,
+    pub shown: Option<Tz>,
+}
+
+pub(crate) async fn court_zones(
     db: &ApplicationStore,
     project: uuid::Uuid,
-) -> Result<Option<Tz>, ProjectStoreError> {
+) -> Result<CourtZones, ProjectStoreError> {
     let cases = crate::cases::for_project(db, project).await?;
-    Ok(venue_zone(
+    let venues = || {
         cases
             .iter()
             .filter(|case| case.status != "closed")
-            .map(|case| (case.forum.as_deref(), case.jurisdiction.as_deref())),
-    ))
+            .map(|case| (case.forum.as_deref(), case.jurisdiction.as_deref()))
+    };
+    Ok(CourtZones {
+        registered: venue_zone(venues()),
+        shown: shared_zone(venues(), |forum, jurisdiction| {
+            registered_zone(forum, jurisdiction).or_else(|| forum.and_then(caption_zone))
+        }),
+    })
 }
+
+pub use model::project_deadlines::FIRM_CLOCK;
 
 /// An explicit Project setting, its governing jurisdiction, the zone shared by
 /// its current case venues, or Eastern Time. This only selects a default.
@@ -100,7 +159,10 @@ pub async fn calendar_timezone(
             return Ok(zone);
         }
     }
-    Ok(court_timezone(db, project.id).await?.unwrap_or(FIRM_CLOCK))
+    Ok(court_zones(db, project.id)
+        .await?
+        .registered
+        .unwrap_or(FIRM_CLOCK))
 }
 
 #[cfg(test)]
@@ -133,6 +195,46 @@ mod tests {
         );
         assert_eq!(
             venue_zone([(None, Some("IL")), (None, None)].into_iter()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_pleading_caption_names_its_courts_state() {
+        for (caption, zone) in [
+            (
+                "SUPERIOR COURT OF THE STATE OF CALIFORNIA, COUNTY OF LOS ANGELES - UNLIMITED JURISDICTION",
+                Some(America::Los_Angeles),
+            ),
+            (
+                "Eighth Judicial District Court, Family Division, Clark County, Nevada",
+                Some(America::Los_Angeles),
+            ),
+            (
+                "Superior Court of Washington in and for the County of King",
+                Some(America::Los_Angeles),
+            ),
+            (
+                "Supreme Court of the State of New York, County of Kings",
+                Some(America::New_York),
+            ),
+            (
+                "Superior Court of California, County of Nevada",
+                Some(America::Los_Angeles),
+            ),
+            // None of these settles one civil time.
+            ("District Court, Elko County, Nevada", None),
+            ("Civil Court of the City of New York", None),
+            ("Circuit Court, County of Washington", None),
+            ("United States Court of Federal Claims, Washington, D.C.", None),
+            ("Department 12", None),
+            ("", None),
+        ] {
+            assert_eq!(caption_zone(caption), zone, "{caption}");
+        }
+        // A caption labels a page; it never selects the calendar's zone.
+        assert_eq!(
+            venue_zone([(Some("Superior Court of the State of California"), None)].into_iter()),
             None
         );
     }

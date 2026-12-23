@@ -9,6 +9,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use chrono::{NaiveDate, NaiveTime, TimeZone as _};
+use store::deadline_clocks::DeadlineClocks;
 use uuid::Uuid;
 use webapp::item_drawer::{Action, ItemDrawerView};
 
@@ -141,35 +142,35 @@ fn posted_effort(raw: Option<&str>) -> Result<Option<i32>, ApiError> {
     Ok(Some((hours * 60.0).round() as i32))
 }
 
-/// The deadline's date, time and wording, as the drawer reads them, in the matter's zone.
+/// The deadline's date, time and wording, as the drawer reads them. The date and time fill the edit form, which saves
+/// them on the matter calendar's clock, so only the wording reads the court's.
 fn deadline_when(
     row: &store::project_deadlines::Deadline,
-    zone: chrono_tz::Tz,
+    clocks: &DeadlineClocks,
 ) -> (Option<NaiveDate>, bool, Option<NaiveTime>, String) {
-    use chrono::TimeZone;
+    use webapp::project_deadlines::{local_moment, zone_suffix};
+    let shown = local_moment(row, Some(clocks));
     if let Some(day) = &row.due_on {
-        let when = match day.cutoff {
-            Some(time) => format!(
-                "{} · {}{}",
-                day.date.format("%A, %B %-d, %Y"),
-                time.format("%-I:%M %p"),
-                day.timezone
-                    .from_local_datetime(&day.date.and_time(time))
-                    .earliest()
-                    .map(|local| format!(" {}", webapp::project_deadlines::zone_suffix(local)))
-                    .unwrap_or_default()
+        let date = day.date.format("%A, %B %-d, %Y");
+        let when = match (day.cutoff, shown) {
+            (Some(_), Some(local)) => format!(
+                "{date} · {} {}",
+                local.format("%-I:%M %p"),
+                zone_suffix(local)
             ),
-            None => format!("{} · All day", day.date.format("%A, %B %-d, %Y")),
+            (Some(time), None) => format!("{date} · {}", time.format("%-I:%M %p")),
+            (None, _) => format!("{date} · All day"),
         };
         return (Some(day.date), day.cutoff.is_none(), day.cutoff, when);
     }
     match chrono::DateTime::parse_from_rfc3339(&row.due_at) {
         Ok(at) => {
-            let local = at.with_timezone(&zone);
+            let local = at.with_timezone(&clocks.calendar());
+            let court = shown.unwrap_or(local);
             let mut when = format!(
                 "{} · {}",
-                local.format("%A, %B %-d, %Y"),
-                local.format("%-I:%M %p")
+                court.format("%A, %B %-d, %Y"),
+                court.format("%-I:%M %p")
             );
             // An appearance holds a slot on the calendar; show when it ends, as the calendar draws it.
             if store::project_deadlines::is_appearance_role(
@@ -181,16 +182,24 @@ fn deadline_when(
                     .as_ref()
                     .and_then(|hearing| hearing.duration_minutes)
                     .map_or(90, std::num::NonZeroU32::get);
-                let end = local + chrono::Duration::minutes(i64::from(minutes));
+                let end = court + chrono::Duration::minutes(i64::from(minutes));
                 when.push_str(" – ");
                 when.push_str(&end.format("%-I:%M %p").to_string());
             }
             when.push(' ');
-            when.push_str(&webapp::project_deadlines::zone_suffix(local));
+            when.push_str(&zone_suffix(court));
             (Some(local.date_naive()), false, Some(local.time()), when)
         }
         Err(_) => (None, true, None, row.due_at.clone()),
     }
+}
+
+/// The zone the edit form's time saves in, abbreviated: a dated deadline's own, else the matter calendar's.
+fn time_zone(row: &store::project_deadlines::Deadline, calendar: chrono_tz::Tz) -> String {
+    let zone = row.due_on.as_ref().map_or(calendar, |on| on.timezone);
+    chrono::DateTime::parse_from_rfc3339(&row.due_at)
+        .map(|at| model::project_deadlines::zone_abbreviation(&at.with_timezone(&zone)))
+        .unwrap_or_default()
 }
 
 /// The title the drawer shows: the deadline's own, else its description, else its authority.
@@ -217,7 +226,17 @@ async fn deadline_view(
     let zone = store::projects::calendar_timezone(&state.application_store, &project)
         .await
         .unwrap_or(chrono_tz::America::Los_Angeles);
-    let (date, all_day, time, when) = deadline_when(&row, zone);
+    // The court's zone only words the time, so a failed read still opens the drawer, on the calendar's clock.
+    let clocks = DeadlineClocks::for_project(
+        &state.application_store,
+        &project,
+        zone,
+        std::slice::from_ref(&row),
+    )
+    .await
+    .unwrap_or_else(|_| DeadlineClocks::calendar_only(zone));
+    let (date, all_day, time, when) = deadline_when(&row, &clocks);
+    let time_zone = time_zone(&row, zone);
     let history = store::project_deadlines::history(&state.application_store, id)
         .await
         .map_err(db_error)?;
@@ -271,6 +290,7 @@ async fn deadline_view(
         date,
         all_day,
         time: time.map(|t| t.format("%H:%M").to_string()),
+        time_zone,
         when,
         matter_code: project.code.clone(),
         matter_name: project.name.clone(),
@@ -1043,6 +1063,7 @@ mod tests {
     #[test]
     fn a_civil_due_date_reads_as_its_day_with_or_without_a_cutoff() {
         let zone = chrono_tz::America::Los_Angeles;
+        let clocks = DeadlineClocks::calendar_only(zone);
         let date = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
         let mut all_day = row("2026-11-02T00:00:00Z", "deadline");
         all_day.due_on = Some(store::project_deadlines::DueOn {
@@ -1050,7 +1071,7 @@ mod tests {
             timezone: zone,
             cutoff: None,
         });
-        let (day, is_all_day, cutoff, when) = deadline_when(&all_day, zone);
+        let (day, is_all_day, cutoff, when) = deadline_when(&all_day, &clocks);
         assert_eq!(day, Some(date));
         assert!(is_all_day);
         assert_eq!(cutoff, None);
@@ -1059,7 +1080,7 @@ mod tests {
         let five = NaiveTime::from_hms_opt(17, 0, 0).unwrap();
         let mut with_cutoff = all_day.clone();
         with_cutoff.due_on.as_mut().unwrap().cutoff = Some(five);
-        let (day, is_all_day, cutoff, when) = deadline_when(&with_cutoff, zone);
+        let (day, is_all_day, cutoff, when) = deadline_when(&with_cutoff, &clocks);
         assert_eq!(day, Some(date));
         assert!(!is_all_day);
         assert_eq!(cutoff, Some(five));
@@ -1072,8 +1093,9 @@ mod tests {
     #[test]
     fn an_appearance_shows_when_its_slot_ends_and_other_instants_do_not() {
         let zone = chrono_tz::America::Los_Angeles;
+        let clocks = DeadlineClocks::calendar_only(zone);
         let hearing = row("2026-11-02T17:30:00Z", "hearing");
-        let (day, is_all_day, time, when) = deadline_when(&hearing, zone);
+        let (day, is_all_day, time, when) = deadline_when(&hearing, &clocks);
         assert_eq!(day, NaiveDate::from_ymd_opt(2026, 11, 2));
         assert!(!is_all_day);
         assert_eq!(time, NaiveTime::from_hms_opt(9, 30, 0));
@@ -1091,10 +1113,12 @@ mod tests {
             appearance: None,
             prep: None,
         });
-        assert!(deadline_when(&short, zone).3.contains("9:30 AM – 10:00 AM"));
+        assert!(deadline_when(&short, &clocks)
+            .3
+            .contains("9:30 AM – 10:00 AM"));
 
         let filing = row("2026-11-02T17:30:00Z", "deadline");
-        let when = deadline_when(&filing, zone).3;
+        let when = deadline_when(&filing, &clocks).3;
         assert!(
             when.starts_with("Monday, November 2, 2026 · 9:30 AM "),
             "{when}"
@@ -1106,7 +1130,7 @@ mod tests {
     fn an_unreadable_instant_is_shown_as_stored() {
         let broken = row("sometime next week", "deadline");
         assert_eq!(
-            deadline_when(&broken, chrono_tz::UTC),
+            deadline_when(&broken, &DeadlineClocks::calendar_only(chrono_tz::UTC)),
             (None, true, None, "sometime next week".to_string())
         );
     }
