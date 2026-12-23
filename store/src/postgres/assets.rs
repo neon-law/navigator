@@ -721,7 +721,7 @@ mod tests {
             assert_ne!(stored.filename.as_deref(), Some("renamed.md"));
 
             // Back on a key no Notation owns, so a restore needs no parent.
-            sqlx::raw_sql("UPDATE asset SET storage_key='blobs/synthetic'")
+            sqlx::raw_sql("UPDATE asset SET storage_key='assets/test'")
                 .execute(pg.pool())
                 .await
                 .unwrap();
