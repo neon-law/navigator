@@ -345,4 +345,22 @@ mod tests {
         assert!(!is_date_named_directory("2026-13-05"));
         assert!(!is_date_named_directory("2026-09-05-morning"));
     }
+
+    #[test]
+    fn a_name_that_is_only_a_date_keeps_no_slug_of_its_own() {
+        use super::{embedded_date, name_slug};
+        assert_eq!(
+            embedded_date("2026-10-12 letter")
+                .map(|(rest, _)| rest)
+                .as_deref(),
+            Some("letter")
+        );
+        // A separator with nothing behind it is not a name.
+        assert!(embedded_date("2026-10-12-").is_none());
+        assert!(embedded_date("2026-10-12letter").is_none());
+        // The last ten bytes split a character, so no date can start there.
+        assert!(embedded_date("\u{e9}123456789").is_none());
+        assert_eq!(name_slug(&"a".repeat(90)).unwrap().len(), 64);
+        assert!(name_slug("--").is_none());
+    }
 }

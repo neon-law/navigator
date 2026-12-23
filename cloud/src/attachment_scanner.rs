@@ -286,4 +286,37 @@ mod tests {
             Err(ScanError::Unavailable(_))
         ));
     }
+
+    #[tokio::test]
+    async fn an_unreachable_or_interrupted_scanner_never_clears_a_document() {
+        assert!(matches!(
+            ClamdAttachmentScanner::new("127.0.0.1:1")
+                .scan(b"document")
+                .await,
+            Err(ScanError::Unavailable(_))
+        ));
+        // A listener that resets each connection stops the scan part way.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                drop(socket);
+            }
+        });
+        let scanner = ClamdAttachmentScanner::new(addr.to_string());
+        let document = vec![0_u8; 24 * 1024 * 1024];
+        assert!(matches!(
+            scanner.scan(&document).await,
+            Err(ScanError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn a_detection_without_a_signature_is_malformed() {
+        assert!(matches!(
+            parse_clamd_reply(b"stream:  FOUND\0"),
+            Err(ScanError::MalformedReply(_))
+        ));
+    }
 }

@@ -1575,4 +1575,26 @@ mod tests {
         assert!(!super::is_horizontal_rule("--"));
         assert!(!super::starts_with_list_marker("-"));
     }
+
+    #[test]
+    fn a_finding_on_no_paragraph_line_offers_no_edit() {
+        let short = file("One\ntwo\n\n    code\n    more\n");
+        let rule = S102LinePacking::default();
+        let mut violation = rule.lint(&short).remove(0);
+        assert!(rule.fix(&short, &violation).is_some());
+        violation.line = 90;
+        assert!(rule.fix(&short, &violation).is_none());
+        // The last line of a paragraph has nothing to absorb.
+        violation.line = 2;
+        assert!(rule.fix(&short, &violation).is_none());
+    }
+
+    #[test]
+    fn a_blank_line_is_neither_a_rule_nor_prose() {
+        assert!(!super::is_horizontal_rule("   "));
+        assert!(super::is_non_prose("   "));
+        assert!(super::is_non_prose("> quoted"));
+        // A raw-text tag with an odd suffix is not a block of its own.
+        assert!(super::html_block_start("<script/x>").is_none());
+    }
 }

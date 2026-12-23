@@ -485,4 +485,93 @@ mod tests {
             );
         }
     }
+
+    /// Answers every step with one fixed outcome.
+    struct Fixed(Option<&'static str>);
+
+    #[async_trait::async_trait]
+    impl AgentRouter for Fixed {
+        fn chat_pricing(
+            &self,
+            history: &[Turn],
+            tools: &[Value],
+            system: &str,
+        ) -> Option<crate::agent_router::ChatPricing<'_>> {
+            scripted::Scripted.chat_pricing(history, tools, system)
+        }
+
+        async fn next_step(
+            &self,
+            _: &[Turn],
+            _: &[Value],
+        ) -> Result<crate::agent_router::Step, RouterError> {
+            self.0
+                .map(|text| crate::agent_router::Step::Done(text.into()))
+                .ok_or_else(|| RouterError::Transport("synthetic outage".into()))
+        }
+    }
+
+    /// A provider outage or an empty completion leaves one plain reply, and a
+    /// refused tool call tells the model why without any stored detail.
+    #[tokio::test]
+    async fn a_failed_completion_or_tool_call_is_answered_in_plain_words() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, person) =
+                store::test_support::seed_firm_with_new_brand(&db, "chat-outage").await;
+            let app = crate::test_support::app_state(db.clone()).await;
+            let mcp = mcp::McpState::new(db.clone(), app.questionnaire_runtime.clone());
+            let admin = store::persons::find_by_id(&db, person).await.unwrap();
+            let principal = mcp::Principal {
+                email: admin.unwrap().email,
+                person_id: Some(person),
+                formation_project: None,
+                firm_id: None,
+                assistant_chat: None,
+            };
+            for outcome in [None, Some("  ")] {
+                let router: Arc<dyn AgentRouter> = Arc::new(Fixed(outcome));
+                let state = ChatState {
+                    router: router.clone(),
+                    mcp: mcp.clone(),
+                };
+                let meter =
+                    MeteredRouter::new(router.as_ref(), &db, &pg, Payer::Firm(person), firm, "");
+                let turns = answer(
+                    &state,
+                    &principal,
+                    person,
+                    Role::Admin,
+                    vec![Turn::User("What is a Matter?".into())],
+                    &meter,
+                )
+                .await;
+                assert_eq!(turns.len(), 1);
+                assert!(matches!(turns[0].kind, TurnKind::Reply));
+                assert_eq!(turns[0].content, COMPLETION_FAILED);
+            }
+
+            for (tool, arguments, offered, expected) in [
+                (
+                    "glossary_show",
+                    json!({"term": "Unknown synthetic term"}),
+                    true,
+                    "not found:",
+                ),
+                ("glossary_show", json!({}), true, "invalid arguments:"),
+                (
+                    "glossary_show",
+                    json!({"term": "Matter"}),
+                    false,
+                    "forbidden:",
+                ),
+            ] {
+                let refused =
+                    dispatch_tool(&mcp, &principal, tool.into(), arguments, offered).await;
+                assert_eq!(refused["isError"], true);
+                let text = refused["content"][0]["text"].as_str().unwrap();
+                assert!(text.starts_with(expected));
+            }
+        })
+        .await;
+    }
 }

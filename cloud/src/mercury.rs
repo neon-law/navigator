@@ -708,4 +708,37 @@ mod tests {
             ));
         }
     }
+
+    /// A receipt is fetched from its signed store without the Mercury token, so a tunnel the network refuses is a
+    /// transport failure and nothing is sent in the clear.
+    #[tokio::test]
+    async fn a_receipt_goes_only_to_its_signed_store() {
+        let refused = crate::test_http::refuse_https();
+        let client = Mercury::new("synthetic").unwrap();
+        let receipt = Attachment {
+            file_name: "receipt".into(),
+            attachment_type: "receipt".into(),
+            url: "https://receipts.s3.amazonaws.com/one".into(),
+        };
+        assert!(matches!(
+            client.receipt(&receipt).await,
+            Err(MercuryError::Transport)
+        ));
+        assert_eq!(*refused.lock().unwrap(), ["receipts.s3.amazonaws.com:443"]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_stated_length_is_still_bounded() {
+        let mut client = Mercury::new("synthetic").unwrap();
+        client.base = crate::test_http::endless_origin();
+        assert!(matches!(
+            client.transaction(Uuid::nil(), Uuid::nil()).await,
+            Err(MercuryError::Invalid)
+        ));
+        client.base = crate::test_http::truncating_origin();
+        assert!(matches!(
+            client.transaction(Uuid::nil(), Uuid::nil()).await,
+            Err(MercuryError::Transport)
+        ));
+    }
 }

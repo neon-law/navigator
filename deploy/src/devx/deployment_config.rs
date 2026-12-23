@@ -1064,4 +1064,30 @@ mod tests {
         let missing = import(root.path(), "missing-row").unwrap_err().to_string();
         assert!(missing.contains("no deployment `missing-row`"), "{missing}");
     }
+
+    /// Every verb over a stored record reports a Secret Manager it cannot reach as an error, never as a completed change.
+    #[test]
+    fn the_operator_verbs_fail_when_secret_manager_is_out_of_reach() {
+        std::env::set_var("DEVX_GCP_FAKE_TOKEN", "1");
+        let refused = crate::test_https::refuse_https();
+        let (project, name) = ("example-project", "example-deployment");
+        let change = Edit {
+            set: BTreeMap::from([("NAV_BASE_URL".into(), "https://example.invalid/".into())]),
+            ..Edit::default()
+        };
+        for outcome in [
+            load(project, name).map(drop),
+            edit(project, name, change),
+            secret_set(project, name, KeySet::Web, "EXAMPLE_KEY", b"synthetic"),
+            secret_unset(project, name, "EXAMPLE_KEY"),
+        ] {
+            assert!(outcome.is_err());
+        }
+        std::env::remove_var("DEVX_GCP_FAKE_TOKEN");
+        let refused = refused.lock().unwrap();
+        assert!(refused.len() >= 4);
+        assert!(refused
+            .iter()
+            .all(|host| host == "secretmanager.googleapis.com:443"));
+    }
 }

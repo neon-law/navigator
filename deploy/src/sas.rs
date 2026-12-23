@@ -220,4 +220,16 @@ mod tests {
         );
         server.await.expect("fixture server completes");
     }
+
+    /// The command reads devnet and no other network, and an unreachable devnet is an error.
+    #[tokio::test]
+    async fn the_program_read_asks_devnet_only_and_fails_when_it_does_not_answer() {
+        let refused = crate::test_https::refuse_https();
+        assert!(program().await.is_err());
+        let refused = refused.lock().unwrap();
+        assert!(!refused.is_empty());
+        assert!(refused
+            .iter()
+            .all(|host| host == "api.devnet.solana.com:443"));
+    }
 }

@@ -513,4 +513,22 @@ mod tests {
             contents.find('\u{4E2D}').unwrap()
         );
     }
+
+    #[test]
+    fn a_finding_outside_its_line_is_replaced_alone() {
+        let file = SourceFile {
+            path: PathBuf::from("docs/sample.md"),
+            contents: "plain\nA 13\u{00BD} inch margin.\n".to_string(),
+        };
+        let mut violation = S106MarkdownHygiene.lint(&file).remove(0);
+        let whole = S106MarkdownHygiene.fix(&file, &violation).unwrap();
+        violation.line = 1;
+        let alone = S106MarkdownHygiene.fix(&file, &violation).unwrap();
+        assert_eq!(alone.range, violation.range);
+        assert_eq!(alone.new_text, " 1/2");
+        assert_eq!(whole.new_text, alone.new_text);
+        // A range past the end of the file has nothing to replace.
+        violation.range = 900..901;
+        assert!(S106MarkdownHygiene.fix(&file, &violation).is_none());
+    }
 }

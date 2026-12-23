@@ -1928,4 +1928,24 @@ Settlor: {{person__client.name}}
         assert!(!named.include_file(Path::new("docs/archive/old.md")));
         assert!(named.include_file(Path::new("docs/current/new.md")));
     }
+
+    #[test]
+    fn a_plain_document_is_not_classified_as_a_template() {
+        for contents in ["---\nkind: docket_deadline_board\n---\nBody.\n", "Prose.\n"] {
+            let file = crate::SourceFile {
+                path: PathBuf::from("a.md"),
+                contents: contents.to_string(),
+            };
+            assert_eq!(classify_source(&file), DocumentKind::Markdown);
+        }
+    }
+
+    #[test]
+    fn the_default_filter_refuses_build_output_and_a_nameless_path() {
+        let filter = DefaultFileFilter::default();
+        assert!(!filter.include_file(Path::new("/")));
+        assert!(!filter.include_dir(Path::new("docs/target")));
+        assert!(!filter.include_file(Path::new("notes.txt")));
+        assert!(filter.include_file(Path::new("docs/notes.md")));
+    }
 }

@@ -2387,4 +2387,136 @@ mod tests {
         assert!(!forge(&server).unarchive_repository("acme").await.unwrap());
         server.verify().await;
     }
+
+    fn token_forge(api_base: &str) -> GitHubForge {
+        GitHubForge::new("an-organization".into(), "synthetic-token".into(), api_base)
+    }
+
+    #[tokio::test]
+    async fn unreadable_github_answers_name_the_read_that_failed() {
+        let server = MockServer::start().await;
+        let repository = "/repos/an-organization/acme";
+        Mock::given(method("GET"))
+            .and(path(repository))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>proxy</html>"))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(repository))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "html_url": token_forge("https://api.example.test").canonical_git_url("acme").trim_end_matches(".git"),
+                "name": "acme", "private": true, "default_branch": "main"
+            })))
+            .mount(&server)
+            .await;
+        for leaf in ["git/ref/heads/main", "commits/main"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/repos/an-organization/acme/{leaf}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let forge = token_forge(&server.uri());
+        let action = |result: Result<(), super::ForgeError>| {
+            let text = result.unwrap_err().to_string();
+            text.replace("forge API returned an invalid response while ", "")
+        };
+        let url = forge.canonical_git_url("acme");
+        let url = url.trim_end_matches(".git");
+        assert_eq!(
+            [
+                action(forge.find_repository("acme").await.map(drop)),
+                action(forge.head_commit_sha("acme").await.map(drop)),
+                action(forge.head_commit_sha("acme").await.map(drop)),
+                action(forge.private_main_sha("acme", url).await.map(drop)),
+            ],
+            [
+                "finding repository",
+                "reading repository for HEAD commit",
+                "reading HEAD commit",
+                "reading private main ref",
+            ]
+        );
+
+        let cut = token_forge(&crate::test_http::truncating_origin());
+        assert_eq!(
+            action(cut.read_file("acme", "navigator.yaml").await.map(drop)),
+            "reading repository file"
+        );
+        assert!(matches!(
+            token_forge(crate::test_http::DEAD_ORIGIN)
+                .find_repository("acme")
+                .await,
+            Err(super::ForgeError::Request {
+                action: "finding repository",
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_refused_repository_read_reports_the_status_and_not_absence() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            token_forge(&server.uri()).find_repository("acme").await,
+            Err(super::ForgeError::Api {
+                action: "finding repository",
+                status: 503
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_expired_installation_token_is_minted_again_and_an_unreadable_grant_refused() {
+        let (_key_files, private_key, _) = generate_github_app_keypair();
+        let private_key = String::from_utf8(private_key).unwrap();
+        let server = MockServer::start().await;
+        let expired = (Utc::now() - ChronoDuration::hours(1)).to_rfc3339();
+        Mock::given(method("POST"))
+            .and(path("/app/installations/67890/access_tokens"))
+            .respond_with(
+                ResponseTemplate::new(201)
+                    .set_body_json(json!({"token": "installation-token", "expires_at": expired})),
+            )
+            .up_to_n_times(2)
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/installations/67890/access_tokens"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"token": 7})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(header("authorization", "Bearer installation-token"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let forge = GitHubForge::from_lookup(lookup(&[
+            (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+            (NAVIGATOR_GITHUB_ORG, "an-organization"),
+            (NAVIGATOR_GITHUB_APP_ID_ENV, "12345"),
+            (NAVIGATOR_GITHUB_INSTALLATION_ID_ENV, "67890"),
+            (NAVIGATOR_GITHUB_APP_PRIVATE_KEY_ENV, private_key.as_str()),
+            (GITHUB_API_BASE_ENV, server.uri().as_str()),
+        ]))
+        .unwrap();
+        assert!(forge.find_repository("acme").await.unwrap().is_none());
+        assert!(forge.find_repository("acme").await.unwrap().is_none());
+        assert!(matches!(
+            forge.find_repository("acme").await,
+            Err(super::ForgeError::Response {
+                action: "creating installation access token",
+                ..
+            })
+        ));
+    }
 }

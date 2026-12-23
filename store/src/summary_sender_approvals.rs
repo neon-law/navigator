@@ -394,6 +394,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_write_checks_the_sender_again_and_revoking_twice_is_audited_once() {
+        test_support::with_required_postgres(async {
+            let (db, firm, actor, sender, _, project) = setup().await;
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (account, email) = ("sendgrid-account", "sender@example.com");
+            let approve_as = async |firm: Uuid, person: Uuid| {
+                crate::postgres::summary_sender_approvals::approve(
+                    &pg, actor, firm, project, account, email, person,
+                )
+                .await
+            };
+            assert!(matches!(
+                approve_as(Uuid::now_v7(), sender).await,
+                Err(ApprovalError::SenderNotClientDri)
+            ));
+            assert!(matches!(
+                approve_as(firm, actor).await,
+                Err(ApprovalError::SenderNotVerified)
+            ));
+            let audits = async || {
+                audit_history_for_firm(&db, Role::Admin, Some(actor), firm)
+                    .await
+                    .unwrap()
+                    .len()
+            };
+            assert_eq!(audits().await, 0);
+
+            let approval = approve_as(firm, sender).await.unwrap();
+            // An address on file for one Person is never handed to another.
+            sqlx::query("UPDATE summary_sender_approval SET person_id=$1")
+                .bind(actor)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(matches!(
+                approve_as(firm, sender).await,
+                Err(ApprovalError::SenderNotVerified)
+            ));
+
+            for id in [Uuid::now_v7(), approval.id, approval.id] {
+                revoke(&db, Role::Admin, actor, firm, id).await.unwrap();
+            }
+            assert_eq!(audits().await, 2);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn unverified_sender_and_non_dri_are_refused() {
         test_support::with_required_postgres(async {
             let (db, firm, actor, _, entity, project) = setup().await;

@@ -2086,4 +2086,25 @@ mod tests {
             Err(SlackError::Api)
         ));
     }
+
+    #[tokio::test]
+    async fn only_a_changed_archive_state_is_reported_as_a_change() {
+        let slack = FakeSlack::new();
+        let (channel, _) = ensure_private_channel(&slack, "navigator-sample", &[])
+            .await
+            .unwrap();
+        assert!(!slack.set_archived(&channel.id, false).unwrap());
+        assert!(slack.set_archived(&channel.id, true).unwrap());
+        assert!(!slack.set_archived(&channel.id, true).unwrap());
+    }
+
+    #[test]
+    fn a_malformed_block_adds_no_words_to_the_fallback() {
+        let blocks = [
+            serde_json::json!("not a block"),
+            serde_json::json!({"type": "context"}),
+            serde_json::json!({"type": "header", "text": {"type": "plain_text", "text": "Filed"}}),
+        ];
+        assert_eq!(blocks_to_fallback_text(&blocks), "Filed");
+    }
 }

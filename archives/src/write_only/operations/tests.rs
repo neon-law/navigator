@@ -725,3 +725,60 @@ async fn execute_without_destinations_seals_one_generation_and_reuses_it_on_retr
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_paired_capture_reads_only_the_two_databases_the_request_names() {
+    store::test_support::with_postgres(async {
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let settings = [
+            "NAVIGATOR_ARCHIVE_POSTGRES_USER",
+            "NAVIGATOR_ARCHIVE_POSTGRES_PASSWORD",
+            "NAVIGATOR_ARCHIVE_FORGEJO_USER",
+            "NAVIGATOR_ARCHIVE_FORGEJO_PASSWORD",
+        ];
+        for name in settings {
+            std::env::set_var(name, "");
+        }
+        assert!(forgejo_source_identity(&pg).await.is_err());
+        for name in settings {
+            let user = name.ends_with("_USER");
+            std::env::set_var(name, if user { "postgres" } else { "synthetic" });
+        }
+        let forgejo = crate::postgres::tests::ForgejoDatabase::create().await;
+        let forgejo_identity = forgejo_source_identity(&pg).await.unwrap();
+        let reviewed = crate::write_only::behavior::reviewed;
+        let coverage = crate::coverage::ConfiguredCoverage {
+            navigator: reviewed(pg.pool()).await,
+            forgejo: reviewed(&forgejo.pool).await,
+        };
+        let navigator_identity = source_identity(pg.pool()).await.unwrap();
+        let mut config = config(Path::new("/synthetic-private-archive"));
+        config.source_identity_sha256 = navigator_identity;
+        let foreign = "cd".repeat(32);
+        let mut elsewhere = config.clone();
+        elsewhere.source_identity_sha256 = foreign.clone();
+        let wrong_navigator = capture_pair(&pg, &elsewhere, &coverage, &forgejo_identity).await;
+        let wrong_forgejo = capture_pair(&pg, &config, &coverage, &foreign).await;
+        let captured = capture_pair(&pg, &config, &coverage, &forgejo_identity).await;
+        config.object_store = object_store::tests::configured().object_store;
+        let bounded = capture_pair(&pg, &config, &coverage, &forgejo_identity).await;
+        forgejo.remove().await;
+        for name in settings {
+            std::env::remove_var(name);
+        }
+        let refusal = |outcome: Result<Capture>| outcome.err().unwrap().to_string();
+        assert!(refusal(wrong_navigator).contains("different Navigator source"));
+        assert!(refusal(wrong_forgejo).contains("different bound source"));
+        let paired = captured.unwrap().1.unwrap();
+        let names: Vec<_> = paired
+            .databases
+            .iter()
+            .map(|db| db.database.as_str())
+            .collect();
+        assert_eq!(names, ["navigator", "forgejo"]);
+        let probe = |table: &crate::postgres::PostgresTableEntry| table.table == "public.probe";
+        assert!(paired.databases[1].tables.iter().any(probe));
+        assert!(bounded.unwrap().1.is_some());
+    })
+    .await;
+}

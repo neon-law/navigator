@@ -578,4 +578,66 @@ mod tests {
         let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::OK);
     }
+
+    /// Google's answer grants nothing by itself: an unreachable or unreadable
+    /// answer is refused, and the role comes from the Navigator person.
+    #[tokio::test]
+    async fn the_role_comes_from_the_navigator_person_and_a_bad_answer_is_refused() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Synthetic Lawyer",
+                    "google-lawyer@example.com",
+                    store::persons::Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            let server = MockServer::start().await;
+            let answers = [
+                ("ya29.lawyer", json!({"aud": ALLOWED_CLIENT, "sub": "1", "email": "google-lawyer@example.com", "email_verified": "true"})),
+                ("ya29.stranger", json!({"aud": ALLOWED_CLIENT, "sub": "2", "email": "stranger@example.com", "email_verified": "true"})),
+            ];
+            for (token, answer) in answers {
+                Mock::given(method("GET"))
+                    .and(query_param("access_token", token))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                    .mount(&server)
+                    .await;
+            }
+            Mock::given(method("GET"))
+                .and(query_param("access_token", "ya29.page"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+                .mount(&server)
+                .await;
+            let routes = |url: String| {
+                let config = GoogleOauthConfig::for_test([ALLOWED_CLIENT], None, url)
+                    .with_db(db.clone());
+                Router::new()
+                    .route(
+                        "/protected",
+                        get(|Extension(claims): Extension<AuthClaims>| async move {
+                            claims.role.as_str().to_string()
+                        }),
+                    )
+                    .route_layer(axum::middleware::from_fn_with_state(
+                        config,
+                        require_google_oauth,
+                    ))
+            };
+            for (token, role) in [("ya29.lawyer", "lawyer"), ("ya29.stranger", "client")] {
+                let response = call(routes(mock_url(&server)), Some(token)).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), 64).await.unwrap();
+                assert_eq!(body, role);
+            }
+            let unreadable = call(routes(mock_url(&server)), Some("ya29.page")).await;
+            assert_eq!(unreadable.status(), StatusCode::UNAUTHORIZED);
+            let unreachable = call(routes("http://127.0.0.1:1/tokeninfo".into()), Some("ya29.lawyer"));
+            assert_eq!(unreachable.await.status(), StatusCode::UNAUTHORIZED);
+        })
+        .await;
+    }
 }

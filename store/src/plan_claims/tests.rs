@@ -1015,3 +1015,390 @@ async fn a_filed_receipt_submits_the_claim_and_a_remittance_matches_its_payments
     })
     .await;
 }
+
+fn change(claim_id: Uuid, occurred_on: NaiveDate, event: Event) -> Change {
+    Change {
+        claim_id,
+        event_id: Uuid::new_v4(),
+        occurred_on,
+        event,
+    }
+}
+
+fn refusal(result: &Result<Claim, ClaimError>) -> &'static str {
+    match result {
+        Err(ClaimError::Invalid(reason)) => reason,
+        _ => "not refused",
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Two claims are walked past their plan's one milestone.
+async fn a_claim_waits_for_its_milestone_then_keeps_its_docketed_identity_and_window() {
+    crate::test_support::with_postgres(async {
+        let (pg, firm, actor, project, plan_id) = plan_case("synthetic-milestones").await;
+        sqlx::query(
+            "INSERT INTO legal_plan_filing_rule VALUES
+             ($1,'SYNTHETIC','2020-01-01','matter_closed',10,'claims@example.com','Handling lawyer')",
+        )
+        .bind(plan_id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let today = Utc::now().date_naive();
+        let long_ago = today - Days::new(30);
+        let (current, late) = (Uuid::new_v4(), Uuid::new_v4());
+        let recorded = |change| record(&pg, project, firm, actor, chrono_tz::UTC, change);
+        for (claim, on) in [(current, today), (late, long_ago)] {
+            let work = fixed_fee_work(on);
+            recorded(change(claim, on, Event::WorkRecorded { work }))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            refusal(&recorded(change(current, today, Event::Prepared)).await),
+            "the configured claim filing milestone has not occurred"
+        );
+        let next_actions = || async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let project = crate::projects::find_by_id(&db, project).await.unwrap().unwrap();
+            let mut connection = pg.pool().acquire().await.unwrap();
+            let claims = for_matter_billing(&mut connection, &project, firm);
+            let mut next = std::collections::BTreeMap::new();
+            for claim in claims.await.unwrap() {
+                let filing = claim.billing.filing.unwrap();
+                next.insert(filing.due_on, claim.billing.next_action.unwrap());
+            }
+            next
+        };
+        assert_eq!(
+            next_actions().await.into_iter().collect::<Vec<_>>(),
+            [(None, "Wait for the configured filing milestone".to_owned())]
+        );
+
+        sqlx::query("UPDATE project SET plan_closed_on=$1 WHERE id=$2")
+            .bind(long_ago)
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let next = next_actions().await;
+        assert_eq!(
+            next.keys().copied().collect::<Vec<_>>(),
+            [Some(long_ago + Days::new(10)), Some(today + Days::new(10))]
+        );
+        assert_eq!(
+            next[&Some(long_ago + Days::new(10))],
+            "Review the expired filing window"
+        );
+        assert_eq!(
+            refusal(&recorded(change(late, today, Event::Prepared)).await),
+            "the configured claim filing window has elapsed"
+        );
+
+        // Recording the work again dockets the claim; from then its identity is fixed.
+        let mut work = fixed_fee_work(today);
+        recorded(change(current, today, Event::WorkRecorded { work: work.clone() }))
+            .await
+            .unwrap();
+        work.benefit = "SYNTHETIC-B".into();
+        assert_eq!(
+            refusal(&recorded(change(current, today, Event::WorkRecorded { work })).await),
+            "the docketed claim's benefit and service date are fixed"
+        );
+        let stored: String = sqlx::query_scalar(
+            "SELECT state->'work'->>'benefit' FROM legal_plan_claim WHERE id=$1",
+        )
+        .bind(current)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(stored, "SYNTHETIC");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One filed claim is corrected, answered, decided, and matched.
+async fn a_filed_claim_keeps_one_reference_and_its_packet_names_the_decision() {
+    crate::test_support::with_postgres(async {
+        use receipt::Receipt;
+        use remittance::{Action, Deposit, Line, Remittance};
+        let (pg, firm, actor, project, _) = plan_case("synthetic-decisions").await;
+        let today = Utc::now().date_naive();
+        let recorded = |change| record(&pg, project, firm, actor, chrono_tz::UTC, change);
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        for claim in [first, second] {
+            let work = fixed_fee_work(today);
+            recorded(change(claim, today, Event::WorkRecorded { work }))
+                .await
+                .unwrap();
+        }
+        let sent = |reference: Option<&str>| Event::Submission {
+            provider_reference: reference.map(str::to_owned),
+            sent_message_id: Some("<sent@example.com>".into()),
+            claimed_cents: None,
+        };
+        recorded(change(first, today, sent(Some("SYN-1"))))
+            .await
+            .unwrap();
+        // A correction under the claim's own reference reserves it once.
+        let correction = Event::Correction {
+            provider_reference: "syn-1".into(),
+            claimed_cents: None,
+        };
+        let corrected = recorded(change(first, today, correction)).await.unwrap();
+        assert_eq!(corrected.stage(), Stage::Submitted);
+        let reserved = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM legal_plan_claim_event WHERE reference='syn-1'",
+            )
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+        };
+        assert_eq!(reserved().await, 1);
+
+        // The provider's later confirmation supplies the reference the filing lacked.
+        recorded(change(second, today, sent(None))).await.unwrap();
+        let confirmation = |reference: &str| Receipt {
+            provider_reference: reference.into(),
+            filed_on: today,
+            filed_cents: None,
+            message_id: Some("<receipt@example.com>".into()),
+        };
+        let asset = Uuid::new_v4();
+        let digest = "0".repeat(64);
+        let filed = receipt::file(
+            &pg,
+            project,
+            firm,
+            actor,
+            chrono_tz::UTC,
+            second,
+            confirmation("SYN-2"),
+            (asset, &digest),
+        )
+        .await
+        .unwrap();
+        assert_eq!(filed.claim.provider_reference().as_deref(), Some("SYN-2"));
+        // The same confirmation message finds that receipt whatever reference was read from it.
+        let misread = confirmation("SYN-Z");
+        let found = receipt::existing(&pg, project, firm, second, &misread).await;
+        assert_eq!(found.unwrap(), Some(asset));
+
+        let stage = || async { for_packet(&pg, project, firm, first).await.unwrap().stage };
+        assert_eq!(stage().await, "submitted");
+        let approval = Event::Approval {
+            reference: "sample-approval".into(),
+            cents: 12_000,
+        };
+        recorded(change(first, today, approval)).await.unwrap();
+        assert_eq!(stage().await, "approved");
+        let denial = Event::Denial {
+            reference: "sample-denial".into(),
+        };
+        recorded(change(first, today, denial)).await.unwrap();
+        assert_eq!(stage().await, "denied");
+
+        // An actor who is no Person cannot write evidence, and the claim keeps its state.
+        let forged = change(second, today, Event::Denial { reference: "sample".into() });
+        assert!(matches!(
+            record(&pg, project, firm, Uuid::new_v4(), chrono_tz::UTC, forged).await,
+            Err(ClaimError::Database(_))
+        ));
+        let claims = list(&pg, project, firm).await.unwrap();
+        let kept = claims.iter().find(|claim| claim.id() == second).unwrap();
+        assert_eq!(kept.stage(), Stage::Submitted);
+
+        // Two plans may issue one number; the payment is then left for the lawyer.
+        let notice = Remittance {
+            payment_number: "PAY-1".into(),
+            paid_on: today,
+            total_cents: 12_000,
+            notice_message_id: None,
+            lines: vec![Line {
+                claim_reference: "SYN-2".into(),
+                cents: 12_000,
+            }],
+            deposit: Deposit {
+                cents: 12_000,
+                deposited_on: today,
+            },
+        };
+        let mut matching = remittance::plan(&pg, firm, &[project], &notice).await.unwrap();
+        assert_eq!(matching.lines[0].action, Action::RecordPayment);
+        for _ in 0..2 {
+            remittance::write(&pg, firm, actor, chrono_tz::UTC, project, asset, &mut matching)
+                .await
+                .unwrap();
+            matching = remittance::plan(&pg, firm, &[project], &notice).await.unwrap();
+            assert_eq!(matching.lines[0].action, Action::AlreadyRecorded);
+            assert!(!matching.lines[0].written);
+        }
+        sqlx::query(
+            "UPDATE legal_plan_claim SET state=state || '{\"provider_reference\":\"SYN-2\"}' WHERE id=$1",
+        )
+        .bind(first)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let ambiguous = remittance::plan(&pg, firm, &[project], &notice).await.unwrap();
+        assert!(ambiguous.projects_to_write().is_empty());
+        let held = [ambiguous];
+        assert_eq!(
+            remittance::review(&held)[0].reason,
+            "more than one claim carries this claim number"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Two itemized claims are filed, cited, and reviewed.
+async fn a_review_of_itemized_work_cites_the_court_record_and_the_stamped_filing() {
+    crate::test_support::with_postgres(async {
+        use crate::legal_plans::{set_claim_filing, ClaimFiling, ClaimProof};
+        let (pg, firm, actor, project, plan_id) = plan_case("synthetic-itemized").await;
+        let filing = ClaimFiling {
+            file_with: "claims@example.com".into(),
+            subject: None,
+            invoice_to: None,
+            form_title: None,
+            proof: vec![ClaimProof::FiledDocument],
+        };
+        set_claim_filing(&pg, firm, plan_id, &filing).await.unwrap();
+        sqlx::query(
+            "INSERT INTO person_project_role (person_id,project_id,participation)
+             VALUES ($1,$2,'lawyer') ON CONFLICT DO NOTHING",
+        )
+        .bind(actor)
+        .bind(project)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let today = Utc::now().date_naive();
+        let mut claims = Vec::new();
+        for minutes in [40, 50] {
+            let mut tx = pg.pool().begin().await.unwrap();
+            sqlx::query(
+                "SELECT set_config('navigator.time_entry_actor',$1,true),
+                        set_config('navigator.time_entry_event_kind','created',true)",
+            )
+            .bind(actor.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let entry: Uuid = sqlx::query_scalar(
+                "INSERT INTO time_entry (id,project_id,attorney_id,performed_on,minutes,description,
+                 billable,rate_cents_per_hour,source,billing_status,inserted_at,updated_at)
+                 VALUES (gen_random_uuid(),$1,$2,$3,$4,'Synthetic work',true,0,'manual','unbilled',now(),now())
+                 RETURNING id",
+            )
+            .bind(project)
+            .bind(actor)
+            .bind(today)
+            .bind(minutes)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            let mut work = fixed_fee_work(today);
+            work.attorney_minutes = None;
+            work.time_entry_ids = vec![entry];
+            let recorded = change(Uuid::new_v4(), today, Event::WorkRecorded { work });
+            let claim = record(&pg, project, firm, actor, chrono_tz::UTC, recorded).await;
+            claims.push(claim.unwrap().id());
+        }
+        let document = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO asset (id,project_id,storage_key,content_type,byte_size,sha256_hex,slug)
+             VALUES ($1,$2,'synthetic/stamped','application/pdf',1,'synthetic','court/complaint.pdf')",
+        )
+        .bind(document)
+        .bind(project)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO efiling_transactions (case_number,conformed_document_id,court,efsp,id,
+             inserted_at,needs_entered_order,note,project_id,status,transaction_id,updated_at)
+             VALUES ('SYN-CASE-1',$1,'Sample Court','Sample EFSP',gen_random_uuid(),now(),false,'',$2,
+             'accepted','SYN-FILING-1',now())",
+        )
+        .bind(document)
+        .bind(project)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO matter_caption (id,project_id,firm_id,court,case_number,judicial_officer,
+             department,filed_on,parties,counsel,synced_at) VALUES (gen_random_uuid(),$1,$2,
+             ARRAY['Sample Court','Sample County'],'SYN-CASE-1','','','','[]','{}',now())",
+        )
+        .bind(project)
+        .bind(firm)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let filed = Event::Submission {
+            provider_reference: Some("SYN-1".into()),
+            sent_message_id: None,
+            claimed_cents: None,
+        };
+        let filed = change(claims[0], today, filed);
+        record(&pg, project, firm, actor, chrono_tz::UTC, filed)
+            .await
+            .unwrap();
+
+        let start = review::CaseStart {
+            citation: None,
+            by_complaint: true,
+        };
+        let reviewed = review::review(&pg, project, firm, claims[0], start)
+            .await
+            .unwrap();
+        assert_eq!(reviewed.time.source, "time_entries");
+        assert_eq!(
+            (reviewed.time.itemized_minutes, reviewed.time.itemized_entries),
+            (40, 1)
+        );
+        assert_eq!(reviewed.time.difference_minutes, None);
+        let review::Citation::NoneByComplaint { court_record } = reviewed.citation else {
+            panic!("the case began by complaint");
+        };
+        assert_eq!(court_record.case_number.as_deref(), Some("SYN-CASE-1"));
+        assert_eq!(court_record.court.as_deref(), Some("Sample Court, Sample County"));
+        assert_eq!(court_record.stamped_filing, Some(document));
+        assert_eq!(
+            reviewed.evidence_ready,
+            ["court/complaint.pdf", "court/complaint.pdf"]
+        );
+        let submitted = "the claim is already Submitted; record a correction instead";
+        assert!(reviewed.needs_evidence.iter().any(|need| need == submitted));
+        assert!(!reviewed.ready);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_closed_case_without_a_claim_is_counted_only_for_a_plan_that_pays_claims() {
+    crate::test_support::with_postgres(async {
+        let (pg, firm, _, project, plan_id) = plan_case("synthetic-closed").await;
+        sqlx::query("UPDATE project SET plan_closed_on=CURRENT_DATE WHERE id=$1")
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let counted = worklist(&pg, firm, None).await.unwrap();
+        assert_eq!(counted.plans["ARAG"].closed_projects_without_claim_count, 1);
+        sqlx::query("UPDATE legal_plan SET name='Synthetic Plan' WHERE id=$1")
+            .bind(plan_id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let unpaid = worklist(&pg, firm, None).await.unwrap();
+        assert!(unpaid.plans.is_empty());
+    })
+    .await;
+}

@@ -1137,3 +1137,86 @@ async fn recovery_stale_creation_oid_refuses_before_sealing_same_name_replacemen
     }
     cleanup.unwrap();
 }
+
+/// A target someone else can reach, or whose sealed input was altered, never
+/// becomes an admitted database.
+#[tokio::test]
+async fn recovery_refuses_shared_access_open_sessions_and_altered_input() {
+    use sqlx::Connection as _;
+    let options = options();
+    let admin = PostgresDb::connect(options.clone()).await.unwrap();
+    let input = |operation: Uuid| {
+        recovery::RecoveryInput::new(operation, b"synthetic".to_vec(), b"synthetic".to_vec())
+            .unwrap()
+    };
+    let same = Uuid::new_v4();
+    let created = create(options.clone(), same, tier()).await.unwrap();
+    let reused = created.postgres.clone();
+    assert!(matches!(
+        created.initialize_recovery(input(same)).await,
+        Err(OriginError::Recovery)
+    ));
+    cleanup(options.clone(), reused, same).await;
+    let mut outcomes = Vec::new();
+    for case in ["granted", "session", "digest"] {
+        let operation = Uuid::new_v4();
+        let name = database_name(operation).unwrap();
+        let pending = create(options.clone(), operation, tier())
+            .await
+            .unwrap()
+            .initialize_recovery(input(Uuid::new_v4()))
+            .await
+            .unwrap();
+        let pg = pending.postgres().clone();
+        let mut session = None;
+        match case {
+            "granted" => {
+                sqlx::raw_sql(AssertSqlSafe(format!(
+                    "GRANT CONNECT ON DATABASE \"{name}\" TO PUBLIC"
+                )))
+                .execute(admin.pool())
+                .await
+                .unwrap();
+            }
+            "session" => {
+                let target = options.clone().database(&name);
+                session = Some(sqlx::PgConnection::connect_with(&target).await.unwrap());
+            }
+            _ => {
+                sqlx::raw_sql(
+                    "ALTER TABLE public.database_recovery DISABLE TRIGGER USER; \
+                     UPDATE public.database_recovery SET manifest_sha256=repeat('0',64); \
+                     ALTER TABLE public.database_recovery ENABLE TRIGGER USER",
+                )
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+        }
+        let recovery_refused = matches!(
+            pending.verify_and_complete().await,
+            Err(OriginError::Recovery)
+        );
+        if let Some(session) = session {
+            session.close().await.unwrap();
+        }
+        let open: bool =
+            sqlx::query_scalar("SELECT datallowconn FROM pg_database WHERE datname=$1")
+                .bind(&name)
+                .fetch_one(admin.pool())
+                .await
+                .unwrap();
+        cleanup(options.clone(), pg, operation).await;
+        outcomes.push((case, recovery_refused, open));
+    }
+    admin.pool().close().await;
+    // Only the target refused before it was sealed still accepts connections.
+    assert_eq!(
+        outcomes,
+        [
+            ("granted", true, true),
+            ("session", true, false),
+            ("digest", true, false)
+        ]
+    );
+}

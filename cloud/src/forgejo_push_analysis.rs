@@ -543,4 +543,26 @@ mod tests {
             assert!(error.to_string().contains("did not name a destination"));
         }
     }
+
+    #[tokio::test]
+    async fn a_pushed_change_without_an_author_is_refused() {
+        let server = wiremock::MockServer::start().await;
+        let sha = "a".repeat(40);
+        let commit = format!("/api/v1/repos/firm-a/sample/git/commits/{sha}");
+        for (route, answer) in [
+            (commit.clone(), "{\"commit\": {\"message\": \"Draft\"}}"),
+            (format!("{commit}.diff"), ""),
+        ] {
+            wiremock::Mock::given(wiremock::matchers::path(route))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(answer))
+                .mount(&server)
+                .await;
+        }
+        let forge = super::ForgejoForge::new(&server.uri(), "firm-a", "synthetic-token").unwrap();
+        let updates = serde_json::json!([{"ref": "refs/heads/push/qvrpxyq", "after": sha}]);
+        assert!(matches!(
+            super::analyze_push(&forge, "firm-a/sample", &updates).await,
+            Err(super::AnalysisError::MissingAuthor { change_id }) if change_id == "qvrpxyq"
+        ));
+    }
 }

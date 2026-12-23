@@ -4344,4 +4344,228 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         }
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
+
+    /// An upload the bucket never received is a failed command, whichever tree it was publishing.
+    #[test]
+    fn upload_commands_fail_when_the_bucket_is_out_of_reach() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (refused, _identity) = runtime.block_on(crate::test_https::offline_google());
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("demo")).unwrap();
+        fs::write(dir.path().join("demo/hero.png"), b"png").unwrap();
+        stage_full_gorp_family(dir.path());
+        for file in GORP_SERIF.files() {
+            fs::write(dir.path().join(file), b"face").unwrap();
+        }
+        let bucket = || Some("example-assets".to_owned());
+        for upload in [
+            &(|| run_upload(dir.path(), bucket())) as &dyn Fn() -> ExitCode,
+            &|| run_upload_fonts(dir.path(), bucket(), &GORP_SERIF),
+            &|| run_upload_desktop_fonts(dir.path(), bucket()),
+        ] {
+            refused.lock().unwrap().clear();
+            assert_eq!(upload(), ExitCode::from(2));
+            assert!(!refused.lock().unwrap().is_empty());
+        }
+    }
+
+    /// The ship preflight refuses to roll while the assets bucket cannot be read.
+    #[test]
+    fn an_unreachable_assets_bucket_refuses_the_roll() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (refused, _identity) = runtime.block_on(crate::test_https::offline_google());
+        let root = TempDir::new().unwrap();
+        let error = verify_required_public_assets_bucket(root.path(), "example-assets")
+            .unwrap_err()
+            .to_string();
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(error.contains("0 missing"));
+        assert!(error.contains("could not be checked"));
+        assert!(refused
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|host| host == "storage.googleapis.com:443"));
+    }
+
+    #[test]
+    fn a_build_that_cannot_read_or_write_exits_two() {
+        let src = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let slug = [GALLERY[0].slug.to_string()];
+        assert_eq!(run_build(src.path(), out.path(), &slug), ExitCode::from(2));
+        image::RgbImage::from_pixel(8, 8, image::Rgb([12, 34, 56]))
+            .save(src.path().join(GALLERY[0].source))
+            .unwrap();
+        let dir = out.path().join("img").join(GALLERY[0].slug);
+        let first = |ext: &str| dir.join(format!("{}-{}w.{ext}", GALLERY[0].slug, WIDTHS[0]));
+        // A directory where a variant belongs stops the build at that variant.
+        for ext in ["jpg", "webp", "avif"] {
+            fs::create_dir_all(first(ext)).unwrap();
+            assert_eq!(run_build(src.path(), out.path(), &slug), ExitCode::from(2));
+            fs::remove_dir(first(ext)).unwrap();
+        }
+        let blocked = src.path().join("blocked");
+        fs::write(&blocked, b"a file").unwrap();
+        assert_eq!(run_build(src.path(), &blocked, &slug), ExitCode::from(2));
+    }
+
+    #[tokio::test]
+    async fn a_failed_upload_names_the_key_it_was_writing() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("hero.png"), b"png").unwrap();
+        stage_full_gorp_family(dir.path());
+        for file in GORP_SERIF.files() {
+            fs::write(dir.path().join(file), b"face").unwrap();
+        }
+        let image = upload(&UnreadableStorage, dir.path()).await.unwrap_err();
+        assert_eq!(image.to_string(), "upload `img/hero.png`");
+        let font = upload_font_family(&UnreadableStorage, dir.path(), &GORP_SERIF)
+            .await
+            .unwrap_err();
+        assert!(font.to_string().starts_with("upload `"));
+        assert!(font.to_string().contains(&GORP_SERIF.prefix()));
+        let bundle = upload_gorp_otf_zip(&UnreadableStorage, dir.path())
+            .await
+            .unwrap_err();
+        assert_eq!(bundle.to_string(), format!("upload `{GORP_OTF_ZIP_KEY}`"));
+        let absent = dir.path().join("absent");
+        let missing = upload_font_family(&UnreadableStorage, &absent, &GORP_SERIF)
+            .await
+            .unwrap_err();
+        assert!(missing.to_string().contains("does not exist"));
+        let missing = upload_gorp_otf_zip(&UnreadableStorage, &absent)
+            .await
+            .unwrap_err();
+        assert!(missing.to_string().contains("does not exist"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_source_file_is_never_published() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let seal = |path: &std::path::Path| {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        };
+        let dir = TempDir::new().unwrap();
+        stage_full_gorp_family(dir.path());
+        for file in GORP_SERIF.files() {
+            fs::write(dir.path().join(&file), b"face").unwrap();
+            seal(&dir.path().join(&file));
+        }
+        fs::write(dir.path().join("hero.png"), b"png").unwrap();
+        seal(&dir.path().join("hero.png"));
+        seal(&dir.path().join(super::GORP_OTF_FILES[0]));
+        let bucket = TempDir::new().unwrap();
+        let storage = FsStorage::new(bucket.path().to_path_buf()).await.unwrap();
+        let image = upload(&storage, dir.path()).await.unwrap_err();
+        assert!(image.to_string().starts_with("read `"));
+        let font = upload_font_family(&storage, dir.path(), &GORP_SERIF).await;
+        assert!(font.unwrap_err().to_string().starts_with("read `"));
+        let bundle = upload_gorp_otf_zip(&storage, dir.path()).await.unwrap_err();
+        assert!(bundle.to_string().starts_with("read `"));
+        assert!(storage.list("").await.unwrap().is_empty());
+
+        let content = content_dir_referencing("img/demo/hero.png");
+        seal(&content.path().join("blog/post.md"));
+        let unread = content_image_refs(content.path()).unwrap_err();
+        assert!(unread.to_string().starts_with("read `"));
+    }
+
+    /// A listed object that cannot be read, or has no room on disk, stops the pull and names itself.
+    #[tokio::test]
+    async fn a_pull_that_cannot_read_or_write_an_object_names_it() {
+        let storage = ListingOnlyStorage {
+            keys: vec!["img/".into(), "img/demo/hero.avif".into()],
+        };
+        let out = TempDir::new().unwrap();
+        assert_eq!(download(&storage, out.path()).await.unwrap(), 1);
+        fs::remove_file(out.path().join("demo/hero.avif")).unwrap();
+        fs::create_dir(out.path().join("demo/hero.avif")).unwrap();
+        let blocked = download(&storage, out.path()).await.unwrap_err();
+        assert!(blocked.to_string().starts_with("write `"));
+        fs::remove_dir_all(out.path().join("demo")).unwrap();
+        fs::write(out.path().join("demo"), b"a file").unwrap();
+        let blocked = download(&storage, out.path()).await.unwrap_err();
+        assert!(blocked.to_string().starts_with("create `"));
+    }
+
+    #[tokio::test]
+    async fn a_download_that_breaks_off_or_has_no_room_is_an_error() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let broken = format!("http://{}/hero.png", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0_u8; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 64\r\n\r\nshort");
+        });
+        let client = reqwest::Client::new();
+        let out = TempDir::new().unwrap();
+        let dest = out.path().join("img/hero.png");
+        let error = fetch_asset(&client, &broken, &dest).await.unwrap_err();
+        assert!(error.to_string().starts_with("read body from GET"));
+        assert!(!dest.exists());
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"png".to_vec()))
+            .mount(&server)
+            .await;
+        let url = server.uri();
+        fs::write(out.path().join("img"), b"a file").unwrap();
+        let error = fetch_asset(&client, &url, &dest).await.unwrap_err();
+        assert!(error.to_string().starts_with("create `"));
+        let error = fetch_asset(&client, &url, out.path()).await.unwrap_err();
+        assert!(error.to_string().starts_with("write `"));
+    }
+
+    /// `HEAD` alone cannot settle a host that refuses it, and an odd `GET` status settles nothing either.
+    #[tokio::test]
+    async fn an_unexpected_ranged_get_status_leaves_the_asset_unknown() {
+        let server = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .respond_with(ResponseTemplate::new(405))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let error = asset_exists(&reqwest::Client::new(), &server.uri())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("503"));
+    }
+
+    #[tokio::test]
+    async fn an_unsafe_reference_is_reported_and_never_fetched() {
+        let server = MockServer::start().await;
+        let content = content_dir_referencing("img/../outside.png");
+        let out = TempDir::new().unwrap();
+        let code = fetch_referenced_content(content.path(), Some(server.uri()), out.path()).await;
+        assert_eq!(code, 2);
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_post_roll_check_lists_what_it_could_not_check() {
+        let server = MockServer::start().await;
+        Mock::given(path("/img/gone.png"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let refs = BTreeSet::from(["img/gone.png".to_string(), "img/odd.png".to_string()]);
+        Mock::given(path("/img/odd.png"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let error = super::verify_public_origin_refs(&server.uri(), &refs)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("1 missing, 1 could not be checked"));
+        assert!(error.contains("unknown: img/odd.png: "));
+    }
 }

@@ -412,4 +412,35 @@ spec:
         assert_eq!(claim.storage, "100Gi");
         assert_eq!(claim.claim_names(), ["data-navigator-postgres-0"]);
     }
+
+    /// A manifest that does not say what the claim is, or how large, is refused: guessing would resize a live volume.
+    #[test]
+    fn an_incomplete_claim_template_or_an_oversized_quantity_is_refused() {
+        let rendered = |spec: serde_json::Value| {
+            serde_json::json!({
+                "kind": "StatefulSet", "metadata": {"name": "navigator-postgres"}, "spec": spec
+            })
+            .to_string()
+        };
+        for (spec, expected) in [
+            (serde_json::json!({}), "declares no claim template"),
+            (
+                serde_json::json!({"volumeClaimTemplates": [{"metadata": {}}]}),
+                "claim template has no name",
+            ),
+            (
+                serde_json::json!({"volumeClaimTemplates": [{"metadata": {"name": "data"}}]}),
+                "claim template has no size",
+            ),
+        ] {
+            let error = desired_claim(&rendered(spec), "navigator-postgres").unwrap_err();
+            assert!(error.to_string().contains(expected));
+        }
+        let error = parse_quantity("340282366920938463463374607431768211455Ei").unwrap_err();
+        assert!(error.to_string().contains("overflows"));
+        let recreate = VolumeAction::RecreateOrphaned {
+            statefulset: "navigator-postgres".into(),
+        };
+        assert!(recreate.describe().contains("pod and claims kept"));
+    }
 }

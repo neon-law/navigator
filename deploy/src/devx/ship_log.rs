@@ -765,4 +765,32 @@ mod tests {
             })
             .collect()
     }
+
+    /// The private bucket is out of reach: a finished ship keeps its exit code, and the verdict says the transcript
+    /// was not saved. Reading one back fails without naming the bucket.
+    #[test]
+    fn an_unreachable_log_bucket_marks_the_transcript_unsaved_and_fails_a_read() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (refused, _identity) = runtime.block_on(crate::test_https::offline_google());
+        let target = SinkTarget::parse("gs://example-private-logs/ci").unwrap();
+        let verdict = quiet_run(&target, "example-prod", "1-1", |log| {
+            std::fs::write(log, b"synthetic transcript")?;
+            Ok(0)
+        })
+        .unwrap();
+        assert!(verdict.ok());
+        assert!(!verdict.saved);
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deployment-tree");
+        let error = run_logs("example-deployment", "1-1", "/ci/", Some(&tree), None).unwrap_err();
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert_eq!(
+            error.to_string(),
+            "read ship transcript for example-deployment run 1-1"
+        );
+        let refused = refused.lock().unwrap();
+        assert!(!refused.is_empty());
+        assert!(refused
+            .iter()
+            .all(|host| host == "storage.googleapis.com:443"));
+    }
 }

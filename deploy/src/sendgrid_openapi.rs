@@ -330,4 +330,26 @@ mod tests {
         )));
         assert!(message.contains("cargo run -p hudson -- dev sendgrid-openapi --regenerate"));
     }
+
+    /// A missing or unreadable input is named, and no adapter is written from it.
+    #[test]
+    fn a_missing_contract_template_or_adapter_is_named() {
+        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let failure = |outcome: Result<()>| outcome.unwrap_err().to_string();
+        assert!(failure(verify(root)).starts_with("read "));
+        std::fs::create_dir_all(root.join("vendor/sendgrid")).unwrap();
+        std::fs::write(root.join(SPEC_PATH), "not json").unwrap();
+        assert!(failure(regenerate(root)).starts_with("parse "));
+        std::fs::copy(workspace.join(SPEC_PATH), root.join(SPEC_PATH)).unwrap();
+        assert!(failure(regenerate(root)).starts_with("read adapter template "));
+        assert!(failure(verify(root)).starts_with("read generated adapter "));
+        std::fs::copy(workspace.join(TEMPLATE_PATH), root.join(TEMPLATE_PATH)).unwrap();
+        std::fs::write(root.join("workflows"), "a file").unwrap();
+        assert!(failure(regenerate(root)).starts_with("create generated adapter directory "));
+    }
 }

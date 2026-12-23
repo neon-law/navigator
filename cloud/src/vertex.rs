@@ -1361,4 +1361,28 @@ mod tests {
             VertexError::Configuration
         ));
     }
+
+    #[tokio::test]
+    async fn an_incomplete_request_never_leaves_and_a_blank_answer_is_not_text() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "candidates": [{"content": {"parts": [{"text": "  "}]}, "finishReason": "STOP"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let adapter = GeminiVertexAdapter::new(Arc::new(StaticTokenSource::new("token")))
+            .expect("client")
+            .with_base_url(server.uri());
+        let mut undigested = request("global", "gemini-test");
+        undigested.input_digest = "short".into();
+        let error = adapter.generate_content(&undigested).await.unwrap_err();
+        assert!(matches!(error, VertexError::Configuration));
+        let error = adapter
+            .generate_content(&request("global", "gemini-test"))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, VertexError::InvalidModelOutput));
+    }
 }

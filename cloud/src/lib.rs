@@ -48,6 +48,8 @@ pub mod redirect;
 pub mod s3;
 pub mod slack;
 pub mod speech;
+#[cfg(test)]
+mod test_http;
 pub mod vertex;
 pub use model::{forgejo_projection, workspace};
 

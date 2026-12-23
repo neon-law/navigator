@@ -92,3 +92,49 @@ impl TokenProvider for GcloudToken {
             .map_err(|e| ClientError::Auth(format!("{e:#}")))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Put a stand-in `gcloud` running `body` first on PATH.
+    fn fake_gcloud(dir: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("gcloud");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", dir.display()));
+    }
+
+    #[tokio::test]
+    async fn application_default_credentials_come_before_the_gcloud_login() {
+        std::env::remove_var("DEVX_GCP_FAKE_TOKEN");
+        let bin = tempfile::tempdir().unwrap();
+        fake_gcloud(bin.path(), "echo gcloud-token");
+        let (refused, _identity) = crate::test_https::offline_google().await;
+        let provider = adc_token_provider().await.unwrap();
+        let token = provider.token().await;
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(token.unwrap().ends_with("runtime-identity"));
+        assert!(refused.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unusable_credential_falls_back_to_gcloud_and_names_both_when_neither_works() {
+        std::env::remove_var("DEVX_GCP_FAKE_TOKEN");
+        std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS_JSON", "{}");
+        let bin = tempfile::tempdir().unwrap();
+        fake_gcloud(bin.path(), "echo gcloud-token");
+        let provider = adc_token_provider().await.unwrap();
+        let token = provider.token().await;
+        assert!(token.is_ok_and(|token| token == "gcloud-token"));
+
+        fake_gcloud(bin.path(), "exit 1");
+        assert!(matches!(provider.token().await, Err(ClientError::Auth(_))));
+        let neither = adc_token_provider().await.err().unwrap();
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        let message = format!("{neither:#}");
+        assert!(message.contains("is not usable either"));
+        assert!(message.contains("acquire Application Default Credentials"));
+    }
+}

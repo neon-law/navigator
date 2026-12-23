@@ -420,4 +420,18 @@ mod tests {
         );
         assert_eq!(listed[0].size_bytes, 5);
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unwritable_folder_refuses_the_object_by_key() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (storage, dir) = fs().await;
+        let folder = dir.path().join("sealed");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = storage.put("sealed/one", b"x", "text/plain").await;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(refused, Err(StorageError::Io { key, .. }) if key == "sealed/one"));
+        assert!(storage.list("sealed/").await.unwrap().is_empty());
+    }
 }

@@ -410,4 +410,100 @@ mod tests {
         })
         .await;
     }
+
+    /// Only a client of the host's Firm buys Workspace Credit, and a purchase
+    /// that cannot start returns to the profile without opening a Project.
+    #[tokio::test]
+    async fn only_a_client_opens_a_personal_project_or_a_top_up() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let brand = BrandKey::ALL[0];
+            let person = |role: Role| {
+                let db = db.clone();
+                async move {
+                    let email = format!("credit-{}@example.test", role.as_str());
+                    let new = store::persons::NewPerson::with_role("Sample Client", email, role);
+                    let id = store::persons::create(&db, &new).await.unwrap().id;
+                    let mut session = crate::SessionData::fresh("synthetic", role);
+                    session.person_id = Some(id);
+                    session
+                }
+            };
+            let lawyer = person(Role::Lawyer).await;
+            let client = person(Role::Client).await;
+            let state = ProfileCredit {
+                db: db.clone(),
+                kms: std::sync::Arc::new(cloud::NoRuntimeKms),
+            };
+            let top_up = |session: &crate::SessionData, dollars: i64, host: Option<&str>| {
+                let mut headers = HeaderMap::new();
+                if let Some(host) = host {
+                    headers.insert(header::HOST, host.parse().unwrap());
+                }
+                profile_top_up(
+                    State(state.clone()),
+                    Extension(session.clone()),
+                    Extension(brand),
+                    headers,
+                    Form(ProfileTopUp { dollars }),
+                )
+            };
+            let personal = |session: &crate::SessionData| {
+                open_personal_project(
+                    State(state.clone()),
+                    Extension(session.clone()),
+                    Extension(brand),
+                )
+            };
+            let returned = |session: &crate::SessionData| {
+                profile_return(
+                    State(state.clone()),
+                    Extension(session.clone()),
+                    Extension(brand),
+                )
+            };
+            for refused in [
+                top_up(&lawyer, 25, Some("www.example.test")).await,
+                personal(&lawyer).await,
+                returned(&lawyer).await,
+            ] {
+                assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+            }
+            // Nextest runs each test in its own process.
+            std::env::remove_var("NAV_BASE_URL");
+            let hostless = top_up(&client, 25, None).await;
+            assert_eq!(hostless.status(), StatusCode::SEE_OTHER);
+            store::test_support::refuse_writes(&pg, "project").await;
+            let unopened = personal(&client).await;
+            assert_eq!(unopened.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let unsaved = top_up(&client, 25, Some("www.example.test")).await;
+            assert_eq!(unsaved.status(), StatusCode::SEE_OTHER);
+            store::test_support::accept_writes(&pg, "project").await;
+            let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM project")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(projects, 0);
+
+            store::entity_types::find_or_create(&db, "Human")
+                .await
+                .unwrap();
+            for (name, code, kind) in [
+                ("United States", "US", "country"),
+                ("Nevada", "NV", "state"),
+            ] {
+                let new = store::jurisdictions::NewJurisdiction::new(name, code, kind);
+                store::jurisdictions::create(&db, &new).await.unwrap();
+            }
+            assert_eq!(personal(&client).await.status(), StatusCode::SEE_OTHER);
+            store::test_support::hide_table(&pg, "purchase").await;
+            let pending = returned(&client).await;
+            store::test_support::restore_table(&pg, "purchase").await;
+            assert_eq!(
+                pending.headers()[header::LOCATION],
+                credit_profile(Some("pending")).into_response().headers()[header::LOCATION]
+            );
+        })
+        .await;
+    }
 }

@@ -130,4 +130,44 @@ mod tests {
         })
         .await;
     }
+
+    /// A star the store cannot save says so instead of returning as saved.
+    #[tokio::test]
+    async fn an_unsaved_star_answers_503() {
+        use axum::extract::{Form, Path, State};
+        use axum::Extension;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Unsaved star",
+                "star-lawyer@example.test",
+            )
+            .await;
+            let person = session.person_id.unwrap();
+            store::test_support::refuse_writes(&pg, "project_stars").await;
+            let refused = super::star(
+                State(db.clone()),
+                Some(Extension(session)),
+                Path(project.code.clone()),
+                Form(super::StarForm {
+                    on: "1".into(),
+                    return_to: "/app/projects".into(),
+                }),
+            )
+            .await;
+            store::test_support::accept_writes(&pg, "project_stars").await;
+            assert_eq!(
+                refused.status(),
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            );
+            let starred: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM project_stars WHERE person_id=$1")
+                    .bind(person)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(starred, 0);
+        })
+        .await;
+    }
 }

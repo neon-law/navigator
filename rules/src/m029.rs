@@ -97,4 +97,11 @@ mod tests {
             "sequential prefixes are already accepted"
         );
     }
+
+    #[test]
+    fn a_number_too_large_to_count_is_not_a_list_item() {
+        assert!(M029OLPrefix
+            .lint(&f("1. a\n99999999999. b\n2. c\n"))
+            .is_empty());
+    }
 }

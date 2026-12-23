@@ -393,4 +393,33 @@ mod tests {
             "{missing}"
         );
     }
+
+    #[test]
+    fn a_clean_hunt_names_its_filter_and_succeeds() {
+        let mut runner = FakeRunner::new(vec![Ok(nextest_summary(0)), Ok(nextest_summary(0))]);
+        let mut out = Vec::new();
+        hunt("store", Some("test(inbox)"), 2, &mut runner, &mut out).unwrap();
+        let printed = String::from_utf8(out).unwrap();
+        assert!(printed.starts_with("flake-hunt store (test(inbox)) — 2 runs\n"));
+        assert!(printed.contains("2 runs: 2 passed, 0 failed"));
+        assert!(printed.contains("fail wall times: (none)"));
+    }
+
+    #[test]
+    fn a_features_run_that_printed_no_result_is_a_failure() {
+        let output = CommandOutput {
+            stdout: "error: could not compile `features`\n".into(),
+            stderr: String::new(),
+        };
+        assert_eq!(classify("features", &output), RunOutcome::Fail);
+    }
+
+    #[test]
+    fn a_runner_that_cannot_start_stops_the_hunt() {
+        let mut runner = FakeRunner::new(vec![Ok(nextest_summary(0)), Err(anyhow!("no cargo"))]);
+        let mut out = Vec::new();
+        let error = hunt("store", None, 3, &mut runner, &mut out).unwrap_err();
+        assert_eq!(error.to_string(), "no cargo");
+        assert_eq!(runner.calls.len(), 2);
+    }
 }

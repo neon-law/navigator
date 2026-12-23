@@ -1685,4 +1685,86 @@ mod tests {
             Status::Paid
         );
     }
+
+    /// A dispute names only its charge, so the ledger payment finds the
+    /// invoice; an unreadable ledger asks Stripe to retry.
+    #[tokio::test]
+    async fn a_dispute_finds_its_invoice_through_the_recorded_payment() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, firm) = seeded_firm(&db, "stripe dispute").await;
+            let invoice = ledger_invoice(project.id, "in_disputed", Status::Paid).await;
+            matter_invoices::record_payment(
+                project.id,
+                invoice.id,
+                None,
+                &matter_invoices::NewPayment {
+                    amount_cents: 2_500,
+                    received_on: Utc::now().date_naive(),
+                    source: Source::Stripe,
+                    external_id: Some("ch_recorded_sample".into()),
+                    payer: None,
+                    memo: None,
+                    client_visible: true,
+                },
+            )
+            .await
+            .unwrap();
+            let owned = test_webhook_secret();
+            let state = state_with_webhook_secret(db, firm, &owned).await;
+            let body = serde_json::to_vec(&serde_json::json!({
+                "type": "charge.dispute.created",
+                "account": "acct_sample",
+                "livemode": livemode(),
+                "data": { "object": { "id": "dp_sample", "charge": "ch_recorded_sample" } }
+            }))
+            .unwrap();
+            let signature = sign(&owned, &body, Utc::now().timestamp());
+            store::test_support::hide_table(&pg, "matter_invoice_payment").await;
+            let unread = post(&state, firm, "acct_sample", &body, Some(&signature)).await;
+            store::test_support::restore_table(&pg, "matter_invoice_payment").await;
+            assert_eq!(unread, StatusCode::SERVICE_UNAVAILABLE);
+            // The Firm holds no Stripe key, so the matched invoice cannot be
+            // read back yet and the event stays with Stripe for a retry.
+            let matched = post(&state, firm, "acct_sample", &body, Some(&signature)).await;
+            assert_eq!(matched, StatusCode::SERVICE_UNAVAILABLE);
+            let stored = matter_invoices::find(project.id, invoice.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.status, Status::Paid);
+        })
+        .await;
+    }
+
+    /// A refund list that cannot be read records nothing now and is not an
+    /// error: the next refresh reads it again.
+    #[tokio::test]
+    async fn an_unreadable_refund_list_records_no_refund() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = Restore::set(&[("NAVIGATOR_STRIPE_API_BASE", &server.uri())]);
+            let stripe = billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false)
+                .expect("sandbox client");
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let project = store::test_support::seed_project(&db, "stripe refund outage").await;
+            let invoice = ledger_invoice(project.id, "in_refunded", Status::Paid).await;
+            wiremock::Mock::given(wiremock::matchers::path("/v1/refunds"))
+                .respond_with(wiremock::ResponseTemplate::new(500))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            mount_refund_mocks(&server).await;
+            let disputed = read_back_charges(&stripe, &invoice, "in_refunded")
+                .await
+                .unwrap();
+            assert!(disputed);
+            assert!(matter_invoices::payments(invoice.id)
+                .await
+                .unwrap()
+                .is_empty());
+        })
+        .await;
+    }
 }

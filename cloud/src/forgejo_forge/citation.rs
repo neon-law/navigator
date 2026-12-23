@@ -665,4 +665,40 @@ mod tests {
             ));
         }
     }
+
+    #[tokio::test]
+    async fn a_citation_refuses_an_unsafe_root_and_an_oversized_or_broken_answer() {
+        let invalid = |result: Result<CitationFile, ForgeError>| {
+            matches!(result, Err(ForgeError::InvalidConfig("Forgejo citation")))
+        };
+        for root in [
+            "http://forge.example.test/",
+            "https://forge.example.test/?x=1",
+        ] {
+            let mut forge =
+                ForgejoForge::new("https://forge.example.test", "fixture", "fixture-secret")
+                    .unwrap();
+            forge.root = root.into();
+            assert!(invalid(
+                forge
+                    .citation_file(CitationRepository::Named("renamed"), &pin())
+                    .await
+            ));
+        }
+        let cut = crate::test_http::truncating_origin();
+        let forge = ForgejoForge::new(&cut, "fixture", "fixture-secret").unwrap();
+        assert!(matches!(
+            forge
+                .citation_file(CitationRepository::Named("renamed"), &pin())
+                .await,
+            Err(ForgeError::Response { .. })
+        ));
+        let endless = crate::test_http::endless_origin();
+        let forge = ForgejoForge::new(&endless, "fixture", "fixture-secret").unwrap();
+        assert!(invalid(
+            forge
+                .citation_file(CitationRepository::Named("renamed"), &pin())
+                .await
+        ));
+    }
 }

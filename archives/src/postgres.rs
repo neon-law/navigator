@@ -1132,7 +1132,7 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use arrow::array::{
         Array, AsArray, BinaryArray, FixedSizeBinaryArray, Int32Array, Int64Array, StringArray,
@@ -1231,6 +1231,99 @@ mod tests {
         );
     }
 
+    /// The test server's one `forgejo` database, owned by the holder of its lock.
+    pub(crate) struct ForgejoDatabase {
+        pub(crate) pool: PgPool,
+        owner: sqlx::PgConnection,
+    }
+
+    impl ForgejoDatabase {
+        pub(crate) async fn create() -> Self {
+            use sqlx::Connection as _;
+            let server = test_server();
+            let mut owner = sqlx::PgConnection::connect_with(&server).await.unwrap();
+            sqlx::raw_sql("SELECT pg_advisory_lock(hashtext('synthetic-forgejo'))")
+                .execute(&mut owner)
+                .await
+                .unwrap();
+            for statement in [
+                "DROP DATABASE IF EXISTS forgejo WITH (FORCE)",
+                "CREATE DATABASE forgejo",
+            ] {
+                sqlx::raw_sql(statement).execute(&mut owner).await.unwrap();
+            }
+            let pool = PgPool::connect_with(server.database("forgejo"))
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "CREATE TABLE public.probe (id int); INSERT INTO public.probe VALUES (7)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            Self { pool, owner }
+        }
+
+        pub(crate) async fn remove(mut self) {
+            use sqlx::Connection as _;
+            self.pool.close().await;
+            sqlx::raw_sql("DROP DATABASE forgejo WITH (FORCE)")
+                .execute(&mut self.owner)
+                .await
+                .unwrap();
+            self.owner.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_configured_export_pairs_both_databases_only_under_reviewed_coverage() {
+        store::test_support::with_postgres(async {
+            let db = store::postgres::PostgresDb::application().await.unwrap();
+            let forgejo = ForgejoDatabase::create().await;
+            let root = tempfile::tempdir().unwrap();
+            let storage = FsStorage::new(root.path()).await.unwrap();
+            let reviewed = crate::write_only::behavior::reviewed;
+            let coverage = crate::coverage::ConfiguredCoverage {
+                navigator: reviewed(db.pool()).await,
+                forgejo: reviewed(&forgejo.pool).await,
+            };
+            let export = async |coverage: String| {
+                let setting = |key: &str| {
+                    Some(match key {
+                        "NAVIGATOR_ARCHIVE_COVERAGE" => coverage.clone(),
+                        "NAVIGATOR_ARCHIVE_POSTGRES_USER" | "NAVIGATOR_ARCHIVE_FORGEJO_USER" => {
+                            "postgres".into()
+                        }
+                        _ => "synthetic".to_owned(),
+                    })
+                };
+                export_configured(setting, &storage, None).await
+            };
+            let unreviewed = r#"{"navigator":{"relations":[]},"forgejo":{"relations":[]}}"#;
+            let refused = export(unreviewed.into()).await;
+            let published = storage.list("").await.unwrap();
+            let paired = export(serde_json::to_string(&coverage).unwrap()).await;
+            forgejo.remove().await;
+            assert!(matches!(refused, Some(PostgresExport::Failed { .. })));
+            assert!(published.is_empty());
+            let Some(PostgresExport::Paired(generation)) = paired else {
+                panic!("the reviewed export must publish");
+            };
+            let tables = |name: &str| {
+                let database = generation.databases.iter().find(|db| db.database == name);
+                let tables = database.unwrap().tables.iter();
+                tables.map(|entry| entry.table.clone()).collect::<Vec<_>>()
+            };
+            assert!(tables("navigator").len() > 100);
+            let forgejo_tables = tables("forgejo");
+            assert!(forgejo_tables.contains(&"public.probe".to_owned()));
+            assert!(forgejo_tables.len() < 5);
+            let marker = format!("postgres/_paired/{}.json", generation.generation);
+            assert!(storage.get(&marker).await.is_ok());
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn calendar_confirmation_requires_the_navigator_watermark() {
         store::test_support::with_postgres(async {
@@ -1249,20 +1342,23 @@ mod tests {
         .await;
     }
 
-    /// A disposable database holding the canonical schema, or `None` when no
-    /// PostgreSQL test port is configured (and the lane does not require one).
-    async fn postgres() -> Option<PgPool> {
-        let port = store::test_support::postgres_test_port();
-        let options = PgConnectOptions::new()
+    fn test_server() -> PgConnectOptions {
+        PgConnectOptions::new()
             .host("127.0.0.1")
-            .port(port)
+            .port(store::test_support::postgres_test_port())
             .username("postgres")
             .password("synthetic")
             .database(
                 &std::env::var("NAVIGATOR_TEST_POSTGRES_DATABASE")
                     .unwrap_or_else(|_| "smoke".into()),
             )
-            .ssl_mode(PgSslMode::Disable);
+            .ssl_mode(PgSslMode::Disable)
+    }
+
+    /// A disposable database holding the canonical schema, or `None` when no
+    /// PostgreSQL test port is configured (and the lane does not require one).
+    async fn postgres() -> Option<PgPool> {
+        let options = test_server();
         let admin = PgPool::connect_with(options.clone()).await.unwrap();
         let database = format!("archive_test_{}", uuid::Uuid::now_v7().simple());
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))

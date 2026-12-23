@@ -762,3 +762,31 @@ async fn the_boot_sweep_without_a_journal_store_does_nothing() {
             .is_ok()
     );
 }
+
+/// A journal that cannot be written refuses the delivery so Forgejo keeps
+/// it, and one that fails later never reports the push as handled.
+#[tokio::test]
+async fn a_failing_journal_never_acknowledges_a_delivery() {
+    use store::test_support::{accept_writes, hide_table, refuse_writes, restore_table};
+    const JOURNAL: &str = "forgejo_push_webhook_journal";
+    let Some(fixture) = fixture(0).await else {
+        return;
+    };
+    let push = push_body("refs/heads/push/ccccccc");
+    refuse_writes(&fixture.pg, JOURNAL).await;
+    assert_eq!(
+        post_signed(&fixture, &push).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    accept_writes(&fixture.pg, JOURNAL).await;
+    assert_eq!(journal_row_count(&fixture.pg).await, 0);
+    assert!(fixture.consumer.calls().is_empty());
+
+    hide_table(&fixture.pg, JOURNAL).await;
+    let swept =
+        portal::forgejo_webhook::replay_pending_receipts(&fixture_state(&fixture).await, 100).await;
+    restore_table(&fixture.pg, JOURNAL).await;
+    assert!(swept.is_err());
+    assert_eq!(post_signed(&fixture, &push).await, StatusCode::OK);
+    assert_eq!(fixture.consumer.calls().len(), 1);
+}

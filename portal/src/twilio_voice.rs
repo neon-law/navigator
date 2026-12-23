@@ -793,4 +793,62 @@ mod tests {
         })
         .await;
     }
+
+    /// A call Navigator cannot read, store, or bill is refused, so Twilio
+    /// delivers it again; the retry keeps one call and one billing row.
+    #[tokio::test]
+    async fn an_unreadable_unstored_or_unbilled_call_is_refused_for_redelivery() {
+        store::test_support::with_required_postgres(async {
+            let token = store::test_support::twilio::auth_token();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let number = "+15551234448";
+            let host = "www.neonlaw.com";
+            let (state, _) = registry_state(
+                &db,
+                &pg,
+                views::brand::BrandKey::Neon.as_str(),
+                number,
+                &token,
+                host,
+            )
+            .await;
+            let call = [
+                ("CallSid", "CAsynthetic-retried"),
+                ("From", "+15555550100"),
+                ("CallStatus", "completed"),
+                ("CallDuration", "42"),
+                ("StartTime", "Fri, 30 Oct 2026 18:00:00 +0000"),
+                ("To", number),
+            ];
+            let deliver = |fields: &[(&str, &str)]| {
+                let (headers, body) = signed_body(&token, host, &params(fields));
+                let state = state.clone();
+                async move { status(State(state), headers, body).await.status() }
+            };
+            assert_eq!(deliver(&call[..5]).await, StatusCode::BAD_REQUEST);
+            assert_eq!(deliver(&call[1..]).await, StatusCode::BAD_REQUEST);
+            for table in ["message", "billed_call"] {
+                store::test_support::refuse_writes(&pg, table).await;
+                let refused = deliver(&call).await;
+                store::test_support::accept_writes(&pg, table).await;
+                assert_eq!(refused, StatusCode::SERVICE_UNAVAILABLE);
+                let billed = store::billed_calls::find_by_call_sid(&pg, "CAsynthetic-retried")
+                    .await
+                    .unwrap();
+                assert!(billed.is_none());
+            }
+            assert_eq!(deliver(&call).await, StatusCode::OK);
+            let billed = store::billed_calls::find_by_call_sid(&pg, "CAsynthetic-retried")
+                .await
+                .unwrap();
+            assert_eq!(billed.unwrap().duration_seconds, 42);
+            let messages: i64 = sqlx::query_scalar("SELECT count(*) FROM message")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(messages, 1);
+        })
+        .await;
+    }
 }

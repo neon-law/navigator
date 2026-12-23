@@ -197,4 +197,42 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("brand.primary_domain"));
     }
+
+    /// A manifest that cannot be read or parsed, or a destination that cannot be made, leaves no bundle behind.
+    #[test]
+    fn a_bundle_is_not_built_from_an_unreadable_manifest_or_into_a_blocked_path() {
+        let source = tempdir().unwrap();
+        let file = source.path().join("navigator.yaml");
+        let out = source.path().join("bundle");
+        let build = |out: &Path| {
+            run(BrandCmd::Build {
+                file: file.clone(),
+                out: out.to_path_buf(),
+            })
+            .unwrap_err()
+            .to_string()
+        };
+        assert!(build(&out).starts_with("reading "));
+        fs::write(&file, "version: [").unwrap();
+        assert!(build(&out).starts_with("parsing "));
+        fs::write(source.path().join("firm.svg"), "svg").unwrap();
+        fs::write(&file, "version: 1\nassets:\n  firm_logo: firm.svg\n").unwrap();
+        assert!(build(&file.join("bundle")).starts_with("creating "));
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn the_primary_domain_is_the_deployments_own_or_the_default() {
+        let named = primary_domain_with(|key| {
+            (key == "NAVIGATOR_PRIMARY_DOMAIN").then(|| "example.test".to_string())
+        });
+        assert_eq!(named.unwrap(), "example.test");
+        let default = views::brand::DEFAULT_BRANDING.primary_domain;
+        for unset in [None, Some("  ".to_string())] {
+            let domain = primary_domain_with(|key| {
+                unset.clone().filter(|_| key == "NAVIGATOR_PRIMARY_DOMAIN")
+            });
+            assert_eq!(domain.unwrap(), default);
+        }
+    }
 }

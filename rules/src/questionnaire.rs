@@ -736,4 +736,24 @@ mod tests {
         assert_eq!(state.as_mapping().map(serde_yaml::Mapping::len), Some(1));
         assert_eq!(state["_"], "END");
     }
+
+    #[test]
+    fn a_malformed_authoring_shape_names_what_it_needs() {
+        let refused = |yaml: &str| {
+            let mut value: Value = serde_yaml::from_str(yaml).unwrap();
+            normalize_value(&mut value).unwrap_err()
+        };
+        assert!(refused("questionnaire:\n  - heading: Facts\n").contains("needs a `questions:`"));
+        assert!(refused("questionnaire:\n  - state: [x]\n").contains("must be a string"));
+        assert!(
+            refused("questionnaire:\n  - state: custom_text__a\n    prompt: [x]\n")
+                .contains("prompt must be a string")
+        );
+        assert!(
+            refused("questionnaire:\n  BEGIN:\n    prompt: [x]\n    _: END\n")
+                .contains("prompt must be a string")
+        );
+        assert!(refused("questionnaire: 7\n").contains("a list or a state map"));
+        assert!(refused("prompts: 7\nquestionnaire: []\n").contains("map of role to wording"));
+    }
 }

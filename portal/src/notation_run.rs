@@ -572,4 +572,176 @@ mod tests {
         );
         assert_eq!(artifact_for("lawyer_review", None, &completed), None);
     }
+
+    async fn append(
+        db: &store::application_store::ApplicationStore,
+        notation: Uuid,
+        to: &str,
+        actor: Uuid,
+    ) {
+        store::notation_events::append_event(
+            db,
+            store::notation_events::TransitionRecord {
+                notation_id: notation,
+                acting_person_id: Some(actor),
+                machine_kind: store::notation_events::MACHINE_WORKFLOW,
+                from_state: "BEGIN",
+                to_state: to,
+                condition: "submitted",
+                payload_json: None,
+                recorded_at: "2030-01-02T00:00:00Z",
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn catalog_notation(
+        db: &store::application_store::ApplicationStore,
+        code: &str,
+        project: Uuid,
+        person: Uuid,
+    ) -> Uuid {
+        let template = store::templates::save_version(
+            db,
+            None,
+            code,
+            store::templates::Version {
+                title: "Synthetic engagement".into(),
+                respondent_type: "person".into(),
+                asset_id: None,
+                form_code: None,
+                kind: Some("onboarding".into()),
+                source_commit_sha: None,
+            },
+        )
+        .await
+        .unwrap()
+        .into_model();
+        store::notations::create(
+            db,
+            &store::notations::NewNotation::new(template.id, person, project, "lawyer_review"),
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    /// The run names the lawyer who last moved the Notation into review, when
+    /// each state was entered, and the attempts on this Draft alone.
+    #[tokio::test]
+    async fn the_run_names_its_reviewer_entries_and_attempts_from_the_journal() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Reviewed matter",
+                "run-lawyer@example.test",
+            )
+            .await;
+            let lawyer = session.person_id.unwrap();
+            let client = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Sample Client", "run-client@example.test"),
+            )
+            .await
+            .unwrap();
+            let state = crate::expense_forms::tests::admin_state(db.clone()).await;
+            let id = catalog_notation(&db, "onboarding__letter", project.id, client.id).await;
+            store::test_support::seed_project_notation(&db, project.id, client.id, None).await;
+
+            let untouched = resolve(&state, id, &session).await.unwrap();
+            assert!(untouched.reviewer.is_none());
+
+            append(&db, id, "lawyer_review", lawyer).await;
+            // A client who later touches the same state never becomes its reviewer.
+            append(&db, id, "lawyer_review", client.id).await;
+            let run = resolve(&state, id, &session).await.unwrap();
+            assert_eq!(run.reviewer.unwrap().email, "run-lawyer@example.test");
+            assert_eq!(run.progress.current, "lawyer_review");
+            assert!(run
+                .progress
+                .steps
+                .iter()
+                .any(|step| step.state == "lawyer_review" && step.entered_at.is_some()));
+            assert_eq!(run.attempts.len(), 1);
+            assert_eq!(run.attempts[0].notation_id, id.to_string());
+        })
+        .await;
+    }
+
+    /// Re-rendering refuses a signed-out caller, an envelope still out for
+    /// signature, and a Draft whose next attempt cannot open; a refusal leaves
+    /// the current attempt current.
+    #[tokio::test]
+    async fn a_refused_rerender_keeps_the_current_attempt() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Rerender matter",
+                "rerender-lawyer@example.test",
+            )
+            .await;
+            let client = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Sample Client", "rerender-client@example.test"),
+            )
+            .await
+            .unwrap();
+            let state = crate::expense_forms::tests::admin_state(db.clone()).await;
+            let id =
+                store::test_support::seed_project_notation(&db, project.id, client.id, None).await;
+            let attempt = |session: Option<SessionData>| {
+                rerender_post(State(state.clone()), AxumPath(id), session.map(Extension))
+            };
+            assert_eq!(attempt(None).await.status(), StatusCode::UNAUTHORIZED);
+
+            // The Draft names no workflow the run can read.
+            let unread = resolve(&state, id, &session).await.err().unwrap();
+            assert_eq!(unread.status(), StatusCode::CONFLICT);
+
+            let provider = store::signatures::SignatureProvider::DocuSign;
+            let envelope = Uuid::now_v7().to_string();
+            store::signatures::record_request(&db, id, provider, &envelope)
+                .await
+                .unwrap();
+            assert_eq!(
+                attempt(Some(session.clone())).await.status(),
+                StatusCode::CONFLICT
+            );
+            store::signatures::stamp_declined(&db, provider, &envelope)
+                .await
+                .unwrap();
+            let refused = attempt(Some(session.clone())).await;
+            assert_eq!(refused.status(), StatusCode::CONFLICT);
+            let body = axum::body::to_bytes(refused.into_body(), 4096)
+                .await
+                .unwrap();
+            assert!(String::from_utf8_lossy(&body).contains("this attempt is still current"));
+            let current = store::notations::find_by_id(&db, id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(current.superseded_at.is_none());
+
+            // A write that fails is an error, and nothing is superseded.
+            store::test_support::refuse_writes(&pg, "notation").await;
+            assert_eq!(
+                attempt(Some(session.clone())).await.status(),
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
+            store::test_support::accept_writes(&pg, "notation").await;
+            store::test_support::hide_table(&pg, "signature").await;
+            assert_eq!(
+                attempt(Some(session)).await.status(),
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
+            store::test_support::restore_table(&pg, "signature").await;
+            let current = store::notations::find_by_id(&db, id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(current.superseded_at.is_none());
+        })
+        .await;
+    }
 }

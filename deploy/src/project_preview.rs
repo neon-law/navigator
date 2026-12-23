@@ -1735,4 +1735,25 @@ mod tests {
         assert!(!html.contains("data-code=\"Y021\""), "{html}");
         assert_only_reads(&host).await;
     }
+
+    /// The preview needs a host and a login for that host before it listens, and never takes a port in use.
+    #[tokio::test]
+    async fn the_preview_refuses_without_a_host_a_login_or_a_free_port() {
+        let dir = checkout("Timeline");
+        std::env::set_current_dir(dir.path()).unwrap();
+        let credentials = dir.path().join("credentials.json");
+        std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", &credentials);
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        assert!(super::serve(port).await.is_err());
+        let login = serde_json::json!({"hosts": {
+            "https://h.example.com": {"token": "synthetic", "expires_at": 9_999_999_999_i64}
+        }});
+        std::fs::write(&credentials, login.to_string()).unwrap();
+        let blocked = super::serve(port).await.unwrap_err();
+        assert!(blocked.to_string().starts_with("binding 127.0.0.1:"));
+        std::fs::write("navigator.yaml", "version: 26.10.6\nproject: acme\n").unwrap();
+        let refused = super::serve(port).await.unwrap_err();
+        assert!(refused.to_string().contains("names no project.host"));
+    }
 }

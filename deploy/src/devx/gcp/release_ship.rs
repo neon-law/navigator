@@ -1567,4 +1567,44 @@ mod tests {
             }
         }
     }
+
+    /// A role that cannot be restored or completed is an error, so no member is bound to a role that lacks its
+    /// permission.
+    #[tokio::test]
+    async fn a_custom_role_that_cannot_be_repaired_is_refused() {
+        for (live, operation) in [
+            (
+                json!({"deleted": true, "etag": "one"}),
+                "undelete custom role",
+            ),
+            (
+                json!({"includedPermissions": []}),
+                "add permission to custom role",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            let collection = format!("/v1/projects/{PROJECT}/roles");
+            Mock::given(method("POST"))
+                .and(path(collection))
+                .respond_with(ResponseTemplate::new(409))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(live))
+                .mount(&server)
+                .await;
+            Mock::given(wiremock::matchers::any())
+                .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+                .with_priority(9)
+                .mount(&server)
+                .await;
+            let client = GcpClient::new(Arc::new(StaticToken("t".into())))
+                .with_base_url(GcpService::Iam, server.uri());
+            let refused = ensure_custom_role(&client, PROJECT, &SIGNING_IAM_READER).await;
+            assert!(matches!(
+                refused,
+                Err(SetupError::BadStatus { operation: named, status: 403, .. }) if named == operation
+            ));
+        }
+    }
 }

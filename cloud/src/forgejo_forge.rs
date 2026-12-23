@@ -48,6 +48,16 @@ pub struct ForgejoForge {
     http: reqwest::Client,
 }
 
+#[cfg(test)]
+impl ForgejoForge {
+    /// Read the API from `api` while repositories keep this client's own root.
+    #[cfg(feature = "forge-sync")]
+    pub(crate) fn reading_api_from(mut self, api: &str) -> Self {
+        self.api_base = format!("{api}/api/v1");
+        self
+    }
+}
+
 impl std::fmt::Debug for ForgejoForge {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -2299,5 +2309,166 @@ mod tests {
                 (_, other) => panic!("{expected}: {other}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_or_absent_answer_names_the_read_that_failed() {
+        let sha = "a".repeat(40);
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>proxy</html>"))
+            .mount(&server)
+            .await;
+        let garbled = forge(&server, "firm-a");
+        let response = |result: Result<(), ForgeError>| {
+            let text = result.unwrap_err().to_string();
+            text.replace("forge API returned an invalid response while ", "")
+        };
+        let code = "sample-estate";
+        assert_eq!(
+            [
+                response(garbled.can_create_repository().await.map(drop)),
+                response(garbled.find_repository(code).await.map(drop)),
+                response(garbled.head_commit_sha(code).await.map(drop)),
+                response(garbled.commit_history_page(code, 1, 5).await.map(drop)),
+                response(garbled.commit_detail(code, &sha).await.map(drop)),
+                response(
+                    garbled
+                        .directory_entries_at(code, "blobs", &sha)
+                        .await
+                        .map(drop)
+                ),
+                response(
+                    garbled
+                        .pointer_directory_at(code, "blobs", &sha)
+                        .await
+                        .map(drop)
+                ),
+                response(garbled.commit_binds_tree(code, &sha, "x").await.map(drop)),
+            ],
+            [
+                "reading the Forgejo token identity",
+                "finding repository",
+                "reading the default branch",
+                "reading Project commit history",
+                "reading a pushed commit",
+                "listing a repository directory",
+                "listing a Pointer directory",
+                "reading the head commit",
+            ]
+        );
+
+        let cut = crate::test_http::truncating_origin();
+        let cut = ForgejoForge::new(&cut, "firm-a", "synthetic-token").unwrap();
+        assert_eq!(
+            response(cut.read_file_at(code, "AGENTS.md", None).await.map(drop)),
+            "reading repository file"
+        );
+        assert_eq!(
+            response(cut.commit_diff(code, &sha).await.map(drop)),
+            "reading a pushed commit's diff"
+        );
+
+        let absent =
+            ForgejoForge::new(crate::test_http::DEAD_ORIGIN, "firm-a", "synthetic-token").unwrap();
+        assert!(matches!(
+            absent.find_repository(code).await,
+            Err(ForgeError::Request {
+                action: "finding repository",
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_permission_answer_never_reads_as_permission() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/user"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"login": "sample-bot"})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/users/sample-bot/orgs/firm-a/permissions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            forge(&server, "firm-a").can_create_repository().await,
+            Err(ForgeError::Response {
+                action: "reading the Firm organization permissions",
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn emptiness_is_refused_for_a_repository_on_another_installation() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/firm-a/sample-estate"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(repo(
+                "firm-a",
+                "sample-estate",
+                true,
+            )))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            forge(&server, "firm-a").repository_is_empty("sample-estate").await,
+            Err(ForgeError::ForeignRepository { name }) if name == "sample-estate"
+        ));
+    }
+
+    #[cfg(feature = "git-bundle")]
+    #[tokio::test]
+    async fn unreadable_backup_answers_never_read_as_an_empty_inventory() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!("not a list")))
+            .mount(&server)
+            .await;
+        let forge = forge(&server, "firm-a");
+        assert!(matches!(
+            forge.backup_inventory().await,
+            Err(ForgeError::Response {
+                action: "reading Forgejo backup inventory",
+                ..
+            })
+        ));
+        assert!(matches!(
+            forge.backup_repository("sample-estate").await,
+            Err(ForgeError::Response {
+                action: "confirming Forgejo backup repository identity",
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_projected_client_and_rules_reader_refuse_an_unbound_identity() {
+        let mount = tempfile::tempdir().unwrap();
+        let directory = mount.path().to_path_buf();
+        assert!(matches!(
+            ForgejoForge::projected("https://forge.example.test", "Not A Slug", directory).await,
+            Err(ForgeError::InvalidConfig("Firm slug"))
+        ));
+        let binding = json!({
+            "origin": "https://forge.example.test", "issuer": "https://issuer.example.test",
+            "subject": "test-worker", "audience": "rules-reader",
+            "repository": "sample-firm/team-rules"
+        });
+        std::fs::write(mount.path().join("binding.json"), binding.to_string()).unwrap();
+        assert!(matches!(
+            ForgejoForge::verify_rules_repository(
+                "https://forge.example.test",
+                "sample-firm",
+                "team-rules",
+                mount.path(),
+            )
+            .await,
+            Err(ForgeError::InvalidConfig("Firm rules Forgejo identity"))
+        ));
     }
 }

@@ -547,4 +547,33 @@ mod tests {
             ApiError::Db(_)
         ));
     }
+
+    /// A first-contact record that cannot be read asks for a review instead of
+    /// drafting, and a lawyer without the Firm's access learns nothing.
+    #[tokio::test]
+    async fn an_unreadable_record_asks_for_review_and_a_stranger_finds_nothing() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (actor, row) = seed_first_contact(&pg).await;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let session = owner(Some(actor));
+            store::test_support::hide_table(&pg, "plan_first_contact").await;
+            let unread = prepare(&state, &session, actor, &row).await.unwrap();
+            store::test_support::restore_table(&pg, "plan_first_contact").await;
+            assert!(matches!(unread, Some(Outcome::NeedsReview { .. })));
+
+            let stranger = Uuid::now_v7();
+            let mut session = owner(Some(stranger));
+            session.role = store::persons::Role::Lawyer;
+            assert!(matches!(
+                prepare(&state, &session, stranger, &row).await,
+                Err(ApiError::NotFound)
+            ));
+            let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM plan_first_contact")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(kept, 0);
+        })
+        .await;
+    }
 }

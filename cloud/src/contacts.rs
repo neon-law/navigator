@@ -780,4 +780,51 @@ mod tests {
             Err(ContactsError::NotVerified)
         ));
     }
+
+    /// A book opens only as its own member, and only with a runtime credential.
+    #[tokio::test]
+    async fn a_member_book_needs_configuration_and_a_runtime_credential() {
+        let keys = crate::delegation::WORKSPACE_DELEGATION_KEYS;
+        for key in keys {
+            std::env::remove_var(key);
+        }
+        assert!(matches!(
+            GoogleContactBooks::from_env(),
+            Err(ContactsError::MissingConfig(_))
+        ));
+        std::env::set_var(keys[0], "operator@example.com");
+        std::env::set_var(keys[1], "contacts@example.iam.gserviceaccount.com");
+        let books = GoogleContactBooks::from_env().unwrap();
+        std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS_JSON", "not a credential");
+        let refused = super::ContactBooks::book(&books, "lawyer@example.com").await;
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(matches!(refused.err(), Some(ContactsError::Authentication)));
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let opened = super::ContactBooks::book(&books, "lawyer@example.com").await;
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(opened.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_book_names_the_call_and_an_unlabelled_phone_reads_as_other() {
+        let dead =
+            GoogleContactBook::from_parts(Arc::new(StaticToken), crate::test_http::DEAD_ORIGIN);
+        assert!(matches!(
+            dead.create_contact(&contact()).await,
+            Err(ContactsError::Request { action, .. }) if action == "creating a contact"
+        ));
+        let server = MockServer::start().await;
+        Mock::given(path("/people/me/connections"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "connections": [{
+                    "resourceName": "people/1", "etag": "e1",
+                    "phoneNumbers": [{"value": "+15555550100"}],
+                    "clientData": [{"key": MANAGED_KEY, "value": "person-1"}]
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let contacts = book(&server).managed_contacts().await.unwrap();
+        assert_eq!(contacts[0].contact.phones[0].label, "other");
+    }
 }

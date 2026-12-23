@@ -686,4 +686,70 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn an_asset_that_moves_or_returns_during_a_write_is_settled_by_what_is_stored() {
+        use crate::assets::{AssetError, RowRestore};
+        use serde_json::json;
+        crate::test_support::with_native_application_fixture(|db, pg| async move {
+            let id = crate::test_support::seed_body_asset(&db, b"synthetic body").await;
+            let held = async |sql: &'static str| {
+                let mut tx = pg.pool().begin().await.unwrap();
+                let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::raw_sql(sql).execute(&mut *tx).await.unwrap();
+                (tx, pid)
+            };
+            let commit = async |(tx, pid): (sqlx::Transaction<'_, sqlx::Postgres>, i32)| {
+                crate::test_support::until_blocked_by(&pg, pid).await;
+                tx.commit().await.unwrap();
+            };
+            let missing = super::delete(&pg, Uuid::new_v4()).await.unwrap();
+            assert!(missing.is_none());
+
+            let first = "UPDATE asset SET storage_key='notations/'||gen_random_uuid()||'/a.md'";
+            let mover = held(first).await;
+            let patched = super::patch(&pg, id, json!({"filename": "renamed.md"}));
+            let (patched, ()) = tokio::join!(patched, commit(mover));
+            assert!(matches!(patched, Err(AssetError::ConcurrentAssociation)));
+            let mover = held(first).await;
+            let (deleted, ()) = tokio::join!(super::delete(&pg, id), commit(mover));
+            assert!(matches!(deleted, Err(AssetError::ConcurrentAssociation)));
+            let stored = crate::assets::find_by_id(&db, id).await.unwrap().unwrap();
+            assert_ne!(stored.filename.as_deref(), Some("renamed.md"));
+
+            // Back on a key no Notation owns, so a restore needs no parent.
+            sqlx::raw_sql("UPDATE asset SET storage_key='blobs/synthetic'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let stored = crate::assets::find_by_id(&db, id).await.unwrap().unwrap();
+            sqlx::raw_sql("CREATE TABLE kept_asset AS SELECT * FROM asset")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            for (restored, expected) in [
+                (
+                    "INSERT INTO asset SELECT * FROM kept_asset",
+                    RowRestore::Identical,
+                ),
+                (
+                    "UPDATE kept_asset SET content_type='text/plain'; \
+                     INSERT INTO asset SELECT * FROM kept_asset",
+                    RowRestore::Conflict,
+                ),
+            ] {
+                super::delete(&pg, id).await.unwrap().unwrap();
+                let returning = held(restored).await;
+                let (outcome, ()) =
+                    tokio::join!(super::restore_inner(&pg, &stored, None), commit(returning));
+                assert_eq!(outcome.unwrap(), expected);
+            }
+            let settled = crate::assets::find_by_id(&db, id).await.unwrap().unwrap();
+            assert_eq!(settled.content_type, "text/plain");
+        })
+        .await;
+    }
 }

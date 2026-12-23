@@ -1057,6 +1057,70 @@ mod tests {
         assert_eq!(gate, ExitCode::SUCCESS);
     }
 
+    /// A resume needs the Project open on the deployment, leaves an existing
+    /// scaffold as it is, refuses one that fails its gate, and reports a
+    /// repository the deployment could not provision.
+    #[tokio::test]
+    async fn resume_checks_the_live_project_and_the_existing_scaffold() {
+        use crate::projects::test_login::{answer, site};
+        let id = uuid::Uuid::from_u128(1);
+        let (server, _login) = site(serde_json::json!([
+            {"id": id, "code": "pitch-acme", "firm_id": uuid::Uuid::from_u128(2), "brand": views::brand::BrandKey::Neon.as_str()}
+        ]))
+        .await;
+        let surfaces = format!("/app/api/project-surfaces/{id}");
+        let handles = serde_json::json!({
+            "code": "pitch-acme", "repository_url": null,
+            "lawyer_dri": ["lawyer@example.test"], "client_dri": ["client@example.com"],
+            "private_slack_channel": null, "private_notion_page": null,
+            "calendar_id": null, "legal_plan": null, "dangling_dri_person_ids": [],
+        });
+        answer(&server, "GET", &surfaces, 200, handles).await;
+        let host = server.uri();
+        let dir = half_opened();
+        let resume = |code: &'static str, options: ScaffoldOptions| {
+            let (host, dir) = (host.clone(), dir.path().to_path_buf());
+            async move { run_inner(Some(&host), &dir, Some(code), options).await }
+        };
+        let error = resume("absent-matter", resume_options())
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("is not open on this deployment"));
+        assert!(!dir.path().join("README.md").exists());
+        assert_eq!(
+            resume("pitch-acme", resume_options()).await.unwrap(),
+            ExitCode::SUCCESS
+        );
+        let readme = std::fs::read(dir.path().join("README.md")).unwrap();
+        let named = ScaffoldOptions {
+            client_email: Some("client@example.com".into()),
+            ..resume_options()
+        };
+        assert_eq!(
+            resume("pitch-acme", named).await.unwrap(),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(std::fs::read(dir.path().join("README.md")).unwrap(), readme);
+
+        answer(&server, "POST", &surfaces, 503, serde_json::json!({})).await;
+        let provisioned = ScaffoldOptions {
+            provision_repository: true,
+            ..resume_options()
+        };
+        assert_eq!(
+            resume("pitch-acme", provisioned).await.unwrap(),
+            ExitCode::from(2)
+        );
+
+        std::fs::write(dir.path().join("LICENSE"), "licence\n").unwrap();
+        git_in(dir.path(), &["add", "-A"]);
+        let error = resume("pitch-acme", resume_options()).await.err().unwrap();
+        assert!(error
+            .to_string()
+            .contains("existing scaffold fails its gate"));
+    }
+
     #[tokio::test]
     async fn a_live_legal_plan_fills_a_manifest_that_declares_none() {
         use crate::projects::test_login::site;

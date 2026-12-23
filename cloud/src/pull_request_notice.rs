@@ -362,4 +362,36 @@ mod tests {
         bad.url = "http://forge.example/pulls/12".to_string();
         assert_eq!(bad.validate(), Err("url must be an https URL"));
     }
+
+    #[test]
+    fn a_malformed_event_is_refused_by_its_first_bad_field() {
+        let good = event(PullRequestStage::Closed);
+        assert_eq!(good.validate(), Ok(()));
+        let refusal = |change: fn(&mut PullRequestEvent)| {
+            let mut bad = event(PullRequestStage::Closed);
+            change(&mut bad);
+            bad.validate().unwrap_err()
+        };
+        assert!(refusal(|event| event.number = 0).starts_with("number"));
+        assert!(refusal(|event| event.author_login = "two words".into()).starts_with("author"));
+        assert!(refusal(|event| {
+            let pointer = event.pointers[0].clone();
+            event.pointers = vec![pointer; super::POINTER_LIMIT + 1];
+        })
+        .contains("at most 50"));
+        assert!(
+            refusal(|event| event.pointers[1].visibility = "public".into())
+                .contains("internal or client")
+        );
+    }
+
+    #[test]
+    fn a_long_title_is_shortened_and_a_closed_request_says_it_did_not_merge() {
+        let mut closed = event(PullRequestStage::Closed);
+        closed.title = "a".repeat(super::TITLE_SHOWN + 1);
+        let notice = render(&closed);
+        assert!(notice.contains(&format!("{}…", "a".repeat(super::TITLE_SHOWN))));
+        assert!(!notice.contains(&closed.title));
+        assert!(notice.contains("closed without merging"));
+    }
 }

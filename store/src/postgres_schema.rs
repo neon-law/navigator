@@ -1964,6 +1964,20 @@ mod tests {
                 Err(Error::UnsupportedSql(_))
             )
         };
+        for malformed in [
+            "CREATE TABLE note (\n id UUID PRIMARY KEY,\nCREATE TABLE other (",
+            "CREATE TABLE note (\n id\n);",
+            "CREATE TABLE note (\n id UUID REFERENCES\n);",
+            "CREATE TABLE note (\n FOREIGN KEY (id) REFERENCES\n);",
+            "ALTER TABLE item RENAME COLUMN absent TO renamed;",
+            "ALTER TABLE item RENAME COLUMN owner TO editor;",
+            "ALTER TABLE item DROP COLUMN absent;",
+            "ALTER TABLE item ALTER COLUMN absent TYPE TEXT;",
+            "ALTER TABLE absent ADD COLUMN note TEXT;",
+            "ALTER TABLE item ADD COLUMN note UUID REFERENCES",
+        ] {
+            assert!(refused(malformed));
+        }
         assert!(refused("DROP TABLE absent;"));
         assert!(refused("DROP TABLE person;"));
         assert!(refused("ALTER TABLE item ADD CONSTRAINT item_fk FOREIGN KEY (owner, editor) REFERENCES person(id);"));

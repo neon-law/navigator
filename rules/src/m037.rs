@@ -267,4 +267,13 @@ mod tests {
         let once = fixed("This * is * fine now.\n");
         assert!(M037NoSpaceInEmphasis.lint(&f(&once)).is_empty());
     }
+
+    #[test]
+    fn a_strong_run_inside_emphasis_does_not_close_it() {
+        let line = "Take * one **two** three* now.\n";
+        let violations = M037NoSpaceInEmphasis.lint(&f(line));
+        assert_eq!(violations.len(), 1);
+        let edit = M037NoSpaceInEmphasis.fix(&f(line), &violations[0]).unwrap();
+        assert!(edit.new_text.contains("*one **two** three*"));
+    }
 }

@@ -1245,4 +1245,184 @@ mod tests {
         assert_eq!(scope.len(), 1);
         assert!(!audit_healthy(None, chrono::Utc::now(), 600));
     }
+
+    /// Point the stored-login lookup at a file in `dir` that holds one valid session for `host`.
+    fn signed_in(dir: &std::path::Path, host: &str) {
+        let path = dir.join("credentials.json");
+        let hosts = serde_json::json!({"hosts": {host: {
+            "token": "synthetic-token", "expires_at": 9_999_999_999_i64
+        }}});
+        std::fs::write(&path, hosts.to_string()).unwrap();
+        std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", path);
+    }
+
+    #[tokio::test]
+    async fn a_command_runs_as_the_stored_login_of_the_named_host_only() {
+        let server = MockServer::start().await;
+        let firm = Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/firms/{firm}/journal")))
+            .and(header("authorization", "Bearer synthetic-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        signed_in(dir.path(), &server.uri());
+        assert_eq!(
+            run(firm, Some(server.uri()), JournalCmd::List).await,
+            ExitCode::SUCCESS
+        );
+        // With no login for this host, the command sends no journal request.
+        std::fs::write(dir.path().join("credentials.json"), "{}").unwrap();
+        assert_eq!(
+            run(firm, Some(server.uri()), JournalCmd::List).await,
+            ExitCode::FAILURE
+        );
+        std::env::remove_var("NAVIGATOR_CREDENTIALS_FILE");
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn migrate_readies_the_configured_database_for_the_journal() {
+        store::test_support::with_postgres(async {
+            assert_eq!(
+                run(Uuid::nil(), None, JournalCmd::Migrate).await,
+                ExitCode::SUCCESS
+            );
+        })
+        .await;
+    }
+
+    /// An answer of the wrong shape is an error, never an empty or healthy result.
+    #[tokio::test]
+    async fn an_answer_of_the_wrong_shape_fails_the_command() {
+        let server = MockServer::start().await;
+        let firm = Uuid::now_v7();
+        Mock::given(wiremock::matchers::any())
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"posted_entries": [], "unexpected": true})),
+            )
+            .mount(&server)
+            .await;
+        let input = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            input.path(),
+            serde_json::to_vec(&reconciliation(firm)).unwrap(),
+        )
+        .unwrap();
+        let reconcile = |project, interval, summary| JournalCmd::Reconcile {
+            file: input.path().into(),
+            refresh_project: project,
+            interval_seconds: interval,
+            summary,
+        };
+        for action in [
+            JournalCmd::Status {
+                job: Uuid::now_v7(),
+                stale_after_seconds: 600,
+            },
+            reconcile(None, None, true),
+            reconcile(Some(Uuid::now_v7()), Some(60), false),
+        ] {
+            let refused = execute_at(firm, &server.uri(), "synthetic-token", action).await;
+            assert!(refused.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_import_window_that_is_not_iso_dates_sends_nothing() {
+        let server = MockServer::start().await;
+        for (start, end, bound) in [
+            ("10/01/2026", "2026-10-31", "--start"),
+            ("2026-10-01", "October", "--end"),
+        ] {
+            let error = execute_at(
+                Uuid::now_v7(),
+                &server.uri(),
+                "synthetic-token",
+                JournalCmd::Import {
+                    account: Uuid::now_v7(),
+                    start: start.into(),
+                    end: end.into(),
+                    dry_run: false,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("{bound} must be an ISO date, YYYY-MM-DD")
+            );
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    /// Posted repairs without `--refresh-project` have no fresh sources to check against, so nothing is revalidated.
+    #[tokio::test]
+    async fn posted_repairs_without_a_refresh_project_are_not_revalidated() {
+        let server = MockServer::start().await;
+        let firm = Uuid::now_v7();
+        let input = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            input.path(),
+            serde_json::to_vec(&reconciliation(firm)).unwrap(),
+        )
+        .unwrap();
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{firm}/journal/reconcile")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"posted_entries":[Uuid::now_v7()]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        execute_at(
+            firm,
+            &server.uri(),
+            "synthetic-token",
+            JournalCmd::Reconcile {
+                file: input.path().into(),
+                refresh_project: None,
+                interval_seconds: None,
+                summary: false,
+            },
+        )
+        .await
+        .unwrap();
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn a_source_without_an_adapter_asks_for_reviewed_evidence_and_calls_no_provider() {
+        let server = MockServer::start().await;
+        let source = store::firm_journal::SourceSnapshot::synthetic("USD", 2, "10000").source;
+        let mut located = source.clone();
+        located.provider = "mercury".into();
+        located.locator = Some("instruction:0".into());
+        let mut unknown = source;
+        unknown.provider = "synthetic-bank".into();
+        unknown.locator = None;
+        for (source, reason) in [
+            (located, "unsupported source locator"),
+            (unknown, "no automatic adapter"),
+        ] {
+            let mut request = reconciliation(Uuid::now_v7());
+            request.scope.sources.push(source);
+            let error = refresh_sources(
+                &server.uri(),
+                "synthetic-token",
+                "/journal",
+                Uuid::now_v7(),
+                &mut request,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains(reason));
+            assert!(error.to_string().contains("use reviewed evidence"));
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
 }

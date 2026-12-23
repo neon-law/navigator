@@ -105,4 +105,14 @@ mod tests {
         let resp = download_get(State(storage)).await;
         assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
     }
+
+    #[tokio::test]
+    async fn an_unreadable_bucket_object_is_a_server_error() {
+        let storage = fs_storage("unreadable").await;
+        // A folder where the object belongs cannot be read as one.
+        let nested = format!("{GORP_OTF_ZIP_KEY}.bin/nested");
+        storage.put(&nested, b"x", "text/plain").await.unwrap();
+        let resp = download_get(State(storage)).await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 }

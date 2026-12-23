@@ -559,6 +559,20 @@ rust-version = \"1.95\"
     }
 
     #[test]
+    fn a_manifest_that_cannot_be_written_refuses_the_bump() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = checkout("release/next");
+        let manifest = dir.path().join("Cargo.toml");
+        let before = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o444)).unwrap();
+        assert_eq!(
+            super::run(&manifest, "26.12.2", true),
+            std::process::ExitCode::from(2)
+        );
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+    }
+
+    #[test]
     fn the_bump_refreshes_the_lock_and_stages_the_swept_pins() {
         use std::process::ExitCode;
         let pinned = ".github/workflows/gate.yml";

@@ -5329,6 +5329,23 @@ mod tests {
         assert_eq!(errors[0].location, "blobs/pleadings/summons.pdf.yaml");
     }
 
+    #[test]
+    fn a_revision_the_integrity_report_omits_is_not_healthy_storage() {
+        let mut errors = Vec::new();
+        let asset = Uuid::from_u128(1);
+        assert!(!operative_storage_ok(
+            &BTreeMap::new(),
+            asset,
+            false,
+            &mut errors
+        ));
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].location, asset.to_string());
+        assert!(errors[0]
+            .message
+            .contains("absent from the integrity report"));
+    }
+
     /// A failed live read is reported as what it is: a chain the integrity report
     /// omitted, a chain with no revisions, or no document at all.
     #[tokio::test]

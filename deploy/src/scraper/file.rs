@@ -937,4 +937,46 @@ mod tests {
         );
         assert_eq!(store.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
+
+    /// Whatever stops a filing, no pointer is left claiming bytes that were never written.
+    #[test]
+    fn a_blocked_folder_or_target_files_nothing() {
+        let name = "DKT 0004 - Notice of Hearing.pdf";
+        let filing = request("4", "Notice of Hearing");
+        let (dir, store) = checkout();
+        std::fs::create_dir(dir.path().join("documents")).unwrap();
+        std::fs::write(dir.path().join("documents/Docket Filings"), "a file").unwrap();
+        assert!(matches!(
+            store.file(name, &filing),
+            Err(StorageError::Io { .. })
+        ));
+        assert!(!filed_paths(dir.path()).pointer.exists());
+
+        let (dir, store) = checkout();
+        std::fs::create_dir_all(filed_paths(dir.path()).bytes.join("occupied")).unwrap();
+        assert!(store.file(name, &filing).is_err());
+        assert!(!filed_paths(dir.path()).pointer.exists());
+
+        // A pointer that cannot be written is an error too, so the run does not report the document as filed.
+        let (dir, store) = checkout();
+        std::fs::write(dir.path().join("blobs"), "a file").unwrap();
+        assert!(matches!(
+            store.file(name, &filing),
+            Err(StorageError::Pointer { name: refused, .. }) if refused == name
+        ));
+    }
+
+    /// A `documents/` tree that leads out of the checkout receives no court filing.
+    #[test]
+    fn a_documents_tree_that_leaves_the_checkout_receives_no_filing() {
+        let outside = tempfile::tempdir().unwrap();
+        let (dir, store) = checkout();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("documents")).unwrap();
+        let name = "DKT 0004 - Notice of Hearing.pdf";
+        assert!(store
+            .file(name, &request("4", "Notice of Hearing"))
+            .is_err());
+        assert!(!outside.path().join("Docket Filings").join(name).exists());
+        assert!(!filed_paths(dir.path()).pointer.exists());
+    }
 }

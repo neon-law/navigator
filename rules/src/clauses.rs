@@ -1534,4 +1534,14 @@ mod tests {
             "notice. generally"
         );
     }
+
+    #[test]
+    fn a_clause_source_needs_a_code_and_a_positive_version() {
+        for source in ["example", "example@0", "example@first", "\"@1\""] {
+            let library = format!("{source}:\n  kind: letter\n  body: Wording.\n");
+            let error = super::parse_library(&library).err().unwrap();
+            assert!(error.contains("use code@version"));
+        }
+        assert!(super::parse_library("[unclosed").is_err());
+    }
 }

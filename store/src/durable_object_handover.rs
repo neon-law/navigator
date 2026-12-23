@@ -333,4 +333,71 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn an_ownership_record_that_contradicts_its_origin_refuses_startup() {
+        crate::test_support::with_captured_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            activate_without_capture(&pg, "synthetic").await.unwrap();
+            // A record the current constraints would refuse, as an old or edited row could hold.
+            sqlx::raw_sql(
+                "DO $$ DECLARE c text; BEGIN FOR c IN SELECT conname FROM pg_constraint \
+                 WHERE conrelid='durable_object_handover'::regclass AND contype='c' \
+                 LOOP EXECUTE format('ALTER TABLE durable_object_handover DROP CONSTRAINT %I', c); \
+                 END LOOP; END $$",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let record = async |origin: &str, environment: Option<&str>, digest: Option<String>, machines: i32| {
+                sqlx::query(
+                    "UPDATE durable_object_handover SET origin=$1,source_environment=$2,capture_sha256=$3,notation_machines=$4",
+                )
+                .bind(origin)
+                .bind(environment)
+                .bind(digest)
+                .bind(machines)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                verify_runtime_ownership(&pg).await
+            };
+            let digest = || Some("a1".repeat(32));
+            let environment = Some("synthetic");
+            let long = "s".repeat(129);
+            assert!(record("captured_source", environment, digest(), 3).await.is_ok());
+            assert!(record("source_discarded", environment, None, 0).await.is_ok());
+            assert!(record("fresh_native", None, None, 0).await.is_ok());
+            for (origin, environment, digest, machines) in [
+                ("captured_source", Some(""), digest(), 0),
+                ("captured_source", Some(long.as_str()), digest(), 0),
+                ("captured_source", environment, None, 0),
+                ("captured_source", environment, Some("A1".repeat(32)), 0),
+                ("source_discarded", None, None, 0),
+                ("source_discarded", environment, None, 1),
+                ("fresh_native", environment, None, 0),
+                ("fresh_native", None, None, 1),
+                ("elsewhere", environment, None, 0),
+            ] {
+                let verified = record(origin, environment, digest, machines).await;
+                assert!(matches!(verified, Err(HandoverError::Conflict)));
+            }
+
+            // A receipt without ownership is a partial import, never adopted.
+            sqlx::raw_sql("DELETE FROM durable_object_ownership")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(matches!(
+                activate_without_capture(&pg, "synthetic").await,
+                Err(HandoverError::Conflict)
+            ));
+            crate::test_support::hide_table(&pg, "durable_object_ownership").await;
+            assert!(matches!(
+                require_native_ownership(&pg).await,
+                Err(HandoverError::Storage)
+            ));
+        })
+        .await;
+    }
 }

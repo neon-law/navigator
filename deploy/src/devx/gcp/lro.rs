@@ -391,4 +391,35 @@ mod tests {
         .unwrap();
         assert_eq!(out["name"], json!("operations/x"));
     }
+
+    #[tokio::test]
+    async fn an_operation_without_a_name_or_with_a_malformed_poll_is_never_done() {
+        use super::super::SetupError;
+        let (server, client) = super::super::client::answering(200, "<html>").await;
+        let wait = |operation: serde_json::Value| {
+            let client = &client;
+            async move {
+                wait_with_interval(
+                    client,
+                    GcpService::ServiceUsage,
+                    &operation,
+                    "/v1/{name}",
+                    std::time::Duration::ZERO,
+                )
+                .await
+            }
+        };
+        assert!(matches!(
+            wait(json!({"done": false})).await,
+            Err(SetupError::Malformed(_))
+        ));
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert!(matches!(
+            wait(json!({"name": "operations/x"})).await,
+            Err(SetupError::Json {
+                what: "operation poll response",
+                ..
+            })
+        ));
+    }
 }

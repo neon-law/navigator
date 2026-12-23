@@ -675,4 +675,34 @@ mod tests {
             .expect("the version resolves");
         assert_eq!(state.as_deref(), Some("DISABLED"));
     }
+
+    #[tokio::test]
+    async fn a_malformed_answer_is_an_error_and_never_an_absent_version() {
+        let (_server, client) = super::super::client::answering(200, "<html>").await;
+        let (project, secret) = ("example-test", "SESSION_SECRET");
+        let state = version_state(&client, project, secret, "latest").await;
+        assert!(matches!(
+            state,
+            Err(SetupError::Json {
+                what: "secret version",
+                ..
+            })
+        ));
+        let payload = access_version(&client, project, secret, "latest").await;
+        assert!(matches!(
+            payload,
+            Err(SetupError::Json {
+                what: "secret version payload",
+                ..
+            })
+        ));
+        let pruned = prune_versions(&client, project, secret).await;
+        assert!(matches!(
+            pruned,
+            Err(SetupError::Json {
+                what: "secret version list",
+                ..
+            })
+        ));
+    }
 }

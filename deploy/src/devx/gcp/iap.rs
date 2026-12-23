@@ -487,4 +487,39 @@ mod tests {
             .url
             .contains("/compute/v1/projects/proj/global/backendServices/navigator-web"));
     }
+
+    #[tokio::test]
+    async fn a_malformed_answer_is_an_error_and_writes_no_policy() {
+        use super::super::SetupError;
+        let (server, client) = super::super::client::answering(200, "<html>").await;
+        let project = get_project_number(&client, "example-test").await;
+        assert!(matches!(
+            project,
+            Err(SetupError::Json {
+                what: "get project response",
+                ..
+            })
+        ));
+        let service = get_backend_service_id(&client, "example-test", DEFAULT_SERVICE_NAME).await;
+        assert!(matches!(
+            service,
+            Err(SetupError::Json {
+                what: "get backend service response",
+                ..
+            })
+        ));
+        let member = "user:sample@example.com";
+        let bound = ensure_iap_iam_binding(&client, "1", DEFAULT_SERVICE_NAME, member).await;
+        assert!(matches!(
+            bound,
+            Err(SetupError::Json {
+                what: "getIamPolicy response",
+                ..
+            })
+        ));
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| !request.url.path().ends_with(":setIamPolicy")));
+    }
 }

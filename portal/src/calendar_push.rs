@@ -284,4 +284,54 @@ mod tests {
         })
         .await;
     }
+
+    /// A watch the store cannot read or record is an error the caller sees,
+    /// and no replaced channel is stopped before its successor is recorded.
+    #[tokio::test]
+    async fn an_unrecorded_channel_is_an_error_and_keeps_the_live_one() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, _) = store::test_support::seed_calendar_project().await;
+            let calendar = FakeCalendar::default();
+            let base = Some("navigator.example.com");
+            let created = calendar.create_calendar("calendar-test", "UTC").await;
+            store::projects::set_calendar_id(&db, project, &created.unwrap().id)
+                .await
+                .unwrap();
+            ensure_channel(&db, &calendar, project, base).await.unwrap();
+            let live = calendar.channels();
+            sqlx::query("UPDATE calendar_watch_channels SET expires_at=now()+interval '1 day'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            for table in ["project", "calendar_watch_channels"] {
+                store::test_support::hide_table(&pg, table).await;
+                let refused = ensure_channel(&db, &calendar, project, base).await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(refused.is_err());
+                assert_eq!(calendar.channels(), live);
+            }
+            store::test_support::refuse_writes(&pg, "calendar_watch_channels").await;
+            let refused = ensure_channel(&db, &calendar, project, base).await;
+            store::test_support::accept_writes(&pg, "calendar_watch_channels").await;
+            assert!(refused.is_err());
+            let id = live.keys().next().unwrap();
+            assert!(calendar.channels().contains_key(id));
+            sqlx::query("UPDATE project SET calendar_id='missing@example.test' WHERE id=$1")
+                .bind(project)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(ensure_channel(&db, &calendar, project, base).await.is_err());
+
+            let state = crate::test_support::app_state(db.clone()).await;
+            let mut headers = HeaderMap::new();
+            headers.insert("x-goog-channel-id", id.parse().unwrap());
+            headers.insert("x-goog-channel-token", live[id].token.parse().unwrap());
+            store::test_support::hide_table(&pg, "calendar_watch_channels").await;
+            let unread = webhook(State(state), headers).await;
+            store::test_support::restore_table(&pg, "calendar_watch_channels").await;
+            assert_eq!(unread, StatusCode::SERVICE_UNAVAILABLE);
+        })
+        .await;
+    }
 }

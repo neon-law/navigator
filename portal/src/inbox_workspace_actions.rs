@@ -663,4 +663,47 @@ mod tests {
             );
         }
     }
+
+    /// Work on a shared conversation stays with its roster: a stale review or
+    /// an outside teammate is refused, and a failed write says so.
+    #[tokio::test]
+    async fn a_stale_or_failed_inbox_change_reports_itself_and_changes_nothing() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "group-stale").await;
+            let admin = signed_in(admin, Role::Admin);
+            let actor = teammate(&db, firm).await;
+            let person = actor.person_id.unwrap();
+            let mailbox = create_group(firm, &admin).await;
+            let conversation = group_message(&db, firm, mailbox).await;
+            let location =
+                |response: Response| response.headers()[LOCATION].to_str().unwrap().to_string();
+            let outsider = change_roster(&db, &actor, mailbox, person, false).await;
+            assert_eq!(outsider.status(), StatusCode::NOT_FOUND);
+            store::test_support::refuse_writes(&pg, "inbox_mailbox_grant").await;
+            let unsaved = change_roster(&db, &admin, mailbox, person, false).await;
+            store::test_support::accept_writes(&pg, "inbox_mailbox_grant").await;
+            assert!(location(unsaved).contains("error=Mailbox%20access%20could%20not"));
+            assert_eq!(
+                claim(&db, &actor, conversation).await.status(),
+                StatusCode::NOT_FOUND
+            );
+
+            change_roster(&db, &admin, mailbox, person, false).await;
+            let mut stale = work_form(WorkAction::Review);
+            stale.review_revision = Some(99);
+            stale.needs_review = Some(false);
+            let refused = work(&db, &actor, conversation, stale).await;
+            assert!(location(refused).contains("error=Inbox%20work%20changed"));
+            store::test_support::refuse_writes(&pg, "inbox_conversation").await;
+            let unsaved = claim(&db, &actor, conversation).await;
+            store::test_support::accept_writes(&pg, "inbox_conversation").await;
+            assert!(location(unsaved).contains("error=Inbox%20work%20could%20not"));
+            let detail = inbox::intake_detail(&db, person, conversation)
+                .await
+                .unwrap();
+            assert_eq!(detail.conversation.work.owner, None);
+        })
+        .await;
+    }
 }

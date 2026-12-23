@@ -987,3 +987,217 @@ mod reminder_form_tests {
         .is_err());
     }
 }
+
+#[cfg(test)]
+pub(crate) mod drawer_tests {
+    use super::*;
+    use crate::session::SessionData;
+    use axum::body::to_bytes;
+
+    async fn page(state: &ApiState, session: &SessionData, kind: &str, id: Uuid) -> String {
+        let response = show(
+            State(state.clone()),
+            LawyerSession(session.clone()),
+            Path((kind.into(), id)),
+        )
+        .await
+        .unwrap();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    async fn save(
+        state: &ApiState,
+        session: &SessionData,
+        item: (&str, Uuid),
+        body: &'static str,
+    ) -> Result<Response, ApiError> {
+        Box::pin(edit(
+            State(state.clone()),
+            LawyerSession(session.clone()),
+            Path((item.0.into(), item.1)),
+            HeaderMap::new(),
+            RawForm(axum::body::Bytes::from_static(body.as_bytes())),
+        ))
+        .await
+    }
+
+    fn new_task(title: &str) -> store::tasks::NewProjectTask {
+        store::tasks::NewProjectTask {
+            title: title.into(),
+            body: None,
+            assignee_id: None,
+            due_on: None,
+            filing: None,
+        }
+    }
+
+    pub(crate) fn new_deadline(
+        project: Uuid,
+        (category, role): (&str, &str),
+        due_at: &str,
+    ) -> store::project_deadlines::NewDeadline {
+        store::project_deadlines::NewDeadline {
+            project_id: project,
+            title: Some("Synthetic item".into()),
+            description: None,
+            due_at: due_at.into(),
+            due_on: None,
+            hearing: None,
+            effort_minutes: None,
+            filing: None,
+            authority_kind: "internal".into(),
+            authority: "Set by the lawyer".into(),
+            source: "lawyer".into(),
+            source_document_id: None,
+            owner_person_id: None,
+            calendar_role: role.into(),
+            category: Some(category.into()),
+            internal_lead_days: None,
+            client_lead_days: None,
+            replay_key: None,
+        }
+    }
+
+    /// The task drawer says who changed what, and shows a task without a day as having none.
+    #[tokio::test]
+    async fn a_task_drawer_tells_its_history_in_words() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Drawer matter",
+                "drawer-lawyer@example.test",
+            )
+            .await;
+            let actor = session.person_id.unwrap();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let task = store::tasks::create(&pg, project.id, actor, &new_task("Synthetic task"))
+                .await
+                .unwrap();
+            let shown = page(&state, &session, "task", task.id).await;
+            assert!(shown.contains("No date"));
+            store::tasks::transition(&pg, task.id, actor, store::tasks::TaskState::InProgress)
+                .await
+                .unwrap();
+            store::tasks::complete_from_google(&pg, project.id, task.id, "Synthetic note")
+                .await
+                .unwrap();
+            store::tasks::undo_done(&pg, task.id, actor).await.unwrap();
+            let shown = page(&state, &session, "task", task.id).await;
+            for line in [
+                "Started · ",
+                "Marked done · in Google Calendar",
+                "Reopened · ",
+            ] {
+                assert!(shown.contains(line));
+            }
+            store::tasks::delete(&pg, project.id, task.id, actor)
+                .await
+                .unwrap();
+            let gone = show(
+                State(state),
+                LawyerSession(session),
+                Path(("task".into(), task.id)),
+            )
+            .await;
+            assert!(matches!(gone, Err(ApiError::NotFound)));
+        })
+        .await;
+    }
+
+    /// Picking the reminders a deadline already has changes nothing, and
+    /// returning to the default clears its own list.
+    #[tokio::test]
+    async fn deadline_reminders_keep_reset_and_refuse_a_missing_hour() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Reminder matter",
+                "reminder-lawyer@example.test",
+            )
+            .await;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let mut new = new_deadline(project.id, ("consult", "hearing"), "2031-03-10T14:00:00Z");
+            new.hearing = Some(store::project_deadlines::Hearing {
+                timezone: Some(chrono_tz::America::New_York),
+                duration_minutes: None,
+                location: None,
+                attendance: None,
+                appearance: None,
+                prep: None,
+            });
+            let row = store::project_deadlines::create(&db, &new).await.unwrap();
+            let picked = |list: Vec<i64>, reset: bool| PickedReminders { list, reset };
+            let set = |picked| save_deadline_reminders(&row, picked, session.person_id);
+            set(picked(vec![45], false)).await.unwrap();
+            assert_eq!(
+                store::reminders::for_deadline(row.id).await.unwrap(),
+                Some(vec![45])
+            );
+            set(picked(vec![45], false)).await.unwrap();
+            assert_eq!(
+                store::reminders::for_deadline(row.id).await.unwrap(),
+                Some(vec![45])
+            );
+            set(picked(Vec::new(), true)).await.unwrap();
+            assert_eq!(store::reminders::for_deadline(row.id).await.unwrap(), None);
+
+            // Clocks go forward past 2:30 on this day.
+            let refused = save(
+                &state,
+                &session,
+                ("deadline", row.id),
+                "title=Synthetic&date=2031-03-09&time=02:30",
+            )
+            .await;
+            assert!(matches!(
+                refused,
+                Err(ApiError::DeadlineInvalid(message)) if message.contains("does not exist")
+            ));
+        })
+        .await;
+    }
+
+    /// A task's edit saves its picked reminders once and refuses a title the
+    /// store will not hold.
+    #[tokio::test]
+    async fn a_task_edit_saves_its_reminders_and_reports_a_refused_write() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Task matter",
+                "task-lawyer@example.test",
+            )
+            .await;
+            let actor = session.person_id.unwrap();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let task = store::tasks::create(&pg, project.id, actor, &new_task("Synthetic task"))
+                .await
+                .unwrap();
+            let item = ("task", task.id);
+            let body = "title=Renamed&date=2031-03-04&reminders_shown=1&reminder=1440";
+            for _ in 0..2 {
+                save(&state, &session, item, body).await.unwrap();
+                assert_eq!(
+                    store::reminders::for_task(&pg, task.id).await.unwrap(),
+                    [1_440]
+                );
+            }
+            store::test_support::refuse_writes(&pg, "project_task").await;
+            let refused = save(&state, &session, item, "title=Again&date=2031-03-05").await;
+            assert!(matches!(refused, Err(ApiError::DeadlineInvalid(_))));
+            let deleted = Box::pin(delete(
+                State(state.clone()),
+                LawyerSession(session.clone()),
+                Path(("task".into(), task.id)),
+                HeaderMap::new(),
+            ))
+            .await;
+            assert!(matches!(deleted, Err(ApiError::DeadlineInvalid(_))));
+            store::test_support::accept_writes(&pg, "project_task").await;
+            let kept = store::tasks::find_by_id(&pg, task.id).await.unwrap();
+            assert_eq!(kept.title, "Renamed");
+        })
+        .await;
+    }
+}

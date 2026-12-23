@@ -1859,6 +1859,9 @@ fn body_sha_with_policy(
 }
 
 #[cfg(test)]
+pub(crate) mod fault_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         body_sha, category_color, deadline_event, event_sequence, event_summary, reconcile,

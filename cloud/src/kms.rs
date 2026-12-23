@@ -714,4 +714,14 @@ mod tests {
         std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
         assert!(configured);
     }
+
+    #[tokio::test]
+    async fn a_runtime_key_without_a_workload_credential_fails_closed() {
+        std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS_JSON", "not a credential");
+        std::env::set_var(RUNTIME_KMS_KEY_ENV, KEY);
+        let configured = runtime_kms_from_env().await.is_configured();
+        std::env::remove_var(RUNTIME_KMS_KEY_ENV);
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(!configured);
+    }
 }

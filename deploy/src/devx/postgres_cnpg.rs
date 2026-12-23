@@ -2286,4 +2286,54 @@ esac
         );
         Ok(())
     }
+
+    /// Each step's dry run reads the named deployment's own cluster through `kubectl` and changes nothing in it.
+    #[test]
+    fn a_dry_run_of_every_step_only_reads_the_named_deployment() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = bin.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script("gcloud", "exit 0");
+        script(
+            "kubectl",
+            r#"echo "$*" >> "$(dirname "$0")/log"
+case "$*" in
+  kustomize*) echo 'image: quay.io/jetstack/cert-manager-controller:v0'; echo 'gs://BACKUP_BUCKET/cnpg' ;;
+  *"get deployment cert-manager "*) ;;
+  *"get cluster "*) ;;
+  *"get configmap navigator-postgres-backup-target "*) echo '{"data":{"bucket":"example-backups"}}' ;;
+  *" get "*) echo '{}' ;;
+  *) exit 1 ;;
+esac"#,
+        );
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        let tree =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deployment-tree");
+        let dry_run =
+            |step| run_for_deployment(step, "example-deployment", Some(&tree), None, 1, true);
+        dry_run(Step::Operators).unwrap();
+        dry_run(Step::Replica).unwrap();
+        dry_run(Step::Abort).unwrap();
+        // No replica exists yet, so the switchover refuses even to plan.
+        let refused = dry_run(Step::Switchover).unwrap_err();
+        assert!(refused
+            .to_string()
+            .contains("run `hudson ops postgres-cnpg replica` first"));
+        let log = std::fs::read_to_string(bin.path().join("log")).unwrap();
+        let calls: Vec<&str> = log
+            .lines()
+            .filter(|line| !line.starts_with("kustomize "))
+            .collect();
+        assert!(!calls.is_empty());
+        for call in calls {
+            assert!(
+                call.starts_with("--context gke_example-project_example-region_example-cluster ")
+            );
+            assert!(call.contains(" get "));
+        }
+    }
 }

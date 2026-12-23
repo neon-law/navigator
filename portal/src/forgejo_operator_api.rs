@@ -409,4 +409,116 @@ mod tests {
         })
         .await;
     }
+
+    async fn mint(
+        state: &ApiState,
+        session: SessionData,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        use axum::extract::FromRequest as _;
+        let request = axum::http::Request::post("/app/api/forgejo/git-credential")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_owned()))
+            .unwrap();
+        let body = Json::from_request(request, &()).await;
+        let response = git_credential(State(state.clone()), AuthedSession(session), body).await;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    /// Only a readable request from a person who still exists reaches the
+    /// forge, and the credential it returns is that person's own.
+    #[tokio::test]
+    async fn a_git_credential_is_minted_for_the_callers_own_forge_account() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let forge = MockServer::start().await;
+            let identity = tempfile::tempdir().unwrap();
+            let duty = identity.path().join(cloud::forgejo_operator::OPERATOR_DUTY);
+            std::fs::create_dir_all(&duty).unwrap();
+            let now = crate::session::now_unix_secs();
+            let claims = serde_json::json!({
+                "iss": "fixture", "sub": "fixture-workload", "aud": "forge-test",
+                "iat": now, "exp": now + 600
+            });
+            let projected = URL_SAFE_NO_PAD.encode(claims.to_string());
+            std::fs::write(duty.join("token"), format!("fixture.{projected}.fixture")).unwrap();
+            let binding = serde_json::json!({
+                "origin": forge.uri(), "issuer": "fixture", "subject": "fixture-workload",
+                "audience": "forge-test"
+            });
+            std::fs::write(duty.join("binding.json"), binding.to_string()).unwrap();
+            // Nextest runs each test in its own process.
+            std::env::set_var(
+                cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV,
+                forge.uri(),
+            );
+            std::env::set_var(
+                cloud::forgejo_operator::NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV,
+                "synthetic-operator",
+            );
+            std::env::set_var(
+                cloud::forgejo_operator::NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV,
+                identity.path(),
+            );
+            let person = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Sample Client", "forge-person@example.test"),
+            )
+            .await
+            .unwrap();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let caller = |id| {
+                let mut session = SessionData::fresh("synthetic-session", Role::Client);
+                session.person_id = Some(id);
+                session
+            };
+            let body = serde_json::json!({ "forge": forge.uri() }).to_string();
+
+            let (status, _) = mint(&state, caller(person.id), "{").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            let (status, _) = mint(&state, caller(uuid::Uuid::now_v7()), &body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            store::test_support::hide_table(&pg, "person").await;
+            let (status, _) = mint(&state, caller(person.id), &body).await;
+            store::test_support::restore_table(&pg, "person").await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(forge.received_requests().await.unwrap().is_empty());
+
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path("/api/v1/admin/users"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"login": "another", "email": "another@example.test"},
+                    {"login": "forge-person", "email": "forge-person@example.test"}
+                ])))
+                .mount(&forge)
+                .await;
+            Mock::given(matchers::method("DELETE"))
+                .respond_with(ResponseTemplate::new(404))
+                .mount(&forge)
+                .await;
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path_regex("/tokens$"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+                .mount(&forge)
+                .await;
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path("/api/v1/admin/users/forge-person/tokens"))
+                .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                    "id": 1, "name": "navigator:git", "sha1": "synthetic"
+                })))
+                .expect(1)
+                .mount(&forge)
+                .await;
+            let (status, credential) = mint(&state, caller(person.id), &body).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(credential["login"], "forge-person");
+            assert_eq!(credential["ttl_seconds"], GIT_CREDENTIAL_TTL_SECONDS);
+        })
+        .await;
+    }
 }

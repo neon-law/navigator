@@ -1562,3 +1562,101 @@ async fn tenancy_wrappers_refuse_bad_firm_and_brand_edits() {
     })
     .await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Each tenancy writer meets the same refused table.
+async fn a_refused_tenancy_write_is_a_store_error_and_changes_nothing() {
+    use crate::firms::{CarriedProjects, FirmEdit};
+    use crate::test_support::{accept_writes, refuse_writes};
+    crate::test_support::with_postgres(async {
+        let pg = crate::postgres::PostgresDb::application().await.unwrap();
+        let db = crate::application_store::ApplicationStore::uninitialized();
+        let seed = crate::test_support::seed_firm_with_new_brand;
+        let (firm, admin) = seed(&db, "synthetic-one").await;
+        let (other_firm, _) = seed(&db, "synthetic-two").await;
+        let entity = crate::test_support::seed_entity(&db).await;
+        let owner = Some(admin);
+        let snapshot = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT concat((SELECT jsonb_agg(to_jsonb(f) ORDER BY id) FROM firm f),
+                 (SELECT jsonb_agg(to_jsonb(b) ORDER BY id) FROM brand b),
+                 (SELECT jsonb_agg(to_jsonb(w) ORDER BY id) FROM firm_brand w),
+                 (SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM person_firm_role m))",
+            )
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+        };
+        let brand = tenancy::brand_by_key("synthetic-one")
+            .await
+            .unwrap()
+            .unwrap();
+        let named = |key: &str| NewBrand {
+            name: format!("Brand {key}"),
+            key: key.into(),
+            firm_id: Some(firm),
+            ..NewBrand::default()
+        };
+        // A Brand no Firm wears yet, so moving, attaching, or seeding it writes a seat.
+        sqlx::query("INSERT INTO brand (name,brand_key) VALUES ('Unworn','synthetic-unworn')")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let before = snapshot().await;
+
+        refuse_writes(&pg, "firm").await;
+        let new_firm = NewFirm {
+            name: "Synthetic Practice".into(),
+            status: "active".into(),
+            entity_id: entity,
+            admin_dri_person_id: admin,
+        };
+        let created = tenancy::create_firm(&new_firm).await;
+        assert!(matches!(created, Err(FirmError::Postgres(_))));
+        let rename = FirmEdit {
+            name: Some("Renamed".into()),
+            ..FirmEdit::default()
+        };
+        let renamed = tenancy::update_firm(Role::Owner, owner, firm, &rename).await;
+        assert!(matches!(renamed, Err(FirmError::Postgres(_))));
+        accept_writes(&pg, "firm").await;
+
+        refuse_writes(&pg, "person_firm_role").await;
+        let member = NewPersonFirmRole {
+            person_id: admin,
+            firm_id: other_firm,
+            membership: FirmMembership::Admin,
+            is_dri: false,
+        };
+        let added = tenancy::add_membership(&member).await;
+        assert!(matches!(added, Err(FirmError::Postgres(_))));
+        accept_writes(&pg, "person_firm_role").await;
+
+        refuse_writes(&pg, "firm_brand").await;
+        let unworn = "synthetic-unworn";
+        let attached = tenancy::attach_brand(firm, unworn).await;
+        assert!(matches!(attached, Err(FirmError::Postgres(_))));
+        let moved = tenancy::move_brand_carrying(unworn, firm, CarriedProjects::Every).await;
+        assert!(matches!(moved, Err(FirmError::Postgres(_))));
+        let seeded = tenancy::seed_brand(&named(unworn), None).await;
+        assert!(matches!(seeded, Err(BrandError::Postgres(_))));
+        accept_writes(&pg, "firm_brand").await;
+
+        refuse_writes(&pg, "brand").await;
+        let input = named("synthetic-new");
+        let created = tenancy::create_brand(Role::Admin, owner, &input).await;
+        assert!(matches!(created, Err(BrandError::Postgres(_))));
+        let seeded = tenancy::seed_brand(&input, None).await;
+        assert!(matches!(seeded, Err(BrandError::Postgres(_))));
+        let rename = BrandEdit {
+            name: Some("Renamed".into()),
+            ..BrandEdit::default()
+        };
+        let renamed = tenancy::update_brand(Role::Owner, owner, brand.id, &rename).await;
+        assert!(matches!(renamed, Err(BrandError::Postgres(_))));
+        accept_writes(&pg, "brand").await;
+
+        assert_eq!(snapshot().await, before);
+    })
+    .await;
+}

@@ -422,4 +422,272 @@ mod tests {
             .is_err());
         }
     }
+
+    use std::sync::Arc;
+    use wiremock::{
+        matchers::{method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    async fn mount(server: &MockServer, route: String, answer: ResponseTemplate) {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(answer)
+            .mount(server)
+            .await;
+    }
+
+    /// What DocuSign answers for one completed engagement letter.
+    async fn mount_envelope(server: &MockServer, base: &str, envelope: Uuid, email: &str) {
+        let at = "2026-05-03T18:00:00Z";
+        mount(
+            server,
+            format!("{base}/{envelope}"),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "envelopeId": envelope, "status": "completed", "completedDateTime": at,
+                "envelopeDocuments": [{"name": "Engagement Agreement.pdf"}]
+            })),
+        )
+        .await;
+        mount(
+            server,
+            format!("{base}/{envelope}/recipients"),
+            ResponseTemplate::new(200).set_body_json(json!({"signers": [{
+                "name": "Synthetic Client", "email": email, "status": "completed",
+                "routingOrder": "1", "signedDateTime": at
+            }]})),
+        )
+        .await;
+    }
+
+    async fn mount_references(server: &MockServer, base: &str, envelope: Uuid, code: &str) {
+        mount(
+            server,
+            format!("{base}/{envelope}/custom_fields"),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"textCustomFields": [{"name": "project_code", "value": code}]}),
+            ),
+        )
+        .await;
+        mount(
+            server,
+            format!("{base}/{envelope}/documents"),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"envelopeDocuments": [{"name": "Engagement Agreement.pdf"}]}),
+            ),
+        )
+        .await;
+    }
+
+    async fn mount_files(server: &MockServer, base: &str, envelope: Uuid, signed: &[u8]) {
+        for (name, bytes) in [
+            ("combined", signed.to_vec()),
+            ("certificate", pdf::render("Synthetic certificate").unwrap()),
+        ] {
+            mount(
+                server,
+                format!("{base}/{envelope}/documents/{name}"),
+                ResponseTemplate::new(200).set_body_bytes(bytes),
+            )
+            .await;
+        }
+    }
+
+    /// The Firm's DocuSign account decides: an envelope it cannot verify, one
+    /// that belongs elsewhere, or one whose PDF differs leaves the filed
+    /// retainer untouched, and only the exact match records the execution.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One filed retainer against each provider answer.
+    async fn only_the_exact_provider_document_verifies_the_filed_retainer() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "verified").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Verified retainer")
+                    .await;
+            let elsewhere =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Other retainer").await;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let lawyer = person(&db, Role::Lawyer).await;
+            for id in [project.id, elsewhere.id] {
+                store::projects::add_participation(&db, id, lawyer, "lawyer")
+                    .await
+                    .unwrap();
+            }
+            let client = person(&db, Role::Client).await;
+            sqlx::query(
+                "INSERT INTO person_project_role(person_id,project_id,participation,is_client_dri) \
+                 VALUES($1,$2,'client',true)",
+            )
+            .bind(client)
+            .bind(project.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let email = store::persons::find_by_id(&db, client)
+                .await
+                .unwrap()
+                .unwrap()
+                .email;
+            let mut state = crate::expense_forms::tests::api_state(db.clone()).await;
+            state.storage = crate::test_support::fs_storage().await;
+            let slug = "2026.11.02_engagement-letter_signed.pdf";
+            let signed = pdf::render("Synthetic executed engagement").unwrap();
+            let filed = store::documents::ingest_bytes_as(
+                &db,
+                &state.storage,
+                &store::documents::IngestArgs {
+                    project_id: project.id,
+                    source: "upload",
+                    filename: slug,
+                    kind: "onboarding",
+                    content_type: "application/pdf",
+                    description: None,
+                    visibility: store::documents::visibility::INTERNAL,
+                    secondary_storage_key: None,
+                },
+                &store::documents::DocumentIdentity {
+                    slug: Some(slug),
+                    ..Default::default()
+                },
+                &signed,
+            )
+            .await
+            .unwrap();
+            let server = MockServer::start().await;
+            let account = Uuid::new_v4();
+            let base = format!("/v2.1/accounts/{account}/envelopes");
+            let connection = |shared_with: Option<Uuid>| {
+                Arc::new(crate::docusign_completion::tests::RecoveryConnection {
+                    firm,
+                    shared_with,
+                    account,
+                    provider: crate::signature::DocuSignSignatureProvider::new(
+                        server.uri(),
+                        account.to_string(),
+                        "synthetic-token",
+                        "signer@example.test",
+                        "Example Signer",
+                    ),
+                })
+            };
+            let input = |envelope_id: Uuid, apply: bool| Reconciliation {
+                slug: slug.into(),
+                sha256: filed.sha256_hex.clone(),
+                envelope_id,
+                apply,
+            };
+            let at = (lawyer, project.id, filed.asset_id);
+            let signing = || async {
+                sqlx::query_scalar::<_, Option<Value>>("SELECT signing FROM asset WHERE id=$1")
+                    .bind(filed.asset_id)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap()
+            };
+
+            let (second, _) = store::test_support::seed_firm_with_new_brand(&db, "sharing").await;
+            state.signature_provider = connection(Some(second));
+            let refused = answer(&state, at, input(Uuid::now_v7(), true)).await;
+            assert!(refused.contains("must uniquely belong to the owning Firm"));
+            state.signature_provider = connection(None);
+
+            let unknown = Uuid::now_v7();
+            let refused = answer(&state, at, input(unknown, true)).await;
+            assert!(refused.contains("could not verify this DocuSign envelope"));
+
+            let packet = Uuid::now_v7();
+            store::project_envelopes::record_packet_draft(
+                &pg, firm, account, project.id, packet, true,
+            )
+            .await
+            .unwrap();
+            let refused = answer(&state, at, input(packet, true)).await;
+            assert!(refused.contains("Project PDF packet"));
+
+            // A recorded envelope must be this matter's onboarding agreement.
+            for (matter, kind, refusal) in [
+                (elsewhere.id, "onboarding", "different Project or client"),
+                (project.id, "pleading", "not an Onboarding agreement"),
+            ] {
+                let envelope = Uuid::now_v7();
+                let notation =
+                    store::test_support::seed_project_notation(&db, matter, client, Some(kind))
+                        .await;
+                store::signatures::record_request(
+                    &db,
+                    notation,
+                    store::signatures::SignatureProvider::DocuSign,
+                    &envelope.to_string(),
+                )
+                .await
+                .unwrap();
+                mount_envelope(&server, &base, envelope, &email).await;
+                let refused = answer(&state, at, input(envelope, true)).await;
+                assert!(refused.contains(refusal));
+            }
+
+            let envelope = Uuid::now_v7();
+            mount_envelope(&server, &base, envelope, &email).await;
+            let refused = answer(&state, at, input(envelope, true)).await;
+            assert!(refused.contains("could not read the envelope's matter references"));
+
+            let foreign = Uuid::now_v7();
+            mount_envelope(&server, &base, foreign, &email).await;
+            mount_references(&server, &base, foreign, &elsewhere.code).await;
+            let refused = answer(&state, at, input(foreign, true)).await;
+            assert!(refused.contains("does not identify this Project unambiguously"));
+
+            mount_references(&server, &base, envelope, &project.code).await;
+            let refused = answer(&state, at, input(envelope, true)).await;
+            assert!(refused.contains("did not return the completed document"));
+
+            let different = Uuid::now_v7();
+            mount_envelope(&server, &base, different, &email).await;
+            mount_references(&server, &base, different, &project.code).await;
+            mount_files(
+                &server,
+                &base,
+                different,
+                &pdf::render("Synthetic other engagement").unwrap(),
+            )
+            .await;
+            let refused = answer(&state, at, input(different, true)).await;
+            assert!(refused.contains("does not match the exact filed Project document"));
+
+            mount_files(&server, &base, envelope, &signed).await;
+            // Another filed document already proves this envelope.
+            let other = store::test_support::seed_body_asset(&db, b"synthetic").await;
+            sqlx::query("UPDATE asset SET metadata=$2 WHERE id=$1")
+                .bind(other)
+                .bind(json!({"verified_onboarding_envelope_id": envelope}))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let refused = answer(&state, at, input(envelope, true)).await;
+            assert!(refused.contains("envelope binding changed"));
+            assert_eq!(signing().await, None);
+            sqlx::query("UPDATE asset SET metadata=NULL WHERE id=$1")
+                .bind(other)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+
+            let checked = answer(&state, at, input(envelope, false)).await;
+            assert_eq!(checked, "Ok(())");
+            assert_eq!(signing().await, None);
+            let applied = answer(&state, at, input(envelope, true)).await;
+            assert_eq!(applied, "Ok(())");
+            assert_eq!(signing().await.unwrap()["method"], "docusign");
+
+            sqlx::query("UPDATE project SET status='closed', closed_at=now() WHERE id=$1")
+                .bind(project.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let refused = answer(&state, at, input(envelope, true)).await;
+            assert!(refused.contains("This Project is closed"));
+        })
+        .await;
+    }
 }

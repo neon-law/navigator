@@ -507,4 +507,18 @@ if [ -f "DIR/$4.json" ]; then cat "DIR/$4.json"; else echo '{"items":[]}'; fi
             "{log}"
         );
     }
+
+    #[test]
+    fn a_wedged_job_of_unknown_age_is_critical_and_a_doomed_idle_one_warns() {
+        let (text, _) = report(
+            "navigator",
+            &[
+                job("wedged", 1, None, Some("ImagePullBackOff")),
+                job("doomed", 0, None, Some("ImagePullBackOff")),
+            ],
+            &[],
+        );
+        assert!(text.contains("[CRIT] job/wedged: Active for unknown"));
+        assert!(text.contains("[WARN] job/doomed: Pod is ImagePullBackOff"));
+    }
 }

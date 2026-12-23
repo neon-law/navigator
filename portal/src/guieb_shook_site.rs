@@ -549,4 +549,26 @@ mod tests {
             StatusCode::NOT_FOUND
         );
     }
+
+    /// Broken markup never widens the policy: a script or handler that does
+    /// not close is given no hash, and each handler is listed once.
+    #[test]
+    fn the_page_policy_hashes_only_complete_inline_code() {
+        for broken in ["<p><script", "<script>open()", "<a onclick=\"go()"] {
+            assert!(!page_policy(broken).contains("sha256-"));
+        }
+        let twice = page_policy("<a onclick=\"go()\"></a><b onclick=\"go()\"></b>");
+        assert_eq!(twice.matches("sha256-").count(), 1);
+        assert!(twice.contains("'unsafe-hashes'"));
+    }
+
+    /// A page file that disappears after start is an error, not a blank page.
+    #[tokio::test]
+    async fn an_unreadable_page_is_a_server_error() {
+        let root = site_dir();
+        let bucket = Router::new();
+        let site = GuiebShookSite::new(root.path().to_path_buf(), sessions(), bucket);
+        let missing = site.page(&root.path().join("absent.html"), None).await;
+        assert_eq!(missing.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 }

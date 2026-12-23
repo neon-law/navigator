@@ -224,4 +224,15 @@ mod tests {
         assert_eq!(fixed("hello\r\n\r\n"), "hello\r\n");
         assert_eq!(fixed("hello"), "hello\n");
     }
+
+    #[test]
+    fn an_empty_file_has_nothing_to_fix() {
+        let violation = M047SingleTrailingNewline.lint(&file("text")).remove(0);
+        assert!(M047SingleTrailingNewline
+            .fix(&file(""), &violation)
+            .is_none());
+        assert!(M047SingleTrailingNewline
+            .fix(&file("text"), &violation)
+            .is_some());
+    }
 }

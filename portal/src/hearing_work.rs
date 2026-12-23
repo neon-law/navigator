@@ -278,3 +278,29 @@ fn map_error(error: store::hearing_work::Error) -> ApiError {
         Error::Storage(error) => ApiError::Db(error.to_string()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each refusal keeps its meaning at the API: absent, forbidden, invalid,
+    /// or an outage.
+    #[test]
+    fn a_hearing_refusal_keeps_its_meaning() {
+        use store::hearing_work::Error;
+        assert!(matches!(map_error(Error::NotFound), ApiError::NotFound));
+        assert!(matches!(map_error(Error::Forbidden), ApiError::Forbidden));
+        assert!(matches!(
+            map_error(Error::Invalid("synthetic")),
+            ApiError::DeadlineInvalid(message) if message == "synthetic"
+        ));
+        assert!(matches!(
+            map_error(Error::Storage(sqlx::Error::PoolClosed)),
+            ApiError::Db(_)
+        ));
+        assert!(matches!(
+            map_error(Error::Review(store::deadline_proposals::Error::NotFound)),
+            ApiError::NotFound
+        ));
+    }
+}

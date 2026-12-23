@@ -1466,6 +1466,43 @@ mod tests {
         name_linked_document(&c, &row, root).await.unwrap();
     }
 
+    /// A filing whose Pointer cannot record its new folder goes back to where
+    /// it was, so the checkout never disagrees with its own Pointer.
+    #[tokio::test]
+    async fn a_filing_returns_when_its_pointer_cannot_be_rewritten() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let asset = uuid::Uuid::from_u128(1);
+        let target = "DKT 0001 - Order.pdf";
+        let documents = json!([{
+            "id": asset, "byte_size": 4, "sha256_hex": "a".repeat(64), "filename": "order.pdf",
+            "kind": "letter", "visibility": "internal", "slug": target,
+            "folder": "Docket Filings", "inserted_at": "2026-01-01T00:00:00Z"
+        }]);
+        let row = json!({"entry_number": "1", "title": "Order", "document_asset_id": asset});
+        let (server, _login, c) = docket_site(documents, json!([])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let manifest = format!("project:\n  host: {}\n  name: sample\n", server.uri());
+        std::fs::write(root.join("navigator.yaml"), manifest).unwrap();
+        let blobs = root.join("blobs");
+        std::fs::create_dir(&blobs).unwrap();
+        let path = blobs.join(format!("{target}.yaml"));
+        std::fs::write(&path, pointer_yaml(asset)).unwrap();
+        let pointer = crate::document_sync::read_pointer(&path).unwrap().unwrap();
+        let source =
+            crate::document_layout::document_path(root, std::path::Path::new(target), &pointer);
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"filed").unwrap();
+        std::fs::set_permissions(&blobs, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = name_linked_document(&c, &row, root).await;
+        std::fs::set_permissions(&blobs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), b"filed");
+        let filed = root.join("documents/Docket Filings").join(target);
+        assert!(!filed.exists());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), pointer_yaml(asset));
+    }
+
     #[tokio::test]
     async fn entries_without_a_document_or_a_number_leave_a_reconcile_clean() {
         let (_server, _login, c) = docket_site(json!([]), json!([])).await;

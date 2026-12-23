@@ -546,6 +546,17 @@ mod tests {
                     .status(),
                 StatusCode::NOT_FOUND
             );
+            // An unstored receipt answers 503, so Twilio delivers it again.
+            store::test_support::refuse_writes(&pg, "communication").await;
+            let unsaved = send_callback(&app, &dial, &fields, Some(&token)).await;
+            assert_eq!(unsaved.status(), StatusCode::SERVICE_UNAVAILABLE);
+            store::test_support::accept_writes(&pg, "communication").await;
+            store::test_support::hide_table(&pg, "communication").await;
+            let unread = send_callback(&app, &dial, &fields, Some(&token)).await;
+            assert_eq!(unread.status(), StatusCode::SERVICE_UNAVAILABLE);
+            store::test_support::restore_table(&pg, "communication").await;
+            let retried = outbound_call::find(&pg, attempt.id).await.unwrap().unwrap();
+            assert!(retried.status.is_none());
             let accepted = send_callback(&app, &dial, &fields, Some(&token)).await;
             assert_eq!(accepted.status(), StatusCode::OK);
             assert_eq!(accepted.headers()[header::CONTENT_TYPE], "text/xml");
@@ -858,5 +869,143 @@ mod tests {
         assert_eq!(field(&params, "CallSid"), Some(CALL_SID));
         assert!(valid_call_sid(CALL_SID));
         assert!(!valid_call_sid("CA00112233445566778899aabbccddeefg"));
+    }
+
+    /// A loopback HTTP proxy that refuses every tunnel and records the
+    /// requests it saw, so no provider call leaves the host.
+    async fn refusing_proxy() -> (String, Arc<tokio::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = vec![0; 4096];
+                let read = stream.read(&mut buffer).await.unwrap_or(0);
+                log.lock()
+                    .await
+                    .push(String::from_utf8_lossy(&buffer[..read]).into_owned());
+                let _ = stream
+                    .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+            }
+        });
+        (address, seen)
+    }
+
+    /// A call the provider never confirmed keeps its attempt, tells the
+    /// lawyer to reuse the same request ID, and never sends the credential or
+    /// either party's number outside the provider's TLS tunnel.
+    #[tokio::test]
+    async fn an_unreachable_provider_keeps_the_attempt_and_reveals_nothing() {
+        store::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let pg = db.postgres().await.unwrap();
+            let (app, firm, project, actor) = start_fixture(&db).await;
+            firms::add_membership(
+                &db,
+                &NewPersonFirmRole {
+                    person_id: actor,
+                    firm_id: firm,
+                    membership: FirmMembership::Lawyer,
+                    is_dri: false,
+                },
+            )
+            .await
+            .unwrap();
+            let account = format!("AC{}", Uuid::new_v4().simple());
+            sqlx::query("UPDATE brand_phone_number SET twilio_account_sid=$1")
+                .bind(&account)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let (proxy, seen) = refusing_proxy().await;
+            // Nextest runs each test in its own process.
+            for key in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"] {
+                std::env::remove_var(key);
+            }
+            for key in ["HTTPS_PROXY", "https_proxy"] {
+                std::env::set_var(key, &proxy);
+            }
+            let request = json!({"request_id": Uuid::new_v4(), "preview": {"to": CONTACT}});
+            let (status, body) = start_response(&app, project, actor, &request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.to_string().contains("reuse the same request ID"));
+            let seen = seen.lock().await.join("\n");
+            assert!(seen.starts_with("CONNECT api.twilio.com:443"));
+            assert!(!seen.contains(&account) && !seen.contains(CONTACT));
+
+            let (status, retry) = start_response(&app, project, actor, &request).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(retry["state"], "submission_unverified");
+            assert_eq!(retry["call_sid"], Value::Null);
+            let attempts: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM communication WHERE call IS NOT NULL")
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(attempts, 1);
+        })
+        .await;
+    }
+
+    /// A deployment with no public host, or a Brand with no Voice number,
+    /// refuses before it reserves an attempt.
+    #[tokio::test]
+    async fn a_call_without_a_host_or_voice_number_reserves_nothing() {
+        store::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let pg = db.postgres().await.unwrap();
+            let (_, firm, project, actor) = start_fixture(&db).await;
+            firms::add_membership(
+                &db,
+                &NewPersonFirmRole {
+                    person_id: actor,
+                    firm_id: firm,
+                    membership: FirmMembership::Lawyer,
+                    is_dri: false,
+                },
+            )
+            .await
+            .unwrap();
+            std::env::remove_var("CANONICAL_HOST");
+            let session = crate::SessionData {
+                person_id: Some(actor),
+                ..crate::SessionData::fresh("synthetic-voice", Role::Lawyer)
+            };
+            let mut state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let call = |state: &ApiState| {
+                start(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    Path(project),
+                    Json(
+                        serde_json::from_value(json!({
+                            "request_id": Uuid::new_v4(), "preview": {"to": CONTACT}
+                        }))
+                        .unwrap(),
+                    ),
+                )
+            };
+            let refusal = |error: ApiError| match error {
+                ApiError::CommunicationInvalid(message) => message.clone(),
+                _ => String::new(),
+            };
+            let error = call(&state).await.unwrap_err();
+            assert!(refusal(error).contains("one verified Voice number"));
+            // The registry reads the number; the deployment names no host.
+            let kms = Arc::new(cloud::FakeKms::new("voice-start-test"));
+            state.integration_providers = Arc::new(crate::integrations::FirmIntegrations::new(kms));
+            let error = call(&state).await.unwrap_err();
+            assert!(refusal(error).contains("configure the public host"));
+            let attempts: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM communication WHERE call IS NOT NULL")
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(attempts, 0);
+        })
+        .await;
     }
 }
