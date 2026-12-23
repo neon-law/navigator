@@ -2165,6 +2165,157 @@ async fn notation_answers_are_lawyer_only_and_matter_scoped() {
     .await;
 }
 
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One fixture drives the report and its Project access boundary.
+async fn project_notation_answers_show_latest_answers_and_unanswered_route_questions() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let db = &fx.application_store;
+        let notation = store::notations::find_by_id(db, fx.notation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let snapshot = serde_json::json!({
+            "spec": {
+                "BEGIN": {"_": "custom_text__terms"},
+                "custom_text__terms": {"_": "custom_text__next_step"},
+                "custom_text__next_step": {"_": "END"},
+                "END": {}
+            },
+            "prompts": {"next_step": "What happens next?"}
+        });
+        let second = store::notations::create(
+            db,
+            &store::notations::NewNotation::new(
+                notation.template_id,
+                notation.person_id,
+                fx.project_id,
+                "BEGIN",
+            )
+            .with_questionnaire_snapshot(snapshot.clone()),
+        )
+        .await
+        .unwrap();
+        let unpinned = store::notations::create(
+            db,
+            &store::notations::NewNotation::new(
+                notation.template_id,
+                notation.person_id,
+                fx.project_id,
+                "BEGIN",
+            ),
+        )
+        .await
+        .unwrap();
+        store::notations::update_questionnaire_snapshot(db, fx.notation_id, snapshot)
+            .await
+            .unwrap();
+        let question = store::questions::find_or_create(
+            db,
+            &store::questions::NewQuestion::new("custom_text", "What terms apply?", "string"),
+        )
+        .await
+        .unwrap();
+        for (id, value) in [
+            (fx.notation_id, "Earlier terms"),
+            (fx.notation_id, "Corrected terms"),
+            (second.id, "Other terms"),
+            (unpinned.id, "Saved unpinned terms"),
+        ] {
+            store::answers::record(
+                db,
+                &store::answers::NewAnswer::new(
+                    question.id,
+                    notation.person_id,
+                    store::answers::primitive(value),
+                )
+                .in_notation(id, "custom_text__terms"),
+            )
+            .await
+            .unwrap();
+        }
+
+        let path = format!("/app/api/projects/{}/notation-answers", fx.project_id);
+        let response = get(&fx, &path, Some(&fx.lawyer)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            report["question_routes_unavailable"],
+            serde_json::json!([unpinned.id])
+        );
+        let rows = report["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().any(|row| row["answer"] == "Other terms"));
+        assert!(rows
+            .iter()
+            .any(|row| row["answer"] == "Saved unpinned terms"));
+        assert!(!rows.iter().any(|row| row["answer"] == "Earlier terms"));
+
+        let selected = format!("{path}?notation={}", fx.notation_id);
+        let response = get(&fx, &selected, Some(&fx.lawyer)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(report["question_routes_unavailable"], serde_json::json!([]));
+        let rows = report["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let answered = rows
+            .iter()
+            .find(|row| row["answer"] == "Corrected terms")
+            .unwrap();
+        assert_eq!(answered["question_code"], "custom_text__terms");
+        assert_eq!(answered["source"], "lawyer");
+        assert!(answered["answered_at"].is_string());
+        let unanswered = rows.iter().find(|row| row["answer"].is_null()).unwrap();
+        assert_eq!(unanswered["question_code"], "custom_text__next_step");
+        assert_eq!(unanswered["prompt"], "What happens next?");
+        assert!(unanswered["source"].is_null());
+
+        let project = store::projects::find_by_id(db, fx.project_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let other_project = store::test_support::seed_project_on_firm(
+            db,
+            project.firm_id,
+            "Synthetic second Project",
+        )
+        .await;
+        let foreign = store::notations::create(
+            db,
+            &store::notations::NewNotation::new(
+                notation.template_id,
+                notation.person_id,
+                other_project.id,
+                "BEGIN",
+            ),
+        )
+        .await
+        .unwrap();
+        let other_notation = format!("{path}?notation={}", foreign.id);
+        assert_eq!(
+            get(&fx, &other_notation, Some(&fx.lawyer)).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        for bearer in [&fx.outsider, &fx.unassigned_owner, &fx.unassigned_admin] {
+            assert_eq!(
+                get(&fx, &selected, Some(bearer)).await.status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            get(&fx, &path, Some(&fx.client)).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            get(&fx, &path, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    })
+    .await;
+}
+
 /// A one-matter input, enough to produce a stored finance aggregate.
 fn finance_report(run_id: &str) -> store::finance_aggregate::FinanceReport {
     use store::finance_aggregate::{

@@ -3447,6 +3447,11 @@ async fn open_matter_in_postgres(
             ProjectError::FirmBrandChanged => OpenMatterError::Invalid(
                 "Firm and brand changed while opening the matter; retry the request.",
             ),
+            ProjectError::UnapprovedEmailDomain => OpenMatterError::Invalid(
+                "Opening a Project assigns you to it, and Firm-side assignments require a primary \
+                 email on the Firm's approved email domain. An Owner changes the domain with \
+                 `navigator site firm approved-email-domain <firm-slug> <domain> --host <host>`.",
+            ),
             other => OpenMatterError::Db(other.to_string()),
         })
 }

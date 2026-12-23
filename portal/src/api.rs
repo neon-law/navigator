@@ -21,6 +21,8 @@ mod firm_journal_api;
 mod legal_plan_claim_forms_api;
 #[path = "legal_plans_api.rs"]
 mod legal_plans_api;
+#[path = "notation_answers_api.rs"]
+mod notation_answers_api;
 #[path = "plan_claims_api.rs"]
 mod plan_claims_api;
 #[path = "project_reference_api.rs"]
@@ -1424,6 +1426,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "GET",
             "/app/api/projects/{id}/notation-inventory",
             get(notation_inventory_door),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/notation-answers",
+            get(notation_answers_api::list),
         ),
         (
             "GET",
@@ -8697,6 +8704,7 @@ async fn list_firms(
             name: firm.name,
             slug: firm.slug,
             brands,
+            approved_email_domain: firm.approved_email_domain,
         });
     }
     Ok(Json(entries))
@@ -8704,6 +8712,8 @@ async fn list_firms(
 
 #[derive(Debug, Serialize)]
 struct FirmDirectoryEntry {
+    /// The primary email domain new firm-side assignments require, when set.
+    approved_email_domain: Option<String>,
     brands: Vec<String>,
     id: Uuid,
     name: String,

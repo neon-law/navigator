@@ -7146,6 +7146,86 @@ struct NotationAnswer {
     authored_by_person_id: Option<Uuid>,
 }
 
+#[derive(Deserialize, Serialize)]
+struct ProjectNotationAnswer {
+    notation_id: Uuid,
+    notation: String,
+    question_code: String,
+    prompt: String,
+    answer: Option<String>,
+    source: Option<String>,
+    answered_at: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ProjectNotationAnswers {
+    rows: Vec<ProjectNotationAnswer>,
+    question_routes_unavailable: Vec<Uuid>,
+}
+
+/// Read the Project's Notation Answers, with a row for each unanswered question on the route.
+pub async fn project_notation_answers(
+    host: Option<&str>,
+    project: &str,
+    notation: Option<Uuid>,
+    json: bool,
+) -> ExitCode {
+    run(async {
+        let client = DocumentClient::connect(host, project).await?;
+        let url = format!(
+            "{}/app/api/projects/{}/notation-answers",
+            client.base, client.project_id
+        );
+        let mut request = client.client.get(url);
+        if let Some(id) = notation {
+            request = request.query(&[("notation", id)]);
+        }
+        let body = send_notation(
+            request,
+            &client.token,
+            "GET Project Notation Answers",
+            "read Project Notation Answers",
+            false,
+        )
+        .await?;
+        let report: ProjectNotationAnswers =
+            serde_json::from_str(&body).context("parse Project Notation Answers")?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
+        if report.rows.is_empty() {
+            println!("No Notation Answer rows.");
+        } else {
+            let mut table = Table::new();
+            table.load_style(UTF8_FULL).set_header([
+                "Notation",
+                "Question code",
+                "Prompt",
+                "Answer",
+                "Source",
+                "Answered at",
+            ]);
+            for row in report.rows {
+                table.add_row([
+                    format!("{}\n{}", row.notation, row.notation_id),
+                    row.question_code,
+                    row.prompt,
+                    row.answer.unwrap_or_else(|| "Unanswered".to_string()),
+                    row.source.unwrap_or_default(),
+                    row.answered_at.unwrap_or_default(),
+                ]);
+            }
+            println!("{table}");
+        }
+        for id in report.question_routes_unavailable {
+            eprintln!("Could not verify unanswered questions for Notation {id}.");
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// `navigator site notation answers <id>` — read filed answers and their
 /// provenance through the same lawyer-tier, matter-scoped API door as the
 /// browser workbench. The door requires a firm-side participation row of every

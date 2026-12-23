@@ -1428,6 +1428,7 @@ fn canonical_document(base: &str) -> Value {
                   "id": { "type": "string", "format": "uuid" },
                   "name": { "type": "string" },
                   "brands": { "type": "array", "items": { "type": "string" } },
+                  "approved_email_domain": { "type": ["string", "null"], "description": "The primary email domain new firm-side assignments require; null when the Firm sets none." },
                   "slug": { "type": "string", "description": "The Firm's immutable slug, which names its Forgejo organization." }
                 } } }
               } } },
@@ -2481,7 +2482,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/authorities": {
           "post": {
             "summary": "Create (or find) the global Authority for a citation, archiving its artifact",
-            "description": "Global legal reference data (#890): a case, statute, regulation, administrative proceeding, or secondary source, shared across every matter rather than scoped to one. `archive_base64` is ingested as a bare content asset (content-addressed, deduped by SHA-256) and the resulting asset id is recorded as `archived_asset_id`. Find-or-create on `citation`: repeating an already-recorded citation returns the existing row untouched, including its original archive — the second call's bytes are still ingested as an asset (so the request is never rejected for carrying them) but never replace the first row's archive or metadata. Authorization: Lawyer tier only, the same gate as every other `/app/api` authoring door.",
+            "description": "Global legal reference data (#890): a case, statute, court rule, regulation, administrative proceeding, or secondary source, shared across every matter rather than scoped to one. `archive_base64` is ingested as a bare content asset (content-addressed, deduped by SHA-256) and the resulting asset id is recorded as `archived_asset_id`. Find-or-create on `citation`: repeating an already-recorded citation returns the existing row untouched, including its original archive — the second call's bytes are still ingested as an asset (so the request is never rejected for carrying them) but never replace the first row's archive or metadata. Authorization: Lawyer tier only, the same gate as every other `/app/api` authoring door.",
             "requestBody": {
               "required": true,
               "content": { "application/json": {
@@ -2489,7 +2490,7 @@ fn canonical_document(base: &str) -> Value {
                   "type": "object",
                   "required": ["class", "citation", "title", "archive_base64"],
                   "properties": {
-                    "class": { "type": "string", "enum": ["case_law", "statute", "regulation", "administrative", "secondary"] },
+                    "class": { "type": "string", "enum": ["case_law", "statute", "court_rule", "regulation", "administrative", "secondary"] },
                     "citation": { "type": "string" },
                     "title": { "type": "string" },
                     "short_cite": { "type": "string" },
@@ -6214,6 +6215,25 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/notation-answers": {
+          "get": {
+            "summary": "Read a Project's Notation Answers",
+            "description": "Lists the latest Answer for each Notation and question, along with unanswered questions on the recorded questionnaire route. The caller must be lawyer tier and participate in the Project on the Firm side, including Owners and Admins.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "notation", "in": "query", "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": {
+              "200": { "description": "Notation Answer rows and the ids of Notations whose questionnaire route could not be verified", "content": { "application/json": { "schema": { "type": "object", "properties": {
+                "rows": { "type": "array", "items": { "type": "object" } },
+                "question_routes_unavailable": { "type": "array", "items": { "type": "string", "format": "uuid" } }
+              } } } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "The caller is outside the lawyer tier" },
+              "404": { "description": "The Project or selected Notation is unavailable to the caller" }
+            }
+          }
+        },
         "/app/api/projects/{id}/finance": {
           "get": {
             "summary": "Read a Project's latest finance aggregate",
@@ -9928,6 +9948,25 @@ mod tests {
         let validate = document()["components"]["schemas"]["ValidateRequest"]["properties"].clone();
         assert!(validate.get("template_code").is_none());
         assert!(validate.get("draft_code").is_none());
+    }
+
+    #[test]
+    fn the_authority_class_enum_lists_every_authority_class() {
+        let schema = &document()["paths"]["/app/api/authorities"]["post"]["requestBody"]["content"]
+            ["application/json"]["schema"]["properties"]["class"]["enum"];
+        let mut documented: Vec<&str> = schema
+            .as_array()
+            .expect("class enum")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        let mut classes: Vec<&str> = rules::citation::AuthorityClass::ALL
+            .iter()
+            .map(|class| class.as_str())
+            .collect();
+        documented.sort_unstable();
+        classes.sort_unstable();
+        assert_eq!(documented, classes);
     }
 
     #[test]
