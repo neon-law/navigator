@@ -23,14 +23,14 @@ navigator_lib(
         ":stamp_release": [":release_version"],
         "//conditions:default": [],
     }),
-    deps = ["//cloud", "//forms", "//model", "//pdf", "//project-scaffold", "//rules", "//views", "//word"],
+    deps = ["//cloud", "//document-text", "//forms", "//model", "//pdf", "//project-scaffold", "//rules", "//views", "//word"],
     compile_data = ["//:cross_package_data", "//model:fixtures", "//project-scaffold:skills"],
 )
 
 navigator_bin(
     name = "navigator",
     crate_root = "src/main.rs",
-    deps = [":cli", "//cloud", "//forms", "//model", "//pdf", "//project-scaffold", "//rules", "//views", "//word"],
+    deps = [":cli", "//cloud", "//document-text", "//forms", "//model", "//pdf", "//project-scaffold", "//rules", "//views", "//word"],
     rustc_env = {"NAVIGATOR_CLI_VERSION": VERSION},
     compile_data = ["//:cross_package_data", "//model:fixtures", "//project-scaffold:skills"],
 )
