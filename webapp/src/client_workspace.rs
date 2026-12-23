@@ -1035,9 +1035,7 @@ fn matters(view: &ClientWorkspace) -> Element {
     rsx! { section { class: "card", {matter_rows(view)} } }
 }
 
-/// Where the Claude and `ChatGPT` install guides are published.
-pub const CLAUDE_GUIDE_HREF: &str =
-    "https://github.com/neon-law/navigator/blob/main/docs/connect-navigator-to-claude.md";
+/// Where the `ChatGPT` install guide is published.
 pub const CHATGPT_GUIDE_HREF: &str =
     "https://github.com/neon-law/navigator/blob/main/docs/connect-navigator-to-chatgpt.md";
 
@@ -1174,8 +1172,7 @@ mod tests {
                     expires_at: String::new(),
                     deletion_label: String::new(),
                 });
-                chat.mcp_url = "https://example.test/app/mcp".into();
-                chat.claude_client_id = "navigator-claude".into();
+                chat.mcp_url = "https://example.test/portal/mcp".into();
                 chat
             },
             bookings: vec![Booking {
@@ -1265,7 +1262,7 @@ mod tests {
         );
         assert!(!html.contains("Back to lawyer view"), "{html}");
         assert!(!html.contains("My questions"), "{html}");
-        assert!(html.contains("https://example.test/app/mcp"), "{html}");
+        assert!(html.contains("https://example.test/portal/mcp"), "{html}");
         assert!(!html.contains("Sign out"), "{html}");
     }
 
@@ -1582,12 +1579,9 @@ mod tests {
     fn the_clients_own_chat_page_lists_their_chats_and_the_install_steps() {
         let html = render(&sample(ClientPage::Chat, None));
         assert!(html.contains(r#"href="/portal/chat/c1""#), "{html}");
-        assert!(html.contains("Add custom connector"), "{html}");
-        assert!(html.contains(CLAUDE_GUIDE_HREF), "{html}");
-        assert!(html.contains("<code>navigator-claude</code>"), "{html}");
-        let mut unset = sample(ClientPage::Chat, None);
-        unset.chat.claude_client_id.clear();
-        assert!(render(&unset).contains("the OAuth Client ID from your Firm"));
+        assert!(html.contains("Add custom MCP server"), "{html}");
+        assert!(html.contains(CHATGPT_GUIDE_HREF), "{html}");
+        assert!(html.contains("<code>navigator-chatgpt</code>"), "{html}");
     }
 
     /// The lawyer DRI's booking page is one click away on Home, Calendar,

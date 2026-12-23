@@ -56,7 +56,7 @@ pub fn site_links() -> Value {
         "home": site,
         "templates": format!("{site}/notations"),
         "lawyers": format!("{site}/lawyers"),
-        "mcp": format!("{site}/app/mcp"),
+        "mcp": format!("{site}/portal/mcp"),
     })
 }
 
@@ -214,7 +214,7 @@ mod tests {
         assert!(site["home"].as_str().unwrap().starts_with("https://"));
         assert!(site["templates"].as_str().unwrap().ends_with("/notations"));
         assert!(site["lawyers"].as_str().unwrap().ends_with("/lawyers"));
-        assert!(site["mcp"].as_str().unwrap().ends_with("/app/mcp"));
+        assert!(site["mcp"].as_str().unwrap().ends_with("/portal/mcp"));
         assert!(text.contains(site["home"].as_str().unwrap()));
         assert!(text.contains(site["lawyers"].as_str().unwrap()));
         assert!(super::site_instructions().contains("representing themselves"));

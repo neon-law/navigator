@@ -145,13 +145,12 @@ against the destination. Record only the result, without storing the token or me
 
 ### Deadline completion from Slack
 
-A Deadline reminder's **Mark complete** button posts to `POST /app/api/slack/interactivity`. To turn the button on for a
-Firm, its Slack app needs **Interactivity & Shortcuts** enabled with the deployment's Request URL
-(`https://<host>/app/api/slack/interactivity`), and the app's **Signing Secret** stored as the Firm's
-`slack_signing_secret` [integration secret](glossary/firm-integration-secret.md). The door verifies every callback's
-signature against that secret, resolves the clicking Slack member to a currently admitted lawyer holding a firm-side
-participation on the Project, and refuses everything else. Without the secret the button is inert: the door answers the
-click with `409 interactivity_not_configured` and the Deadline is untouched.
+The **Mark complete** button in a Deadline reminder posts to `/integrations/slack/interactivity`. Enable **Interactivity
+& Shortcuts** and use `https://<host>/integrations/slack/interactivity` as the Request URL. Store the **Signing Secret**
+as the Firm's `slack_signing_secret` [integration secret](glossary/firm-integration-secret.md). The callback verifies
+the signature and resolves the Slack member to a currently admitted lawyer with firm-side participation on the Project.
+Without the secret the button is inert: the door answers the click with `409 interactivity_not_configured` and the
+Deadline is untouched.
 
 When the Firm applies a private access policy to `/app`, set `NAVIGATOR_SLACK_CALLBACK_HOST` to a separate public
 hostname in the deployment record. Point its DNS at the deployment gateway. Navigator provisions its TLS certificate and

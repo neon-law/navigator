@@ -2457,7 +2457,7 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
-        "/app/api/slack/interactivity": {
+        "/integrations/slack/interactivity": {
           "post": {
             "summary": "Slack interactivity Request URL: complete a Deadline from its reminder",
             "description": "Receives Slack interactive callbacks for a reminder's **Mark complete** button. The callback is verified against the Firm's own Slack signing secret (`slack_signing_secret`) with Slack's `v0` HMAC signature and a timestamp window, never a session. The clicking Slack member is resolved to a currently admitted lawyer holding a firm-side participation on the named Project, and the durable `DeadlineSlackAction` workflow completes the Deadline, records the lawyer and Slack as the source in Deadline history, and updates the clicked message while preserving its Review in Navigator link. A retried delivery or a second click joins the first run, so one click records one completion. Callbacks whose interaction the door does not implement are acknowledged without changing anything. The Firm must enable Interactivity & Shortcuts in its Slack app and store the app's Signing Secret; without it the callback is refused with `409 interactivity_not_configured`. Authorization: Slack signature verification plus an admitted lawyer with firm-side participation.",

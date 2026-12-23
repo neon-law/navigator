@@ -122,6 +122,10 @@ async fn list_projects(app: &axum::Router, bearer: &str) -> Value {
 }
 
 async fn list_projects_with_args(app: &axum::Router, bearer: &str, arguments: Value) -> Value {
+    list_projects_at(app, "/app/mcp", bearer, arguments).await
+}
+
+async fn list_projects_at(app: &axum::Router, path: &str, bearer: &str, arguments: Value) -> Value {
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -130,7 +134,7 @@ async fn list_projects_with_args(app: &axum::Router, bearer: &str, arguments: Va
     });
     let builder = Request::builder()
         .method("POST")
-        .uri("/app/mcp")
+        .uri(path)
         .header("content-type", "application/json")
         .header("authorization", bearer);
     let resp = app
@@ -301,7 +305,7 @@ async fn a_client_lists_only_their_own_matter() {
         )
         .await;
 
-        let content = list_projects(&app, &bearer).await;
+        let content = list_projects_at(&app, "/portal/mcp", &bearer, json!({})).await;
         assert_eq!(names(&content), vec!["Their Matter"], "got: {content}");
     })
     .await;

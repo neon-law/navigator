@@ -55,9 +55,9 @@ the lawyer to review and send.
 
 ## MCP connectors
 
-In each Firm-bound Project checkout, `navigator sync` registers the Firm's HTTPS Navigator endpoint for Codex. On first
-use, sign in through the connector's Firm OAuth flow. Keep all confirmation and evidence checks when moving between MCP
-and the CLI. A missing tool or verb belongs in an issue rather than a browser workaround.
+In each Firm-bound Project checkout, `navigator sync` registers the Brand's HTTPS `/app/mcp` endpoint for Codex. Connect
+to the Firm tailnet and sign in through the connector's Firm OAuth flow. Keep all confirmation and evidence checks when
+moving between MCP and the CLI. A missing tool or verb belongs in an issue rather than a browser workaround.
 
 Agents work best here with these MCP connectors enabled:
 

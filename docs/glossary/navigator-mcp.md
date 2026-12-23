@@ -8,9 +8,10 @@ Navigator MCP exposes one tool catalog through A2A and MCP so clients can drive 
 - **A2A** (Agent2Agent) serves a session-gated agent card at `/app/api/mcp.json` and JSON-RPC at `/app/api/mcp/rpc`.
   Callers name the tool in `metadata.skill`. A pluggable [`AgentRouter`](../../portal/src/agent_router.rs) can map
   free-form messages to tools when configured.
-- **MCP** uses JSON-RPC at `/app/mcp`. Every request requires an authenticated connection. ChatGPT uses Navigator
-  sign-in and OAuth consent. The server checks MCP access, tool scope and Project participation. See [Connect Navigator
-  to ChatGPT](../connect-navigator-to-chatgpt.md).
+- **Client MCP** uses JSON-RPC at `/portal/mcp` on the client's Brand host. It requires authentication and scopes
+  tool calls and Projects to the client. See [Connect Navigator to ChatGPT](../connect-navigator-to-chatgpt.md).
+- **Firm MCP** uses JSON-RPC at `/app/mcp` on the Firm tailnet. It checks the staff Person's MCP access and scopes
+  Firm credentials to the Firm and Brand. See [the access boundary](../app-access-boundary.md).
 
 A2A routing can use an [LLM](llm.md) or a rules engine through the same interface.
 

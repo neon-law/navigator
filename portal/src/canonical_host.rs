@@ -465,7 +465,7 @@ mod tests {
             (
                 callback_host,
                 Method::POST,
-                "/app/api/slack/interactivity/other",
+                "/integrations/slack/interactivity/other",
                 StatusCode::NOT_FOUND,
             ),
             (callback_host, Method::GET, "/", StatusCode::NOT_FOUND),

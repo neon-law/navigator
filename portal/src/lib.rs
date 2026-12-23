@@ -1707,67 +1707,46 @@ pub fn bootstrap_with_forgejo_oidc(
                 mcp_oauth::authenticate,
             ))
     };
-    let metadata_path = "/.well-known/oauth-protected-resource/app/mcp";
-    let challenge = format!("Bearer resource_metadata=\"{origin}{metadata_path}\"");
-    let metadata = mcp_oauth.protected_resource(false);
-    let root_metadata = mcp_oauth.protected_resource(true);
-    let protected_resource = move || async move { axum::Json(metadata) };
-    let app_mcp = mcp_oauth
-        .routes()
-        .route(metadata_path, get(protected_resource))
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(move || async move { axum::Json(root_metadata) }),
-        )
-        .nest(
-            "/app",
-            mcp_layered(mcp_state.clone())
-                .route_layer(axum::middleware::from_fn(
-                    move |request: axum::extract::Request, next: Next| {
-                        let challenge = challenge.clone();
-                        async move {
-                            if request.method() != Method::POST {
-                                return StatusCode::METHOD_NOT_ALLOWED.into_response();
-                            }
-                            let mut response =
-                                if request.headers().contains_key(header::AUTHORIZATION) {
-                                    next.run(request).await
-                                } else {
-                                    StatusCode::UNAUTHORIZED.into_response()
-                                };
-                            if response.status() == StatusCode::UNAUTHORIZED {
-                                if let Ok(value) = HeaderValue::from_str(&challenge) {
-                                    response
-                                        .headers_mut()
-                                        .insert(header::WWW_AUTHENTICATE, value);
-                                }
-                            }
-                            response
-                        }
-                    },
-                ))
-                .route_layer(axum::middleware::from_fn_with_state(
-                    state.rate_limit.clone(),
-                    crate::rate_limit::enforce,
-                )),
-        );
-    let firm_mcp = mcp_layered(mcp_state.clone())
-        .route_layer(axum::middleware::from_fn_with_state(
-            mcp_oauth.clone(),
-            mcp_oauth::connector_discovery,
-        ))
-        .route_layer(axum::middleware::from_fn_with_state(
+    let rate_limited = |router: Router| {
+        router.route_layer(axum::middleware::from_fn_with_state(
             state.rate_limit.clone(),
             crate::rate_limit::enforce,
         ))
+    };
+    let staff_mcp = rate_limited(mcp_layered(mcp_state.clone()).route_layer(
+        axum::middleware::from_fn_with_state(mcp_oauth.clone(), mcp_oauth::require_bearer),
+    ));
+    let discoverable_mcp = rate_limited(mcp_layered(mcp_state.clone()).route_layer(
+        axum::middleware::from_fn_with_state(mcp_oauth.clone(), mcp_oauth::connector_discovery),
+    ));
+    let app_mcp = mcp_oauth
+        .routes()
         .merge(
             Router::new()
                 .route(
-                    "/.well-known/oauth-protected-resource/mcp",
-                    get(mcp_oauth::firm_metadata),
+                    "/.well-known/oauth-protected-resource/app/mcp",
+                    get(mcp_oauth::staff_metadata),
                 )
-                .with_state(mcp_oauth),
-        );
+                .route(
+                    "/.well-known/oauth-protected-resource/portal/mcp",
+                    get(mcp_oauth::client_metadata),
+                )
+                .route(
+                    "/.well-known/oauth-protected-resource",
+                    get(mcp_oauth::staff_metadata),
+                )
+                .with_state(mcp_oauth.clone()),
+        )
+        .nest("/app", staff_mcp)
+        .nest("/portal", discoverable_mcp.clone());
+    let firm_mcp = discoverable_mcp.merge(
+        Router::new()
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                get(mcp_oauth::firm_metadata),
+            )
+            .with_state(mcp_oauth),
+    );
     // A2A surface — the agent card at `/app/api/mcp.json` and JSON-RPC
     // at `/app/api/mcp/rpc`, the latter behind the same auth stack as
     // authenticated calls to `/app/mcp`. Both A2A routes are private: the
@@ -3379,7 +3358,10 @@ pub const RESERVED_PATH_PREFIXES: &[&str] = &[
     "/glossary",
     "/api",
     "/mcp",
+    "/portal/mcp",
     "/.well-known/oauth-protected-resource/mcp",
+    "/.well-known/oauth-protected-resource/portal/mcp",
+    "/.well-known/oauth-protected-resource/app/mcp",
 ];
 
 /// A host tried to register a portal-owned path.
@@ -4622,7 +4604,8 @@ async fn fallback_not_found(req: axum::extract::Request) -> impl IntoResponse {
 pub fn wants_json(path: &str) -> bool {
     path.starts_with("/app/api/")
         || path.starts_with("/app/mcp/")
-        || matches!(path, "/app/mcp" | "/mcp")
+        || path.starts_with("/portal/mcp/")
+        || matches!(path, "/app/mcp" | "/portal/mcp" | "/mcp")
 }
 
 #[cfg(test)]

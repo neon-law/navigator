@@ -20,7 +20,7 @@ use sha2::Sha256;
 use crate::api::ApiState;
 use workflows::deadline_action::{parse_complete_action_value, COMPLETE_ACTION_ID};
 
-pub(crate) const PATH: &str = "/app/api/slack/interactivity";
+pub(crate) const PATH: &str = "/integrations/slack/interactivity";
 
 /// How far a callback's timestamp may drift from now before the signature
 /// counts as expired — Slack's own recommendation.
@@ -109,7 +109,7 @@ fn parse_form_payload(body: &[u8]) -> Option<InteractivityPayload> {
     None
 }
 
-/// `POST /app/api/slack/interactivity` — Slack's Request URL. Verified by
+/// `POST /integrations/slack/interactivity` — Slack's Request URL. Verified by
 /// the Firm's signing secret, not a session; a click is never a session.
 /// Both sides of the result are responses: every refusal is a status Slack
 /// sees, never an axum error body.

@@ -7,18 +7,17 @@ or revoke MCP access on the Person’s admin page.
 
 1. In [ChatGPT Plugins](https://chatgpt.com/plugins), click **Add**, choose **Add custom MCP server**, and name it
    **Navigator**.
-2. Under **Connection**, choose **Server URL** and enter `https://www.guiebshook.com/app/mcp`. Set **Authentication** to
-   **OAuth**.
+2. Under **Connection**, choose **Server URL** and enter `https://www.guiebshook.com/portal/mcp`. Set
+   **Authentication** to **OAuth**.
 3. Open **Advanced OAuth settings**. Keep **User-Defined OAuth Client** selected, enter `navigator-chatgpt` as the
    **OAuth client ID**, and leave **OAuth client secret** blank. Keep the **Token endpoint auth method** set to `none`
    and leave `navigator.formation` checked under **Default scopes**.
 4. Review the notice, check **I understand and want to continue**, and click **Create as a plugin**. Click
-   **Continue to Navigator**, sign in, and review the Project access before clicking **Allow access**. A lawyer can also
-   authorize one eligible client Project.
+   **Continue to Navigator**, sign in, and review the Project access before clicking **Allow access**.
 5. Open the Navigator plugin and click **Try in chat**. Ask “Use Navigator to list public templates.” Look for
    the template names and links in the response.
 
-For staging, use a separate connection to `https://www.neonlaw.com/app/mcp` with an invited test account.
+For staging, use a separate connection to `https://www.neonlaw.com/portal/mcp` with an invited test account.
 
 ## Practice with a Mutual NDA using Bloom’s taxonomy
 
@@ -54,9 +53,8 @@ the browser. For a guided example, open the [Mutual NDA workshop](https://www.ne
 
 Ask “Help me prepare Nevada Articles of Organization.” Choose **My personal Project** to start or resume your own
 formation. Navigator asks one question at a time and saves each answer. Select the business by name if you have several
-drafts. You can also [continue on the website](https://www.neonlaw.com/notations/nevada-llc-formation/start). A lawyer
-can authorize a participating client Project during sign-in, then select that Project in chat. Navigator saves answers
-in the selected Project and generates its draft PDF from those answers.
+drafts. You can [continue on the website](https://www.neonlaw.com/notations/nevada-llc-formation/start). Navigator saves
+answers in your Project and generates your draft PDF.
 
 Download your draft from the private link and check the official form, including any fields still to complete. You
 decide when to sign and file. Self-service provides document preparation. Legal advice requires an active retainer with
