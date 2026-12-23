@@ -109,7 +109,7 @@ async fn client_mcp_advertises_its_own_oauth_resource() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(body_json(response)["resource"]
+    assert!(body_json(response).await["resource"]
         .as_str()
         .unwrap()
         .ends_with("/portal/mcp"));
