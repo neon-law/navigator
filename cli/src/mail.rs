@@ -10027,6 +10027,42 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         }
 
         #[tokio::test]
+        async fn backfill_previews_then_files_saved_attachments_and_reports_a_refusal() {
+            let desk = Desk::open().await;
+            let documents = desk.door("documents");
+            let mail = desk.dir.path().join("mail");
+            std::fs::create_dir(&mail).unwrap();
+            write_file(&mail, "2025.10.09_signing-question.eml", SIGNING_QUESTION);
+            let backfill = |dir: PathBuf, dry_run| async move {
+                backfill::run(&dir, (Some(PROJECT), None), None, dry_run).await
+            };
+            let refused = backfill(mail.clone(), true).await.unwrap_err();
+            assert!(refused.to_string().starts_with("list documents failed"));
+            mock_signing_documents(&desk.server, &documents, SIGNING_QUESTION).await;
+
+            backfill(mail.clone(), true).await.unwrap();
+            assert!(desk.sent("POST", &documents).await.is_empty());
+
+            let error = backfill(mail.clone(), false).await.unwrap_err();
+            assert!(error.to_string().starts_with("1 message(s) were not filed"));
+
+            let filed = json!({ "source_ref": "eml:signing-1@example.test", "deduped": false });
+            desk.answer("POST", &desk.door("mail/eml"), filed).await;
+            backfill(mail.clone(), false).await.unwrap();
+            let uploads = desk.bodies(&documents).await;
+            assert!(uploads
+                .iter()
+                .all(|upload| upload["visibility"] == "internal"));
+            assert!(uploads
+                .iter()
+                .any(|upload| upload["evidence"]["attachment"] == "sample notebook.docx"));
+
+            backfill(desk.dir.path().join("empty"), false)
+                .await
+                .unwrap();
+        }
+
+        #[tokio::test]
         async fn client_draft_uses_the_signed_in_mobile_and_never_the_office_number() {
             let mobile = concat!("+1202", "5550101");
             let office = concat!("+1202", "5550102");
