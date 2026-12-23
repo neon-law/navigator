@@ -64,6 +64,9 @@ pub struct DocumentFacts {
     pub viewer_src: Option<String>,
     /// The matter this document is filed on.
     pub back_href: String,
+    /// The matter's Documents tab. `None` under the client lens, which has no such tab.
+    #[serde(default)]
+    pub documents_href: Option<String>,
 }
 
 /// The rendered document page. `document` is `None` for every refusal — an
@@ -259,6 +262,8 @@ async fn load() -> Result<DocumentDetailView, ServerFnError> {
             evidence_share_href,
             viewer_src,
             back_href: format!("{base}/{project_code}"),
+            documents_href: (role != ViewerRole::Client)
+                .then(|| crate::sections::page::MatterTab::Documents.href(&project_code)),
         }),
         failed: false,
         role,
@@ -351,7 +356,16 @@ fn document_body(doc: &DocumentFacts, firm_name: &str) -> Element {
         document::Title { "{firm_name} | Document | {doc.filename}" }
         header { class: "page-header",
             h1 { "{doc.filename}" }
-            crate::components::BackBreadcrumb { href: doc.back_href.clone(), label: "Matter" }
+            nav { class: "nav-breadcrumb", "aria-label": "Breadcrumb",
+                a { class: "nav-breadcrumb__link", href: "{doc.back_href}",
+                    crate::components::Icon { name: crate::components::IconName::ArrowLeft }
+                    " Matter"
+                }
+                if let Some(href) = doc.documents_href.as_deref() {
+                    " / "
+                    a { class: "nav-breadcrumb__link", href: "{href}", "Documents" }
+                }
+            }
         }
         section { class: "document-actions",
             p {
@@ -459,7 +473,24 @@ mod tests {
             evidence_share_href: None,
             viewer_src: None,
             back_href: "/app/projects/X".to_string(),
+            documents_href: Some("/app/projects/X/documents".to_string()),
         }
+    }
+
+    #[test]
+    fn the_breadcrumb_returns_to_the_matter_and_its_documents_tab() {
+        let html = dioxus_ssr::render_element(document_body(&facts(), "Neon Law"));
+        assert!(html.contains(r#"href="/app/projects/X""#), "{html}");
+        assert!(
+            html.contains(r#"href="/app/projects/X/documents""#),
+            "{html}"
+        );
+        let client = DocumentFacts {
+            documents_href: None,
+            ..facts()
+        };
+        let html = dioxus_ssr::render_element(document_body(&client, "Neon Law"));
+        assert!(!html.contains(">Documents<"), "{html}");
     }
 
     #[test]
