@@ -563,7 +563,7 @@ a legal document to a pull request or paste it into a notification.
 
 Use the matter’s Brand host for either view.
 
-- **Client Portal (`/portal`)**. Clients can reach their links over the public internet. They sign in to open
+- **Client access (`/portal`)**. Clients can reach their links over the public internet. They sign in to open
   the Projects they participate in.
 - **Client MCP (`/portal/mcp`)**. Clients connect over the public internet with a client MCP credential scoped to their
   Projects.
