@@ -1235,4 +1235,25 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
+
+    /// Without the cookie layer no form token can be minted, so the page is
+    /// refused rather than served with a form that cannot be sent.
+    #[tokio::test]
+    async fn a_page_without_a_cookie_jar_is_an_error() {
+        let sessions = crate::SessionStore::new("test-key-not-for-production");
+        let app = axum::Router::new()
+            .route("/contact", axum::routing::get(|| async { "form" }))
+            .layer(axum::middleware::from_fn_with_state(
+                (sessions, false),
+                super::inject_page_context,
+            ));
+        let request = axum::http::Request::get("/contact")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
 }

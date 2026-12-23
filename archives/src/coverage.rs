@@ -649,4 +649,56 @@ mod tests {
             "the marker was rewritten"
         );
     }
+
+    /// A marker that no longer parses is an error, never a fresh commit.
+    #[tokio::test]
+    async fn a_damaged_standing_marker_is_refused_and_left_in_place() {
+        let storage = CollisionStorage::locked();
+        let generation = uuid::Uuid::new_v4();
+        let manifest = PairedManifest {
+            format_version: 1,
+            generation,
+            databases: Vec::new(),
+            cross_database_atomic: false,
+        };
+        let damaged = b"synthetic damage";
+        storage
+            .put_immutable("marker", damaged, "application/json")
+            .await
+            .unwrap();
+        let refused = write_paired_manifest(storage.as_ref(), "marker", &manifest).await;
+        assert!(refused
+            .unwrap_err()
+            .to_string()
+            .contains("parse the standing"));
+        assert_eq!(storage.get("marker").await.unwrap().bytes, damaged);
+    }
+
+    /// Two names for one database, or the wrong names, would pass one backup
+    /// off as both; neither may publish anything.
+    #[tokio::test]
+    async fn a_pair_needs_two_named_and_distinct_databases() {
+        store::test_support::with_postgres(async {
+            let only = crate::postgres::tests::ForgejoDatabase::create().await;
+            let coverage = crate::write_only::behavior::reviewed(&only.pool).await;
+            let mut refusals = Vec::new();
+            let root = tempfile::tempdir().unwrap();
+            let storage = cloud::FsStorage::new(root.path()).await.unwrap();
+            for second in ["navigator", "forgejo"] {
+                let source = |name| super::DatabaseSource {
+                    name,
+                    pool: &only.pool,
+                    coverage: &coverage,
+                };
+                let pair = (source("navigator"), source(second));
+                let refused = super::export_pair(pair.0, pair.1, &storage, "gs://example").await;
+                refusals.push(refused.unwrap_err().to_string());
+            }
+            only.remove().await;
+            assert!(refusals[0].contains("source identities"));
+            assert!(refusals[1].contains("distinct databases"));
+            assert!(storage.list("").await.unwrap().is_empty());
+        })
+        .await;
+    }
 }

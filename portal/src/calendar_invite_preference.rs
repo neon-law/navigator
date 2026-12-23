@@ -281,4 +281,49 @@ mod tests {
         })
         .await;
     }
+
+    /// A choice the store refuses is reported, and the earlier choice stands.
+    #[tokio::test]
+    async fn an_unsaved_invitation_choice_is_named_and_leaves_the_earlier_one() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let person = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Synthetic Lawyer",
+                    "unsaved-invites@example.test",
+                    Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            let before = store::project_calendar::matter_invites(&pg, person.id)
+                .await
+                .unwrap();
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let mut session = crate::SessionData::fresh("synthetic-subject", Role::Lawyer);
+            session.person_id = Some(person.id);
+            let form = if before {
+                std::collections::HashMap::new()
+            } else {
+                std::collections::HashMap::from([("invites".to_owned(), "on".to_owned())])
+            };
+            store::test_support::refuse_writes(&pg, "person").await;
+            let refused = super::save(
+                axum::extract::State(state),
+                crate::api::AuthedSession(session),
+                axum::extract::Form(form),
+            )
+            .await;
+            store::test_support::accept_writes(&pg, "person").await;
+            assert_eq!(
+                refused.headers()[header::LOCATION],
+                "/app/profile?calendar_invites=unavailable#calendar-invites"
+            );
+            let after = store::project_calendar::matter_invites(&pg, person.id)
+                .await
+                .unwrap();
+            assert_eq!(after, before);
+        })
+        .await;
+    }
 }

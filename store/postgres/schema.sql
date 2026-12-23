@@ -9241,3 +9241,6 @@ $$;
 -- Migration: 20261223030000_message_correspondence_facts.sql
 -- Dates and case numbers read from an inbound email when it is ingested.
 ALTER TABLE message ADD COLUMN correspondence_facts JSONB;
+
+-- Migration: 20261223041743_firm_shared_folder.sql
+ALTER TABLE firm_drive_settings ADD COLUMN shared_folder TEXT CHECK (shared_folder IS NULL OR (length(shared_folder) BETWEEN 1 AND 128 AND shared_folder = btrim(shared_folder) AND shared_folder NOT IN ('.', '..') AND shared_folder !~ '[/[:cntrl:]]'));

@@ -888,4 +888,20 @@ mod transport_error_tests {
                 if step == "download" && detail == "the HTTP fetch failed"
         ));
     }
+
+    #[test]
+    fn a_docket_that_is_not_text_or_has_a_short_row_is_drift_and_never_an_empty_docket() {
+        let short = b"<table class=\"docket\"><tr><td>1</td><td>2026-01-02</td></tr></table>";
+        for body in [&[0xff_u8, 0xfe][..], &short[..]] {
+            assert!(matches!(
+                super::parse_docket(body, "https://portal.example.com", None),
+                Err(AdapterError::StructureDrift { .. })
+            ));
+        }
+        let page = b"<table class=\"docket\"></table>";
+        assert!(matches!(
+            super::parse_docket(page, "not a url", None),
+            Err(AdapterError::StructureDrift { .. })
+        ));
+    }
 }

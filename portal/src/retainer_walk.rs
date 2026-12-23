@@ -17,6 +17,7 @@
 //!   and either redirect for the next question or — on END —
 //!   drive the post-intake workflow.
 
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -2256,6 +2257,21 @@ async fn approval_document_payload(
     deps: &RenderDeps<'_>,
     notation: &store::notations::Notation,
 ) -> Result<String, WorkflowDriveError> {
+    let (payload, blank_form) = document_payload(deps, notation, true).await?;
+    if let workflows::DocumentPayload::Acroform { blank_form_key, .. } = &payload {
+        // The worker reads the verified blank from the private documents lane.
+        deps.storage
+            .put(blank_form_key, &blank_form, "application/pdf")
+            .await?;
+    }
+    serde_json::to_string(&payload).map_err(WorkflowDriveError::Payload)
+}
+
+async fn document_payload(
+    deps: &RenderDeps<'_>,
+    notation: &store::notations::Notation,
+    approving: bool,
+) -> Result<(workflows::DocumentPayload, Vec<u8>), WorkflowDriveError> {
     let notation_id = notation.id;
     let template = store::templates::find_by_id(deps.application_store, notation.template_id)
         .await?
@@ -2265,7 +2281,9 @@ async fn approval_document_payload(
         .await
         .map_err(|error| WorkflowDriveError::Db(error.to_string()))?;
     let body = store::notation_clauses::splice(&source, &clauses);
-    require_client_signature(template.kind.as_deref(), &template.code, &body)?;
+    if approving {
+        require_client_signature(template.kind.as_deref(), &template.code, &body)?;
+    }
     let (keys, labels) =
         build_answer_context(deps.application_store, Some(deps.storage), notation_id).await?;
     require_matter_page_bindings(&body, &keys)?;
@@ -2287,7 +2305,10 @@ async fn approval_document_payload(
         .await?;
         (source, None)
     } else {
-        let format = template_output(template.kind.as_deref());
+        let format = declared_output
+            .as_deref()
+            .and_then(pdf::OutputFormat::parse)
+            .unwrap_or_else(|| template_output(kind));
         let letterhead = project_letterhead(
             deps.application_store,
             deps.assets_storage,
@@ -2296,24 +2317,23 @@ async fn approval_document_payload(
             &format,
         )
         .await?;
-        store::notations::record_render(
-            deps.application_store,
-            notation_id,
-            letterhead.as_ref().map(|framed| framed.brand_key.as_str()),
-            letterhead
-                .as_ref()
-                .and_then(|framed| framed.revision.as_deref()),
-        )
-        .await?;
+        if approving {
+            store::notations::record_render(
+                deps.application_store,
+                notation_id,
+                letterhead.as_ref().map(|framed| framed.brand_key.as_str()),
+                letterhead
+                    .as_ref()
+                    .and_then(|framed| framed.revision.as_deref()),
+            )
+            .await?;
+        }
         let letterhead = letterhead
             .map(|framed| framed.letterhead)
             .unwrap_or_default();
         let source = typst_body_with_letterhead(&body, &keys, &labels, &format, &letterhead);
         let logo = match letterhead.mark {
-            pdf::LetterheadMark::Png(bytes) => {
-                use base64::Engine as _;
-                Some(base64::engine::general_purpose::STANDARD.encode(bytes))
-            }
+            pdf::LetterheadMark::Png(bytes) => Some(BASE64_STANDARD.encode(bytes)),
             _ => None,
         };
         (source, logo)
@@ -2341,22 +2361,18 @@ async fn approval_document_payload(
         )
         .await
     } else {
-        serde_json::to_string(&workflows::DocumentPayload::Typst {
-            storage_key: document_pdf_storage_key(notation_id),
-            typst_source,
-            letterhead_logo_base64,
-        })
-        .map_err(WorkflowDriveError::Payload)
+        Ok((
+            workflows::DocumentPayload::Typst {
+                storage_key: document_pdf_storage_key(notation_id),
+                typst_source,
+                letterhead_logo_base64,
+            },
+            Vec::new(),
+        ))
     }
 }
 
-/// Build the `DocumentPayload::Acroform` JSON for a template with a
-/// `form:` binding: resolve the field map against the answers, pull the
-/// blank from the public assets bucket, verify it against the repo's
-/// `.sha256` pin, and stage the verified bytes in documents storage for
-/// the worker. Every failure is loud — a missing bucket object, a pin
-/// mismatch, or a mis-mapped form must park the matter, never fill a
-/// blank and never fall back to other bytes.
+/// Build an AcroForm payload with the original blank verified against its pin.
 async fn acroform_payload(
     deps: &RenderDeps<'_>,
     notation_id: Uuid,
@@ -2364,7 +2380,7 @@ async fn acroform_payload(
     ctx: &BTreeMap<String, String>,
     addendum_typst: Option<String>,
     letterhead_logo_base64: Option<String>,
-) -> Result<String, WorkflowDriveError> {
+) -> Result<(workflows::DocumentPayload, Vec<u8>), WorkflowDriveError> {
     let form_err = |reason: String| WorkflowDriveError::Form {
         form_code: form_code.to_string(),
         reason,
@@ -2396,21 +2412,16 @@ async fn acroform_payload(
     form.verify(&blank.bytes)
         .map_err(|e| form_err(e.to_string()))?;
 
-    // Stage the just-verified bytes where the worker reads
-    // `blank_form_key` (the private documents lane), overwriting
-    // unconditionally so a re-vendored blank + new pin propagates.
-    let blank_form_key = form.object_path.to_string();
-    deps.storage
-        .put(&blank_form_key, &blank.bytes, "application/pdf")
-        .await?;
-    serde_json::to_string(&workflows::DocumentPayload::Acroform {
-        storage_key: document_pdf_storage_key(notation_id),
-        blank_form_key,
-        fields,
-        addendum_typst,
-        letterhead_logo_base64,
-    })
-    .map_err(WorkflowDriveError::Payload)
+    Ok((
+        workflows::DocumentPayload::Acroform {
+            storage_key: document_pdf_storage_key(notation_id),
+            blank_form_key: form.object_path.to_string(),
+            fields,
+            addendum_typst,
+            letterhead_logo_base64,
+        },
+        blank.bytes,
+    ))
 }
 
 /// POST `/app/lawyer/notations/:id/confirm-delivery` — the lawyer closes the
@@ -2732,6 +2743,62 @@ async fn review_answers(
     Ok(webapp::intake_review::answer_rows(answers, zone))
 }
 
+async fn review_pdf(state: &AdminState, notation: &store::notations::Notation) -> Response {
+    if notation.state != "lawyer_review" {
+        return (
+            StatusCode::CONFLICT,
+            "This Notation is no longer awaiting review.",
+        )
+            .into_response();
+    }
+    let (payload, blank_form) = match document_payload(&render_deps(state), notation, false).await {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            tracing::warn!(%error, notation_id = %notation.id, "could not assemble review PDF");
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The review PDF could not be assembled.",
+            )
+                .into_response();
+        }
+    };
+    let bytes = tokio::task::spawn_blocking(move || payload.render(&blank_form))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result.map_err(|error| error.to_string()));
+    match bytes {
+        Ok(bytes) => (
+            [
+                (
+                    axum::http::header::CONTENT_TYPE,
+                    "application/pdf".to_owned(),
+                ),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "private, no-store".to_owned(),
+                ),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    format!(
+                        "attachment; filename=\"notation-{}-review-copy.pdf\"",
+                        notation.id
+                    ),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::warn!(%error, notation_id = %notation.id, "could not render review PDF");
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The review PDF could not be rendered.",
+            )
+                .into_response()
+        }
+    }
+}
+
 /// Resolve the notation review screen for `GET /app/lawyer/notations/:id/review`, in
 /// the wasm-safe shape the Dioxus page renders (#956 Phase 4).
 ///
@@ -2742,6 +2809,7 @@ async fn review_answers(
 ///   reads (workflow state, signature request id, and `document_ready`, the gate
 ///   the `send` command honors). HTML scraping is brittle, so the CLI keeps a
 ///   narrow branch on this same path rather than a parallel API tree.
+/// - `?format=pdf` — a review copy rendered without publishing anything.
 /// - the notation is gone — a `404`.
 pub(crate) async fn resolve_intake_review(
     state: &AdminState,
@@ -2750,6 +2818,9 @@ pub(crate) async fn resolve_intake_review(
     session: &crate::session::SessionData,
 ) -> Result<webapp::intake_review::IntakeReviewData, Response> {
     let notation_row = review_notation(state, notation_id, session).await?;
+    if format == Some("pdf") {
+        return Err(review_pdf(state, &notation_row).await);
+    }
     let signature_request_id =
         store::signatures::request_id_for_notation(&state.application_store, notation_id)
             .await
@@ -2834,6 +2905,7 @@ pub(crate) async fn resolve_intake_review(
         },
         signature_request_id,
         rendered_html: assembled.html,
+        unanswered: assembled.unanswered,
         governing_law_defaulted: assembled.governing_law_defaulted,
         drafting_decisions: assembled.drafting_decisions,
         reask_questions,
@@ -3504,6 +3576,7 @@ pub(crate) async fn render_assembled_document(
 #[derive(Default)]
 struct AssembledDocument {
     html: String,
+    unanswered: Vec<String>,
     governing_law_defaulted: bool,
     drafting_decisions: Vec<webapp::intake_review::DraftingDecision>,
 }
@@ -3555,6 +3628,20 @@ async fn assemble_document(
         .into_iter()
         .map(|signer| (signer.role, signer.name))
         .collect();
+    let unanswered = if notation_row.state == "lawyer_review" {
+        rules::final_document::scan(&substitute_template_body(&template_body, &keys, &labels))
+            .into_iter()
+            .filter_map(|finding| match finding.marker {
+                rules::final_document::Marker::Placeholder(code)
+                | rules::final_document::Marker::EmptyLoop(code) => Some(code),
+                _ => None,
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
     Ok(AssembledDocument {
         html: views::notation::render_filled_in_with_signers(
             &template_body,
@@ -3562,6 +3649,7 @@ async fn assemble_document(
             &labels,
             &signer_names,
         ),
+        unanswered,
         governing_law_defaulted: labels
             .get(GOVERNING_LAW_DEFAULTED_MARKER)
             .map(String::as_str)
@@ -5662,6 +5750,62 @@ workflow:
         );
     }
 
+    async fn assert_review_pdf(
+        state: &crate::admin::AdminState,
+        db: &store::application_store::ApplicationStore,
+        row: &store::notations::Notation,
+        lawyer_session: &crate::session::SessionData,
+        client_session: &crate::session::SessionData,
+    ) {
+        let preview = row.id;
+        let project_id = row.project_id;
+        let documents_before = store::assets::for_project(db, project_id)
+            .await
+            .unwrap()
+            .len();
+        let Err(download) =
+            super::resolve_intake_review(state, preview, Some("pdf"), lawyer_session).await
+        else {
+            panic!("expected a review PDF response");
+        };
+        assert_eq!(download.status(), StatusCode::OK);
+        assert_eq!(
+            download.headers()[axum::http::header::CONTENT_TYPE],
+            "application/pdf"
+        );
+        assert_eq!(
+            download.headers()[axum::http::header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        assert!(download.headers()[axum::http::header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .contains("-review-copy.pdf"));
+        let bytes = axum::body::to_bytes(download.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert!(pdf::passage::read_text(&bytes).unwrap().contains("Nevada"));
+        let unchanged = super::review_notation(state, preview, lawyer_session)
+            .await
+            .unwrap();
+        assert_eq!(unchanged.state, "lawyer_review");
+        assert_eq!(unchanged.rendered_at, row.rendered_at);
+        assert_eq!(
+            store::assets::for_project(db, project_id)
+                .await
+                .unwrap()
+                .len(),
+            documents_before
+        );
+        assert!(!super::document_pdf_ready(state.storage.as_ref(), preview)
+            .await
+            .unwrap());
+        let refused =
+            super::resolve_intake_review(state, preview, Some("pdf"), client_session).await;
+        assert!(matches!(refused, Err(response) if response.status() == StatusCode::FORBIDDEN));
+    }
+
     #[tokio::test]
     async fn counsel_draft_review_pins_a_private_run_and_refuses_approval_and_signature() {
         store::test_support::with_required_postgres(async {
@@ -5721,6 +5865,7 @@ workflow:
             .await;
             assert!(response.status().is_redirection(), "{response:?}");
             assert_eq!(notation_state(&db, preview).await, "lawyer_review");
+            assert_review_pdf(&state, &db, &row, &lawyer_session, &client_session).await;
             let data = super::resolve_intake_review(&state, preview, None, &lawyer_session)
                 .await
                 .unwrap();

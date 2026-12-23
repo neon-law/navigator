@@ -692,17 +692,19 @@ async fn onboarding_notation(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::signature::{
         CompletedDocuments, RecipientView, SendMode, SignatureError, SignatureManifest,
         SignatureRequestId,
     };
     use store::application_store::ApplicationStore;
 
-    struct RecoveryConnection {
-        firm: Uuid,
-        account: Uuid,
-        provider: super::DocuSignSignatureProvider,
+    pub(crate) struct RecoveryConnection {
+        pub(crate) firm: Uuid,
+        /// A second Firm answering with the same account.
+        pub(crate) shared_with: Option<Uuid>,
+        pub(crate) account: Uuid,
+        pub(crate) provider: super::DocuSignSignatureProvider,
     }
 
     #[async_trait::async_trait]
@@ -712,7 +714,18 @@ mod tests {
             _: &ApplicationStore,
             firm: Uuid,
         ) -> Result<Option<super::DocuSignSignatureProvider>, SignatureError> {
-            Ok((firm == self.firm).then(|| self.provider.clone()))
+            Ok(
+                (firm == self.firm || Some(firm) == self.shared_with)
+                    .then(|| self.provider.clone()),
+            )
+        }
+
+        async fn for_project(
+            &self,
+            _: &ApplicationStore,
+            _: Uuid,
+        ) -> Result<Option<super::DocuSignSignatureProvider>, SignatureError> {
+            Ok(Some(self.provider.clone()))
         }
 
         async fn verify_firm_connect(
@@ -803,7 +816,7 @@ mod tests {
             let mut state = crate::test_support::app_state(db.clone()).await;
             let directory = tempfile::tempdir().unwrap();
             state.storage = Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
-            state.signature_provider = Arc::new(RecoveryConnection { firm, account, provider: provider.clone() });
+            state.signature_provider = Arc::new(RecoveryConnection { firm, shared_with: None, account, provider: provider.clone() });
             let through = Utc::now();
             let from = through - chrono::Duration::days(2);
             let missed = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
@@ -920,7 +933,7 @@ mod tests {
             let mut state = crate::test_support::app_state(db.clone()).await;
             let directory = tempfile::tempdir().unwrap();
             state.storage = Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
-            state.signature_provider = Arc::new(RecoveryConnection { firm, account, provider });
+            state.signature_provider = Arc::new(RecoveryConnection { firm, shared_with: None, account, provider });
             let endpoint = format!("/v2.1/accounts/{account}/envelopes/{id}");
             for (suffix, response) in [
                 ("", json!({"envelopeId":id,"status":"completed","completedDateTime":"2026-11-02T18:00:00Z",

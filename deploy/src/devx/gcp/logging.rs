@@ -100,4 +100,20 @@ mod tests {
         assert!(command.contains("--retention-days 180"), "{command}");
         assert!(command.contains("--project example-stg"), "{command}");
     }
+
+    #[tokio::test]
+    async fn a_refused_retention_change_reports_the_command_and_its_exit() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = tempfile::tempdir().unwrap();
+        let gcloud = bin.path().join("gcloud");
+        std::fs::write(&gcloud, "#!/bin/sh\necho 'permission denied' >&2\nexit 3\n").unwrap();
+        std::fs::set_permissions(&gcloud, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        let client = GcpClient::new(Arc::new(StaticToken("t".into())));
+        let refused = ensure_default_log_retention(&client, "example-stg").await;
+        assert!(matches!(
+            refused,
+            Err(SetupError::ShellFailed { exit: 3, stderr, .. }) if stderr.contains("permission denied")
+        ));
+    }
 }

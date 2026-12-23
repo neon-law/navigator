@@ -207,7 +207,7 @@ enum Command {
         /// Approve an exact, locally signed, pointer-only advance of a saved release review.
         #[arg(long, requires = "bump", conflicts_with_all = ["dry_run", "draft"])]
         approve_review_head: Option<String>,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Navigator`).
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder on a Mac, then `~/Navigator`).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
@@ -1589,6 +1589,9 @@ pub enum ProjectsCmd {
         /// Keep repositories current without downloading document revisions.
         #[arg(long)]
         checkouts_only: bool,
+        /// Write one JSON event per line for another program to read.
+        #[arg(long)]
+        json: bool,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -2041,7 +2044,7 @@ pub enum ProjectsCmd {
         query: String,
         #[command(flatten)]
         host: HostOpt,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Navigator`).
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder on a Mac, then `~/Navigator`).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Emit matches as JSON.
@@ -5277,7 +5280,16 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             dir,
             host,
             checkouts_only,
-        } => projects::watch::run(dir.as_deref(), host.host.as_deref(), checkouts_only).await,
+            json,
+        } => {
+            projects::watch::run(
+                dir.as_deref(),
+                host.host.as_deref(),
+                checkouts_only,
+                json,
+            )
+            .await
+        }
         ProjectsCmd::Sync {
             dry_run,
             yes,
@@ -9251,6 +9263,60 @@ mod skill_pin_tests {
         .unwrap();
         super::append_skill_pin_findings(dir.path(), &mut errors);
         assert_eq!(errors.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod repository_gate_tests {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::ExitCode;
+
+    /// A pull request body that closes an issue while its rollout is pending
+    /// fails the gate only when the trailer is checked.
+    #[test]
+    fn a_closing_trailer_with_pending_work_fails_the_checked_gate() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_closing_trailer_with_pending_work_fails_the_checked_gate"
+        )) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let event = root.path().join("event.json");
+        let body = "The production rollout is still pending.\n\nCloses ENG-1\n";
+        assert!(!crate::closing_trailer::refusals(body).is_empty());
+        let payload = serde_json::json!({"pull_request": {"body": body}});
+        std::fs::write(&event, payload.to_string()).unwrap();
+        std::env::set_var("GITHUB_EVENT_NAME", "pull_request");
+        std::env::set_var("GITHUB_EVENT_PATH", &event);
+        let tree = tempfile::tempdir().unwrap();
+        let gate = |check| super::run_repository_gate(tree.path(), true, check);
+        assert_eq!(gate(true), ExitCode::from(1));
+        assert_eq!(gate(false), ExitCode::SUCCESS);
+    }
+
+    /// A folder the gate cannot list is an error, never an empty folder.
+    #[test]
+    fn an_unlistable_documents_folder_is_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        crate::projects::repository::emit_scaffold(
+            dir,
+            "sample-estate",
+            "navigator.example.com",
+            "lawyer@example.com",
+            "client@example.com",
+        )
+        .unwrap();
+        let locked = dir.join("documents/locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        assert!(super::document_filename_pass(dir).unwrap().is_empty());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A superuser lists every folder, so only an ordinary user is refused.
+        let refused = std::fs::read_dir(&locked).is_err();
+        let result = super::document_filename_pass(dir);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(result.is_err(), refused);
     }
 }
 

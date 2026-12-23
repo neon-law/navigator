@@ -3349,4 +3349,48 @@ mod tests {
         std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
         assert!(drive.is_ok_and(|drive| drive.projects_root_folder_id == "drive-1"));
     }
+
+    #[tokio::test]
+    async fn a_drive_opens_only_on_a_complete_configuration_inside_its_boundary() {
+        let prefix = DriveWorkspace::NeonLaw.env_prefix();
+        let keys = ["PROJECTS_DRIVE_ID", "DELEGATED_USER", "SERVICE_ACCOUNT"]
+            .map(|suffix| format!("{prefix}_{suffix}"));
+        for key in &keys {
+            std::env::remove_var(key);
+        }
+        let missing = GoogleDrive::from_env().await.err().unwrap().to_string();
+        assert!(keys.iter().all(|key| missing.contains(key)));
+
+        // The root folder's boundary read cannot reach Google, so the client is refused.
+        let refused = crate::test_http::refuse_https();
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let unverified = GoogleDrive::new(DriveWorkspaceConfig {
+            workspace: DriveWorkspace::NeonLaw,
+            projects_drive_id: "drive-1".into(),
+            projects_root_folder_id: "folder-1".into(),
+            delegated_user: "lawyer@example.test".into(),
+            service_account: "example-drive@example-project.iam.gserviceaccount.com".into(),
+        })
+        .await;
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(unverified.is_err());
+        assert!(refused
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|host| host == "iamcredentials.googleapis.com:443"));
+    }
+
+    #[tokio::test]
+    async fn a_download_that_breaks_off_is_refused() {
+        let drive = GoogleDrive::from_parts(
+            "drive-1".into(),
+            Arc::new(StaticToken),
+            &crate::test_http::truncating_origin(),
+        );
+        assert!(matches!(
+            drive.download_file("file-1").await,
+            Err(DriveError::Response { action, .. }) if action == "downloading project file"
+        ));
+    }
 }

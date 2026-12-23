@@ -1566,10 +1566,12 @@ mod tests {
 
     use super::{
         dkim_passes_for_domain, extract_addr, extract_name, mint_token, parse_reply, re_subject,
-        strip_quoted, thread_inbound, token_from_to, Command, ThreadConfig,
+        strip_quoted, sync_conversation_to_spine, thread_inbound, token_from_to, Command,
+        ThreadConfig, ThreadCtx, DIRECTION_TO_EXTERNAL, SENDGRID_MAX_MESSAGE_BYTES,
     };
     use crate::email::CapturingEmail;
     use crate::inbound_email::{InboundAttachment, InboundEmail};
+    use store::email_conversations as conv;
 
     tokio::task_local! { static INBOX_FIRM: uuid::Uuid; }
 
@@ -4137,6 +4139,94 @@ mod tests {
             .contains("link this thread to a matter to file them"));
         assert_eq!(sent[0].attachments.len(), 1);
         assert_eq!(sent[0].attachments[0].filename, "doc.pdf");
+        });
+    }
+
+    /// A hop the Firm sent appears on the matter as outbound email with no
+    /// author, and a conversation that is gone mirrors nothing.
+    #[tokio::test]
+    async fn a_sent_hop_mirrors_as_outbound_and_a_missing_thread_mirrors_nothing() {
+        #[rustfmt::skip]
+        with_native_email_thread_test!(application_store, {
+        let notation_id = store::test_support::seed_notation(&application_store).await;
+        let token = "00000000000000000000000000000077";
+        seed_linked_conversation(&application_store, token, notation_id).await;
+        let conversation = conv::by_token(&application_store, token).await.unwrap().unwrap();
+        conv::append(
+            &application_store,
+            &conv::NewMessage {
+                conversation_id: conversation.id,
+                direction: DIRECTION_TO_EXTERNAL,
+                from_addr: "support@example.com",
+                to_addr: "pisces@example.com",
+                subject: "Re: Estate plan",
+                body_text: "Synthetic reply",
+                raw_storage_key: None,
+                provider_message_id: None,
+                in_reply_to: None,
+                command_payload: None,
+            },
+        )
+        .await
+        .unwrap();
+        let storage = storage().await;
+        let cap = CapturingEmail::new();
+        let rt = RecordingRuntime::default();
+        let cfg = cfg();
+        let ctx = ThreadCtx {
+            application_store: &application_store,
+            storage: &storage,
+            email: &cap,
+            runtime: &rt,
+            cfg: &cfg,
+        };
+        sync_conversation_to_spine(&ctx, uuid::Uuid::now_v7()).await.unwrap();
+        for _ in 0..2 {
+            sync_conversation_to_spine(&ctx, conversation.id).await.unwrap();
+        }
+        let project = project_of(&application_store, notation_id).await;
+        let spine = store::communications::for_project(&application_store, project).await.unwrap();
+        assert_eq!(spine.len(), 1);
+        assert_eq!(spine[0].channel, store::communications::channel::EMAIL_OUTBOUND);
+        assert_eq!(spine[0].direction, store::communications::direction::OUTBOUND);
+        assert_eq!(spine[0].author_person_id, None);
+        });
+    }
+
+    /// Attachments too large to forward stay in the archive, and the lawyer's
+    /// notice says they were kept back.
+    #[tokio::test]
+    async fn oversized_attachments_are_withheld_from_the_notice_with_a_reason() {
+        #[rustfmt::skip]
+        with_native_email_thread_test!(application_store, {
+        let cap = CapturingEmail::new();
+        let rt = RecordingRuntime::default();
+        let mut msg = inbound(
+            "Pisces <pisces@example.com>",
+            "support@neonlaw.com",
+            "Help",
+            "My scan is attached.",
+        );
+        msg.attachments = vec![InboundAttachment {
+            filename: "scan.pdf".into(),
+            content_type: "application/pdf".into(),
+            bytes: vec![b' '; SENDGRID_MAX_MESSAGE_BYTES * 3 / 4],
+        }];
+        thread_inbound(
+            &application_store,
+            &storage().await,
+            &cap,
+            &rt,
+            &cfg(),
+            &msg,
+            "inbound/oversized.eml",
+        )
+        .await
+        .unwrap();
+        let sent = cap.captured();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].attachments.is_empty());
+        assert!(sent[0].body.contains("were not forwarded because"));
         });
     }
 }

@@ -1154,6 +1154,69 @@ async fn prepare_postgres_fixture(
     Ok(pg)
 }
 
+/// Make the fixture's own database refuse every write to `table`, so a test
+/// can prove a failed write leaves nothing behind.
+pub async fn refuse_writes(pg: &crate::postgres::PostgresDb, table: &str) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE OR REPLACE FUNCTION refuse_synthetic_write() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'synthetic write refusal'; END $$; \
+         CREATE TRIGGER refuse_synthetic_write BEFORE INSERT OR UPDATE OR DELETE ON {table} \
+         FOR EACH ROW EXECUTE FUNCTION refuse_synthetic_write();"
+    )))
+    .execute(pg.pool())
+    .await
+    .expect("install the synthetic write refusal");
+}
+
+/// Undo [`refuse_writes`] on `table`.
+pub async fn accept_writes(pg: &crate::postgres::PostgresDb, table: &str) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER refuse_synthetic_write ON {table}"
+    )))
+    .execute(pg.pool())
+    .await
+    .expect("remove the synthetic write refusal");
+}
+
+/// Take `table` away from the fixture's own database, so every read and write
+/// of it fails, until [`restore_table`].
+pub async fn hide_table(pg: &crate::postgres::PostgresDb, table: &str) {
+    rename_table(pg, table, &format!("hidden_{table}")).await;
+}
+
+/// Undo [`hide_table`].
+pub async fn restore_table(pg: &crate::postgres::PostgresDb, table: &str) {
+    rename_table(pg, &format!("hidden_{table}"), table).await;
+}
+
+async fn rename_table(pg: &crate::postgres::PostgresDb, from: &str, to: &str) {
+    let rename = format!("ALTER TABLE {from} RENAME TO {to}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(rename))
+        .execute(pg.pool())
+        .await
+        .expect("rename a fixture table");
+}
+
+/// Wait until another session in the fixture database blocks on `pid`'s locks.
+pub async fn until_blocked_by(pg: &crate::postgres::PostgresDb, pid: i32) {
+    let blocked = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() \
+             AND $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(pg.pool())
+        .await
+        .expect("observe lock waiters")
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), blocked)
+        .await
+        .expect("no session blocked on the held lock");
+}
+
 /// Move an admitted fixture pool to its cache deadline without sleeping.
 pub async fn expire_application_admission(pg: &crate::postgres::PostgresDb) {
     pg.expire_application_admission().await;

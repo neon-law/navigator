@@ -316,7 +316,28 @@ fn map_error(error: store::hearing_work::Error) -> ApiError {
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
+    use super::*;
+
+    /// Each refusal keeps its meaning at the API: absent, forbidden, invalid,
+    /// or an outage.
+    #[test]
+    fn a_hearing_refusal_keeps_its_meaning() {
+        use store::hearing_work::Error;
+        assert!(matches!(map_error(Error::NotFound), ApiError::NotFound));
+        assert!(matches!(map_error(Error::Forbidden), ApiError::Forbidden));
+        assert!(matches!(
+            map_error(Error::Invalid("synthetic")),
+            ApiError::DeadlineInvalid(message) if message == "synthetic"
+        ));
+        assert!(matches!(
+            map_error(Error::Storage(sqlx::Error::PoolClosed)),
+            ApiError::Db(_)
+        ));
+        assert!(matches!(
+            map_error(Error::Review(store::deadline_proposals::Error::NotFound)),
+            ApiError::NotFound
+        ));
+    }
 
     #[tokio::test]
     async fn the_form_carries_every_checked_paper() {

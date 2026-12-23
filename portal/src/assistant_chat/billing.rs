@@ -259,3 +259,68 @@ impl AgentRouter for MeteredRouter<'_> {
         Ok((step, usage))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::scripted::Scripted;
+    use super::*;
+    use crate::agent_router::ChatPricing;
+
+    /// Loses the allowance table while the provider is answering.
+    struct LosesTheLedger<'a>(&'a PostgresDb);
+
+    #[async_trait::async_trait]
+    impl AgentRouter for LosesTheLedger<'_> {
+        fn chat_pricing(
+            &self,
+            history: &[Turn],
+            tools: &[Value],
+            system: &str,
+        ) -> Option<ChatPricing<'_>> {
+            Scripted.chat_pricing(history, tools, system)
+        }
+
+        async fn next_step(&self, history: &[Turn], tools: &[Value]) -> Result<Step, RouterError> {
+            store::test_support::hide_table(self.0, "daily_chat_allowance").await;
+            Scripted.next_step(history, tools).await
+        }
+    }
+
+    /// No answer is given that Navigator could not pay for: an empty balance
+    /// is refused in words, and an unreadable ledger is an error.
+    #[tokio::test]
+    async fn an_unfunded_or_unreadable_ledger_answers_nothing() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, person) =
+                store::test_support::seed_firm_with_new_brand(&db, "chat-billing").await;
+            let project = store::test_support::seed_project_on_firm(&db, Some(firm), "Credit")
+                .await
+                .id;
+            let ask = [Turn::User("What is a Matter?".into())];
+            let client = Payer::Client(Some(project));
+            let metered = |payer| MeteredRouter::new(&Scripted, &db, &pg, payer, firm, "");
+
+            let broke = metered(client).next_step(&ask, &[]).await.unwrap();
+            assert!(matches!(broke, Step::Done(message) if message == OUT_OF_CREDIT));
+            let answered = metered(Payer::Firm(person)).next_step(&ask, &[]).await;
+            assert!(matches!(answered, Ok(Step::Call(_))));
+
+            for (table, payer) in [
+                ("workspace_credit_movement", client),
+                ("daily_chat_allowance", Payer::Firm(person)),
+            ] {
+                store::test_support::hide_table(&pg, table).await;
+                let refused = metered(payer).next_step(&ask, &[]).await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(matches!(refused, Err(RouterError::Transport(_))));
+            }
+            let lost = LosesTheLedger(&pg);
+            let unsettled = MeteredRouter::new(&lost, &db, &pg, Payer::Firm(person), firm, "")
+                .next_step(&ask, &[])
+                .await;
+            store::test_support::restore_table(&pg, "daily_chat_allowance").await;
+            assert!(unsettled.is_err());
+        })
+        .await;
+    }
+}

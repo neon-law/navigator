@@ -482,7 +482,7 @@ async fn sync_object_directories(
 }
 
 #[cfg(test)]
-mod behavior {
+pub(crate) mod behavior {
     use super::*;
     use cloud::{ImmutableObject, StorageError, StoredObject};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -736,7 +736,7 @@ mod behavior {
         .contains("invalid paired source names"));
     }
 
-    async fn reviewed(pool: &sqlx::PgPool) -> crate::coverage::CoverageManifest {
+    pub(crate) async fn reviewed(pool: &sqlx::PgPool) -> crate::coverage::CoverageManifest {
         let mut tx = pool.begin().await.unwrap();
         let observed = crate::coverage::inventory(&mut tx).await.unwrap();
         tx.rollback().await.unwrap();

@@ -230,3 +230,63 @@ async fn an_operating_batch_commits_with_its_retained_approval() {
     }
     pg.pool().close().await;
 }
+
+#[tokio::test]
+async fn a_batch_that_cannot_reserve_its_work_or_record_its_approval_is_not_kept() {
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let (actor, notation, _) = workflow_fixture(&pg).await;
+    let (firm, project) = firm_for_notation(&pg, notation).await;
+    let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    let batch = synthetic_batch(actor, project, now);
+    let reserve = async |batch: &MatterBillingBatch, firm: Option<Uuid>| {
+        let approval = firm.map(|firm_id| batches::OperatingApproval {
+            firm_id,
+            reason: "Synthetic earned work",
+            preview_digest: "synthetic",
+        });
+        batches::insert_with_reservations(&pg, batch, None, approval.as_ref())
+            .await
+            .unwrap_err()
+    };
+    let mut free = batch.clone();
+    free.total_cents = 0;
+    let mut settled = batch.clone();
+    settled.status = "completed".into();
+    for (refused, field) in [(&free, "total"), (&settled, "status")] {
+        assert!(matches!(
+            batches::insert(&pg, refused).await,
+            Err(BillingBatchError::Invalid(named)) if named == field
+        ));
+        assert!(matches!(
+            reserve(refused, None).await,
+            BillingBatchError::Invalid(named) if named == field
+        ));
+    }
+    let mut timed = batch.clone();
+    timed.entry_ids = vec![Uuid::new_v4()];
+    assert!(matches!(
+        reserve(&timed, None).await,
+        BillingBatchError::Time(_)
+    ));
+    let mut costed = batch.clone();
+    costed.cost_ids = vec![Uuid::new_v4()];
+    assert!(matches!(
+        reserve(&costed, None).await,
+        BillingBatchError::Cost(_)
+    ));
+    assert_ne!(firm, Uuid::nil());
+    assert!(matches!(
+        reserve(&batch, Some(Uuid::nil())).await,
+        BillingBatchError::Database(_)
+    ));
+    let mut foreign = batch.clone();
+    foreign.project_id = Uuid::new_v4();
+    assert!(matches!(
+        batches::insert(&pg, &foreign).await,
+        Err(BillingBatchError::Database(_))
+    ));
+    let kept = batches::pending_for_project(&pg, project).await.unwrap();
+    assert!(kept.is_none());
+    pg.pool().close().await;
+}

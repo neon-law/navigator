@@ -436,4 +436,58 @@ sample_divorce_retainer@2:
             .collect();
         assert_eq!(projects, ["alpha-matter", "zeta-matter"]);
     }
+
+    /// Only a whole browser session reads the report, and a source it cannot
+    /// read is reported as unknown rather than as an absent pin.
+    #[tokio::test]
+    async fn the_report_refuses_a_scoped_session_and_counts_unreadable_drafts() {
+        use super::{retainer_usage, LawyerSession, State};
+        use axum::http::StatusCode;
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (firm, admin) = store::test_support::seed_firm_with_new_brand(&db, "usage").await;
+            let project = store::test_support::seed_project_on_firm(&db, Some(firm), "Usage").await;
+            store::projects::add_participation(&db, project.id, admin, "lawyer")
+                .await
+                .unwrap();
+            store::test_support::seed_project_notation(&db, project.id, admin, None).await;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let mut session =
+                crate::session::SessionData::fresh("synthetic", store::persons::Role::Admin);
+            session.person_id = Some(admin);
+            // Nextest runs each test in its own process.
+            let identity = tempfile::tempdir().unwrap();
+            for (key, value) in [
+                (
+                    cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV,
+                    "http://127.0.0.1:1",
+                ),
+                (
+                    cloud::forgejo_organization::FORGEJO_IDENTITY_DIR,
+                    identity.path().to_str().unwrap(),
+                ),
+            ] {
+                std::env::set_var(key, value);
+            }
+            let read = retainer_usage(State(state.clone()), LawyerSession(session.clone()))
+                .await
+                .unwrap();
+            assert_eq!(read.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(read.into_body(), 4096).await.unwrap();
+            let usage: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(usage["revisions"], serde_json::json!([]));
+            assert_eq!(usage["unreadable_templates"], 1);
+
+            session.scope = Some(crate::session::SessionScope::Document(
+                crate::session::DocumentScope {
+                    project_id: project.id,
+                    project_code: project.code.clone(),
+                },
+            ));
+            let refused = retainer_usage(State(state), LawyerSession(session))
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        })
+        .await;
+    }
 }

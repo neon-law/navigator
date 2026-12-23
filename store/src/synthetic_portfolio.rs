@@ -3331,4 +3331,70 @@ mod tests {
             );
         }
     }
+
+    /// Each canonical row the fixture resolves against is named when absent.
+    #[tokio::test]
+    async fn an_apply_names_the_missing_canonical_row_and_the_refused_trust_read() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let storage = fs_storage().await;
+            canonical(&application_store, &storage).await;
+            let refused = async || {
+                let get = discloses("true");
+                let target = Some(STAGING_TARGET);
+                apply_with(&application_store, &storage, Production, target, get)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+            };
+            let rename = async |statement: &'static str, from: &str, to: &str| {
+                let changed = sqlx::query(statement)
+                    .bind(from)
+                    .bind(to)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                assert!(changed.rows_affected() > 0);
+            };
+            let jurisdiction = "UPDATE jurisdiction SET name=$2 WHERE name=$1";
+            let entity_type = "UPDATE entity_type SET name=$2 WHERE name=$1";
+            let template = "UPDATE template SET current_key=replace(current_key,$1,$2) \
+                            WHERE position($1 IN current_key)>0";
+            for (statement, name) in [
+                (jurisdiction, JURISDICTION_NAME),
+                (entity_type, CLIENT_ENTITY_TYPE),
+                (template, ONBOARDING_TEMPLATE_CODE),
+            ] {
+                rename(statement, name, "withheld").await;
+                let error = refused().await;
+                assert!(error.contains(name) && error.contains("must be seeded first"));
+                let lawyer = crate::persons::find_by_email_ci(&application_store, LAWYER_EMAIL);
+                assert!(lawyer.await.unwrap().is_none());
+                rename(statement, "withheld", name).await;
+            }
+            crate::test_support::hide_table(&pg, "workspace_credit_movement").await;
+            assert!(refused().await.contains("trust movement"));
+            crate::test_support::restore_table(&pg, "workspace_credit_movement").await;
+            rename(jurisdiction, CALIFORNIA_JURISDICTION_NAME, "withheld").await;
+            assert!(refused().await.contains(CALIFORNIA_JURISDICTION_NAME));
+            rename(jurisdiction, "withheld", CALIFORNIA_JURISDICTION_NAME).await;
+
+            let mut plan = PortfolioPlan::new();
+            let unknown = plan_invoice_reconcile(
+                &application_store,
+                &mut plan,
+                Mode::Apply,
+                "synthetic-unknown",
+                "paid",
+                100,
+            )
+            .await;
+            assert!(unknown
+                .unwrap_err()
+                .to_string()
+                .contains("found no invoice"));
+        })
+        .await;
+    }
 }

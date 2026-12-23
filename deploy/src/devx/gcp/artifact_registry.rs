@@ -2065,4 +2065,27 @@ mod tests {
         .expect("IAM routes serviceAccounts :getIamPolicy on POST");
         assert_eq!(out, BindingOutcome::AlreadyPresent);
     }
+
+    #[tokio::test]
+    async fn a_malformed_policy_is_never_written_back() {
+        let (server, client) = super::super::client::answering(200, "<html>").await;
+        let bound = ensure_iam_member(
+            &client,
+            GcpService::CloudResourceManager,
+            "/v1/projects/example-test",
+            "roles/viewer",
+            "user:sample@example.com",
+            PolicyRead::Post,
+            MemberMode::Additive,
+        )
+        .await;
+        assert!(matches!(
+            bound,
+            Err(SetupError::Json {
+                what: "getIamPolicy response",
+                ..
+            })
+        ));
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
 }

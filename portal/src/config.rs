@@ -886,4 +886,24 @@ mod tests {
             .iter()
             .any(|v| v.contains("DOCUSIGN_OAUTH_BASE must be set explicitly")));
     }
+
+    #[test]
+    fn an_unset_port_listens_on_the_default() {
+        let config = AppConfig::from_lookup(lookup(&[("NAVIGATOR_ENV", "dev")]));
+        assert_eq!(
+            config.map(|config| config.port).ok(),
+            Some(super::DEFAULT_PORT)
+        );
+    }
+
+    /// Every pod must share one signing key, so its absence refuses the boot.
+    #[test]
+    fn a_missing_session_secret_is_refused() {
+        let pairs: Vec<_> = full_with_jwks()
+            .into_iter()
+            .filter(|(key, _)| *key != "SESSION_SECRET")
+            .collect();
+        let refused = production_invariants(lookup(&pairs)).unwrap_err();
+        assert!(refused.to_string().contains("SESSION_SECRET must be set"));
+    }
 }

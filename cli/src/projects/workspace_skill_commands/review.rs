@@ -970,6 +970,68 @@ mod tests {
             .contains("already has a pending move for a different destination"));
     }
 
+    /// A Firm move pushes the marked skill to a review branch of the Firm's
+    /// own repository and records the review it opened.
+    #[tokio::test]
+    async fn a_live_firm_move_opens_a_review_of_the_marked_skill() {
+        use crate::projects::test_forge;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_live_firm_move_opens_a_review_of_the_marked_skill"
+        )) {
+            return;
+        }
+        let forge = test_forge::TestForge::start("sample-first/rules").await;
+        forge.cache_credential();
+        let seed = forge.checkout("seed", &[("README.md", "Rules\n")]);
+        let config = std::env::var("GIT_CONFIG_GLOBAL").unwrap();
+        for name in [
+            "gpg.format",
+            "user.signingkey",
+            "user.name",
+            "user.email",
+            "commit.gpgsign",
+        ] {
+            let value = git_text(&seed, &["config", name]).unwrap();
+            git_text(&seed, &["config", "--file", &config, name, &value]).unwrap();
+        }
+        let workspace = workspace_with("synthetic-skill", SKILL, &["sample-first"]);
+        let root = workspace.path();
+        let firm = root.join(FIRM_DIRECTORY).join("sample-first");
+        git_text(&firm, &["init", "--quiet"]).unwrap();
+        git_text(&firm, &["remote", "add", "origin", &forge.remote()]).unwrap();
+        let live = || {
+            move_skill(
+                "synthetic-skill",
+                LayerTarget::Firm,
+                Some(root),
+                None,
+                None,
+                false,
+            )
+        };
+        live().await.unwrap();
+        assert_eq!(forge.titles(), ["Add the synthetic-skill Agent Skill"]);
+        let entry = ledger(root)["synthetic-skill"].clone();
+        assert_eq!(entry["review_url"], "https://forge.example.test/pulls/1");
+        let branch = format!("navigator/skill-move-{}", entry["id"].as_str().unwrap());
+        let pushed = git_text(
+            &forge.bare,
+            &["show", &format!("{branch}:skills/synthetic-skill/SKILL.md")],
+        )
+        .unwrap();
+        assert!(pushed.contains("Run the procedure."));
+        assert!(pushed.contains(entry["id"].as_str().unwrap()));
+        assert!(!test_forge::holds(
+            &forge.bare,
+            &forge.main(),
+            "skills/synthetic-skill/SKILL.md"
+        ));
+        // A repeated move reports the same review and opens no other.
+        live().await.unwrap();
+        assert_eq!(forge.titles().len(), 1);
+    }
+
     fn git_fixture(dir: &Path, files: &[(&str, &str)]) -> String {
         for (path, contents) in files {
             let path = dir.join(path);

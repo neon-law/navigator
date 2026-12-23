@@ -2591,4 +2591,207 @@ mod tests {
         assert_eq!(orientation_for(1920, 1080), "landscape");
         assert_eq!(orientation_for(1080, 1080), "square");
     }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // Each post reader and writer meets the same hidden tables.
+    async fn a_read_the_store_refuses_is_an_error_and_leaves_the_post_alone() {
+        use test_support::{hide_table, restore_table};
+        test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = PostgresDb::application().await.unwrap();
+            let (_, admin, brand) = practice(&db, "refused-reads").await;
+            let post = source(&brand, "receipts", "Receipts");
+            let id = import_source(&db, &post, Utc::now()).await.unwrap().post_id;
+            crate::social_handles::set(&db, &brand, "facebook", "synthetic")
+                .await
+                .unwrap();
+            crate::social_publications::admit(&db, id, "facebook")
+                .await
+                .unwrap();
+            let url = "https://www.facebook.com/synthetic/posts/remote-7";
+            crate::social_publications::mark_confirmed(&db, id, "facebook", "remote-7", Some(url))
+                .await
+                .unwrap();
+            let before = find_by_id(&db, id).await.unwrap();
+            let receipt = || PostReceiptMetadata {
+                kind: PostReceiptKind::Post,
+                brand: brand.clone(),
+                slug: "receipts".into(),
+                social_links: vec![PostReceiptLink {
+                    provider: "facebook".into(),
+                    account: "synthetic".into(),
+                    post_id: "remote-7".into(),
+                    permalink: url.into(),
+                }],
+            };
+            let encode = || encode_social_link(&db, id, "facebook", "remote-7", Some(url));
+
+            hide_table(&pg, "post").await;
+            assert!(find_by_id(&db, id).await.is_err());
+            restore_table(&pg, "post").await;
+            for table in ["social_handle", "social_publication"] {
+                hide_table(&pg, table).await;
+                let exported = export_receipts(&db, &brand, "receipts").await;
+                assert!(matches!(exported, Err(PostError::Db(_))));
+                let imported = import_receipts(&db, receipt()).await;
+                assert!(matches!(imported, Err(PostError::Db(_))));
+                assert!(matches!(encode().await, Err(PostError::Db(_))));
+                restore_table(&pg, table).await;
+            }
+            for table in ["brand", "person_firm_role"] {
+                hide_table(&pg, table).await;
+                let keys = manageable_brand_keys(&db, Role::Admin, admin).await;
+                assert!(matches!(keys, Err(PostError::Db(_))));
+                let cancelled = authorize_brand(&db, Role::Admin, admin, &brand).await;
+                assert!(matches!(cancelled, Err(PostError::Db(_))));
+                restore_table(&pg, table).await;
+            }
+            assert_eq!(find_by_id(&db, id).await.unwrap(), before);
+
+            // Unrecorded handles and incomplete receipts are left out of the export.
+            let exported = export_receipts(&db, &brand, "receipts").await.unwrap();
+            assert_eq!(exported.social_links, receipt().social_links);
+            sqlx::query("DELETE FROM social_handle WHERE brand_key=$1")
+                .bind(&brand)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let exported = export_receipts(&db, &brand, "receipts").await.unwrap();
+            assert!(exported.social_links.is_empty());
+            sqlx::query("UPDATE social_publication SET permalink=NULL WHERE post_id=$1")
+                .bind(id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let exported = export_receipts(&db, &brand, "receipts").await.unwrap();
+            assert!(exported.social_links.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn only_an_owner_manages_posts_of_a_brand_no_firm_owns() {
+        test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = PostgresDb::application().await.unwrap();
+            let (_, admin, _) = practice(&db, "unowned").await;
+            sqlx::query(
+                "INSERT INTO brand (name,brand_key) VALUES ('Unowned','synthetic-unowned')",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let mut post = source("synthetic-unowned", "unowned", "Unowned");
+            post.status = "scheduled";
+            post.publish_at = Utc::now() + chrono::Duration::hours(1);
+            let id = import_source(&db, &post, Utc::now()).await.unwrap().post_id;
+            assert!(matches!(
+                cancel(&db, Role::Admin, admin, id).await,
+                Err(PostError::Denied)
+            ));
+            let status = || async { find_by_id(&db, id).await.unwrap().unwrap().status };
+            assert_eq!(status().await, "scheduled");
+            cancel(&db, Role::Owner, admin, id).await.unwrap();
+            assert_eq!(status().await, "cancelled");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_import_that_loses_a_race_reports_the_change_or_updates_the_winner() {
+        test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = PostgresDb::application().await.unwrap();
+            let (_, _, brand) = practice(&db, "raced-import").await;
+            let now = Utc::now();
+            let held = async |sql: &'static str| {
+                let mut tx = pg.pool().begin().await.unwrap();
+                let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::query(sql)
+                    .bind(&brand)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                (tx, pid)
+            };
+            let (winner, pid) = held(
+                "INSERT INTO post (brand_key,slug,title,description,body_html,status,source_digest)
+                 VALUES ($1,'raced','Winner','Synthetic','<p>Winner</p>','draft','synthetic')",
+            )
+            .await;
+            let post = source(&brand, "raced", "Late source");
+            let (late, ()) = tokio::join!(import_source(&db, &post, now), async {
+                test_support::until_blocked_by(&pg, pid).await;
+                winner.commit().await.unwrap();
+            });
+            let late = late.unwrap();
+            assert_ne!(late.change, ImportChange::Created);
+            let stored = find_by_brand_slug(&db, &brand, "raced")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (stored.id, stored.title.as_str()),
+                (late.post_id, "Late source")
+            );
+            assert_eq!(slugs_for_brand(&db, &brand).await.unwrap().len(), 1);
+
+            crate::social_handles::set(&db, &brand, "facebook", "synthetic")
+                .await
+                .unwrap();
+            let (editor, pid) = held(
+                r#"UPDATE post SET social_links='[{"provider":"x","account":"synthetic"}]'
+                 WHERE brand_key=$1"#,
+            )
+            .await;
+            let metadata = PostReceiptMetadata {
+                kind: PostReceiptKind::Post,
+                brand: brand.clone(),
+                slug: "raced".into(),
+                social_links: vec![PostReceiptLink {
+                    provider: "facebook".into(),
+                    account: "synthetic".into(),
+                    post_id: "remote-7".into(),
+                    permalink: "https://www.facebook.com/synthetic/posts/remote-7".into(),
+                }],
+            };
+            let (imported, ()) = tokio::join!(import_receipts(&db, metadata), async {
+                test_support::until_blocked_by(&pg, pid).await;
+                editor.commit().await.unwrap();
+            });
+            let reason = imported.unwrap_err().to_string();
+            assert!(reason.contains("links changed during import"));
+            let links = find_by_id(&db, stored.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .social_links;
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].provider, "x");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_tiktok_destination_waits_for_its_disclosure() {
+        test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let (_, admin, brand) = practice(&db, "disclosure").await;
+            let tiktok = crate::social_accounts::SocialProvider::Tiktok;
+            connect_account(&db, admin, &brand, tiktok, "synthetic-account").await;
+            let accounts = [alias("tiktok", "synthetic-account")];
+            let mut post = source(&brand, "undisclosed", "Undisclosed");
+            post.accounts = &accounts;
+            assert!(matches!(
+                import_source(&db, &post, Utc::now()).await,
+                Err(PostError::IneligibleDestination { reason, .. })
+                    if reason == "declare tiktok_ai_generated: true or false"
+            ));
+            assert!(slugs_for_brand(&db, &brand).await.unwrap().is_empty());
+        })
+        .await;
+    }
 }

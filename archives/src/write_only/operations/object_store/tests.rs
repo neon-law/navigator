@@ -151,6 +151,7 @@ async fn interrupted_capture_fence_refuses_new_rows_and_old_filesystem_receipts(
     assert!(open(&source, &config, &local).await.is_err());
 }
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One sealed capture is replayed, uploaded, restored, then damaged.
 async fn sealed_objects_replay_without_files_or_source_and_destinations_never_read() {
     store::test_support::with_postgres(async {
         let pg = store::postgres::PostgresDb::application().await.unwrap();
@@ -198,6 +199,19 @@ async fn sealed_objects_replay_without_files_or_source_and_destinations_never_re
             parquet_count,
             "preparing a destination must not copy source Parquet again"
         );
+        // Repeating either step from its receipt answers from the sealed objects.
+        let count = source.objects.lock().unwrap().len();
+        let reused = prepare(&source, &config, "frozen-request", Some(&saved), || async {
+            panic!("a saved receipt must not reextract")
+        })
+        .await
+        .unwrap();
+        assert_eq!(reused.inventory_sha256, saved.inventory_sha256);
+        let again = prepare_destination(&source, &config, &saved, 0, 0)
+            .await
+            .unwrap();
+        assert_eq!(again.inventory_sha256, prepared.inventory_sha256);
+        assert_eq!(source.objects.lock().unwrap().len(), count);
         let target = crate::write_only::tests::CreateOnly::default();
         let acknowledged = upload(
             &source,

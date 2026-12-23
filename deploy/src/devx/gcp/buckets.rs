@@ -2276,4 +2276,37 @@ mod tests {
             "{error}"
         );
     }
+
+    #[tokio::test]
+    async fn a_malformed_answer_never_confirms_a_locked_archive() {
+        use super::super::SetupError;
+        let (_server, client) = super::super::client::answering(200, "<html>").await;
+        let lane = super::LockedLane::OffsiteArchives;
+        let bucket = "example-archive";
+        let read = super::get_bucket_metadata(&client, bucket, lane).await;
+        assert!(matches!(
+            read,
+            Err(SetupError::Json {
+                what: "locked archive bucket metadata",
+                ..
+            })
+        ));
+        let locked = super::lock_locked_policy(&client, bucket, "1", lane).await;
+        assert!(matches!(
+            locked,
+            Err(SetupError::Json {
+                what: "lock retention policy response",
+                ..
+            })
+        ));
+        let owned =
+            super::verify_locked_archive_project(&client, bucket, "example-archives", lane).await;
+        assert!(matches!(
+            owned,
+            Err(SetupError::Json {
+                what: "archive project bucket listing",
+                ..
+            })
+        ));
+    }
 }

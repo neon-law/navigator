@@ -1623,6 +1623,42 @@ mod tests {
         );
         Ok(())
     }
+
+    /// An open Project is not exported, so a deployment with nothing closed is a complete run.
+    #[test]
+    fn a_backfill_with_nothing_closed_succeeds_with_an_empty_report() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _credentials = runtime.block_on(CREDENTIALS_ENV_LOCK.lock());
+        let receipts = tempfile::tempdir().unwrap();
+        private_dir(receipts.path());
+        let (server, _login) = runtime.block_on(async {
+            let server = MockServer::start().await;
+            let login = LoginFile::host(&server.uri());
+            Mock::given(method("GET"))
+                .and(path("/app/api/project-lifecycle"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"code": "open-matter", "firm_id": null, "status": "open"}
+                ])))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/app/api/projects"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+                .mount(&server)
+                .await;
+            (server, login)
+        });
+        backfill_closed(&server.uri(), receipts.path()).unwrap();
+        let report = std::fs::read_dir(receipts.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(report.path()).unwrap(), b"[]");
+    }
 }
 
 #[cfg(test)]

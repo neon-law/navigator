@@ -1050,4 +1050,212 @@ mod door_tests {
         })
         .await;
     }
+
+    fn cookie_form(method: Method, uri: &str, body: &str, token: &str) -> Request {
+        let mut request = form(method, uri, body);
+        request.headers_mut().insert(
+            header::COOKIE,
+            format!("{SESSION_COOKIE_NAME}={token}").parse().unwrap(),
+        );
+        request
+    }
+
+    async fn codes(pg: &store::postgres::PostgresDb) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM mcp_authorization_code")
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+    }
+
+    /// A signed-in lawyer grants ChatGPT only what they may reach: access an
+    /// administrator withdrew, or a Project they are not on, issues no code.
+    #[tokio::test]
+    async fn consent_issues_no_code_without_access_to_navigator_and_the_project() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (_, lawyer) = store::test_support::seed_firm_with_new_brand(&db, "consent").await;
+            let app = crate::test_support::app_state(db).await;
+            let o = OAuth::new(&app, ISSUER);
+            let routes = o.routes().layer(CookieManagerLayer::new());
+            let mut session = SessionData::fresh("synthetic", store::persons::Role::Admin);
+            session.person_id = Some(lawyer);
+            let token = o.app.sessions.encode(&session);
+            let csrf = session.csrf_token.clone();
+            let uri = authorize_uri(&o.resource);
+            let send = |method: Method, body: String| {
+                routes
+                    .clone()
+                    .oneshot(cookie_form(method, &uri, &body, &token))
+            };
+
+            let malformed = send(Method::POST, format!("csrf={csrf}&project=not-a-uuid"));
+            assert_eq!(malformed.await.unwrap().status(), StatusCode::BAD_REQUEST);
+            let foreign = send(
+                Method::POST,
+                format!("csrf={csrf}&project={}", Uuid::now_v7()),
+            );
+            assert_eq!(foreign.await.unwrap().status(), StatusCode::FORBIDDEN);
+            let forged = send(Method::POST, "csrf=forged".into());
+            assert_eq!(forged.await.unwrap().status(), StatusCode::FORBIDDEN);
+
+            store::mcp_authorization_codes::set_access(lawyer, false)
+                .await
+                .unwrap();
+            let withdrawn = send(Method::GET, String::new()).await.unwrap();
+            assert_eq!(withdrawn.status(), StatusCode::FORBIDDEN);
+            let page = to_bytes(withdrawn.into_body(), 4096).await.unwrap();
+            assert!(String::from_utf8_lossy(&page).contains("request Navigator access"));
+            store::mcp_authorization_codes::set_access(lawyer, true)
+                .await
+                .unwrap();
+
+            store::test_support::hide_table(&pg, "project_list").await;
+            let unread = send(Method::GET, String::new()).await.unwrap();
+            assert_eq!(unread.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let unread = send(
+                Method::POST,
+                format!("csrf={csrf}&project={}", Uuid::now_v7()),
+            );
+            assert_eq!(
+                unread.await.unwrap().status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            store::test_support::restore_table(&pg, "project_list").await;
+            store::test_support::refuse_writes(&pg, "mcp_authorization_code").await;
+            let unsaved = send(Method::POST, format!("csrf={csrf}")).await.unwrap();
+            assert_eq!(unsaved.status(), StatusCode::SERVICE_UNAVAILABLE);
+            store::test_support::accept_writes(&pg, "mcp_authorization_code").await;
+            assert_eq!(codes(&pg).await, 0);
+        })
+        .await;
+    }
+
+    /// A connector token ends with the person it names, and a store that
+    /// cannot answer asks for a retry instead of admitting the caller.
+    #[tokio::test]
+    async fn a_connector_token_signs_in_only_a_current_person() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (_, lawyer) = store::test_support::seed_firm_with_new_brand(&db, "token").await;
+            let app = crate::test_support::app_state(db).await;
+            let o = OAuth::new(&app, ISSUER);
+            let door = Router::new()
+                .route(
+                    "/app/mcp",
+                    any(|request: Request| async move {
+                        request
+                            .extensions()
+                            .get::<SessionData>()
+                            .and_then(|session| session.person_id)
+                            .map(|person| person.to_string())
+                            .unwrap_or_default()
+                    }),
+                )
+                .layer(axum::middleware::from_fn_with_state(
+                    o.clone(),
+                    authenticate,
+                ));
+            let send = |person: Uuid, issued: i64| {
+                let token = Token {
+                    scope: SCOPE.into(),
+                    project: None,
+                    aud: o.resource.clone(),
+                    person,
+                    authenticated_at_micros: issued,
+                    exp: now_unix_secs() + 60,
+                };
+                let bytes = serde_json::to_vec(&token).unwrap();
+                let bearer = o.app.sessions.encode_signed_bytes(&bytes);
+                let request = Request::builder()
+                    .uri("/app/mcp")
+                    .header(header::HOST, HOST)
+                    .header(header::AUTHORIZATION, format!("Bearer {PREFIX}{bearer}"))
+                    .body(Body::empty())
+                    .unwrap();
+                door.clone().oneshot(request)
+            };
+            let now = now_unix_secs() * 1_000_000;
+            let current = send(lawyer, now).await.unwrap();
+            assert_eq!(current.status(), StatusCode::OK);
+            let body = to_bytes(current.into_body(), 64).await.unwrap();
+            assert_eq!(body, lawyer.to_string());
+            let removed = send(Uuid::now_v7(), now).await.unwrap();
+            assert_eq!(removed.status(), StatusCode::UNAUTHORIZED);
+            let unreadable = send(lawyer, i64::MAX).await.unwrap();
+            assert_eq!(unreadable.status(), StatusCode::SERVICE_UNAVAILABLE);
+            sqlx::query("UPDATE person SET sessions_revoked_at=now() WHERE id=$1")
+                .bind(lawyer)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let revoked = send(lawyer, now - 60_000_000).await.unwrap();
+            assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+        })
+        .await;
+    }
+
+    /// Firm access follows the current membership and role, and an unreadable
+    /// authority table is a retry, never an admission.
+    #[tokio::test]
+    async fn firm_access_ends_with_membership_role_or_session() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "firm-one").await;
+            let subject = format!("synthetic-subject-{}", Uuid::new_v4());
+            store::persons::link_oidc_subject(&db, admin, &subject)
+                .await
+                .unwrap();
+            let o = firm_oauth(db).await;
+            let door = Router::new()
+                .route("/app/mcp", any(|| async { "reached" }))
+                .layer(axum::middleware::from_fn_with_state(
+                    o.clone(),
+                    authenticate,
+                ));
+            let status = |scope: &str| {
+                let request = Request::builder()
+                    .uri("/app/mcp")
+                    .header(header::HOST, HOST)
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", firm_bearer(&subject, firm, scope, &o.resource)),
+                    )
+                    .body(Body::empty())
+                    .unwrap();
+                let door = door.clone();
+                async move { door.oneshot(request).await.unwrap().status() }
+            };
+            assert_eq!(status("navigator:admin").await, StatusCode::OK);
+            for table in ["person", "person_firm_role"] {
+                store::test_support::hide_table(&pg, table).await;
+                let refused = status("navigator:admin").await;
+                store::test_support::restore_table(&pg, table).await;
+                assert_eq!(refused, StatusCode::SERVICE_UNAVAILABLE);
+            }
+            sqlx::query("UPDATE person SET sessions_revoked_at=now() WHERE id=$1")
+                .bind(admin)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(status("navigator:lawyer").await, StatusCode::UNAUTHORIZED);
+            // A role change revokes sessions too, so the revocation is lifted last.
+            for change in [
+                "UPDATE person SET role='lawyer' WHERE id=$1",
+                "UPDATE person SET sessions_revoked_at=NULL WHERE id=$1",
+            ] {
+                sqlx::query(change)
+                    .bind(admin)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(status("navigator:lawyer").await, StatusCode::OK);
+            assert_eq!(status("navigator:admin").await, StatusCode::FORBIDDEN);
+        })
+        .await;
+    }
 }

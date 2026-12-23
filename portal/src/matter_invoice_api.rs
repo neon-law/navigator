@@ -2881,4 +2881,259 @@ mod tests {
         })
         .await;
     }
+
+    /// A Stripe invoice raised elsewhere joins one matter's ledger once, only
+    /// when it is issued, and stays off the client's page.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn importing_from_stripe_admits_one_issued_invoice_for_one_matter() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = StripeBase::set(&server.uri());
+            mount(
+                &server,
+                "GET",
+                "/v1/account",
+                200,
+                serde_json::json!({"id": "acct_sample"}),
+            )
+            .await;
+            let (state, kms, project, firm, lawyer_id) = stripe_matter().await;
+            for (id, status) in [("in_unissued", "draft"), ("in_issued", "open")] {
+                mount(
+                    &server,
+                    "GET",
+                    &format!("/v1/invoices/{id}"),
+                    200,
+                    stripe_invoice_body(id, status, 4_200),
+                )
+                .await;
+            }
+            let import = |project: Uuid, id: &str, operating: bool| {
+                import_stripe(
+                    State(state.clone()),
+                    lawyer_session(lawyer_id),
+                    kms.clone(),
+                    Path(project),
+                    Json(StripeImport {
+                        external_id: format!(" {id} "),
+                        operating,
+                    }),
+                )
+            };
+            // No trust route covers this matter, so trust has no account to read.
+            let response = import(project, "in_issued", false).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let response = import(project, "in_unissued", true).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                matter_invoices::for_stripe_account("acct_sample", "in_unissued")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            let response = import(project, "in_issued", true).await.unwrap();
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let saved = matter_invoices::for_stripe_account("acct_sample", "in_issued")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.project_id, project);
+            assert_eq!(saved.amount_cents, 4_200);
+            assert_eq!(saved.status, Status::Sent);
+            assert!(!saved.client_visible);
+
+            let other = store::test_support::seed_project_on_firm(
+                &state.application_store,
+                Some(firm),
+                "another matter",
+            )
+            .await
+            .id;
+            store::participation::add_participant(
+                &state.application_store,
+                &store::participation::AddParticipantCommand {
+                    project_id: other,
+                    person_id: lawyer_id,
+                    dri: store::participation::DriRequest::Designate(
+                        store::projects::DriSide::Lawyer,
+                    ),
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+            let response = import(other, "in_issued", true).await.unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+        })
+        .await;
+    }
+
+    async fn stripe_posts(server: &wiremock::MockServer) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .count()
+    }
+
+    /// An approval covers one total for one day: a changed balance, an expired
+    /// approval, or a different account sends nothing.
+    #[tokio::test]
+    async fn an_approved_send_stops_when_stripe_no_longer_matches_the_review() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = StripeBase::set(&server.uri());
+            mount(
+                &server,
+                "GET",
+                "/v1/account",
+                200,
+                serde_json::json!({"id": "acct_sample"}),
+            )
+            .await;
+            mount(
+                &server,
+                "GET",
+                "/v1/events",
+                200,
+                serde_json::json!({"data": [], "has_more": false}),
+            )
+            .await;
+            let (state, Extension(kms), project, firm, lawyer) = stripe_matter().await;
+            let store = &state.application_store;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let dispatch = |id: Uuid, approved_at| {
+                dispatch_to_stripe(store, kms.as_ref(), project, id, Some(approved_at))
+            };
+
+            let differs = operating_draft(project, firm, lawyer, "in_changed").await;
+            let expired = operating_draft(project, firm, lawyer, "in_expired").await;
+            let settled = operating_draft(project, firm, lawyer, "in_zero").await;
+            sqlx::query("UPDATE matter_invoice SET amount_cents=0 WHERE id=$1")
+                .bind(settled)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            for (id, status, total) in [
+                ("in_changed", "draft", 9_999),
+                ("in_expired", "open", 2_500),
+                ("in_zero", "paid", 0),
+            ] {
+                mount(
+                    &server,
+                    "GET",
+                    &format!("/v1/invoices/{id}"),
+                    200,
+                    stripe_invoice_body(id, status, total),
+                )
+                .await;
+            }
+            assert!(matches!(
+                dispatch(differs, Utc::now()).await,
+                Err(InvoiceError::Ledger(MatterInvoiceError::Conflict(message)))
+                    if message.contains("differs from the reviewed invoice")
+            ));
+            assert!(matches!(
+                dispatch(expired, Utc::now() - chrono::TimeDelta::hours(24)).await,
+                Err(InvoiceError::Ledger(MatterInvoiceError::Conflict(message)))
+                    if message.contains("approval expired")
+            ));
+            assert_eq!(dispatch(settled, Utc::now()).await.unwrap(), Some(false));
+
+            sqlx::query("UPDATE matter_invoice SET stripe_account_id='acct_former' WHERE id=$1")
+                .bind(expired)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(matches!(
+                dispatch(expired, Utc::now()).await,
+                Err(InvoiceError::DestinationChanged)
+            ));
+            let trust = matter_invoices::find(project, expired)
+                .await
+                .unwrap()
+                .unwrap();
+            let trust = MatterInvoice {
+                destination: Some("trust".into()),
+                ..trust
+            };
+            let mut key = None;
+            assert!(matches!(
+                client_for(store, kms.as_ref(), &mut key, project, &trust).await,
+                Err(InvoiceError::DestinationChanged)
+            ));
+            assert_eq!(stripe_posts(&server).await, 0);
+        })
+        .await;
+    }
+
+    /// One request ID names one draft: repeating it with other lines, or after
+    /// the Firm's Stripe account changed, refuses instead of rewriting it.
+    #[tokio::test]
+    async fn a_repeated_draft_request_keeps_its_first_total_and_account() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = StripeBase::set(&server.uri());
+            mount(
+                &server,
+                "GET",
+                "/v1/account",
+                200,
+                serde_json::json!({"id": "acct_sample"}),
+            )
+            .await;
+            let (state, Extension(kms), project, firm, lawyer) = stripe_matter().await;
+            let client = store::persons::create(
+                &state.application_store,
+                &store::persons::NewPerson::new("Sample Client", "repeat-client@example.test"),
+            )
+            .await
+            .unwrap();
+            store::projects::add_participation(
+                &state.application_store,
+                project,
+                client.id,
+                "client",
+            )
+            .await
+            .unwrap();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let first = operating_draft(project, firm, lawyer, "in_first").await;
+            let request: Uuid =
+                sqlx::query_scalar("SELECT request_id FROM matter_invoice WHERE id=$1")
+                    .bind(first)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            let again = base_input(serde_json::json!({"request_id": request}));
+            assert!(matches!(
+                draft(&state, kms.as_ref(), project, lawyer, &again).await,
+                Err(InvoiceError::Ledger(MatterInvoiceError::Conflict(message)))
+                    if message == "request id"
+            ));
+            sqlx::query("UPDATE matter_invoice SET stripe_account_id='acct_former' WHERE id=$1")
+                .bind(first)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(matches!(
+                draft(&state, kms.as_ref(), project, lawyer, &again).await,
+                Err(InvoiceError::DestinationChanged)
+            ));
+            let kept = matter_invoices::find(project, first)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(kept.amount_cents, 2_500);
+            assert_eq!(stripe_posts(&server).await, 0);
+        })
+        .await;
+    }
 }

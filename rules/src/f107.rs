@@ -1280,4 +1280,18 @@ mod tests {
         }
         assert_eq!(super::SignerDelivery::parse("courier"), None);
     }
+
+    #[test]
+    fn a_block_helper_and_an_unclosed_token_are_not_signature_placeholders() {
+        let found = super::signature_placeholders("{{#if a.b}} {{client.signature}} {{client.da");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].field, "signature");
+        assert_eq!(super::people_signer_binding("people__heirs.0.phone"), None);
+        assert_eq!(super::people_signer_binding("person__heir.0.name"), None);
+        assert_eq!(
+            super::people_signer_binding("people__heirs.1.name"),
+            Some(("people__heirs", 1, "name"))
+        );
+        assert!(!super::declares_signing_state("No frontmatter here.\n"));
+    }
 }

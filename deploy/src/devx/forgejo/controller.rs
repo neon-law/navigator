@@ -2206,4 +2206,55 @@ mod tests {
         drop(controller);
         drop(server_runtime);
     }
+
+    /// Discovery reads past a full page, and one repository whose runs cannot be read does not hide the others.
+    #[test]
+    fn discovery_follows_a_full_page_and_an_unreadable_repository_is_skipped() {
+        use wiremock::matchers::{path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            let page = |names: Vec<String>| {
+                let rows: Vec<Value> = names
+                    .iter()
+                    .map(|name| json!({"full_name": name, "private": true}))
+                    .collect();
+                ResponseTemplate::new(200).set_body_json(json!({ "data": rows }))
+            };
+            let full = (0..50).map(|index| format!("o/r{index}")).collect();
+            for (number, names) in [("1", full), ("2", vec!["o/last".to_string()])] {
+                Mock::given(path("/api/v1/repos/search"))
+                    .and(query_param("page", number))
+                    .respond_with(page(names))
+                    .mount(&server)
+                    .await;
+            }
+            Mock::given(path("/api/v1/repos/o/last/actions/runs"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"workflow_runs": [
+                        {"status": "waiting"},
+                        {"id": 9, "status": "waiting", "index_in_repo": 1, "event": "push"}
+                    ]})),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(wiremock::matchers::any())
+                .respond_with(ResponseTemplate::new(500))
+                .with_priority(9)
+                .mount(&server)
+                .await;
+            server
+        });
+        let mut controller = idle_controller(&server.uri());
+        controller.observe();
+        assert_eq!(controller.observer.watched.len(), 51);
+        assert!(controller.observer.watched.contains("o/last"));
+        assert_eq!(
+            controller.observer.queued.iter().collect::<Vec<_>>(),
+            [&("o/last".to_string(), 9)]
+        );
+        drop(controller);
+        drop(server_runtime);
+    }
 }

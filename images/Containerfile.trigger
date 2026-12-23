@@ -51,6 +51,7 @@ COPY store             store
 COPY repos             repos
 COPY cli               cli
 COPY deploy            deploy
+COPY desktop           desktop
 COPY scorpio           scorpio
 COPY LICENSE        LICENSE
 COPY LICENSE-MIT    LICENSE-MIT

@@ -715,4 +715,36 @@ mod tests {
         });
         assert_eq!(rendered, "Fee $500; {{open");
     }
+
+    #[test]
+    fn a_skill_with_unreadable_frontmatter_or_an_open_token_is_reported_or_kept() {
+        assert!(matches!(
+            parse("---\nname: [unclosed\n---\nBody.\n"),
+            Err(ProjectSkillError::InvalidYaml(_))
+        ));
+        let rendered = super::render_assumptions("Rate {{rate}} of {{open", |key| {
+            (key == "rate").then(|| "5%".to_string())
+        });
+        assert_eq!(rendered, "Rate 5% of {{open");
+    }
+
+    #[test]
+    fn the_catalog_reads_only_the_markdown_the_filter_admits() {
+        let dir = tempfile::tempdir().unwrap();
+        let skills = dir.path().join("skills/nv");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::write(skills.join("estates.md"), ESTATES).unwrap();
+        std::fs::write(skills.join("notes.txt"), "not a skill").unwrap();
+        // The filter's excluded name is never parsed, so it is never malformed.
+        std::fs::write(skills.join("README.md"), "no frontmatter").unwrap();
+        let filter = DefaultFileFilter {
+            excluded_names: vec!["README.md".to_string()],
+            ..DefaultFileFilter::default()
+        };
+        assert!(catalog_violations(dir.path(), &filter).unwrap().is_empty());
+        std::fs::write(skills.join("broken.md"), "no frontmatter").unwrap();
+        let found = catalog_violations(dir.path(), &filter).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, MALFORMED_CODE);
+    }
 }

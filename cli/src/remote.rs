@@ -50,13 +50,21 @@ pub fn resolve(host: Option<&str>) -> Result<(String, String)> {
         creds = credentials::load(&default_credentials_path())?;
     }
     let base = resolve_base(host, &creds)?;
-    let cred: &HostCredential = creds
-        .get(&base)
-        .ok_or_else(|| anyhow!("not logged in to {base} — run `navigator site login --host …`"))?;
+    let cred: &HostCredential = creds.get(&base).ok_or_else(|| NotLoggedIn(base.clone()))?;
     if cred.is_expired(now_secs()) {
         return Err(UploadSessionExpired(base).into());
     }
     Ok((base, cred.token.clone()))
+}
+
+/// No stored login for this deployment.
+#[derive(Debug, thiserror::Error)]
+#[error("not logged in to {0} — run `navigator site login --host …`")]
+struct NotLoggedIn(String);
+
+/// Whether signing in would resolve `error`: no stored login, or an expired one.
+pub(crate) fn needs_sign_in(error: &anyhow::Error) -> bool {
+    error.is::<NotLoggedIn>() || error.is::<UploadSessionExpired>()
 }
 
 /// Return only a current login keyed to this manifest host. Validation must
@@ -17241,6 +17249,146 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// Without a checkout a reslug still sets the folder its new slug names;
+    /// with one, a local move that cannot finish puts the live slug back.
+    #[tokio::test]
+    async fn a_reslug_settles_the_live_folder_or_restores_the_live_slug() {
+        use crate::projects::test_forge;
+        let server = MockServer::start().await;
+        let project = Uuid::from_u128(1);
+        let asset = Uuid::from_u128(2);
+        test_forge::document(&server, project, asset, "Discovery/a.pdf", b"synthetic").await;
+        let route = format!("/app/api/projects/{project}/documents/{asset}");
+        let patched = |status: u16| {
+            Mock::given(method("PATCH"))
+                .and(path(route.clone()))
+                .respond_with(ResponseTemplate::new(status).set_body_json(
+                serde_json::json!({"slug": "a.pdf", "previous_slug": "b.pdf", "dry_run": false}),
+            ))
+        };
+        let client = DocumentClient::for_check_tests(server.uri(), project);
+        let settle = |target: &'static str, dir: Option<std::path::PathBuf>| {
+            let client = &client;
+            async move {
+                super::complete_reslug_checkout(client, asset, "a.pdf", target, dir.as_deref())
+                    .await
+            }
+        };
+        let bodies = || async {
+            let requests = server.received_requests().await.unwrap();
+            requests
+                .iter()
+                .filter(|request| request.method.as_str() == "PATCH")
+                .map(|request| request.body_json().unwrap())
+                .collect::<Vec<serde_json::Value>>()
+        };
+        settle("b.pdf", None).await.unwrap();
+        assert!(bodies().await.is_empty());
+        let restored = patched(200).mount_as_scoped(&server).await;
+        settle("Discovery/a.pdf", None).await.unwrap();
+        assert_eq!(bodies().await, [serde_json::json!({"folder": "Discovery"})]);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("blobs")).unwrap();
+        for name in ["a", "b"] {
+            let pointer = dir.path().join(format!("blobs/{name}.pdf.yaml"));
+            std::fs::write(pointer, "pointer").unwrap();
+        }
+        let checkout = || Some(dir.path().to_path_buf());
+        let error = settle("b.pdf", checkout()).await.unwrap_err();
+        assert!(error.to_string().contains("live identity was restored"));
+        assert_eq!(bodies().await[1]["slug"], "a.pdf");
+        drop(restored);
+        patched(500).mount(&server).await;
+        let error = settle("b.pdf", checkout()).await.unwrap_err();
+        assert!(error.to_string().contains("could not be restored"));
+        assert!(dir.path().join("blobs/a.pdf.yaml").is_file());
+    }
+
+    /// A live reslug, and then a retirement, each land the matching Pointer
+    /// change through a review of the Project checkout they ran in.
+    #[tokio::test]
+    async fn a_live_document_edit_lands_its_pointer_change_from_the_checkout() {
+        use crate::projects::{test_forge, test_login};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_live_document_edit_lands_its_pointer_change_from_the_checkout"
+        )) {
+            return;
+        }
+        let forge = test_forge::TestForge::start("firm/sample").await;
+        let project = Uuid::from_u128(1);
+        let asset = Uuid::from_u128(2);
+        let (site, _login) =
+            test_login::site(serde_json::json!([{"id": project, "code": "sample"}])).await;
+        test_forge::bind(&site, project, "sample", &forge.remote()).await;
+        let live = test_forge::document(&site, project, asset, "old.pdf", b"synthetic").await;
+        let document = format!("/app/api/projects/{project}/documents/{asset}");
+        let moved = live.clone();
+        Mock::given(method("PATCH"))
+            .and(path(document.clone()))
+            .respond_with(move |request: &wiremock::Request| {
+                let body: serde_json::Value = request.body_json().unwrap();
+                let slug = body["slug"].as_str().unwrap();
+                if body["dry_run"] == false {
+                    slug.clone_into(&mut moved.lock().unwrap());
+                }
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "slug": slug, "previous_slug": "old.pdf", "dry_run": body["dry_run"]
+                }))
+            })
+            .mount(&site)
+            .await;
+        let retired = live.clone();
+        Mock::given(method("POST"))
+            .and(path(format!("{document}/delete")))
+            .respond_with(move |_: &wiremock::Request| {
+                retired.lock().unwrap().clear();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"changed": true}))
+            })
+            .mount(&site)
+            .await;
+        let manifest = format!(
+            "version: \"{}\"\nproject:\n  host: {}\n  name: sample\n",
+            env!("CARGO_PKG_VERSION"),
+            site.uri()
+        );
+        let root = forge.checkout("sample", &[("navigator.yaml", &manifest)]);
+        crate::projects::document_check::run(&root, false, false)
+            .await
+            .unwrap();
+        for args in [
+            vec!["add", "-A"],
+            vec!["commit", "--quiet", "-m", "File"],
+            vec!["push", "--quiet", "origin", "main"],
+        ] {
+            crate::projects::lifecycle::git_text(&root, &args).unwrap();
+        }
+        let base = site.uri();
+        let host = Some(base.as_str());
+        let on_main = |path: &str| test_forge::holds(&forge.bare, &forge.main(), path);
+        let reslug = |code: &'static str| {
+            super::document_reslug(host, code, asset, "new.pdf", &root, false, false)
+        };
+        assert_eq!(reslug("sample").await, ExitCode::SUCCESS);
+        assert!(on_main("blobs/new.pdf.yaml") && !on_main("blobs/old.pdf.yaml"));
+        assert_eq!(forge.titles(), ["Move Project document Pointer"]);
+
+        // The Pointer branch is not current main, so a second edit waits.
+        assert_ne!(reslug("sample").await, ExitCode::SUCCESS);
+        for args in [
+            vec!["checkout", "--quiet", "main"],
+            vec!["pull", "--quiet", "--ff-only", "origin", "main"],
+        ] {
+            crate::projects::lifecycle::git_text(&root, &args).unwrap();
+        }
+        std::env::set_current_dir(&root).unwrap();
+        let retire = || super::document_retire(host, "sample", asset, false, true, false);
+        assert_eq!(retire().await, ExitCode::SUCCESS);
+        assert!(!on_main("blobs/new.pdf.yaml"));
+        assert_eq!(forge.titles()[1], "Remove retired Project document Pointer");
     }
 
     #[tokio::test]

@@ -504,4 +504,25 @@ mod tests {
         // No `+` or `/`.
         assert!(!a.contains('+') && !a.contains('/'));
     }
+
+    /// A seed session reaches only its one route; a document session carries
+    /// no seed models at all.
+    #[test]
+    fn a_seed_scope_reaches_only_its_own_endpoint() {
+        let seed = super::SessionScope::Seed(super::SeedScope {
+            endpoint: "/app/api/seed".into(),
+            models: Vec::new(),
+            project_code: "sample".into(),
+            dry_run_only: true,
+        });
+        assert!(seed.allows_request("POST", "/app/api/seed"));
+        assert!(!seed.allows_request("GET", "/app/api/seed"));
+        assert!(!seed.allows_request("POST", "/app/api/projects"));
+        assert!(seed.as_seed().is_some_and(|scope| scope.dry_run_only));
+        let document = super::SessionScope::Document(super::DocumentScope {
+            project_id: uuid::Uuid::now_v7(),
+            project_code: "sample".into(),
+        });
+        assert!(document.as_seed().is_none());
+    }
 }

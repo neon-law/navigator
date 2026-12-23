@@ -739,4 +739,56 @@ pub(crate) mod tests {
         })
         .await;
     }
+
+    /// A form without its browser token, or a write the store refuses, saves
+    /// no expense and tells the lawyer.
+    #[tokio::test]
+    async fn a_forged_unreadable_or_refused_expense_is_not_recorded() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) =
+                lawyer_on_matter(&db, "refused expense", "refused-expense@example.com").await;
+            let state = admin_state(db.clone()).await;
+            let csrf = session.csrf_token.clone();
+            let key = Uuid::now_v7().to_string();
+            let post = |token: String| {
+                let (state, session) = (state.clone(), session.clone());
+                let (code, key) = (project.code.clone(), key.clone());
+                async move {
+                    let fields = [
+                        ("_csrf", token.as_str()),
+                        ("key", key.as_str()),
+                        ("project", code.as_str()),
+                        ("day", "2026-12-01"),
+                        ("amount", "270.00"),
+                        ("payee", "Synthetic Clerk"),
+                        ("category", "court_filing_fee"),
+                        ("description", "Filing fee"),
+                    ];
+                    let form = multipart(&fields, Some(b"%PDF-1.7\nsynthetic\n%%EOF")).await;
+                    create(
+                        State(state),
+                        Cookies::default(),
+                        Some(Extension(session)),
+                        None,
+                        form,
+                    )
+                    .await
+                }
+            };
+            store::test_support::refuse_writes(&pg, "project_costs").await;
+            let refused = post(csrf.clone()).await;
+            store::test_support::accept_writes(&pg, "project_costs").await;
+            assert!(location(&refused).contains("error=The%20expense%20was%20not%20saved"));
+            store::test_support::hide_table(&pg, "project_list").await;
+            let unread = post(csrf).await;
+            store::test_support::restore_table(&pg, "project_list").await;
+            assert_eq!(unread.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM project_costs")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(recorded, 0);
+        })
+        .await;
+    }
 }

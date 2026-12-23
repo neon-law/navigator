@@ -341,4 +341,122 @@ mod tests {
             DocumentPointer::from_yaml(&raw).unwrap()
         );
     }
+
+    /// A move is proposed only on the owning Firm's own repository: a Project
+    /// with none, or with another Firm's, is refused before any forge call.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One Project walks from no repository to a settled Pointer.
+    async fn a_move_needs_the_owning_firms_recorded_repository() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, admin) = store::test_support::seed_firm_with_new_brand(&db, "mover").await;
+            let project = store::test_support::seed_project_on_firm(&db, Some(firm), "Move").await;
+            store::projects::add_participation(&db, project.id, admin, "lawyer")
+                .await
+                .unwrap();
+            let mut session = SessionData::fresh("synthetic", store::persons::Role::Admin);
+            session.person_id = Some(admin);
+            let asset = store::test_support::seed_body_asset(&db, b"synthetic memo").await;
+            sqlx::query("UPDATE asset SET project_id=$1, slug='memo.pdf', filename='memo.pdf', kind='memo' WHERE id=$2")
+                .bind(project.id)
+                .bind(asset)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let slug = store::firms::find_by_id(&db, firm)
+                .await
+                .unwrap()
+                .unwrap()
+                .slug;
+            let forge = wiremock::MockServer::start().await;
+            let identity = tempfile::tempdir().unwrap();
+            let directory = identity.path().join(firm.to_string());
+            std::fs::create_dir_all(&directory).unwrap();
+            let now = crate::session::now_unix_secs();
+            let claims = serde_json::json!({
+                "iss": "fixture", "sub": "fixture-workload", "aud": "forge-test",
+                "iat": now, "exp": now + 600
+            });
+            let projected = URL_SAFE_NO_PAD.encode(claims.to_string());
+            std::fs::write(
+                directory.join("token"),
+                format!("fixture.{projected}.fixture"),
+            )
+            .unwrap();
+            let binding = serde_json::json!({
+                "origin": forge.uri(), "issuer": "fixture", "subject": "fixture-workload",
+                "audience": "forge-test"
+            });
+            std::fs::write(directory.join("binding.json"), binding.to_string()).unwrap();
+            // Nextest runs each test in its own process.
+            std::env::set_var(
+                cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV,
+                forge.uri(),
+            );
+            std::env::set_var(
+                cloud::forgejo_organization::FORGEJO_IDENTITY_DIR,
+                identity.path(),
+            );
+            let state = crate::expense_forms::tests::admin_state(db.clone()).await;
+            let propose = || {
+                submit(
+                    State(state.clone()),
+                    Path((project.code.clone(), asset)),
+                    Some(Extension(session.clone())),
+                    Form(MoveForm {
+                        from: Folder::from(MatterFolder::for_kind("memo"))
+                            .as_str()
+                            .to_string(),
+                        folder: "Engagement".into(),
+                    }),
+                )
+            };
+            for repository in [None, Some(format!("{}/another-firm/x", forge.uri()))] {
+                sqlx::query("UPDATE project SET repository_url=$2 WHERE id=$1")
+                    .bind(project.id)
+                    .bind(repository)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                assert_eq!(propose().await.unwrap_err().0, StatusCode::CONFLICT);
+                assert!(forge.received_requests().await.unwrap().is_empty());
+            }
+            // The Firm's own repository is asked; one that does not answer is a retry.
+            sqlx::query("UPDATE project SET repository_url=$2 WHERE id=$1")
+                .bind(project.id)
+                .bind(format!("{}/{slug}/{}", forge.uri(), project.code))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            // A Pointer the repository no longer holds has changed under the lawyer.
+            assert_eq!(propose().await.unwrap_err().0, StatusCode::CONFLICT);
+            wiremock::Mock::given(wiremock::matchers::any())
+                .respond_with(wiremock::ResponseTemplate::new(500))
+                .mount(&forge)
+                .await;
+            assert_eq!(
+                propose().await.unwrap_err().0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            // A Pointer already in the chosen folder opens no proposal.
+            forge.reset().await;
+            let sha = store::assets::find_by_id(&db, asset)
+                .await
+                .unwrap()
+                .unwrap()
+                .sha256_hex;
+            let pointer = format!("kind: memo\nfolder: Engagement\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {asset}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {sha}\n  size_bytes: 14\n");
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(pointer))
+                .mount(&forge)
+                .await;
+            let moved = propose().await.unwrap();
+            assert_eq!(moved.status(), StatusCode::SEE_OTHER);
+            let page = crate::expense_forms::tests::location(&moved);
+            assert!(page.contains("already%20names") || page.contains("already+names"));
+            let requests = forge.received_requests().await.unwrap();
+            assert!(requests.iter().all(|request| request.method.as_str() == "GET"));
+        })
+        .await;
+    }
 }

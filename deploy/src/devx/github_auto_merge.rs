@@ -851,4 +851,28 @@ mod tests {
         std::env::remove_var("NAVIGATOR_GITHUB_API_BASE");
         drop(server);
     }
+
+    /// A refused or unreadable answer to the arming request is an error, so the pull request is never merged in its
+    /// place, and a failed look at the App's run says only that the lookup failed.
+    #[tokio::test]
+    async fn an_unreadable_answer_never_arms_or_merges() {
+        for (status, text) in [(502, "returned 502"), (200, "decode GitHub response")] {
+            let server = MockServer::start().await;
+            mount_pull(&server, pull(&serde_json::json!({}))).await;
+            mount_merge(&server).await;
+            Mock::given(method("POST"))
+                .and(path("/graphql"))
+                .respond_with(ResponseTemplate::new(status).set_body_string("<html>"))
+                .mount(&server)
+                .await;
+            let client = GitHubClient::for_test(&server.uri(), REPO);
+            let error = auto_merge(&client, 7).await.unwrap_err();
+            assert!(error.to_string().contains(text));
+            assert_eq!(merge_requests(&server).await, 0);
+            assert_eq!(
+                automerge_run_diagnosis(&client, "abc").await,
+                "the `automerge` run lookup failed"
+            );
+        }
+    }
 }

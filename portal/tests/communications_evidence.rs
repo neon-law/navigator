@@ -41,6 +41,12 @@ async fn person(db: &ApplicationStore, email: &str, role: Role) -> Person {
     .unwrap()
 }
 
+fn session_token(person: &Person) -> String {
+    let mut session = portal::SessionData::fresh("synthetic-communications", person.role);
+    session.person_id = Some(person.id);
+    SessionStore::new(portal::test_support::TEST_SESSION_KEY).encode(&session)
+}
+
 impl Fixture {
     async fn new() -> Self {
         let db = ApplicationStore::uninitialized();
@@ -96,9 +102,7 @@ impl Fixture {
         suffix: &str,
         body: Value,
     ) -> (StatusCode, Value) {
-        let mut session = portal::SessionData::fresh("synthetic-communications", person.role);
-        session.person_id = Some(person.id);
-        let token = SessionStore::new(portal::test_support::TEST_SESSION_KEY).encode(&session);
+        let token = session_token(person);
         let response = self
             .app
             .clone()
@@ -119,6 +123,28 @@ impl Fixture {
             .unwrap();
         let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, body)
+    }
+
+    async fn browser_get(&self, person: &Person, path: &str) -> (StatusCode, Vec<u8>) {
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header(
+                        header::COOKIE,
+                        format!("navigator_session={}", session_token(person)),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap();
+        (status, bytes.to_vec())
     }
 
     async fn packet(&self, source: &str, subject: &str) -> Uuid {
@@ -567,6 +593,142 @@ async fn call_preview_requires_participation_and_explicit_recording_consent() {
     .await;
 }
 
+async fn deliver_original_copy(
+    db: &ApplicationStore,
+    recipient: &Person,
+    project: &Project,
+) -> Uuid {
+    let firm_id = project.firm_id.unwrap();
+    store::firms::add_membership(
+        db,
+        &store::firms::NewPersonFirmRole {
+            person_id: recipient.id,
+            firm_id,
+            membership: store::firms::FirmMembership::Lawyer,
+            is_dri: false,
+        },
+    )
+    .await
+    .unwrap();
+    store::persons::set_email_confirmed(db, recipient.id, true)
+        .await
+        .unwrap();
+    assert!(store::persons::set_admitted(db, recipient.id, true)
+        .await
+        .unwrap()
+        .is_some());
+    let mailbox = store::inbox::mailboxes::ensure_personal_mailbox(
+        db,
+        recipient.id,
+        firm_id,
+        &recipient.email,
+    )
+    .await
+    .unwrap();
+    store::inbox::ingest_mailbox(
+        db,
+        &store::inbox::IngestInbound {
+            firm_id,
+            project_id: Some(project.id),
+            brand_key: Some(&project.brand),
+            interaction_type: Some("message"),
+            provider_post_id: None,
+            parent_provider_message_id: None,
+            visibility: Some("private"),
+            channel: store::inbox::channel::EMAIL,
+            provider_account: &mailbox.address,
+            provider_message_id: "notice@example.test",
+            provider_thread_ref: Some("synthetic-notice-thread"),
+            external_address: "sender@example.test",
+            external_name: None,
+            subject: Some("Synthetic notice"),
+            body: "Synthetic original.",
+            source_page: None,
+            source_channel: Some(store::inbox::channel::EMAIL),
+            matter_consent: false,
+            promotional_opt_in: false,
+            email_conversation_id: None,
+            attachments: Vec::new(),
+            occurred_at: OCCURRED,
+            raw_storage_key: None,
+        },
+        mailbox.id,
+        None,
+        &[],
+    )
+    .await
+    .unwrap()
+    .conversation_id
+}
+
+async fn assert_original_isolation(
+    f: &Fixture,
+    actor: &Person,
+    visible: (&Project, &str, Uuid),
+    private: (&Project, &str, Uuid),
+    raw: &[u8],
+) {
+    let (project, asset, conversation) = visible;
+    let (other_project, other_asset, other_conversation) = private;
+    let download = |matter: &Project, asset: &str| {
+        format!("/app/projects/{}/documents/{asset}/download", matter.code)
+    };
+    let (status, bytes) = f.browser_get(actor, &download(project, asset)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, raw);
+    for path in [
+        download(other_project, other_asset),
+        download(project, other_asset),
+    ] {
+        let (status, body) = f.browser_get(actor, &path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        let body = String::from_utf8(body).unwrap();
+        assert!(!body.contains(other_asset));
+        assert!(!body.contains(&other_project.code));
+        assert!(!body.contains(&other_project.id.to_string()));
+    }
+
+    // Exercise the same scoped search the Inbox page uses with both copies present.
+    let search = |query| {
+        store::inbox::intake_page(
+            &f.db,
+            actor.id,
+            store::inbox::IntakeFilters {
+                search: Some(query),
+                ..Default::default()
+            },
+            0,
+            10,
+        )
+    };
+    let page = search("Synthetic notice").await.unwrap();
+    assert_eq!(page.total, 1);
+    let [row] = page.rows.as_slice() else {
+        panic!("expected one matching Conversation");
+    };
+    assert_eq!(row.id, conversation);
+    assert_ne!(row.id, other_conversation);
+    assert_eq!(row.project_id, Some(project.id));
+    assert!(!row.assignee.contains(&other_project.name));
+    assert_eq!(search("Unrelated search").await.unwrap().total, 0);
+}
+
+async fn assert_independent_inbox_copies(
+    f: &Fixture,
+    second: &Project,
+    source_first: &str,
+    source_second: &str,
+    raw: &[u8],
+) {
+    let first_inbox = deliver_original_copy(&f.db, &f.lawyer, &f.project).await;
+    let second_inbox = deliver_original_copy(&f.db, &f.outsider, second).await;
+    assert_ne!(first_inbox, second_inbox);
+    let first = (&f.project, source_first, first_inbox);
+    let second = (second, source_second, second_inbox);
+    assert_original_isolation(f, &f.lawyer, first, second, raw).await;
+    assert_original_isolation(f, &f.outsider, second, first, raw).await;
+}
+
 #[tokio::test]
 async fn a_project_mail_original_replays_independently_after_a_second_filing_is_interrupted() {
     with_required_postgres(async {
@@ -576,8 +738,13 @@ async fn a_project_mail_original_replays_independently_after_a_second_filing_is_
         store::projects::add_participation(&f.db, second.id, f.outsider.id, "lawyer")
             .await
             .unwrap();
-        let raw =
-            b"From: sender@example.test\r\nTo: inbox@example.test\r\n\r\nSynthetic original.\r\n";
+        let raw = concat!(
+            "From: sender@example.test\r\nTo: inbox@example.test\r\n",
+            "Date: Tue, 01 Dec 2026 18:00:00 +0000\r\n",
+            "Message-ID: <notice@example.test>\r\nSubject: Synthetic notice\r\n",
+            "\r\nSynthetic original.\r\n",
+        )
+        .as_bytes();
         let content = json!({
             "filename": "2026.12.01_notice.eml",
             "slug": "mail/2026.12.01_notice.eml",
@@ -660,6 +827,7 @@ async fn a_project_mail_original_replays_independently_after_a_second_filing_is_
         let documents = documents.as_array().unwrap();
         assert!(documents.iter().any(|doc| doc["id"] == source_second));
         assert!(documents.iter().all(|doc| doc["id"] != source_first));
+        assert_independent_inbox_copies(&f, &second, &source_first, &source_second, raw).await;
     })
     .await;
 }

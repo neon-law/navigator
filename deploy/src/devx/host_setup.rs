@@ -602,4 +602,17 @@ mod tests {
         let message = outcome.unwrap_err().to_string();
         assert!(message.contains("DNS_SIMPLE"), "{message}");
     }
+
+    #[test]
+    fn host_setup_fails_when_the_dns_provider_is_out_of_reach() {
+        let refused = crate::test_https::refuse_https();
+        std::env::set_var("DNS_SIMPLE", "synthetic");
+        std::env::set_var("DNS_ACCT", "1");
+        let host = "www.guiebshook.com";
+        let outcome = super::run(&deployment(host), host, Some("192.0.2.1".into()), true, 1);
+        assert!(outcome.is_err());
+        let refused = refused.lock().unwrap();
+        assert!(!refused.is_empty());
+        assert!(refused.iter().all(|host| host == "api.dnsimple.com:443"));
+    }
 }

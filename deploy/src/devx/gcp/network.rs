@@ -1284,4 +1284,88 @@ mod tests {
             })
         ));
     }
+
+    #[tokio::test]
+    async fn a_malformed_answer_is_never_a_created_network() {
+        let (_server, client) = super::super::client::answering(200, "<html>").await;
+        let (project, region) = ("example-test", "example-region");
+        let network = ensure_named_network_with_retry(
+            &client,
+            project,
+            "example-net",
+            std::time::Duration::ZERO,
+            1,
+        )
+        .await;
+        assert!(matches!(
+            network,
+            Err(SetupError::Json {
+                what: "network insert response",
+                ..
+            })
+        ));
+        let subnet = super::ensure_named_subnetwork(
+            &client,
+            project,
+            region,
+            "example-net",
+            "example-subnet",
+        )
+        .await;
+        assert!(subnet.is_err());
+        let router = super::verify_router_after_conflict(
+            &client,
+            project,
+            region,
+            "example-router",
+            "example-nat",
+            &json!({}),
+        )
+        .await;
+        assert!(matches!(
+            router,
+            Err(SetupError::Json {
+                what: "Cloud Router lookup after create conflict",
+                ..
+            })
+        ));
+        let operation =
+            super::wait_for_router_operation(&client, project, region, "<html>".into()).await;
+        assert!(matches!(
+            operation,
+            Err(SetupError::Json {
+                what: "Cloud Router operation response",
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_subnetwork_answer_is_never_a_created_subnetwork() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let created = super::ensure_named_subnetwork(
+            &client_for(&server),
+            "example-test",
+            "example-region",
+            "example-net",
+            "example-subnet",
+        )
+        .await;
+        assert!(matches!(
+            created,
+            Err(SetupError::Json {
+                what: "subnetwork insert response",
+                ..
+            })
+        ));
+    }
 }

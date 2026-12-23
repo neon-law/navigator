@@ -503,4 +503,41 @@ mod tests {
             ["enter the payment number as the notice shows it"]
         );
     }
+
+    #[test]
+    fn a_payment_without_paid_lines_confirms_nothing() {
+        let mut empty = remittance(0, 0, "2026-12-03");
+        empty.lines.clear();
+        let problem = ["list each paid claim with a positive amount"];
+        assert_eq!(deposit_problems(&empty), problem);
+        let mut reversed = remittance(2_000, 2_000, "2026-12-03");
+        reversed.lines[1].cents = -3_000;
+        assert_eq!(deposit_problems(&reversed), problem);
+    }
+
+    #[test]
+    fn a_payment_for_an_unfiled_early_or_denied_claim_is_left_to_the_lawyer() {
+        let notice = remittance(8_000, 8_000, "2026-12-03");
+        let work = super::super::tests::claim(super::super::Service::AragRepresentation, None);
+        let mut claim = Candidate {
+            project_id: Uuid::nil(),
+            project: "sample-project".into(),
+            claim_id: Uuid::nil(),
+            state: ClaimState::new(work),
+            payments: Vec::new(),
+        };
+        let reason = |claim: &Candidate| match decide(&notice, &notice.lines[0], claim) {
+            (Action::Review { reason }, None) => reason,
+            _ => "not left for review",
+        };
+        assert_eq!(reason(&claim), "the claim has no recorded submission");
+        claim.state.submitted_on = Some("2026-12-02".parse().unwrap());
+        assert_eq!(
+            reason(&claim),
+            "the payment date precedes the claim's submission"
+        );
+        claim.state.submitted_on = Some("2026-12-01".parse().unwrap());
+        claim.state.stage = super::super::Stage::Denied;
+        assert_eq!(reason(&claim), "the claim is recorded as denied");
+    }
 }

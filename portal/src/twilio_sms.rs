@@ -1095,4 +1095,80 @@ mod tests {
         })
         .await;
     }
+
+    /// A signed text Navigator cannot read, store, or announce is refused, so
+    /// Twilio delivers it again instead of losing it.
+    #[tokio::test]
+    async fn an_unreadable_or_unstored_text_is_refused_for_redelivery() {
+        store::test_support::with_required_postgres(async {
+            let token = store::test_support::twilio::auth_token();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let number = "+15551234447";
+            let (mut state, _) = registry_state(
+                &db,
+                &pg,
+                views::brand::BrandKey::Neon.as_str(),
+                number,
+                &token,
+                "www.neonlaw.com",
+            )
+            .await;
+            state.summary_intake = None;
+            let signed = |path: &str, fields: &[(&str, &str)]| {
+                let fields = params(fields);
+                let url = format!("https://www.neonlaw.com{path}");
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    SIGNATURE_HEADER,
+                    twilio_signature(&token, &url, &fields).parse().unwrap(),
+                );
+                let body = url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(&fields)
+                    .finish();
+                (headers, Bytes::from(body))
+            };
+            let text = [
+                ("MessageSid", "synthetic-sid"),
+                ("From", "+15555550100"),
+                ("To", number),
+                ("Body", "Synthetic inquiry"),
+            ];
+            let deliver = |fields: &[(&str, &str)]| {
+                let (headers, body) = signed(SMS_WEBHOOK_PATH, fields);
+                let state = state.clone();
+                async move { webhook(State(state), headers, body).await.status() }
+            };
+            assert_eq!(deliver(&text[..2]).await, StatusCode::BAD_REQUEST);
+            assert_eq!(deliver(&text[1..]).await, StatusCode::BAD_REQUEST);
+            store::test_support::refuse_writes(&pg, "message").await;
+            assert_eq!(deliver(&text).await, StatusCode::UNPROCESSABLE_ENTITY);
+            store::test_support::accept_writes(&pg, "message").await;
+            let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM message")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(kept, 0);
+            assert_eq!(deliver(&text).await, StatusCode::OK);
+
+            store::test_support::hide_table(&pg, "message").await;
+            let (headers, body) = signed(
+                SMS_STATUS_PATH,
+                &[
+                    ("MessageSid", "synthetic-sid"),
+                    ("MessageStatus", "delivered"),
+                    ("From", number),
+                ],
+            );
+            let unread = status(State(state.clone()), headers, body).await;
+            assert_eq!(unread.status(), StatusCode::SERVICE_UNAVAILABLE);
+            store::test_support::restore_table(&pg, "message").await;
+
+            state.twilio_registry = None;
+            let (headers, body) = signed(SMS_WEBHOOK_PATH, &text);
+            let off = webhook(State(state.clone()), headers, body).await;
+            assert_eq!(off.status(), StatusCode::NOT_FOUND);
+        })
+        .await;
+    }
 }

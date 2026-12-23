@@ -1998,4 +1998,163 @@ mod tests {
         })
         .await;
     }
+
+    fn backup(name: &str, etag: &str) -> cloud::calendar::CalendarEventBackup {
+        cloud::calendar::CalendarEventBackup {
+            href: format!("/{name}.ics"),
+            etag: etag.into(),
+            ics: format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{name}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closing_calendar_survives_late_changes_and_an_interrupted_deletion() {
+        use crate::deadline_calendar::fault_tests::Matter;
+        crate::test_support::with_postgres(async {
+            let matter = Matter::open().await;
+            let (db, pg, calendar) = (&matter.db, &matter.pg, &matter.calendar);
+            let firm: uuid::Uuid = sqlx::query_scalar("SELECT firm_id FROM project WHERE id=$1")
+                .bind(matter.project)
+                .fetch_one(matter.pg.pool())
+                .await
+                .unwrap();
+            crate::firms::set_calendar_owner(
+                db,
+                crate::persons::Role::Owner,
+                None,
+                firm,
+                cloud::calendar::FAKE_CALENDAR_OWNER,
+            )
+            .await
+            .unwrap();
+            let id = ensure(db, matter.project, calendar).await.unwrap();
+            assert_eq!(id.outcome, CalendarOutcome::Created);
+            let id = matter.calendar_id().await;
+            let backed_up = || super::backup_events(db, matter.project, calendar);
+            let archived = async || {
+                let snapshot: String = sqlx::query_scalar("SELECT pg_current_snapshot()::text")
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+                super::confirm_archived_calendars(pg, &snapshot, uuid::Uuid::now_v7())
+                    .await
+                    .unwrap();
+            };
+            let events = vec![backup("second", "1"), backup("first", "1")];
+            calendar.inner.set_event_backups(&id, events.clone());
+            assert_eq!(backed_up().await.unwrap(), 2);
+
+            // One revision cannot carry two bodies.
+            let mut rewritten = backup("first", "1");
+            rewritten.ics = backup("other", "1").ics;
+            calendar.inner.set_event_backups(&id, vec![rewritten]);
+            assert!(matches!(
+                backed_up().await,
+                Err(super::ProjectCalendarError::Calendar(
+                    cloud::calendar::CalendarError::InvalidEventBackup
+                ))
+            ));
+            calendar.inner.set_event_backups(&id, events.clone());
+
+            matter.execute("UPDATE project SET status='closed'").await;
+            assert_eq!(backed_up().await.unwrap(), 0);
+            archived().await;
+            *calendar.late.lock().unwrap() = Some(vec![backup("late", "1")]);
+            let refused = backed_up().await.unwrap_err().to_string();
+            assert!(refused.contains("changed during the closing backup"));
+            assert!(calendar.inner.calendar_exists(&id).await.unwrap());
+
+            // Google deletes the calendar but the answer never arrives.
+            calendar.inner.set_event_backups(&id, events);
+            calendar.fail(&["delete_calendar"]);
+            assert!(backed_up().await.is_err());
+            assert_eq!(matter.calendar_id().await, id);
+            let etag = calendar.inner.calendar_etag(&id).await.unwrap().unwrap();
+            calendar.inner.delete_calendar(&id, &etag).await.unwrap();
+            calendar.fail(&[]);
+            assert_eq!(backed_up().await.unwrap(), 0);
+            let project = projects::find_by_id(db, matter.project).await.unwrap();
+            assert!(project.unwrap().calendar_id.is_none());
+            let retired: bool = sqlx::query_scalar(
+                "SELECT deleted_at IS NOT NULL FROM project_calendar_retirement",
+            )
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert!(retired);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_unverified_participant_gets_no_grant_and_is_named() {
+        use super::participant_access::{
+            participant_calendar_access, participant_calendar_assignments,
+        };
+        use crate::deadline_calendar::fault_tests::Matter;
+        crate::test_support::with_postgres(async {
+            let matter = Matter::open().await;
+            let (db, calendar) = (&matter.db, &matter.calendar);
+            let firm: uuid::Uuid = sqlx::query_scalar("SELECT firm_id FROM project WHERE id=$1")
+                .bind(matter.project)
+                .fetch_one(matter.pg.pool())
+                .await
+                .unwrap();
+            crate::firms::set_calendar_owner(
+                db,
+                crate::persons::Role::Owner,
+                None,
+                firm,
+                cloud::calendar::FAKE_CALENDAR_OWNER,
+            )
+            .await
+            .unwrap();
+            let person = matter.lawyer().await;
+            ensure(db, matter.project, calendar).await.unwrap();
+            let project = projects::find_by_id(db, matter.project).await.unwrap();
+            let project = project.unwrap();
+            let id = matter.calendar_id().await;
+
+            calendar.fail(&["verify_workspace_member"]);
+            let named = |error: super::ProjectCalendarError| match error {
+                super::ProjectCalendarError::Participant { person_id, .. } => Some(person_id),
+                _ => None,
+            };
+            let synced = super::sync_membership(db, matter.project, calendar).await;
+            assert_eq!(named(synced.unwrap_err()), Some(person));
+            let guests = super::deadline_guests(&project, &id, calendar).await;
+            assert_eq!(named(guests.unwrap_err()), Some(person));
+
+            let access = async |apply: bool| {
+                let mut found = participant_calendar_assignments(firm, person, None)
+                    .await
+                    .unwrap();
+                let row = participant_calendar_access(
+                    firm,
+                    person,
+                    found.remove(0),
+                    Some(calendar),
+                    apply,
+                )
+                .await
+                .unwrap();
+                serde_json::to_value(row).unwrap()["provider_access"].clone()
+            };
+            assert_eq!(access(true).await, "workspace_member_unverified");
+            calendar.fail(&["members"]);
+            assert_eq!(access(false).await, "acl_unavailable");
+            let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM project_calendar_grant")
+                .fetch_one(matter.pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(grants, 0);
+            assert!(!calendar
+                .inner
+                .sharing(&id)
+                .contains_key("sample@calendar.test"));
+        })
+        .await;
+    }
 }

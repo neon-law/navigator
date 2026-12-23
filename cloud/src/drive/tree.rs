@@ -1896,4 +1896,71 @@ mod tests {
             }
         }
     }
+
+    /// A root whose reads answer once in order, then drop every later connection.
+    fn vanishing(answers: Vec<serde_json::Value>) -> GoogleDrive {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0_u8; 8192]);
+                let body = answer.to_string();
+                let status = if answer.is_null() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        GoogleDrive::from_parts("shared-drive".to_string(), Arc::new(Token), &origin)
+    }
+
+    fn lost_during(error: &DriveError) -> Option<&'static str> {
+        match error {
+            DriveError::Request { action, .. } => Some(*action),
+            _ => None,
+        }
+    }
+
+    /// A connection lost at a change names that change, so an operator knows which state is unknown.
+    #[tokio::test]
+    async fn a_lost_connection_names_the_folder_change_that_is_unknown() {
+        let people = serde_json::json!({"permissions": []});
+        let folder = || metadata(false, true);
+        let restricted = vanishing(vec![folder(), folder(), people.clone()])
+            .tree_restrict("root")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            lost_during(&restricted),
+            Some("restricting folder inheritance")
+        );
+        let opened = vanishing(vec![metadata(true, true), metadata(true, true), people])
+            .tree_inherit("root")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(lost_during(&opened), Some("enabling folder inheritance"));
+        let probed = vanishing(vec![folder()])
+            .tree_ensure_reserved("root", "Filings", "new")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(lost_during(&probed), Some("reading reserved folder"));
+        let created = vanishing(vec![folder(), serde_json::Value::Null])
+            .tree_ensure_reserved("root", "Filings", "new")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(lost_during(&created), Some("creating reserved folder"));
+    }
 }

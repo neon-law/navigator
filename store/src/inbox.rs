@@ -6560,4 +6560,111 @@ let world = world(&db).await;
         );
         });
     }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One original email is walked from its filing to its Gmail archive.
+    async fn a_filed_original_waits_for_its_attachments_and_ignores_another_firms_project() {
+        use filing::FilingStatus;
+        #[rustfmt::skip]
+        with_native_inbox_fixture!(db, pg, {
+let world = world(&db).await;
+        let source = "<original@example.test>";
+        let asset = |project: Uuid, sha: &'static str, message: Option<&'static str>| {
+            let pg = pg.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>("INSERT INTO asset (id, project_id, storage_key, content_type, byte_size, sha256_hex, source_message_id) VALUES (gen_random_uuid(), $1, 'synthetic/original', 'application/pdf', 1, $2, $3) RETURNING id")
+                    .bind(project).bind(sha).bind(message)
+                    .fetch_one(pg.pool()).await.unwrap()
+            }
+        };
+        let received = asset(world.project, "sha-attached", None).await;
+        let mut message = inbound(world.firm, channel::EMAIL, "fixture-account", source, "client@example.com");
+        message.attachments = vec![attachment(received, "exhibit.pdf", "sha-attached")];
+        let ingested = ingest_inbound(&db, &message).await.unwrap();
+        let detail = intake_detail(&db, world.lawyer, ingested.conversation_id).await.unwrap();
+        let conversation = detail.conversation;
+        let status = |actor: Uuid, role: Role| {
+            let (db, conversation) = (db.clone(), conversation.clone());
+            async move {
+                let message = message_by_id(&db, ingested.message_id).await.unwrap().unwrap();
+                let found = filing::message_filing(&db, actor, role, &conversation, &message).await.unwrap();
+                (found.status, found.evidence.map(|evidence| (evidence.original.map(|asset| asset.id), evidence.attachments.len())))
+            }
+        };
+        let file = |project: Uuid, asset: Uuid| {
+            let pg = pg.clone();
+            async move {
+                sqlx::query("INSERT INTO communication (id, project_id, channel, direction, body, source_ref, asset_id, occurred_at, inserted_at, updated_at) VALUES (gen_random_uuid(), $1, 'email', 'inbound', 'Synthetic filing', $2, $3, now(), now(), now())")
+                    .bind(project).bind(format!("eml:{source}")).bind(asset)
+                    .execute(pg.pool()).await.unwrap();
+            }
+        };
+        let suggest = |project: Uuid| {
+            let pg = pg.clone();
+            async move {
+                sqlx::query("INSERT INTO inbox_triage (id, message_id, firm_id, suggested_project_id, privilege, prompt_version, disposition, inserted_at, updated_at) VALUES (gen_random_uuid(), $1, $2, $3, 'uncertain', 'synthetic', 'suggested', now(), now()) ON CONFLICT (message_id) DO UPDATE SET suggested_project_id = $3")
+                    .bind(ingested.message_id).bind(world.firm).bind(project)
+                    .execute(pg.pool()).await.unwrap();
+            }
+        };
+
+        // Another Firm's Project is no evidence, even for an Owner who can open it.
+        let foreign = asset(world.foreign_project, "sha-original", None).await;
+        file(world.foreign_project, foreign).await;
+        suggest(world.foreign_project).await;
+        assert_eq!(status(world.owner, Role::Owner).await, (FilingStatus::NotFiled, None));
+
+        // The suggestion locates the filed original; its attachment is still missing.
+        // One provider message has one Communication, so the foreign filing goes first.
+        sqlx::query("DELETE FROM communication WHERE asset_id = $1").bind(foreign)
+            .execute(pg.pool()).await.unwrap();
+        let original = asset(world.other_project, "sha-original", None).await;
+        file(world.other_project, original).await;
+        suggest(world.other_project).await;
+        let lawyer = || status(world.lawyer, Role::Lawyer);
+        assert_eq!(lawyer().await, (FilingStatus::AwaitingAttachments, None));
+        let filed = asset(world.other_project, "sha-attached", Some(source)).await;
+        assert_eq!(lawyer().await, (FilingStatus::OnFile, Some((Some(original), 1))));
+        sqlx::query("UPDATE message SET gmail_archived_at = now() WHERE id = $1")
+            .bind(ingested.message_id).execute(pg.pool()).await.unwrap();
+        assert_eq!(lawyer().await.0, FilingStatus::Archived);
+
+        // Deleting the attachment, then the original, takes the evidence away again.
+        for (asset, expected) in [(filed, FilingStatus::AwaitingAttachments), (original, FilingStatus::NotFiled)] {
+            sqlx::query("UPDATE asset SET deleted_at = now(), purge_after = now() + interval '30 days' WHERE id = $1")
+                .bind(asset).execute(pg.pool()).await.unwrap();
+            assert_eq!(lawyer().await, (expected, None));
+        }
+
+        });
+    }
+
+    #[tokio::test]
+    async fn filing_reads_that_the_store_refuses_are_errors_not_unfiled_mail() {
+        use crate::test_support::{hide_table, restore_table};
+        #[rustfmt::skip]
+        with_native_inbox_fixture!(db, pg, {
+let world = world(&db).await;
+        let message = inbound(world.firm, channel::EMAIL, "fixture-account", "<unreadable@example.test>", "client@example.com");
+        let ingested = ingest_inbound(&db, &message).await.unwrap();
+        let detail = intake_detail(&db, world.lawyer, ingested.conversation_id).await.unwrap();
+        let (conversation, message) = (detail.conversation, detail.messages[0].clone());
+        hide_table(&pg, "communication").await;
+        let read = filing::message_filing(&db, world.lawyer, Role::Lawyer, &conversation, &message).await;
+        assert!(matches!(read, Err(InboxError::Db(_))));
+        for (message_id, sha) in [(Some("<unreadable@example.test>"), None), (None, Some("sha-unreadable"))] {
+            let read = filing::filed_original(world.firm, message_id, sha).await;
+            assert!(matches!(read, Err(InboxError::Db(_))));
+        }
+        restore_table(&pg, "communication").await;
+        hide_table(&pg, "message").await;
+        for (message_id, sha) in [(Some("<unreadable@example.test>"), None), (None, Some("sha-unreadable"))] {
+            let read = filing::filed_original(world.firm, message_id, sha).await;
+            assert!(matches!(read, Err(InboxError::Db(_))));
+        }
+        let archived = filing::record_gmail_archive(world.lawyer, conversation.id, &[message.id]).await;
+        assert!(matches!(archived, Err(InboxError::Db(_))));
+
+        });
+    }
 }

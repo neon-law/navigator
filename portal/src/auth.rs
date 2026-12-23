@@ -1003,6 +1003,92 @@ mod tests {
                 .unwrap();
         assert!(cfg.is_enforced());
     }
+
+    fn clear_oidc() {
+        // Nextest runs each test in its own process.
+        for key in [
+            "OIDC_DISABLED",
+            "OIDC_AUDIENCE",
+            "OIDC_ISSUER",
+            "OIDC_JWKS_URL",
+            "OIDC_HS256_SECRET",
+            "NAVIGATOR_MCP_CLAUDE_CLIENT_ID",
+        ] {
+            std::env::remove_var(key);
+        }
+    }
+
+    /// The deployment's own settings choose the verifier: published keys with
+    /// the registered connector, a shared key, or none at all.
+    #[tokio::test]
+    async fn the_environment_selects_published_keys_a_shared_key_or_none() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+        clear_oidc();
+        assert!(!AuthConfig::from_env().await.is_enforced());
+
+        std::env::set_var("OIDC_HS256_SECRET", "synthetic");
+        std::env::set_var("OIDC_ISSUER", "https://id.example.test");
+        std::env::set_var("OIDC_AUDIENCE", "navigator");
+        let shared = AuthConfig::from_env().await;
+        assert!(shared.is_enforced());
+        assert_eq!(shared.mcp_issuer(), None);
+        // The shared key verifies only this issuer and audience.
+        assert!(shared.verify(&sign("synthetic", "person")).is_none());
+
+        let server = MockServer::start().await;
+        let key = crate::test_support::test_oidc_jwks_rsa();
+        Mock::given(path("/keys"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "keys": [key]
+            })))
+            .mount(&server)
+            .await;
+        std::env::set_var("OIDC_JWKS_URL", format!("{}/keys", server.uri()));
+        std::env::set_var("NAVIGATOR_MCP_CLAUDE_CLIENT_ID", "example-connector");
+        let published = AuthConfig::from_env().await;
+        assert!(published.is_enforced());
+        assert_eq!(published.mcp_issuer(), Some("https://id.example.test"));
+        std::env::set_var("OIDC_DISABLED", "true");
+        assert!(!AuthConfig::from_env().await.is_enforced());
+    }
+
+    /// A key set the deployment names but cannot load stops the boot.
+    #[tokio::test]
+    #[should_panic(expected = "refusing to boot")]
+    async fn an_unreachable_named_key_set_refuses_to_boot() {
+        clear_oidc();
+        std::env::set_var("OIDC_JWKS_URL", "http://127.0.0.1:1/keys");
+        AuthConfig::from_env().await;
+    }
+
+    #[test]
+    fn a_published_key_without_its_numbers_is_skipped_and_a_corrupt_one_refused() {
+        let key = |n: Option<&str>| JwksKey {
+            kid: Some("k1".into()),
+            kty: "RSA".into(),
+            n: n.map(str::to_owned),
+            e: Some("AQAB".into()),
+            crv: None,
+            x: None,
+            y: None,
+            alg: None,
+        };
+        let load = |keys| {
+            AuthConfig::from_jwks_document(
+                false,
+                &JwksDocument { keys },
+                Some("navigator"),
+                Some("https://id.example.test"),
+            )
+        };
+        assert!(load(vec![key(None)]).is_err());
+        assert!(matches!(
+            load(vec![key(Some("not base64!"))]),
+            Err(super::AuthSetupError::Key(_))
+        ));
+        let usable = crate::test_support::test_oidc_jwks_rsa();
+        assert!(load(vec![key(None), usable]).unwrap().is_enforced());
+    }
 }
 
 #[cfg(test)]

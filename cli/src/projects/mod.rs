@@ -124,6 +124,9 @@ pub(crate) fn project_target(
     ))
 }
 
+#[cfg(test)]
+pub(crate) mod test_forge;
+
 /// A stored login for one deployment, shared by the tests that drive a
 /// command against a mock site.
 #[cfg(test)]

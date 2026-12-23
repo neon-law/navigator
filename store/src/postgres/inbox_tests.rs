@@ -5529,3 +5529,240 @@ async fn a_client_reads_only_their_own_thread_without_notes_or_unsent_drafts() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_delivery_that_loses_the_ingress_race_returns_the_winners_message() {
+    with_native_fi_fixture(|f| async move {
+        let account = "fixture-account";
+        let sender = "sender@example.com";
+        let won = inbound(f.firm, channel::EMAIL, account, "race-first", sender);
+        let won = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &won).await.unwrap();
+        // Another delivery holds the same provider id in an open transaction.
+        let mut winner = f.pg.pool().begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *winner)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO inbox_ingress (id,firm_id,channel,provider_account,provider_message_id,
+             message_id,inserted_at) VALUES (gen_random_uuid(),$1,'email',$2,'race-second',$3,now())",
+        )
+        .bind(f.firm)
+        .bind(account)
+        .bind(won.message_id)
+        .execute(&mut *winner)
+        .await
+        .unwrap();
+        let late = inbound(f.firm, channel::EMAIL, account, "race-second", sender);
+        let (late, ()) = tokio::join!(pg_inbox::ingest_inbound_on(&f.pg, &f.db, &late), async {
+            crate::test_support::until_blocked_by(&f.pg, pid).await;
+            winner.commit().await.unwrap();
+        });
+        let late = late.unwrap();
+        assert!(late.deduped);
+        assert_eq!(late.message_id, won.message_id);
+        assert_eq!(message_count(&f.pg).await, 1);
+        assert_eq!(ingress_count(&f.pg).await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fi_history_refuses_a_split_id_a_changed_event_and_another_firms_project() {
+    use crate::fi_import::FiImportError as Error;
+    with_native_fi_fixture(|f| async move {
+        let scope = fi_scope(&f).await;
+        let row = |line: &str| fi_rows(line).remove(0);
+        let ingest = async |scope: &crate::fi_import::Scope, row: &crate::fi_import::Row| {
+            let mut tx = f.pg.pool().begin().await.unwrap();
+            let outcome = pg_inbox::ingest_fi_message_in(&mut tx, scope, row).await;
+            if outcome.is_ok() {
+                tx.commit().await.unwrap();
+            }
+            outcome
+        };
+        let call = row("C,I,+15555550456,2026-10-30T18:00:00Z,61,synthetic-1");
+        let mut elsewhere = scope.clone();
+        elsewhere.project = Some(Uuid::new_v4());
+        assert_eq!(
+            ingest(&elsewhere, &call).await.unwrap_err(),
+            Error::Conflict
+        );
+        assert_eq!(message_count(&f.pg).await, 0);
+
+        let saved = ingest(&scope, &call).await.unwrap();
+        let longer = row("C,I,+15555550456,2026-10-30T18:00:00Z,75,synthetic-1");
+        assert_eq!(ingest(&scope, &longer).await.unwrap_err(), Error::Conflict);
+
+        // An assignment holds the conversation: the import waits for it.
+        let mut assignment = f.pg.pool().begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,168))")
+            .bind(saved.conversation_id.to_string())
+            .execute(&mut *assignment)
+            .await
+            .unwrap();
+        assert_eq!(ingest(&scope, &call).await.unwrap_err(), Error::Busy);
+        assignment.rollback().await.unwrap();
+        assert!(ingest(&scope, &call).await.unwrap().deduped);
+
+        // One provider id recorded for two messages is never guessed between.
+        let other = row("C,I,+15555550456,2026-10-30T19:00:00Z,61,synthetic-2");
+        let other = ingest(&scope, &other).await.unwrap();
+        sqlx::query(
+            "INSERT INTO inbox_ingress (id,firm_id,channel,provider_account,provider_message_id,
+             message_id,inserted_at) VALUES (gen_random_uuid(),$1,'sms',$2,$3,$4,now())",
+        )
+        .bind(f.firm)
+        .bind(&scope.account)
+        .bind(&call.provider_message_id)
+        .bind(other.message_id)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(ingest(&scope, &call).await.unwrap_err(), Error::Conflict);
+        assert_eq!(message_count(&f.pg).await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_lawyers_own_address_is_never_backfilled_as_the_counterparty() {
+    with_native_fi_fixture(|f| async move {
+        let mail = inbound(
+            f.firm,
+            channel::EMAIL,
+            "fixture-account",
+            "own-address",
+            "lawyer@example.test",
+        );
+        let saved = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &mail)
+            .await
+            .unwrap();
+        let linked = pg_inbox::backfill_person_links_on(&f.pg, &f.db).await;
+        assert_eq!(linked.unwrap(), 0);
+        let conversation = pg_inbox::conversation_by_id_on(&f.pg, saved.conversation_id).await;
+        assert_eq!(conversation.unwrap().unwrap().person_id, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn mailbox_mail_needs_its_mailbox_and_is_not_filed_by_assignment() {
+    with_native_fi_fixture(|f| async move {
+        let account = "lawyer@example.test";
+        let mail = inbound(f.firm, channel::EMAIL, account, "sent-1", "client@example.com");
+        let ingest = async |mailbox: Uuid| {
+            let author = Some(f.lawyer);
+            pg_inbox::ingest_mailbox_on(&f.pg, &f.db, &mail, mailbox, author, &[]).await
+        };
+        assert!(matches!(ingest(Uuid::new_v4()).await, Err(InboxError::NotFound)));
+        assert_eq!(message_count(&f.pg).await, 0);
+        sqlx::query(
+            "INSERT INTO person_firm_role (person_id,firm_id,membership) VALUES ($1,$2,'lawyer')
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(f.lawyer)
+        .bind(f.firm)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        let mailbox: Uuid = sqlx::query_scalar(
+            "INSERT INTO inbox_mailbox (firm_id,address,owner_person_id) VALUES ($1,$2,$3) RETURNING id",
+        )
+        .bind(f.firm)
+        .bind(account)
+        .bind(f.lawyer)
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap();
+        let sent = ingest(mailbox).await.unwrap();
+        let message = pg_inbox::message_by_id_on(&f.pg, sent.message_id).await;
+        let message = message.unwrap().unwrap();
+        assert_eq!(message.direction, direction::OUTBOUND);
+        assert_eq!(message.author_person_id, Some(f.lawyer));
+        let conversation = pg_inbox::conversation_by_id_on(&f.pg, sent.conversation_id).await;
+        assert_eq!(conversation.unwrap().unwrap().person_id, None);
+
+        pg_inbox::assign_on(&f.pg, &f.db, f.lawyer, sent.conversation_id, f.project)
+            .await
+            .unwrap();
+        let filed = crate::communications::for_project(&f.db, f.project).await;
+        assert!(filed.unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_linked_communication_moves_with_its_conversation() {
+    with_native_fi_fixture(|f| async move {
+        let sms = inbound(f.firm, channel::SMS, "+15555550100", "linked-1", "+15555550199");
+        let saved = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &sms).await.unwrap();
+        let other: Uuid = sqlx::query_scalar(
+            "INSERT INTO project (code,name,status,brand,entity_id,firm_id)
+             SELECT 'beta-matter','Beta Matter','open',brand,entity_id,firm_id FROM project WHERE id=$1
+             RETURNING id",
+        )
+        .bind(f.project)
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap();
+        let communication: Uuid = sqlx::query_scalar(
+            "INSERT INTO communication (id,project_id,channel,direction,body,source_ref,occurred_at,
+             inserted_at,updated_at) VALUES (gen_random_uuid(),$1,'sms_inbound','inbound','Synthetic',
+             'synthetic:linked',now(),now(),now()) RETURNING id",
+        )
+        .bind(f.project)
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE message SET communication_id=$1 WHERE id=$2")
+            .bind(communication)
+            .bind(saved.message_id)
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        pg_inbox::assign_on(&f.pg, &f.db, f.owner, saved.conversation_id, other)
+            .await
+            .unwrap();
+        assert!(crate::communications::for_project(&f.db, f.project).await.unwrap().is_empty());
+        let moved = crate::communications::for_project(&f.db, other).await.unwrap();
+        assert_eq!(moved.iter().map(|row| row.id).collect::<Vec<_>>(), [communication]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unauthored_draft_is_suppressed_and_firm_intake_attachments_stay_with_its_reviewers() {
+    with_native_fi_fixture(|f| async move {
+        let sms = inbound(
+            f.firm,
+            channel::SMS,
+            "+15555550100",
+            "unauthored-1",
+            "+15555550199",
+        );
+        let saved = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &sms)
+            .await
+            .unwrap();
+        let refused =
+            pg_inbox::readable_attachment_on(&f.pg, &f.db, f.lawyer, saved.message_id).await;
+        assert!(matches!(refused, Err(InboxError::Denied)));
+        let queued: Uuid = sqlx::query_scalar(
+            "INSERT INTO message (id,conversation_id,direction,body,delivery_state,occurred_at,
+             inserted_at,updated_at) VALUES (gen_random_uuid(),$1,'outbound','Synthetic','queued',
+             '2026-09-27T00:00:00Z',now(),now()) RETURNING id",
+        )
+        .bind(saved.conversation_id)
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap();
+        let report = pg_inbox::dispatch_queued_on(&f.pg, &f.db, &NoTransport, None).await;
+        assert_eq!(report.unwrap().suppressed, 1);
+        let message = pg_inbox::message_by_id_on(&f.pg, queued)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.delivery_state, delivery::SUPPRESSED);
+    })
+    .await;
+}

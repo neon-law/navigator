@@ -3968,6 +3968,153 @@ mod tests {
             .push(Object::Reference(page_id));
     }
 
+    /// Every reader and writer of the field layer refuses bytes it cannot
+    /// parse, and a parsed document without a usable catalog.
+    #[test]
+    fn unreadable_bytes_and_a_missing_catalog_are_refused_everywhere() {
+        let field = [super::PositionedField {
+            name: "a".into(),
+            page: 1,
+            rect: [40.0, 40.0, 140.0, 60.0],
+            checkbox: false,
+        }];
+        let refusals = |pdf: &[u8]| {
+            [
+                field_names(pdf).err(),
+                super::field_positions(pdf).err(),
+                super::read_field_values(pdf).err(),
+                super::field_descriptions(pdf).err(),
+                super::strip_static_xfa(pdf).err(),
+                flatten(pdf).err(),
+                super::fill_acroform(pdf, &BTreeMap::new()).err(),
+                super::reauthor(pdf, &super::ReauthorSpec::default()).err(),
+                super::with_positioned_fields(pdf, &field).err(),
+            ]
+            .into_iter()
+            .all(|error| matches!(error, Some(PdfError::Lopdf(_))))
+        };
+        let garbage = b"not a pdf";
+        assert!(refusals(garbage));
+        assert!(widget_annotation_count(garbage).is_err());
+        assert!(page_text(garbage).is_err());
+        assert!(super::with_signing_lines(garbage.to_vec(), &[("sign", 1, 1)]).is_err());
+        assert!(super::without_signing_lines(garbage, &["sign"]).is_err());
+
+        let mut doc = Document::load_mem(&blank_acroform(&["a"])).unwrap();
+        doc.trailer.set("Root", (900, 0));
+        assert!(matches!(locate_acroform(&doc), Err(PdfError::Lopdf(_))));
+        doc.trailer.remove(b"Root");
+        assert!(matches!(locate_acroform(&doc), Err(PdfError::Lopdf(_))));
+    }
+
+    /// Signing anchors sit on the first page, so a document without one, or
+    /// with content that cannot be read back, is refused.
+    #[test]
+    fn signing_anchors_need_a_first_page() {
+        let mut doc = Document::load_mem(&blank_acroform(&["a"])).unwrap();
+        let first = *doc.get_pages().values().next().unwrap();
+        let tree = doc
+            .get_dictionary(first)
+            .unwrap()
+            .get(b"Parent")
+            .and_then(Object::as_reference)
+            .unwrap();
+        let tree = doc.get_dictionary_mut(tree).unwrap();
+        tree.set("Kids", Object::Array(Vec::new()));
+        tree.set("Count", 0);
+        let bytes = saved(&mut doc);
+        let missing = |result: Result<Vec<u8>, PdfError>| matches!(result, Err(PdfError::Reauthor(reason)) if reason == "missing first page");
+        assert!(missing(super::with_signing_lines(
+            bytes.clone(),
+            &[("sign", 1, 1)]
+        )));
+        assert!(missing(super::without_signing_lines(&bytes, &["sign"])));
+    }
+
+    /// A positioned layer needs the page's own box to check a rectangle
+    /// against, and accepts an empty field list held by reference.
+    #[test]
+    fn a_positioned_layer_needs_a_page_box_and_an_empty_field_list() {
+        let field = [super::PositionedField {
+            name: "a".into(),
+            page: 1,
+            rect: [40.0, 40.0, 140.0, 60.0],
+            checkbox: false,
+        }];
+        let mut doc = Document::load_mem(&blank_acroform(&[])).unwrap();
+        let fields = doc.add_object(Object::Array(Vec::new()));
+        let (form, _) = locate_acroform(&doc).unwrap();
+        doc.get_dictionary_mut(form)
+            .unwrap()
+            .set("Fields", Object::Reference(fields));
+        let bytes = saved(&mut doc);
+        let authored = super::with_positioned_fields(&bytes, &field).unwrap();
+        assert_eq!(field_names(&authored).unwrap(), ["a"]);
+
+        for id in doc.objects.keys().copied().collect::<Vec<_>>() {
+            if let Ok(dict) = doc.get_dictionary_mut(id) {
+                dict.remove(b"MediaBox");
+            }
+        }
+        let error = super::with_positioned_fields(&saved(&mut doc), &field).unwrap_err();
+        assert!(error.to_string().contains("missing official page box"));
+    }
+
+    /// A field's value prints once for each widget with a place on a page:
+    /// one the page lists and one that only names its page. A widget without
+    /// a box and one that does not exist print nothing.
+    #[test]
+    fn a_value_prints_only_for_widgets_with_a_place_on_a_page() {
+        let mut doc = Document::load_mem(&blank_acroform(&["entity_name"])).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        let widget = |rect: bool| {
+            let mut widget = dictionary! {
+                "Type" => "Annot", "Subtype" => "Widget", "F" => 4, "P" => page,
+            };
+            if rect {
+                widget.set("Rect", vec![10.into(), 20.into(), 110.into(), 40.into()]);
+            }
+            widget
+        };
+        let placed = doc.add_object(widget(true));
+        let boxless = doc.add_object(widget(false));
+        let field = field_id(&doc, "entity_name");
+        let dict = doc.get_dictionary_mut(field).unwrap();
+        dict.set("V", Object::string_literal("Example LLC"));
+        dict.set(
+            "Kids",
+            vec![placed.into(), boxless.into(), Object::Reference((900, 0))],
+        );
+        let bytes = saved(&mut doc);
+        let positions = super::field_positions(&bytes).unwrap();
+        assert_eq!(positions.len(), 1);
+        assert_eq!((positions[0].page, positions[0].x), (1, 10.0));
+        let printed = page_text(&flatten(&bytes).unwrap()).unwrap();
+        assert_eq!(printed.matches("Example LLC").count(), 1);
+        // A choice list this malformed cannot be described.
+        assert!(super::field_descriptions(&bytes).is_err());
+    }
+
+    /// Text in a stream whose filter is unknown is read as written; a stream
+    /// that is not page content, and one that is missing, add nothing.
+    #[test]
+    fn page_text_reads_past_unreadable_content_streams() {
+        let mut doc = Document::load_mem(&blank_acroform(&[])).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        let shown = doc.add_object(Stream::new(
+            dictionary! { "Filter" => "UnknownDecode" },
+            b"BT (Alpha) Tj ET".to_vec(),
+        ));
+        let broken = doc.add_object(Stream::new(dictionary! {}, b"BT (Beta".to_vec()));
+        let number = doc.add_object(Object::Integer(7));
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Contents", vec![number.into(), broken.into(), shown.into()]);
+        let text = page_text(&saved(&mut doc)).unwrap();
+        assert!(text.contains("Alpha"));
+        assert!(!text.contains("Beta"));
+    }
+
     #[test]
     fn widgets_are_counted_and_stripped_through_every_annots_shape() {
         let mut doc = Document::load_mem(&blank_acroform(&["entity_name"])).unwrap();

@@ -339,4 +339,60 @@ mod tests {
         })
         .await;
     }
+
+    /// Every write behind the Contacts tab reports its own failure, and the
+    /// person joins the matter only when all of them succeed.
+    #[tokio::test]
+    async fn a_contact_joins_the_matter_only_when_every_write_succeeds() {
+        use crate::expense_forms::tests::{lawyer_on_matter, location};
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) =
+                lawyer_on_matter(&db, "contact failures", "contact-lawyer@example.com").await;
+            let code = project.code.clone();
+            let submit = |phone: &str| {
+                let mut contact = form("Sample Contact", "contact@example.com", "opposing_counsel");
+                contact.phone = phone.into();
+                add(
+                    State(db.clone()),
+                    Some(Extension(session.clone())),
+                    Path(code.clone()),
+                    Form(contact),
+                )
+            };
+            for table in [
+                "person",
+                "person_phone",
+                "person_contact_preference",
+                "project_reference",
+            ] {
+                store::test_support::refuse_writes(&pg, table).await;
+                let refused = submit("(702) 555-0100").await;
+                store::test_support::accept_writes(&pg, table).await;
+                assert!(location(&refused).contains("error=Contacts%20are%20unavailable"));
+            }
+            assert!(location(&submit("").await).contains("flash="));
+            let contact = store::persons::find_by_email_ci(&db, "contact@example.com")
+                .await
+                .unwrap()
+                .unwrap();
+            store::test_support::refuse_writes(&pg, "person_contact_preference").await;
+            let refused = edit(
+                State(db.clone()),
+                Some(Extension(session.clone())),
+                Path((code.clone(), contact.id)),
+                Form(EditContactForm {
+                    phone: String::new(),
+                    prefers: "phone".into(),
+                }),
+            )
+            .await;
+            store::test_support::accept_writes(&pg, "person_contact_preference").await;
+            assert!(location(&refused).contains("error=Contacts%20are%20unavailable"));
+            let prefers = store::contact_preferences::for_people(&pg, &[contact.id])
+                .await
+                .unwrap();
+            assert_eq!(prefers.get(&contact.id).map(String::as_str), Some("email"));
+        })
+        .await;
+    }
 }

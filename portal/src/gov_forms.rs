@@ -236,4 +236,25 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn an_unreadable_bucket_object_is_a_server_error() {
+        let state = GovFormsState {
+            assets_storage: fs_storage("unreadable").await,
+            forms_registry: Arc::new(forms::registry().unwrap()),
+        };
+        let form = state
+            .forms_registry
+            .iter()
+            .find(|form| form.code == "nv__llc_formation");
+        // A folder where the object belongs cannot be read as one.
+        let nested = format!("{}.bin/nested", form.unwrap().object_path);
+        state
+            .assets_storage
+            .put(&nested, b"x", "text/plain")
+            .await
+            .unwrap();
+        let resp = download_get(State(state), Path("nv__llc_formation.pdf".into())).await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 }

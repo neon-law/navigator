@@ -1444,6 +1444,7 @@ fn update_tree(root: &Path, tag: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projects::test_forge;
 
     fn checkout(root: &Path, name: &str, host: &str) -> Result<PathBuf> {
         let dir = root.join(name);
@@ -2842,6 +2843,248 @@ mod tests {
             .expect("a held staging delivery");
         assert_eq!(held["issue"], "ENG-1449");
         assert_eq!(held["publisher"], "check the standing release publisher");
+        Ok(())
+    }
+
+    /// A pinned Project on a loopback forge, bound to a live site holding one
+    /// document whose Pointer main already carries.
+    struct Pinned {
+        forge: test_forge::TestForge,
+        root: PathBuf,
+        slug: std::sync::Arc<std::sync::Mutex<String>>,
+        site: wiremock::MockServer,
+        _login: crate::projects::test_login::Login,
+    }
+
+    async fn pinned(tag: &str) -> Pinned {
+        let id = uuid::Uuid::from_u128(1);
+        let (site, login) = crate::projects::test_login::site(json!([
+            {"id": id, "code": "matter", "status": "open"}
+        ]))
+        .await;
+        let forge = test_forge::TestForge::start("firm/matter").await;
+        test_forge::bind(&site, id, "matter", &forge.remote()).await;
+        let asset = uuid::Uuid::from_u128(2);
+        let slug = test_forge::document(&site, id, asset, "memo.pdf", b"synthetic").await;
+        let manifest = |version: &str| {
+            format!(
+                "version: {version}\nproject:\n  host: {}\n  name: matter\n",
+                site.uri()
+            )
+        };
+        let root = forge.checkout(
+            "matter",
+            &[
+                ("navigator.yaml", &manifest("26.11.25")),
+                (
+                    repository::FORGEJO_GATE_WORKFLOW,
+                    "on: [push]\njobs:\n  gate:\n    steps:\n      - run: 'true'\n",
+                ),
+            ],
+        );
+        let pointers = crate::projects::document_check::run(&root, false, false)
+            .await
+            .unwrap();
+        assert!(pointers.errors.is_empty());
+        let topic = format!("release/{tag}");
+        for args in [
+            vec!["add", "-A"],
+            vec!["commit", "--quiet", "-m", "File"],
+            vec!["push", "--quiet", "origin", "main"],
+            vec!["checkout", "--quiet", "-b", &topic],
+        ] {
+            git_text(&root, &args).unwrap();
+        }
+        fs::write(root.join(manifest::FILE), manifest(tag)).unwrap();
+        for args in [
+            vec!["commit", "--quiet", "-am", "Release"],
+            vec!["push", "--quiet", "origin", &topic],
+            vec!["checkout", "--quiet", "main"],
+        ] {
+            git_text(&root, &args).unwrap();
+        }
+        Pinned {
+            forge,
+            root,
+            slug,
+            site,
+            _login: login,
+        }
+    }
+
+    /// The preview proves the forge, its protection, the committed gate, the
+    /// runner queue, and the committed Pointers, and names each that fails.
+    #[tokio::test]
+    async fn the_preview_reads_every_forge_control_and_names_each_that_fails() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_preview_reads_every_forge_control_and_names_each_that_fails"
+        )) {
+            return Ok(());
+        }
+        let project = pinned("26.12.3").await;
+        project.forge.cache_credential();
+        let sessions = BTreeMap::new();
+        let mut registries = RegistrySites::new();
+        let mut row = json!({});
+        let holds = project_readiness(
+            &project.root,
+            true,
+            &sessions,
+            Vec::new(),
+            &mut row,
+            &mut registries,
+        )
+        .await?;
+        assert_eq!(holds, Vec::<String>::new());
+        let main = project.forge.main();
+        assert_eq!(row["primary_head"], main);
+        assert_eq!(row["runner_queue"]["status"], "ready");
+        assert_eq!(
+            row["gate_workflow"]["path"],
+            repository::FORGEJO_GATE_WORKFLOW
+        );
+        assert_eq!(
+            row["documents"],
+            json!({"revision": main, "errors": [], "changes": []})
+        );
+        assert!(registries.contains_key(&project.forge.server.uri()));
+
+        // A retired live chain leaves its committed Pointer behind.
+        project.slug.lock().unwrap().clear();
+        let elsewhere = "https://other.example.test/firm/matter.git";
+        git_text(
+            &project.root,
+            &["config", "remote.origin.pushurl", elsewhere],
+        )?;
+        project
+            .forge
+            .answer(
+                "",
+                200,
+                json!({
+                    "full_name": "firm/matter", "private": true, "archived": true,
+                    "default_branch": "trunk", "permissions": {"push": false}
+                }),
+            )
+            .await;
+        project
+            .forge
+            .answer("/branch_protections/main", 200, json!({}))
+            .await;
+        let jobs = "/api/v1/orgs/firm/actions/runners/jobs";
+        crate::projects::test_login::answer(&project.forge.server, "GET", jobs, 503, json!({}))
+            .await;
+        let holds = project_readiness(
+            &project.root,
+            true,
+            &sessions,
+            Vec::new(),
+            &mut row,
+            &mut registries,
+        )
+        .await?;
+        for expected in [
+            "unexpected push destination",
+            "default branch is trunk",
+            "repository is archived",
+            "write access is unconfirmed",
+            "main protection:",
+            "standing runner:",
+            "staging Actions settings:",
+            "live document pointers require review",
+        ] {
+            assert!(holds.iter().any(|hold| hold.contains(expected)));
+        }
+        assert_eq!(row["runner_queue"]["status"], "unavailable");
+
+        // Main cannot be read, so nothing at a revision is checked.
+        project.forge.answer("/branches/main", 503, json!({})).await;
+        let mut row = json!({});
+        let holds = project_readiness(
+            &project.root,
+            false,
+            &sessions,
+            Vec::new(),
+            &mut row,
+            &mut registries,
+        )
+        .await?;
+        assert!(holds.iter().any(|hold| hold.starts_with("primary main:")));
+        assert!(row["documents"].is_null());
+        assert!(row["gate_workflow"].is_null());
+        Ok(())
+    }
+
+    /// The preview checks the committed tree, so it holds on a commit it
+    /// cannot read and on a committed host the checkout does not name.
+    #[tokio::test]
+    async fn a_snapshot_must_be_available_and_name_the_selected_project() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let dir = signing_checkout(&root, "firm.example.test")?;
+        let coordinates = Coordinates::read(&dir, "canary")?;
+        let missing = "0".repeat(40);
+        let error = snapshot_documents(&dir, &missing, &coordinates, "canary")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("unavailable locally"));
+        let head = git_text(&dir, &["rev-parse", "HEAD"])?;
+        let moved = Coordinates {
+            host: "https://other.example.test".into(),
+            ..coordinates
+        };
+        let error = snapshot_documents(&dir, &head, &moved, "canary")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("host or brand differs"));
+        Ok(())
+    }
+
+    /// A rerun over a review that already merged verifies its deployment,
+    /// counts the Project, and fast-forwards its checkout; a checkout with
+    /// local work keeps it and is named.
+    #[tokio::test]
+    async fn a_rerun_verifies_a_merged_release_and_refreshes_the_checkout() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_rerun_verifies_a_merged_release_and_refreshes_the_checkout"
+        )) {
+            return Ok(());
+        }
+        let tag = "26.12.3";
+        let project = pinned(tag).await;
+        let merge = project
+            .forge
+            .land(&format!("release/{tag}"), "Update Navigator");
+        let mut fleet = bare_fleet(project.root.parent().unwrap());
+        fleet.projects = BTreeMap::from([("matter".to_owned(), project.root.clone())]);
+        let home = tempfile::tempdir()?;
+        let ledger = Ledger::open(home.path(), tag)?;
+        fs::write(project.root.join("notes.md"), "local work\n")?;
+        let mut attention = BTreeMap::new();
+        let (verified, _) = deliver(&fleet, tag, false, &ledger, &mut attention).await;
+        assert_eq!(verified, 0);
+        assert!(attention["matter"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("local changes were preserved")));
+        assert_eq!(attention["matter"]["delivery"]["merge"], merge);
+
+        fs::remove_file(project.root.join("notes.md"))?;
+        let mut attention = BTreeMap::new();
+        let (verified, drafts) = deliver(&fleet, tag, false, &ledger, &mut attention).await;
+        assert_eq!((verified, drafts.len(), attention.len()), (1, 0, 0));
+        assert_eq!(git_text(&project.root, &["rev-parse", "HEAD"])?, merge);
+        assert_eq!(pin_at(&project.root, "HEAD")?, tag);
+        assert_eq!(project.forge.titles(), ["Update Navigator"]);
+        assert!(!project.site.received_requests().await.unwrap().is_empty());
+
+        // A draft run reports the Project apart from the attention rows.
+        let tag = "26.12.4";
+        let ledger = Ledger::open(home.path(), tag)?;
+        let (verified, drafts) = deliver(&fleet, tag, true, &ledger, &mut attention).await;
+        assert_eq!((verified, drafts.len()), (0, 0));
+        assert_eq!(attention["matter"]["status"], "unresolved");
         Ok(())
     }
 }

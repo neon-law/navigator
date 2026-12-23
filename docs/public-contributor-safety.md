@@ -48,16 +48,18 @@ remain subject to every rule in [What may never be public](#what-may-never-be-pu
 snapshot audit and PII scan. A factory that receives client data loses the exemption until the material is removed.
 
 The authenticated check applies when your Git `user.email` is on `neonlaw.com` or `guiebshook.com`, the identities that
-hold matter data. Sign in to the guiebshook.com site as a Clerk, Lawyer, Admin, or Owner with `navigator site login
---host`; that site session is the only credential. The check sends blinded candidates and keeps the draft local. For any
-other Git identity, `feedback-check` skips Project screening and runs the local checks.
+hold matter data. Use Guieb & Shook as the single Project screening host for this repository. Sign in as a Clerk,
+Lawyer, Admin, or Owner with `navigator site login --host https://www.guiebshook.com`. The check sends blinded
+candidates and keeps the draft local. For any other Git identity, `feedback-check` skips Project screening and runs the
+local checks.
 
-Cover each relevant Firm and add known terms outside the visible Projects with `--term`. A finding or incomplete scan
-stops publication. Fix the material or restore coverage and rerun the check.
+Check all Projects visible to that session. Add known private terms outside those Projects with `--term`. A finding or
+incomplete scan stops publication. Fix the material or restore coverage and rerun the check.
 
 - **Linear and PR text.** Check the exact title, body, and any comment or review reply before creating or editing it.
-  Keep drafts outside the worktree and run `navigator project feedback-check --all-projects --file "$draft_file"`. Use
-  the same draft text in the destination. Review linked material and attachments before sharing.
+  Keep drafts outside the worktree. Run
+  `navigator project feedback-check --host https://www.guiebshook.com --all-projects --file "$draft_file"`. Use the same
+  draft text in the destination. Review linked material and attachments before sharing.
 - **Before a commit.** Review staged file names and the staged diff, including tests, fixtures, generated files, and
   documentation. Review author and co-author identities, including attribution trailers. Run `navigator validate` and
   use the staged check below with the commit subject and body before adding verified attribution trailers.
@@ -70,11 +72,12 @@ stops publication. Fix the material or restore coverage and rerun the check.
   public links, and commit identities, which the Git range does not inspect.
 
 ```bash
-navigator project feedback-check --all-projects --staged --git-private-terms-only --file "$message_file"
+navigator project feedback-check --host https://www.guiebshook.com --all-projects --staged \
+  --git-private-terms-only --file "$message_file"
 ```
 
 ```bash
-navigator project feedback-check --all-projects --range origin/main..HEAD \
+navigator project feedback-check --host https://www.guiebshook.com --all-projects --range origin/main..HEAD \
   --git-private-terms-only --pr-title "$pr_title" --pr-body-file "$pr_body_file"
 ```
 

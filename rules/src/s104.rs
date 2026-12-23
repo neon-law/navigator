@@ -594,4 +594,17 @@ mod tests {
         assert_eq!(lint_at(&root, "drafts/will.md").len(), 1);
         assert_eq!(lint_at(&root, "templates/trust.md").len(), 1);
     }
+
+    #[test]
+    fn a_template_lane_holds_only_markdown() {
+        use std::path::Path;
+        assert_eq!(
+            super::template_lane(Path::new("templates/letter.pdf")),
+            None
+        );
+        assert!(!super::is_repository_blueprint_root(
+            Path::new("/"),
+            super::BlueprintDirectory::Templates
+        ));
+    }
 }

@@ -278,4 +278,13 @@ mod tests {
         assert_eq!(run(&template, &absent, false), ExitCode::from(2));
         assert_eq!(fs::read_to_string(&template).unwrap(), TEMPLATE);
     }
+
+    #[test]
+    fn a_template_that_cannot_be_written_fails_the_import_unchanged() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_dir, template, docx_path) = work_dir();
+        fs::set_permissions(&template, fs::Permissions::from_mode(0o444)).unwrap();
+        assert_eq!(run(&template, &docx_path, false), ExitCode::FAILURE);
+        assert_eq!(fs::read_to_string(&template).unwrap(), TEMPLATE);
+    }
 }

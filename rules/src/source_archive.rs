@@ -856,4 +856,28 @@ mod tests {
     fn an_archive_holding_no_file_is_refused() {
         assert_eq!(canonicalize(&zip(&[])), Err(SourceArchiveError::Empty));
     }
+
+    #[test]
+    fn a_name_or_file_that_is_not_utf_8_text_is_refused() {
+        // Two same-length names, one made invalid in the finished archive.
+        let mut bytes = zip(&[("drafts/aXb.md", b"text")]);
+        let name = b"drafts/aXb.md";
+        for start in 0..bytes.len() - name.len() {
+            if bytes[start..].starts_with(name) {
+                bytes[start + 8] = 0xff;
+            }
+        }
+        assert!(matches!(
+            canonicalize(&bytes),
+            Err(SourceArchiveError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            canonicalize(&zip(&[("drafts/note.md", b"\xff\xfe text")])),
+            Err(SourceArchiveError::NotText(_))
+        ));
+        assert!(matches!(
+            canonicalize(&zip(&[("drafts/", b"")])),
+            Err(SourceArchiveError::Empty)
+        ));
+    }
 }

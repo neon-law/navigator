@@ -7004,4 +7004,206 @@ mod tests {
         assert_eq!(named.delegated_user, "lawyer@example.test");
         assert_eq!(named.namespace, Some("staging"));
     }
+
+    #[tokio::test]
+    async fn unreachable_and_broken_calendar_lists_never_read_as_listed() {
+        let dead = GoogleCalendar::from_parts(
+            Arc::new(StaticToken),
+            crate::test_http::DEAD_ORIGIN,
+            "owner@calendar.test",
+        );
+        assert!(matches!(
+            dead.ensure_listed("cal").await,
+            Err(CalendarError::Request { action, .. })
+                if action == "checking the participant's calendar list"
+        ));
+        assert!(matches!(
+            dead.acl_rules("cal").await,
+            Err(CalendarError::Request { action, .. }) if action == "listing calendar sharing"
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_string("not a calendar document"))
+            .mount(&server)
+            .await;
+        let broken = google(&server);
+        assert!(matches!(
+            broken.ensure_listed("cal").await,
+            Err(CalendarError::Response { action, .. })
+                if action == "checking the participant's calendar list"
+        ));
+        assert!(matches!(
+            broken.owned_entries(true).await,
+            Err(CalendarError::Response { action, .. }) if action == "listing calendars"
+        ));
+        assert!(matches!(
+            broken.verify_private_acl("cal").await,
+            Err(CalendarError::Response { action, .. }) if action == "listing calendar sharing"
+        ));
+        assert!(matches!(
+            broken
+                .list_events::<serde_json::Value>("cal", "listing events", &[])
+                .await,
+            Err(CalendarError::Response { action, .. }) if action == "listing events"
+        ));
+        assert!(matches!(
+            broken
+                .verify_booking_calendar(&["c_42", "group.calendar.google.com"].join("@"))
+                .await,
+            Err(CalendarError::Response { action, .. })
+                if action == "verifying the attorney's booking calendar"
+        ));
+        let written = serde_json::json!({
+            "id": "evt", "etag": "one", "summary": "Busy",
+            "start": {"date": "2026-12-10"}, "end": {"date": "2026-12-11"}
+        });
+        assert!(matches!(
+            broken.baseline_event("cal", written).await,
+            Err(CalendarError::Response { action, .. })
+                if action == "recording the event mirror baseline"
+        ));
+    }
+
+    #[test]
+    fn a_cancelled_event_gains_no_guest_and_a_deadline_mirror_only_once_it_is_open() {
+        let member = uuid::Uuid::from_u128(7);
+        let members = BTreeMap::from([(member, "clerk@example.test")]);
+        let patch = |status: &str, private: serde_json::Value| {
+            let event: super::MembershipEvent = serde_json::from_value(serde_json::json!({
+                "id": "evt", "etag": "one", "status": status, "organizer": {"self": true},
+                "extendedProperties": {"private": private}
+            }))
+            .unwrap();
+            event.membership_patch(None, &members).unwrap()
+        };
+        assert_eq!(patch("cancelled", serde_json::json!({})), None);
+        let mirror = serde_json::json!({"navigator_mirror": "deadline"});
+        assert_eq!(patch("confirmed", mirror), None);
+        let open = serde_json::json!({
+            "navigator_mirror": "deadline", (super::PROJECT_GUESTS): "open"
+        });
+        assert_eq!(
+            patch("confirmed", open).unwrap()["attendees"],
+            serde_json::json!([{"email": "clerk@example.test"}])
+        );
+    }
+
+    #[test]
+    fn a_copied_guest_policy_carries_the_invitations_and_nothing_else() {
+        let guest = format!("{}one", super::INVITED_GUEST_PREFIX);
+        let mut source = previous();
+        source.private_properties = BTreeMap::from([
+            (super::PROJECT_GUESTS.to_string(), "open".to_string()),
+            (guest.clone(), "clerk@example.test".to_string()),
+            ("deadline_id".to_string(), "another".to_string()),
+        ]);
+        let mut target = event();
+        source.copy_guest_policy(&mut target);
+        assert_eq!(target.private_properties[&guest], "clerk@example.test");
+        assert_eq!(target.private_properties[super::PROJECT_GUESTS], "open");
+        assert_eq!(
+            target.private_properties["deadline_id"],
+            event().private_properties["deadline_id"]
+        );
+    }
+
+    #[test]
+    fn an_altered_hold_or_an_event_with_material_is_never_writable() {
+        let hold = serde_json::json!({
+            "id": "hold", "etag": "one", "summary": "Busy", "status": "confirmed",
+            "visibility": "private", "transparency": "opaque",
+            "start": {"dateTime": "2026-11-26T07:30:00-05:00"},
+            "end": {"dateTime": "2026-11-26T07:45:00-05:00"},
+            "reminders": {"useDefault": false, "overrides": []},
+            "attachments": [],
+            "extendedProperties": {"private": {
+                (super::BOOKING_MARKER): super::BOOKING_VERSION,
+                (super::BOOKING_INTERVAL): "2026-11-26T12:30:00+00:00/2026-11-26T12:45:00+00:00"
+            }}
+        });
+        assert!(super::stored_event(&hold).unwrap().can_write());
+        for (field, value) in [
+            ("/transparency", serde_json::json!("transparent")),
+            (
+                "/reminders/overrides",
+                serde_json::json!([{"method": "popup", "minutes": 5}]),
+            ),
+            ("/end", serde_json::json!({"date": "2026-11-27"})),
+            (
+                "/attachments",
+                serde_json::json!([{"fileUrl": "https://example.test/recording"}]),
+            ),
+        ] {
+            let mut altered = hold.clone();
+            *altered.pointer_mut(field).unwrap() = value;
+            assert!(!super::stored_event(&altered).unwrap().can_write());
+        }
+    }
+
+    #[test]
+    fn a_deadline_adopts_only_an_ordinary_event_in_its_slot() {
+        let mut hearing = event();
+        hearing.timing = super::EventTiming::Hearing(60);
+        let row = |kind: &str| {
+            serde_json::json!({
+                "id": "found", "etag": "one", "summary": "Hearing", "eventType": kind,
+                "organizer": {"self": true},
+                "start": {"dateTime": "2026-11-03T01:00:00Z"},
+                "end": {"dateTime": "2026-11-03T02:00:00Z"}
+            })
+        };
+        let found = super::deadline_slot_match(vec![row("default")], &hearing, false).unwrap();
+        assert_eq!(found.unwrap().id, "found");
+        assert!(matches!(
+            super::deadline_slot_match(vec![row("focusTime")], &hearing, false),
+            Err(CalendarError::UnverifiedEvent)
+        ));
+    }
+
+    /// No delegated token means every attorney read reports a missing scope. It never reports an open calendar, and
+    /// no request reaches Calendar.
+    #[tokio::test]
+    async fn attorney_reads_without_a_delegated_token_report_a_scope_gap() {
+        let refused = crate::test_http::refuse_https();
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let account = "example-calendar@example-project.iam.gserviceaccount.com";
+        std::env::set_var(super::CALENDAR_CONFIGURATION_KEYS[1], account);
+        std::env::set_var(super::CALENDAR_CONFIGURATION_KEYS[0], "owner@example.test");
+        let calendars = super::GoogleAttorneyCalendars::from_env().unwrap();
+        let start = DateTime::parse_from_rfc3339("2026-11-01T15:00:00Z").unwrap();
+        let end = DateTime::parse_from_rfc3339("2026-11-01T16:00:00Z").unwrap();
+        let member = "lawyer@example.test";
+        assert!(calendars
+            .free_busy(member, &[], start, end)
+            .await
+            .unwrap()
+            .is_empty());
+        let windows = calendars
+            .free_busy(member, &["cal".into()], start, end)
+            .await
+            .unwrap();
+        assert_eq!(windows[0].gap, Some(super::CalendarGap::Scope));
+        assert!(matches!(
+            calendars.events(member, "cal", start, end).await.unwrap(),
+            super::EventRead::Gap(super::CalendarGap::Scope)
+        ));
+
+        let server = MockServer::start().await;
+        let google = google(&server);
+        assert!(matches!(
+            google.verify_workspace_member(member).await,
+            Err(CalendarError::Authentication)
+        ));
+        assert!(matches!(
+            google.ensure_reader_calendar("cal", member).await,
+            Err(CalendarError::Authentication)
+        ));
+        assert!(google.event_backups("cal").await.is_err());
+        let hosts = refused.lock().unwrap().clone();
+        assert_eq!(hosts.last().unwrap(), "apidata.googleusercontent.com:443");
+        assert!(hosts[..hosts.len() - 1]
+            .iter()
+            .all(|host| host == "iamcredentials.googleapis.com:443"));
+    }
 }

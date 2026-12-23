@@ -294,3 +294,43 @@ async fn only_an_unpaid_checkout_expires_and_only_by_its_own_session() {
     );
     pg.pool().close().await;
 }
+
+#[tokio::test]
+async fn a_clients_purchases_list_newest_first_and_an_unreadable_store_is_an_error() {
+    let pg = database().await;
+    let now = Utc.with_ymd_and_hms(2026, 11, 18, 12, 0, 0).unwrap();
+    let first = sold(&pg, "consultation", now).await;
+    let second = sold(&pg, "consultation", now + TimeDelta::days(1)).await;
+    let other = sold(&pg, "consultation", now).await;
+    sqlx::query("UPDATE purchase SET person_id=$1, offering='delete-your-data-annual' WHERE id=$2")
+        .bind(first.person_id)
+        .bind(second.id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let listed: Vec<Uuid> = purchases::for_person(&pg, first.person_id)
+        .await
+        .unwrap()
+        .iter()
+        .map(|purchase| purchase.id)
+        .collect();
+    assert_eq!(listed, [second.id, first.id]);
+    assert!(!listed.contains(&other.id));
+
+    // A state this release does not know is refused, never read as paid.
+    sqlx::raw_sql(
+        "ALTER TABLE purchase DROP CONSTRAINT purchase_state_check; UPDATE purchase SET state='held'",
+    )
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    assert!(matches!(
+        purchases::get(&pg, first.id).await,
+        Err(PurchaseError::Store(reason)) if reason == "unrecognized purchase state"
+    ));
+    pg.pool().close().await;
+    assert!(matches!(
+        purchases::for_person(&pg, first.person_id).await,
+        Err(PurchaseError::Store(_))
+    ));
+}
