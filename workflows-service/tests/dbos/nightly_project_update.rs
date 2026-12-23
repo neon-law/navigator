@@ -190,6 +190,21 @@ async fn seed_project(
     )
     .await
     .expect("link synthetic Slack identity");
+    let pg = application_store.postgres().await.unwrap();
+    store::tasks::create(
+        &pg,
+        project.id,
+        person.id,
+        &store::tasks::NewProjectTask {
+            title: "Synthetic due Task".into(),
+            body: None,
+            assignee_id: Some(person.id),
+            due_on: Some(chrono::Utc::now().date_naive() + chrono::TimeDelta::days(1)),
+            filing: None,
+        },
+    )
+    .await
+    .expect("seed an upcoming Task for the Project notice");
     project.id
 }
 

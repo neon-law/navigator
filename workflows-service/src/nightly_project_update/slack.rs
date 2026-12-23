@@ -1,5 +1,5 @@
 //! The `slack` tag: one open Project's internal channel canvas and the
-//! daily notice with repository activity, open Deadlines, and today's assigned Tasks.
+//! daily notice with repository activity, open Deadlines, and Tasks due within seven days.
 //!
 //! Repository activity reads through the same forge the `repository` tag
 //! uses — on Forgejo the Project's own Firm client — and the recorded
@@ -128,14 +128,6 @@ pub(crate) fn notice(ran_on: &str) -> String {
     format!("The daily project update ran on {}.", day_label(ran_on))
 }
 
-/// The whole notice for a Project with no Deadlines, Tasks due today, or calendar events to report.
-fn quiet_notice(ran_on: &str) -> String {
-    format!(
-        "The daily project update ran on {} with no updates",
-        day_label(ran_on)
-    )
-}
-
 /// `2026-12-15` reads as `15 Dec 26`; anything else is shown as given.
 fn day_label(ran_on: &str) -> String {
     NaiveDate::parse_from_str(ran_on, "%Y-%m-%d").map_or_else(
@@ -144,9 +136,8 @@ fn day_label(ran_on: &str) -> String {
     )
 }
 
-/// Post stored Deadlines, today's assigned Tasks, and repository activity to an open
-/// Project's internal channel. With nothing to report it posts one line. Reads and content remain inside this step.
-/// Returns `false` when the Project is closed or has no internal channel.
+/// Post a notice to an open Project's internal channel when it has an open
+/// Task due within seven days. Reads and content remain inside this step.
 pub async fn post_notice(
     application_store: &ApplicationStore,
     slack: &dyn SlackBot,
@@ -181,6 +172,18 @@ pub async fn post_notice(
         .await
         .map_err(WorkflowStepError::retryable)?;
     let today = now.with_timezone(&timezone).date_naive();
+    let pg = application_store
+        .postgres()
+        .await
+        .map_err(WorkflowStepError::retryable)?;
+    let tasks = tasks::list_for_project(&pg, project_id)
+        .await
+        .map_err(WorkflowStepError::retryable)?;
+    let tasks = upcoming_tasks(&tasks, today);
+    if tasks.is_empty() {
+        return Ok(false);
+    }
+
     let deadlines = store::project_deadlines::list(application_store, project_id)
         .await
         .map_err(WorkflowStepError::retryable)?;
@@ -190,46 +193,35 @@ pub async fn post_notice(
             row.status == store::project_deadlines::STATUS_OPEN && !row.calendar_review_pending
         })
         .collect();
-    let pg = application_store
-        .postgres()
-        .await
-        .map_err(WorkflowStepError::retryable)?;
-    let tasks = tasks::list_for_project(&pg, project_id)
-        .await
-        .map_err(WorkflowStepError::retryable)?;
-    let mut digest = String::new();
+    let mut text = time_review_notice(&pg, &project, ran_on, portal_origin).await?;
+    if let Some(url) = project.repository_url.as_deref() {
+        let activity = repository_activity(application_store, forge, &project, url).await;
+        let _ = write!(
+            text,
+            "\n{activity} <{}|View repository>",
+            url.trim_end_matches('/')
+        );
+    }
     if !open.is_empty() {
-        let _ = write!(digest, "\nOpen deadlines: {}.", open.len());
+        let _ = write!(text, "\nOpen deadlines: {}.", open.len());
     }
     let links = ItemLinks {
         origin: portal_origin,
         code: &project.code,
     };
-    let deadline_due_soon = append_deadline_digest(&mut digest, &open, now, &timezone, links);
-    let has_assigned_tasks = append_task_digest(&mut digest, &tasks, today, links);
-    append_calendar(&mut digest, &project).await;
-    let text = if digest.is_empty() {
-        quiet_notice(ran_on)
-    } else {
-        let mut text = time_review_notice(&pg, &project, ran_on, portal_origin).await?;
-        if let Some(url) = project.repository_url.as_deref() {
-            let activity = repository_activity(application_store, forge, &project, url).await;
-            let _ = write!(
-                text,
-                "\n{activity} <{}|View repository>",
-                url.trim_end_matches('/')
-            );
+    let deadline_due_soon = append_deadline_digest(&mut text, &open, now, &timezone, links);
+    append_task_digest(&mut text, &tasks, links);
+    append_calendar(&mut text, &project).await;
+    let assigned_today = tasks
+        .iter()
+        .any(|(due, task)| *due == today && task.assignee_id.is_some());
+    if deadline_due_soon || assigned_today {
+        let mentions =
+            super::membership::member_mentions(application_store, slack, project_id).await?;
+        if !mentions.is_empty() {
+            text = format!("{mentions} {text}");
         }
-        text.push_str(&digest);
-        if deadline_due_soon || has_assigned_tasks {
-            let mentions =
-                super::membership::member_mentions(application_store, slack, project_id).await?;
-            if !mentions.is_empty() {
-                text = format!("{mentions} {text}");
-            }
-        }
-        text
-    };
+    }
     let correlation = format!("nightly-project-update-{ran_on}-{project_id}");
     if open.iter().any(|row| crate::deadline_slack::eligible(row)) {
         crate::deadline_slack::post_review_notice(
@@ -299,38 +291,34 @@ async fn time_review_notice(
     Ok(text)
 }
 
-/// Append open, assigned Tasks with today's civil due date. Return whether there are any.
-fn append_task_digest(
-    text: &mut String,
-    tasks: &[ProjectTask],
-    today: NaiveDate,
-    links: ItemLinks,
-) -> bool {
-    const LIMIT: usize = 10;
-    let assigned_today: Vec<_> = tasks
+fn upcoming_tasks(tasks: &[ProjectTask], today: NaiveDate) -> Vec<(NaiveDate, &ProjectTask)> {
+    let mut upcoming = tasks
         .iter()
-        .filter(|task| {
-            task.assignee_id.is_some()
-                && task.due_on == Some(today)
-                && task.state != TaskState::Done
+        .filter_map(|task| {
+            let due = task.due_on?;
+            (task.state != TaskState::Done && (0..=7).contains(&(due - today).num_days()))
+                .then_some((due, task))
         })
-        .collect();
-    if assigned_today.is_empty() {
-        return false;
-    }
-    let _ = write!(
-        text,
-        "\n*Assigned Tasks due today ({})*",
-        assigned_today.len()
-    );
-    for task in assigned_today.iter().take(LIMIT) {
+        .collect::<Vec<_>>();
+    upcoming.sort_by_key(|(due, task)| (*due, task.id));
+    upcoming
+}
+
+fn append_task_digest(text: &mut String, tasks: &[(NaiveDate, &ProjectTask)], links: ItemLinks) {
+    const LIMIT: usize = 10;
+    let _ = write!(text, "\n*Tasks due in the next 7 days ({})*", tasks.len());
+    for (due, task) in tasks.iter().take(LIMIT) {
         let title: String = task.title.chars().take(120).collect();
-        let _ = write!(text, "\n• {}", links.title("task", task.id, &title));
+        let _ = write!(
+            text,
+            "\n• {} — {}",
+            links.title("task", task.id, &title),
+            due.format("%-d %b %y")
+        );
     }
-    if assigned_today.len() > LIMIT {
-        let _ = write!(text, "\n…and {} more", assigned_today.len() - LIMIT);
+    if tasks.len() > LIMIT {
+        let _ = write!(text, "\n…and {} more", tasks.len() - LIMIT);
     }
-    true
 }
 
 /// The digest names each open Deadline once: overdue first, then the next
@@ -737,36 +725,64 @@ mod tests {
             "inserted_at": "2026-12-01T14:00:00Z", "updated_at": "2026-12-01T14:00:00Z"
         }))
         .unwrap();
-        let tasks = [task];
+        let tasks = [(today, &task)];
         let mut text = String::new();
         let links = ItemLinks {
             origin: Some("https://www.example.com"),
             code: "sample-estate",
         };
-        assert!(append_task_digest(&mut text, &tasks, today, links));
+        append_task_digest(&mut text, &tasks, links);
         let id = Uuid::nil();
         assert!(text.ends_with(&format!(
-            "\n• <https://www.example.com/app/projects/sample-estate/tasks?item=task:{id}#task-{id}|File &lt;!here&gt;>"
+            "\n• <https://www.example.com/app/projects/sample-estate/tasks?item=task:{id}#task-{id}|File &lt;!here&gt;> — 16 Dec 26"
         )), "{text}");
         let mut plain = String::new();
         append_task_digest(
             &mut plain,
             &tasks,
-            today,
             ItemLinks {
                 origin: None,
                 ..links
             },
         );
-        assert!(plain.ends_with("\n• File &lt;!here&gt;"), "{plain}");
+        assert!(
+            plain.ends_with("\n• File &lt;!here&gt; — 16 Dec 26"),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn only_open_tasks_in_the_project_week_qualify_for_a_notice() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let task = |id, days: Option<i64>, state| {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::from_u128(id), "project_id": Uuid::nil(), "title": "Synthetic task",
+                "body": null, "assignee_id": null,
+                "due_on": days.map(|days| today + chrono::TimeDelta::days(days)),
+                "state": state, "inserted_at": "2026-12-01T14:00:00Z",
+                "updated_at": "2026-12-01T14:00:00Z"
+            }))
+            .unwrap()
+        };
+        let tasks = [
+            task(1, Some(7), "in_progress"),
+            task(2, Some(8), "todo"),
+            task(3, Some(-1), "todo"),
+            task(4, Some(0), "todo"),
+            task(5, Some(2), "done"),
+            task(6, None, "todo"),
+        ];
+        assert_eq!(
+            upcoming_tasks(&tasks, today),
+            [
+                (today, &tasks[3]),
+                (today + chrono::TimeDelta::days(7), &tasks[0])
+            ]
+        );
     }
 
     #[test]
     fn the_notice_names_the_day_short() {
-        assert_eq!(
-            quiet_notice("2026-12-15"),
-            "The daily project update ran on 15 Dec 26 with no updates"
-        );
         assert_eq!(
             notice("2026-12-05"),
             "The daily project update ran on 5 Dec 26."
