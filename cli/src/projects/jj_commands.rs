@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::Subcommand;
 
-use super::{forge_forgejo::ForgejoForge, jj, jj_log, lifecycle, push, workspace};
+use super::{forge_forgejo::ForgejoForge, jj, jj_log, lifecycle, push, runs, workspace};
 
 #[derive(Subcommand)]
 pub enum JjCommand {
@@ -39,6 +39,26 @@ pub enum JjCommand {
         #[arg(long)]
         full_document_check: bool,
     },
+    /// List this repository's Forgejo Actions runs, or read and re-run one.
+    #[command(args_conflicts_with_subcommands = true)]
+    Runs {
+        #[command(subcommand)]
+        action: Option<RunsCommand>,
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Only runs of this workflow file, such as `cd.yml`.
+        #[arg(long)]
+        workflow: Option<String>,
+        /// Only runs of this commit.
+        #[arg(long)]
+        commit: Option<String>,
+        /// Only runs with this status, such as `failure`.
+        #[arg(long)]
+        status: Option<String>,
+        /// Print the list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Reconcile the checkout's repository review policy.
     Policy {
         #[arg(long, default_value = ".")]
@@ -49,6 +69,36 @@ pub enum JjCommand {
         /// Require this forge team's approval for changes to the Project's main branch.
         #[arg(long)]
         review_team: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum RunsCommand {
+    /// Print each job and step of one run with its outcome.
+    Show {
+        /// The run number Forgejo shows (`/actions/runs/<n>`).
+        number: u64,
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Print the log too. It goes to the terminal only.
+        #[arg(long)]
+        log: bool,
+        /// Print only the failed steps' log.
+        #[arg(long, requires = "log")]
+        failed: bool,
+        /// Print the log of this earlier attempt, whole.
+        #[arg(long, requires = "log")]
+        attempt: Option<u64>,
+    },
+    /// Run a finished run again.
+    Rerun {
+        /// The run number Forgejo shows (`/actions/runs/<n>`).
+        number: u64,
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Wait for the new attempt and exit with its outcome.
+        #[arg(long)]
+        watch: bool,
     },
 }
 
@@ -63,6 +113,43 @@ pub async fn run(action: JjCommand) -> ExitCode {
             documents,
             full_document_check,
         } => push::dispatch_jj(&dir, &revision, &documents, full_document_check).await,
+        JjCommand::Runs {
+            action: None,
+            dir,
+            workflow,
+            commit,
+            status,
+            json,
+        } => {
+            let filter = runs::Filter {
+                workflow,
+                commit,
+                status,
+            };
+            runs::list(&dir, &filter, json).await
+        }
+        JjCommand::Runs {
+            action:
+                Some(RunsCommand::Show {
+                    number,
+                    dir,
+                    log,
+                    failed,
+                    attempt,
+                }),
+            ..
+        } => {
+            let choice = runs::LogChoice {
+                log,
+                failed,
+                attempt,
+            };
+            runs::show(&dir, number, choice).await
+        }
+        JjCommand::Runs {
+            action: Some(RunsCommand::Rerun { number, dir, watch }),
+            ..
+        } => runs::rerun(&dir, number, watch).await,
         JjCommand::Policy {
             dir,
             dry_run,
@@ -121,6 +208,40 @@ mod tests {
                 dir: dir(),
                 dry_run: true,
                 review_team: None,
+            },
+            JjCommand::Runs {
+                action: None,
+                dir: dir(),
+                workflow: None,
+                commit: None,
+                status: None,
+                json: false,
+            },
+            JjCommand::Runs {
+                action: Some(RunsCommand::Show {
+                    number: 1,
+                    dir: dir(),
+                    log: false,
+                    failed: false,
+                    attempt: None,
+                }),
+                dir: dir(),
+                workflow: None,
+                commit: None,
+                status: None,
+                json: false,
+            },
+            JjCommand::Runs {
+                action: Some(RunsCommand::Rerun {
+                    number: 1,
+                    dir: dir(),
+                    watch: false,
+                }),
+                dir: dir(),
+                workflow: None,
+                commit: None,
+                status: None,
+                json: false,
             },
         ] {
             assert_eq!(run(action).await, ExitCode::FAILURE);

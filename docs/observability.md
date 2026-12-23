@@ -175,7 +175,8 @@ service.
 - **Logs.** `forgejo.job.queued`, `forgejo.job.started`, `forgejo.job.finished` and `forgejo.runner.orphan_cleaned`
   records add `forgejo.run_number`.
 - **Job logs.** Forgejo retains workflow step output under the repository's access controls.
-  `hudson ops forgejo logs <owner>/<repository> --run <n>` reads a run's log through the operator's cluster access.
+  `navigator jj runs show <n> --log` reads a run's log from the Project checkout through the Forgejo API, and
+  `hudson ops forgejo logs <owner>/<repository> --run <n>` reads it for an operator. Neither stores or forwards the log.
 
 Shared telemetry identifies the repository by `<firm>/<project code>` and the run by its number. Workflow step output
 can contain source content and stays in Forgejo.

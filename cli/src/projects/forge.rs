@@ -122,4 +122,11 @@ pub trait Forge: Send + Sync {
 
     /// The pull-request CI run for the reviewed head, when the forge exposes it.
     async fn verification(&self, review: &ReviewRef) -> Result<Option<DeploymentRun>>;
+
+    /// The failed step of each failed job of `run` and the end of its log,
+    /// where the forge serves them. A log can carry document file names, so
+    /// this goes to the terminal and never into a report.
+    async fn failure_detail(&self, _run: &DeploymentRun) -> Option<String> {
+        None
+    }
 }

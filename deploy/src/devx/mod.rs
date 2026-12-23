@@ -1076,7 +1076,7 @@ fn dispatch_with_dns_provider(
             url,
             context,
             namespace,
-        })) => forgejo::logs::run(&repository, run, &url, &context, &namespace),
+        })) => forgejo::logs::run(&repository, run, &url, context.as_deref(), &namespace),
         crate::Command::Ops(crate::OpsCmd::Forgejo(crate::ForgejoPolicyCmd::Release {
             action: crate::ForgejoReleaseCmd::Mirror { url, version },
         })) => forgejo::release::run(&url, &version),

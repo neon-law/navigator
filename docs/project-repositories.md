@@ -1006,7 +1006,16 @@ Every Project repository follows one branch contract:
   gate](#the-ci-gate)).
 - Open pull requests ready for review by default; use a draft only when deliberately holding work for more changes.
   `navigator jj push` opens the review, schedules Forgejo's merge when checks succeed, and follows the gate, the merge
-  and the `cd` run on the exact merge commit. Read a run's job logs with `hudson ops forgejo logs`.
+  and the `cd` run on the exact merge commit. When a check or the deployment fails, it prints the failed step and the
+  end of its log.
+- Read and re-run a repository's Actions runs from its checkout. `navigator jj runs` lists recent runs with their
+  number, workflow, commit, status, attempt and age; `--workflow`, `--commit` and `--status` narrow the list and
+  `--json` prints it as JSON. `navigator jj runs show <number>` prints each job and step with its outcome. Add `--log`
+  for the log, `--log --failed` for the failed steps only, and `--log --attempt <n>` for an earlier attempt, which
+  Forgejo serves whole. `navigator jj runs rerun <number>` runs a finished run again and needs write access to the
+  repository; `--watch` waits for the new attempt and exits with its outcome. These commands use the Git credential
+  `navigator jj push` uses, open no browser, and stop within a minute when no credential answers. A log can carry
+  document file names, so it goes to the terminal only.
 - Before merging, review every changed document pointer (`blobs/**/*.yaml`): retain `visibility: internal` unless
   the client is meant to read that document. Treat every change to `visibility: client` as a deliberate client-release
   decision. For each Deadline, choose deliberately whether it is internal or client-visible and review that choice.

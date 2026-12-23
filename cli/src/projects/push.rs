@@ -768,6 +768,9 @@ where
         unverified,
     };
     println!("{}", render_report(&report));
+    for run in [&report.ci, &report.deployment].into_iter().flatten() {
+        explain_failure(forge, run).await;
+    }
     match report
         .deployment
         .as_ref()
@@ -924,6 +927,7 @@ where
                     return Ok(sha);
                 }
             }
+            explain_failed_check(forge, review, &verdict).await;
             bail!("{stall}");
         }
         if let CheckVerdict::Green = verdict {
@@ -936,6 +940,25 @@ where
             );
         }
         sleep(CHECK_POLL).await;
+    }
+}
+
+/// Print a failed run's failed step and the end of its log, where the forge
+/// serves them. A log can carry document file names: it goes to the terminal
+/// and stays out of the delivery report.
+async fn explain_failure(forge: &dyn Forge, run: &DeploymentRun) {
+    if run.conclusion.as_deref() == Some("failure") {
+        if let Some(detail) = forge.failure_detail(run).await {
+            eprint!("{detail}");
+        }
+    }
+}
+
+async fn explain_failed_check(forge: &dyn Forge, review: &ReviewRef, verdict: &CheckVerdict) {
+    if let CheckVerdict::Failed(_) = verdict {
+        if let Ok(Some(run)) = forge.verification(review).await {
+            explain_failure(forge, &run).await;
+        }
     }
 }
 
@@ -983,6 +1006,7 @@ where
             return Ok(sha);
         }
         if let Some(stall) = check_stall(&verdict) {
+            explain_failed_check(forge, review, &verdict).await;
             bail!("{stall}");
         }
         if let CheckVerdict::Pending = verdict {
@@ -1228,6 +1252,8 @@ mod tests {
         remote_ok: bool,
         /// `success`, `failed`, `absent`, `broken`, or `no-jobs`.
         verification: &'static str,
+        /// The runs whose failure the lane asked the forge to explain.
+        explained: Mutex<Vec<String>>,
     }
 
     impl MockForge {
@@ -1250,6 +1276,7 @@ mod tests {
                 identity_ok: true,
                 remote_ok: true,
                 verification: "success",
+                explained: Mutex::default(),
             }
         }
 
@@ -1357,6 +1384,11 @@ mod tests {
                 conclusion: Some(conclusion.into()),
                 jobs,
             }))
+        }
+
+        async fn failure_detail(&self, run: &super::DeploymentRun) -> Option<String> {
+            self.explained.lock().unwrap().push(run.url.clone());
+            None
         }
     }
 
@@ -1534,6 +1566,50 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("ci / ci"), "{error:#}");
+    }
+
+    /// A failed check or deployment is explained from the forge's own run:
+    /// the failed gate run before the merge, and each failed stage after it.
+    /// A run that did not fail is never read.
+    #[tokio::test]
+    async fn a_failed_check_or_deployment_asks_the_forge_for_the_failed_step() {
+        let mut forge = MockForge::stuck(CheckVerdict::Failed("ci / ci".to_string()));
+        forge.verification = "failed";
+        watch_check(&forge, &forge.review, instant_sleep)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            *forge.explained.lock().unwrap(),
+            ["https://forge.example/run/7"]
+        );
+
+        let mut forge = MockForge::green_after(0);
+        forge.deployment_conclusion = "failure".into();
+        super::finish_delivery(
+            &forge,
+            &forge.review,
+            "merge111".into(),
+            Instant::now(),
+            instant_sleep,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            *forge.explained.lock().unwrap(),
+            ["https://forge.example/run/8"]
+        );
+
+        let forge = MockForge::green_after(0);
+        super::finish_delivery(
+            &forge,
+            &forge.review,
+            "merge111".into(),
+            Instant::now(),
+            instant_sleep,
+        )
+        .await
+        .unwrap();
+        assert!(forge.explained.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
