@@ -279,4 +279,37 @@ mod tests {
         tls.remove("tls.key");
         assert!(trust_anchor(&tls).is_err());
     }
+
+    /// A condition that has not turned true yet leaves the Job running.
+    #[test]
+    fn a_job_whose_conditions_are_all_false_is_still_pending() {
+        let waiting = serde_json::json!({"status":{"conditions":[
+            {"type":"Complete","status":"False"},{"type":"Failed","status":"False"}]}});
+        assert_eq!(job_state(&waiting).unwrap(), JobState::Pending);
+    }
+
+    /// A dual-stack node still names one private IPv4; its IPv6 address is not a second.
+    #[test]
+    fn an_ipv6_node_address_does_not_change_the_admitted_source() {
+        let mut cfg = KindConfig::from_env();
+        cfg.cluster = "fixture-owner".into();
+        cfg.namespace = "navigator".into();
+        cfg.postgres_port = 21503;
+        let node = serde_json::json!({"metadata":{"name":"fixture-owner-control-plane"},
+            "status":{"addresses":[{"type":"InternalIP","address":"fc00::2"},
+                {"type":"InternalIP","address":"192.168.49.2"}]}});
+        let container = serde_json::json!({
+            "Name":"/fixture-owner-control-plane",
+            "Config":{"Labels":{"io.x-k8s.kind.cluster":"fixture-owner","io.x-k8s.kind.role":"control-plane"}},
+            "NetworkSettings":{
+                "Ports":{"31532/tcp":[{"HostIp":"127.0.0.1","HostPort":"21503"}]},
+                "Networks":{"kind":{"IPAddress":"192.168.49.2"}}
+            }
+        });
+        let policy = host_ingress(&cfg, &node, &container).unwrap();
+        assert_eq!(
+            policy["spec"]["ingress"][0]["from"],
+            serde_json::json!([{"ipBlock":{"cidr":"192.168.49.2/32"}}])
+        );
+    }
 }

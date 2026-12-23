@@ -721,6 +721,24 @@ mod tests {
         }
         assert!(!html.contains(r#"data-resource-mark="portal""#), "{html}");
     }
+
+    #[test]
+    fn a_firm_side_reader_opens_the_matters_source_repository() {
+        let view = ProjectResourcesView {
+            project_code: "sample-litigation".into(),
+            ..Default::default()
+        };
+        let html = dioxus_ssr::render_element(super::resource_actions(
+            &view,
+            Some("https://forge.example.com/firm/sample"),
+        ));
+        assert!(html.contains(r#"href="https://forge.example.com/firm/sample""#));
+        assert!(html.contains("Source repository"));
+        assert_eq!(
+            ResourceKind::ClientSubmissionsFolder.label(),
+            "Client Submissions"
+        );
+    }
 }
 
 /// Read the owning Firm’s settings. An unreadable setting counts as off.

@@ -508,4 +508,57 @@ mod tests {
         })
         .await;
     }
+
+    /// A registry that cannot be read is an outage, and a number whose Brand
+    /// moved to another Firm than its credential is refused.
+    #[tokio::test]
+    async fn an_unread_registry_or_a_number_straddling_firms_is_refused() {
+        store::test_support::with_required_postgres(async {
+            use store::test_support::{hide_table, restore_table, seed_firm_with_new_brand};
+            let secret = store::test_support::twilio::auth_token();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm, _) = seed_firm_with_new_brand(&db, "sample-torn").await;
+            let (other, _) = seed_firm_with_new_brand(&db, "sample-other").await;
+            let number = "+15551230021";
+            store::test_support::twilio::register_number(
+                &db,
+                &pg,
+                firm,
+                "sample-torn",
+                number,
+                &secret,
+            )
+            .await;
+            let kms = FakeKms::new("spine-test");
+            let spine = Spine {
+                registry: &pg,
+                application_store: &db,
+                kms: &kms,
+            };
+            let fields = vec![("To".to_string(), number.to_string())];
+            let host = "www.example.com";
+            let url = format!("https://{host}{}", Lane::SmsIngest.signed_path());
+            let signature = crate::twilio_sms::twilio_signature(&secret, &url, &fields);
+            let resolve = || {
+                let pairs = host_lookup(&[("NAVIGATOR_PUBLIC_HOST", host)]);
+                spine.resolve(Lane::SmsIngest, pairs, number, &fields, Some(&signature))
+            };
+            assert_eq!(resolve().await.unwrap().firm_id, firm);
+            hide_table(&pg, "brand_phone_number").await;
+            let unread = resolve().await;
+            restore_table(&pg, "brand_phone_number").await;
+            assert!(matches!(unread, Err(ResolutionError::RegistryLookup)));
+            sqlx::query("UPDATE firm_brand SET firm_id=$1 WHERE brand_key='sample-torn'")
+                .bind(other)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(matches!(
+                resolve().await,
+                Err(ResolutionError::TornRegistration)
+            ));
+        })
+        .await;
+    }
 }

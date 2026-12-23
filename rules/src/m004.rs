@@ -68,4 +68,9 @@ mod tests {
         let v = M004ULStyle.lint(&f("- a\n* b\n+ c\n"));
         assert_eq!(v.len(), 2);
     }
+
+    #[test]
+    fn emphasis_at_the_start_of_a_line_is_not_a_bullet() {
+        assert!(M004ULStyle.lint(&f("- a\n*bold* text\n- b\n")).is_empty());
+    }
 }

@@ -1070,5 +1070,9 @@ mod tests {
         chart.rows[0].angle = "zenith".into();
         let unknown_angle = chart.lines().expect_err("an unknown angle is refused");
         assert_eq!(unknown_angle, "unknown angle \"zenith\"");
+        chart.rows[0].body = "nibiru".into();
+        let unknown_body = chart.lines().expect_err("an unknown body is refused");
+        assert_eq!(unknown_body, "unknown line body \"nibiru\"");
+        assert!(parse_specimen("not a chart").is_err());
     }
 }

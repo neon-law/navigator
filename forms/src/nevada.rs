@@ -284,4 +284,21 @@ mod tests {
         )
         .is_err());
     }
+
+    #[test]
+    fn an_unreadable_child_list_is_refused_and_a_free_text_date_is_kept() {
+        let refused = form_answers(
+            CLARK_FAMILY_COVER_SHEET,
+            &answers(&[("people__children", "two children")]),
+        );
+        assert!(refused.is_err());
+        let out = normalize(&[
+            ("custom_datetime__client_birth_date", "spring 1990"),
+            ("people__children", r#"[{"name":"Kit Doe"}]"#),
+            ("people__children.0.given", "Sam"),
+        ]);
+        assert_eq!(out["custom_datetime__client_birth_date"], "spring 1990");
+        assert_eq!(out["people__children.0.given"], "Sam");
+        assert_eq!(out["people__children.0.family"], "Doe");
+    }
 }

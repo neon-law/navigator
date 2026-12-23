@@ -509,3 +509,62 @@ async fn settlement_refuses_a_receipt_changed_after_observation() {
         .unwrap()
         .is_empty());
 }
+
+/// One receipt pays for one envelope, and a charge settles only at the amount,
+/// day and acceptance the evidence shows.
+#[tokio::test]
+async fn a_receipt_or_charge_that_disagrees_with_the_record_is_refused() {
+    let (pg, matter, _) = fixture().await;
+    let project = matter.project_id;
+    let receipt = receipt_document(&pg, project, ENVELOPE, "internal").await;
+    record_postgres_with_fee(&pg, &report(project, "accepted"), Some(receipt))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE asset SET metadata=jsonb_set(metadata,'{receipt,transaction_id}','\"SYNTHETIC-ENVELOPE-2\"') WHERE id=$1")
+        .bind(receipt)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let mut second = report(project, "accepted");
+    second.transaction_id = "SYNTHETIC-ENVELOPE-2".into();
+    let reused = record_postgres_with_fee(&pg, &second, Some(receipt)).await;
+    assert!(matches!(
+        reused,
+        Err(EfilingError::Invalid(reason)) if reason.contains("already linked")
+    ));
+    sqlx::query(
+        "UPDATE asset SET metadata=jsonb_set(metadata,'{receipt,transaction_id}',$2) WHERE id=$1",
+    )
+    .bind(receipt)
+    .bind(json!(ENVELOPE))
+    .execute(pg.pool())
+    .await
+    .unwrap();
+
+    let mut charge = settled_charge();
+    let evidence = receipt_document(&pg, project, "SYNTHETIC-BANK", "internal").await;
+    bank_import(&pg, project, matter.lawyer, evidence, &charge)
+        .await
+        .unwrap();
+    charge.posted_on = charge.posted_on.succ_opt().unwrap();
+    assert!(settle(&pg, project, matter.lawyer, ENVELOPE, &charge)
+        .await
+        .is_err());
+    sqlx::query("UPDATE efiling_transactions SET status='rejected' WHERE project_id=$1")
+        .bind(project)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let rejected = settle(&pg, project, matter.lawyer, ENVELOPE, &settled_charge()).await;
+    assert!(matches!(
+        rejected,
+        Err(EfilingError::Invalid(reason)) if reason.contains("accepted envelope")
+    ));
+    let settled: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM efiling_transactions WHERE fee_cost_id IS NOT NULL",
+    )
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(settled, 0);
+}

@@ -533,4 +533,17 @@ mod tests {
         assert_eq!(line_range("title: x\n"), None);
         assert_eq!(line_range("---\ntitle: x\n---\n"), Some(1..=3));
     }
+
+    #[test]
+    fn a_numeric_field_reads_as_its_written_number() {
+        assert_eq!(field("version: 7", "version").as_deref(), Some("7"));
+        assert_eq!(field("rate: 2.5", "rate").as_deref(), Some("2.5"));
+        assert_eq!(field("list: [1]", "list"), None);
+    }
+
+    #[test]
+    fn a_longer_dash_rule_does_not_open_frontmatter() {
+        assert_eq!(line_range("---- \ntitle: T\n---\n"), None);
+        assert_eq!(line_range("---\ntitle: T\n---\n"), Some(1..=3));
+    }
 }

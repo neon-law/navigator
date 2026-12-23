@@ -635,4 +635,12 @@ mod tests {
             assert!(facts.contains(text), "{text}: {facts}");
         }
     }
+
+    /// "Theirs" keeps the other side's papers and the joint ones; nothing else.
+    #[test]
+    fn the_other_sides_filter_admits_joint_papers_and_not_ours() {
+        let theirs = SideFilter::Theirs;
+        assert!(theirs.admits(Side::Theirs) && theirs.admits(Side::Joint));
+        assert!(!theirs.admits(Side::Ours) && !theirs.admits(Side::Court));
+    }
 }

@@ -702,4 +702,53 @@ mod tests {
         })
         .await;
     }
+
+    /// A store that cannot name the timekeeper or the Firm's principals is an
+    /// error, and records no time.
+    #[tokio::test]
+    async fn a_lost_store_records_no_time() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Timed matter",
+                "timed-lawyer@example.test",
+            )
+            .await;
+            sqlx::query(
+                "UPDATE project SET firm_id=(SELECT firm_id FROM firm_brand WHERE brand_key=brand) WHERE id=$1",
+            )
+            .bind(project.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let record = |extra: &str, value: serde_json::Value| {
+                let mut input = serde_json::json!({
+                    "request_id": Uuid::now_v7(), "performed_on": "2026-01-05",
+                    "minutes": 30, "narrative": "Synthetic call",
+                });
+                input[extra] = value;
+                add(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    Path(project.id),
+                    add_input(input),
+                )
+            };
+            for (table, extra, value) in [
+                (
+                    "person",
+                    "timekeeper",
+                    serde_json::json!("sample@example.test"),
+                ),
+                ("person_firm_role", "rate_cents", serde_json::json!(1)),
+            ] {
+                store::test_support::hide_table(&pg, table).await;
+                let lost = record(extra, value).await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(matches!(lost, Err(ApiError::Db(_))));
+            }
+        })
+        .await;
+    }
 }

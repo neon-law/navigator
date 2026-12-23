@@ -89,3 +89,22 @@ impl<'a, T> Folder<'a, T> {
 fn folder_href(path: &str) -> String {
     format!("?folder={}", utf8_percent_encode(path, NON_ALPHANUMERIC))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Folder;
+
+    #[test]
+    fn a_folder_lists_each_subfolder_once_and_its_files_without_regard_to_case() {
+        let documents = [
+            ("b.pdf", 1),
+            ("A.pdf", 2),
+            ("drafts/one.md", 3),
+            ("Drafts2/x.md", 4),
+            ("drafts/two.md", 5),
+        ];
+        let folder = Folder::open("", documents.into_iter());
+        assert_eq!(folder.directories, ["drafts", "Drafts2"]);
+        assert_eq!(folder.files, [("A.pdf", 2), ("b.pdf", 1)]);
+    }
+}

@@ -712,4 +712,17 @@ mod tests {
             Err(crate::ChartError::UnsupportedSetting(_))
         ));
     }
+
+    #[test]
+    fn a_moon_without_orbital_motion_has_no_true_node() {
+        let provider = provider(2);
+        for body in [LineBody::TrueNode, LineBody::TrueSouthNode] {
+            let mut input = request();
+            input.bodies = vec![body];
+            assert!(matches!(
+                provider.calculate(&input),
+                Err(ChartError::CalculationFailed)
+            ));
+        }
+    }
 }

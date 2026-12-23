@@ -847,4 +847,153 @@ mod tests {
         assert!(html.contains(&source.to_string()));
         assert!(html.contains(&paper.to_string()));
     }
+
+    fn forms() -> HearingForms {
+        HearingForms {
+            action: "/app/hearings/example/work".into(),
+            csrf: "local-form-proof".into(),
+            objectives: vec!["Set a trial date".into(), "Admit the exhibit".into()],
+            can_edit_objectives: true,
+            can_report: true,
+            coverage: None,
+            brief: None,
+        }
+    }
+
+    fn section(title: &str) -> Section {
+        Section {
+            title: title.into(),
+            facts: vec![],
+            prompt: Some(format!("Prompt for {title}")),
+        }
+    }
+
+    /// The lawyer who appeared files the outcome report, with one outcome asked for each saved objective.
+    #[test]
+    fn the_outcome_report_asks_for_a_result_on_each_objective() {
+        let mut page = Page {
+            heading: "Synthetic Hearing".into(),
+            back: HEARINGS_PATH.into(),
+            sections: ["Objectives", "After", "Court"].map(section).into(),
+            forms: Some(forms()),
+        };
+        let html = dioxus_ssr::render_element(page_body(&page));
+        for shown in [
+            r#"name="action" value="report""#,
+            r#"name="_csrf" value="local-form-proof""#,
+            r#"name="result1""#,
+            r#"name="result2""#,
+            "Admit the exhibit",
+            "File outcome report",
+            "Edit objectives",
+            "Prompt for Court",
+        ] {
+            assert!(html.contains(shown));
+        }
+        assert!(!html.contains(r#"name="result3""#));
+        assert!(!html.contains("Prompt for After"));
+
+        page.forms = Some(HearingForms {
+            objectives: vec![],
+            ..forms()
+        });
+        let html = dioxus_ssr::render_element(page_body(&page));
+        assert!(html.contains("Add objectives"));
+        assert!(!html.contains(r#"name="result1""#));
+    }
+
+    #[test]
+    fn the_list_names_every_preparation_gap_and_keeps_an_unlisted_filter() {
+        let row = model::hearing_coverage::Row {
+            deadline_id: Some(uuid::Uuid::now_v7()),
+            project: "sample-litigation".into(),
+            title: "Status conference".into(),
+            starts_at: "2030-05-01T09:30:00-07:00".parse().unwrap(),
+            covering_name: Some("Sample Lawyer".into()),
+            papers_ready: Some(false),
+            client_confirmed: Some(false),
+            remote_request_on_time: Some(false),
+            flags: vec![Flag::Unrecorded],
+            ..Default::default()
+        };
+        let accepted = model::hearing_coverage::Row {
+            coverage_accepted: true,
+            remote_request_on_time: Some(true),
+            ..row.clone()
+        };
+        let departed = uuid::Uuid::now_v7();
+        let board = Board {
+            filter: model::hearing_coverage::Filter {
+                lawyer: Some(departed),
+                state: Some("WA".into()),
+                from: chrono::NaiveDate::from_ymd_opt(2030, 5, 1),
+                through: chrono::NaiveDate::from_ymd_opt(2030, 6, 1),
+                ..Default::default()
+            },
+            rows: vec![row, accepted],
+            states: vec!["NV".into()],
+            ..Default::default()
+        };
+        let html = dioxus_ssr::render_element(board_body(&board));
+        for shown in [
+            "Selected lawyer",
+            r#"value="WA" selected"#,
+            r#"value="2030-05-01""#,
+            r#"value="2030-06-01""#,
+            "Not on the Deadlines list",
+            "Papers not ready",
+            "Client not confirmed",
+            "Remote request late",
+            "Still to record: objectives",
+            "Asked Sample Lawyer to cover",
+            "Covered by Sample Lawyer",
+            "sample-litigation",
+        ] {
+            assert!(html.contains(shown));
+        }
+        assert_eq!(html.matches("Remote request late").count(), 1);
+    }
+
+    /// The board reads its filter from the address, ignores blank fields, and refuses one it cannot parse.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_board_filter_comes_from_the_address() {
+        let reader = std::sync::Arc::new(Reader {
+            board: Box::new(|_, filter| {
+                Box::pin(async move {
+                    Ok(Board {
+                        filter,
+                        ..Default::default()
+                    })
+                })
+            }),
+            page: Box::new(|_, _| Box::pin(async { Ok(None) })),
+        });
+        let load = |query: &'static str| {
+            let reader = reader.clone();
+            async move {
+                let (mut parts, ()) = axum::http::Request::builder()
+                    .uri(format!("{HEARINGS_PATH}?{query}"))
+                    .body(())
+                    .unwrap()
+                    .into_parts();
+                parts.extensions.insert(reader);
+                parts.extensions.insert(crate::people::ViewerRole::Lawyer);
+                parts.extensions.insert(views::brand::BrandKey::Neon);
+                dioxus_fullstack_core::FullstackContext::new(parts)
+                    .scope(load_board_data())
+                    .await
+            }
+        };
+        let board = load("state=NV&from=2030-05-01&needs_coverage=true&through=")
+            .await
+            .unwrap();
+        assert_eq!(board.filter.state.as_deref(), Some("NV"));
+        assert_eq!(
+            board.filter.from,
+            chrono::NaiveDate::from_ymd_opt(2030, 5, 1)
+        );
+        assert!(board.filter.needs_coverage && board.filter.through.is_none());
+        assert!(load("from=soon").await.is_err());
+    }
 }

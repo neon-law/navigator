@@ -326,4 +326,10 @@ questionnaire:
         assert!(described.contains("not a store row"), "{described}");
         assert!(described.contains("not a document body"), "{described}");
     }
+
+    #[test]
+    fn an_unregistered_question_type_has_no_description() {
+        assert_eq!(super::describe_question_type("not_a_type"), None);
+        assert!(super::describe_question_type("schedule").is_some());
+    }
 }

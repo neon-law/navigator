@@ -1047,4 +1047,93 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["error"]["code"], codes::PARSE_ERROR);
     }
+
+    #[tokio::test]
+    async fn a_firm_connector_reads_its_own_instructions_and_a_personal_one_its_own_catalog() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let state = state(&m.db);
+            let start: crate::protocol::Request =
+                serde_json::from_value(json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
+                    .unwrap();
+            let mut principal = crate::Principal::new(m.email.clone());
+            principal.firm_id = Some(m.firm);
+            let greet =
+                async || serialize(super::dispatch(&state, Some(&principal), &start, false).await);
+            assert!(greet().await["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("authorized Firm records"));
+
+            sqlx::query("UPDATE person_firm_role SET is_principal=true WHERE person_id=$1")
+                .bind(m.lawyer)
+                .execute(m.pg.pool())
+                .await
+                .unwrap();
+            store::firm_assumptions::set(
+                &m.pg,
+                m.firm,
+                m.lawyer,
+                &store::firm_assumptions::NewFirmAssumption {
+                    key: store::firm_assumptions::MCP_INSTRUCTIONS.into(),
+                    value: json!("Answer in plain English."),
+                    reason: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                greet().await["result"]["instructions"],
+                "Answer in plain English."
+            );
+            store::test_support::hide_table(&m.pg, "firm_assumption").await;
+            let failed = greet().await;
+            assert_eq!(failed["error"]["code"], codes::INTERNAL_ERROR);
+            store::test_support::restore_table(&m.pg, "firm_assumption").await;
+
+            let personal =
+                build_router(state.clone()).layer(axum::Extension(super::PersonalCatalog));
+            let (_, listed) = call(
+                personal.clone(),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            )
+            .await;
+            let tools = listed["result"]["tools"].as_array().unwrap();
+            assert!(!tools.is_empty());
+            for tool in tools {
+                assert!(personal_tool(tool["name"].as_str().unwrap()));
+                assert_eq!(tool["securitySchemes"][0]["type"], "oauth2");
+            }
+            let (_, listed) = call_as(
+                personal,
+                Some(&m.email),
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+                    "params":{"name":"list_projects"}}),
+            )
+            .await;
+            assert_eq!(listed["result"]["structuredContent"]["count"], 1);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_endpoint_takes_no_get_and_a_call_without_arguments_names_what_is_missing() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            let email = lawyer(&db).await;
+            let router = build_router(state(&db));
+            let get = Request::builder().uri("/mcp").body(Body::empty()).unwrap();
+            let refused = router.clone().oneshot(get).await.unwrap();
+            assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+            let (_, body) = call_as(
+                router,
+                Some(&email),
+                json!({"jsonrpc":"2.0","id":4,"method":"tools/call",
+                    "params":{"name":"show_person"}}),
+            )
+            .await;
+            assert_eq!(body["result"]["isError"], true);
+        })
+        .await;
+    }
 }

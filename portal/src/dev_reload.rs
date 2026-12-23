@@ -129,4 +129,24 @@ mod tests {
         assert_eq!(revision.status(), axum::http::StatusCode::OK);
         assert_eq!(revision.headers()[header::CACHE_CONTROL], "no-store");
     }
+
+    #[tokio::test]
+    async fn a_page_that_breaks_off_is_an_error_not_a_truncated_page() {
+        let broken = || async {
+            let cut = futures::stream::iter([
+                Ok(axum::body::Bytes::from_static(b"<body>")),
+                Err(std::io::Error::other("cut off")),
+            ]);
+            axum::response::Html(Body::from_stream(cut))
+        };
+        let app = Router::new()
+            .route("/", get(broken))
+            .layer(axum::middleware::from_fn(refresh));
+        let request = Request::builder().uri("/").body(Body::empty()).unwrap();
+        let failed = app.oneshot(request).await.unwrap();
+        assert_eq!(
+            failed.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
 }

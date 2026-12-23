@@ -426,4 +426,56 @@ mod tests {
         })
         .await;
     }
+
+    /// A person with no Firm role on this host has no counsel record, a
+    /// jurisdiction must be a state, and a lost store is an error.
+    #[tokio::test]
+    async fn counsel_needs_a_firm_role_a_state_and_a_readable_store() {
+        with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let brand = views::brand::brand_key().as_str();
+            let (firm_id, _) = seed_firm_with_new_brand(&db, brand).await;
+            let person = ensure_person(
+                &db,
+                &NewPerson::with_role("Example Counsel", "counsel@example.test", Role::Lawyer),
+            )
+            .await
+            .id;
+            let read = |session: LawyerSession, state: &str| {
+                block(State(db.clone()), session, Path(state.to_owned()))
+            };
+            let lawyer = || lawyer_session(person, Role::Lawyer);
+            assert!(matches!(
+                read(lawyer(), "NV").await,
+                Err(ApiError::Forbidden)
+            ));
+            let mut machine = lawyer();
+            machine.0.source = SessionSource::Ci;
+            assert!(matches!(
+                read(machine, "NV").await,
+                Err(ApiError::Forbidden)
+            ));
+            store::firms::add_membership(
+                &db,
+                &NewPersonFirmRole {
+                    person_id: person,
+                    firm_id,
+                    membership: FirmMembership::Lawyer,
+                    is_dri: false,
+                },
+            )
+            .await
+            .unwrap();
+            let unknown = read(lawyer(), "Nevada").await;
+            assert!(matches!(unknown, Err(ApiError::MalformedBody(_))));
+            for table in ["person_firm_role", "firm", "jurisdiction"] {
+                store::test_support::hide_table(&pg, table).await;
+                let lost = read(lawyer(), "NV").await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(lost.is_err());
+            }
+        })
+        .await;
+    }
 }

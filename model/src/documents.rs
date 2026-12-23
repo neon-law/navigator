@@ -1041,4 +1041,13 @@ mod execution_record_tests {
         };
         assert_eq!(blank_source.validate(), Err(EvidenceError::Source));
     }
+
+    #[test]
+    fn evidence_refuses_a_blank_attachment_name() {
+        let blank = Evidence {
+            attachment: Some(" ".into()),
+            ..Evidence::default()
+        };
+        assert_eq!(blank.validate(), Err(EvidenceError::Attachment));
+    }
 }

@@ -2836,4 +2836,152 @@ mod one_off_tests {
             .unwrap()
             .is_none());
     }
+
+    fn composed(due_date: Option<chrono::NaiveDate>, amounts: &[(u32, i64)]) -> InvoiceRequest {
+        InvoiceRequest {
+            contact_id: None,
+            contact_name: "Example".into(),
+            contact_email: "test@example.invalid".into(),
+            reference: "example".into(),
+            issued_date: None,
+            due_date,
+            line_items: amounts
+                .iter()
+                .map(|(quantity, cents)| crate::InvoiceLine {
+                    description: "Reviewed work".into(),
+                    quantity: *quantity,
+                    unit_amount_cents: *cents,
+                    account_code: "200".into(),
+                    project_cost_id: None,
+                    cost_source_reference: None,
+                })
+                .collect(),
+        }
+    }
+
+    /// A draft without a due date is refused before Stripe is called, and a
+    /// line or total past the integer range never becomes an invoice item.
+    #[tokio::test]
+    async fn a_draft_without_a_due_date_or_with_an_overflowing_total_is_refused() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::path("/v1/invoices"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"in_synthetic","livemode":false})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(matchers::path("/v1/invoiceitems"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"ii_synthetic","livemode":false})),
+            )
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let undated = composed(None, &[(1, 100)]);
+        let draft = ComposedDraft {
+            request: &undated,
+            customer: "cus_Example",
+            promotion_code: None,
+            memo: None,
+        };
+        for refused in [
+            client
+                .create_draft(Uuid::nil(), &undated, "cus_Example")
+                .await,
+            client.create_composed_draft(Uuid::nil(), &draft).await,
+        ] {
+            let message = refused.err().unwrap().to_string();
+            assert!(message.contains("invoice due date missing"));
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        let due = chrono::NaiveDate::from_ymd_opt(2026, 11, 30);
+        for (amounts, expected) in [
+            (vec![(2, i64::MAX)], "invoice line amount overflow"),
+            (vec![(1, i64::MAX), (1, 1)], "invoice total overflow"),
+        ] {
+            let refused = client
+                .create_draft(Uuid::nil(), &composed(due, &amounts), "cus_Example")
+                .await;
+            assert!(refused.err().unwrap().to_string().contains(expected));
+        }
+    }
+
+    /// Stripe's answer to the send must name the finalized invoice, and it
+    /// must no longer be a draft.
+    #[tokio::test]
+    async fn an_invoice_stripe_leaves_in_draft_after_the_send_is_refused() {
+        let server = MockServer::start().await;
+        for (step, status) in [("finalize", "open"), ("send", "draft")] {
+            Mock::given(matchers::path(format!("/v1/invoices/in_synthetic/{step}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(sent(status, 0)))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let error = client(&server)
+            .finalize_and_send(Uuid::nil(), "in_synthetic", Some(10_000))
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Stripe invoice does not match the request"));
+    }
+
+    /// Recovery matches the draft's due date and its advance-deposit marker.
+    #[tokio::test]
+    async fn draft_recovery_requires_the_same_due_date_and_advance_marker() {
+        let due = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let stamp = due.and_hms_opt(23, 59, 59).unwrap().and_utc().timestamp();
+        for (due_date, advance, recovered) in [
+            (stamp, "false", true),
+            (stamp - 86_400, "false", false),
+            (stamp, "true", false),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(matchers::path("/v1/invoices/search"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "has_more":false,"data":[{"id":"in_synthetic","livemode":false,"status":"draft",
+                        "auto_advance":false,"currency":"usd","total":100,"customer":"cus_Example",
+                        "due_date":due_date,"metadata":{"navigator_batch_id":Uuid::nil().to_string(),
+                        "navigator_advance":advance}}]})))
+                .mount(&server)
+                .await;
+            Mock::given(matchers::path("/v1/invoices/in_synthetic/lines"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "has_more":false,"data":[{"amount":100,"description":"Reviewed work"}]})))
+                .mount(&server)
+                .await;
+            let found = client(&server)
+                .recover_draft(
+                    Uuid::nil(),
+                    &composed(Some(due), &[(1, 100)]),
+                    "cus_Example",
+                )
+                .await
+                .unwrap();
+            assert_eq!(found.is_some(), recovered);
+        }
+    }
+
+    /// An unreachable Stripe and an answer that is not JSON are provider
+    /// errors, never an empty customer list.
+    #[tokio::test]
+    async fn an_unreachable_or_garbled_customer_list_is_an_error() {
+        assert!(super::api_base(false, Some("not a url")).is_err());
+        let mut dead = StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
+        dead.base = Url::parse("http://127.0.0.1:1/v1/").unwrap();
+        let error = dead.list_customers().await.err().unwrap();
+        assert!(error.to_string().contains("Stripe request failed"));
+
+        let server = MockServer::start().await;
+        Mock::given(matchers::path("/v1/customers"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let error = client(&server).list_customers().await.err().unwrap();
+        assert!(error.to_string().contains("Stripe response invalid"));
+    }
 }

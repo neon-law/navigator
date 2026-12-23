@@ -517,9 +517,9 @@ mod tests {
         LaSuperiorAdapter, CASE_DETAILS_PATH, CASE_SEARCH_PATH, DEFAULT_BASE_URL,
         DOCUMENT_PREVIEW_PATH, SITE_KEY,
     };
-    use crate::scraper::adapter::{AdapterError, NoticeKey, SiteAdapter, SiteKey};
+    use crate::scraper::adapter::{AdapterError, NoticeKey, NoticeQuery, SiteAdapter, SiteKey};
     use crate::scraper::download::DownloadSink;
-    use crate::scraper::fetcher::{FetchRequest, FetchResponse};
+    use crate::scraper::fetcher::{FetchError, FetchRequest, FetchResponse};
     use crate::scraper::testing::{MockFetcher, MockHandler};
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -1002,6 +1002,80 @@ mod tests {
         assert_eq!(percent_encode("24STCV01234"), "24STCV01234");
         assert_eq!(percent_encode("a b&c=d/e"), "a%20b%26c%3Dd%2Fe");
         assert_eq!(percent_encode("safe-._~"), "safe-._~");
+    }
+
+    fn offline(_: &FetchRequest) -> Result<FetchResponse, FetchError> {
+        Err(FetchError::TooLarge {
+            url: "https://portal.example.test/doc".to_owned(),
+            limit: 10,
+        })
+    }
+
+    fn sink_and_notice(tag: &str) -> (PathBuf, DownloadSink, crate::scraper::adapter::NoticeRef) {
+        let dir = staging_dir(tag);
+        let key = NoticeKey::new(&site(), "0004", "4");
+        let sink = DownloadSink::open(&dir, dir.join("out.pdf"), key).expect("the sink opens");
+        let notice = crate::scraper::adapter::NoticeRef {
+            entry_number: "4".to_owned(),
+            title: "Notice of Hearing".to_owned(),
+            url: build_preview_url(DEFAULT_BASE_URL, "ECourt", "98046165"),
+            extension: "pdf".to_owned(),
+        };
+        (dir, sink, notice)
+    }
+
+    /// A fetch that never answers fails the step it interrupted and stages nothing.
+    #[tokio::test]
+    async fn a_failed_fetch_names_its_step_and_stages_nothing() {
+        let fetcher = MockFetcher::with_handler(Arc::new(offline));
+        let query = NoticeQuery {
+            docket: "24STCV00001".to_owned(),
+            since: None,
+        };
+        assert!(matches!(
+            adapter().notices(&fetcher, &query).await,
+            Err(AdapterError::StructureDrift { step, .. }) if step == "case search"
+        ));
+        let (dir, mut sink, notice) = sink_and_notice("failed-fetch");
+        assert!(matches!(
+            adapter().download(&fetcher, &notice, &mut sink).await,
+            Err(AdapterError::StructureDrift { step, .. }) if step == "document download"
+        ));
+        assert_eq!(sink.resume_offset(), 0);
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    /// Staged bytes that cannot be written or replaced are a retryable failure.
+    #[tokio::test]
+    async fn a_staging_failure_is_transient_and_keeps_the_staged_bytes() {
+        let whole = |_: &FetchRequest| {
+            Ok(FetchResponse {
+                status: 200,
+                body: b"%PDF-1.7".to_vec(),
+            })
+        };
+        let fetcher = MockFetcher::with_handler(Arc::new(whole));
+        for staged in [&b""[..], b"%PDF-"] {
+            let (dir, mut sink, notice) = sink_and_notice("read-only");
+            sink.extend(staged).expect("the first attempt lands");
+            let mut sink = sink.read_only();
+            assert!(matches!(
+                adapter().download(&fetcher, &notice, &mut sink).await,
+                Err(AdapterError::Transient { step, .. }) if step == "document download"
+            ));
+            assert_eq!(sink.resume_offset(), staged.len() as u64);
+            std::fs::remove_dir_all(&dir).expect("clean up");
+        }
+    }
+
+    /// The search prints bare dates and the register prints timestamps; both
+    /// are the same day at midnight.
+    #[test]
+    fn a_bare_filed_date_reads_as_midnight() {
+        let bare = super::filed_at(Some(" 2024-01-17 ")).expect("a bare date parses");
+        assert_eq!(bare.to_rfc3339(), "2024-01-17T00:00:00+00:00");
+        assert_eq!(super::filed_at(Some("2024-01-17T00:00:00")), Some(bare));
+        assert_eq!(super::filed_at(Some("17 January 2024")), None);
     }
 }
 

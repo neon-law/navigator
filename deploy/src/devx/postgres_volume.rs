@@ -443,4 +443,30 @@ spec:
         };
         assert!(recreate.describe().contains("pod and claims kept"));
     }
+
+    /// Another object in the bundle does not hide the `StatefulSet`, and a claim
+    /// with a missing part is named.
+    #[test]
+    fn the_rendered_claim_is_found_beside_other_objects() {
+        let rendered = |claim: &str| {
+            format!(
+                "kind: Service\nmetadata:\n  name: db\n---\nkind: StatefulSet\n\
+                 metadata:\n  name: db\nspec:\n  volumeClaimTemplates:\n  - {claim}\n"
+            )
+        };
+        let whole = "{metadata: {name: data}, spec: {resources: {requests: {storage: 5Gi}}}}";
+        let found = desired_claim(&rendered(whole), "db").unwrap();
+        assert_eq!(found.claim_names(), ["data-db-0"]);
+        assert_eq!(found.storage, "5Gi");
+        let unnamed = desired_claim(&rendered("{metadata: {}}"), "db").unwrap_err();
+        assert!(unnamed.to_string().contains("claim template has no name"));
+        let unsized_claim = desired_claim(&rendered("{metadata: {name: data}}"), "db").unwrap_err();
+        assert!(unsized_claim
+            .to_string()
+            .contains("claim template has no size"));
+        let absent = desired_claim(&rendered(whole), "other").unwrap_err();
+        assert!(absent
+            .to_string()
+            .contains("is missing from the rendered manifest"));
+    }
 }

@@ -411,4 +411,28 @@ mod tests {
         );
         assert_eq!(dollars(7), "$0.07");
     }
+
+    #[tokio::test]
+    async fn a_disputed_invoice_holds_only_its_own_matter_open() {
+        crate::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let pg = PostgresDb::application().await.unwrap();
+            let disputed = crate::test_support::seed_project_on_firm(&db, None, "Disputed").await.id;
+            let other = crate::test_support::seed_project_on_firm(&db, None, "Other").await.id;
+            sqlx::query(
+                "INSERT INTO matter_invoice (id,project_id,source,external_id,reference,status,amount_cents,currency)
+                 VALUES ($1,$2,'check','sample-1','Sample','disputed',5000,'USD')",
+            )
+            .bind(Uuid::now_v7())
+            .bind(disputed)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let checks = for_projects(&db, &pg, &[disputed, other]).await.unwrap();
+            let holds = |id: Uuid| checks[&id].billing_open.contains(&"a disputed invoice".into());
+            assert!(holds(disputed) && !checks[&disputed].billing_complete);
+            assert!(!holds(other));
+        })
+        .await;
+    }
 }

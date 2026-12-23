@@ -396,4 +396,18 @@ mod tests {
         let health = app.oneshot(request("/app/health")).await.unwrap();
         assert_eq!(health.status(), StatusCode::OK);
     }
+
+    #[test]
+    fn an_unreadable_forwarded_address_falls_back_to_the_peer_then_one_bucket() {
+        let mut request = Request::builder()
+            .header("x-forwarded-for", "unknown, 203.0.113.9")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(client_ip(&request), ip("0.0.0.0"));
+        let peer = std::net::SocketAddr::from(([198, 51, 100, 4], 443));
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        assert_eq!(client_ip(&request), ip("198.51.100.4"));
+    }
 }

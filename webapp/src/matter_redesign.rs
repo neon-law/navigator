@@ -1810,4 +1810,26 @@ mod tests {
         assert_eq!(name("Uncategorized"), "Deadline");
         assert_eq!(name("Discovery"), "Discovery deadline");
     }
+
+    /// A page date that does not parse falls back to today, and a deadline without a date is grouped as undated.
+    #[test]
+    fn an_unreadable_date_groups_as_undated_and_todays_page_still_renders() {
+        let view = LawyerDetailView {
+            code: "m".into(),
+            today: "today".into(),
+            deadlines: vec![
+                deadline("b", "Second filing", "2999-01-05", "court"),
+                deadline("a", "First filing", "2999-01-05", "court"),
+                deadline("c", "Someday", "", "court"),
+            ],
+            ..Default::default()
+        };
+        let html = dioxus_ssr::render_element(deadlines(&view));
+        assert!(html.contains("<b>Undated</b>"));
+        assert!(html.contains("<b>January 2999</b>"));
+        let dates = dioxus_ssr::render_element(overview(&view, rsx! {}));
+        assert!(dates.contains("Second filing") && dates.contains("First filing"));
+        let timeline = timeline_html(&view, TimelineOrder::Date);
+        assert!(timeline.contains("Second filing") && !timeline.contains("Someday"));
+    }
 }

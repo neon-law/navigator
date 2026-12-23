@@ -322,4 +322,11 @@ workflow:
         use crate::{severity_for_code, Severity};
         assert_eq!(severity_for_code("N121"), Severity::Error);
     }
+
+    #[test]
+    fn an_inline_workflow_reports_an_unrendered_signature_on_line_one() {
+        let body = "---\ntitle: T\nworkflow: {BEGIN: {x: sent_for_signature}, sent_for_signature: {y: END}, END: {}}\n---\n";
+        let v = F121GeneratePdfPrecedesSignature.lint(&file(body));
+        assert_eq!(v.iter().map(|v| v.line).collect::<Vec<_>>(), [1]);
+    }
 }

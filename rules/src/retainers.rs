@@ -964,4 +964,35 @@ sample_divorce_retainer@2:
         assert!(refused(&letter("retainer: other_brand_retainer@1\n"))
             .contains("has no `other_brand_retainer`"));
     }
+
+    #[test]
+    fn a_pin_label_says_when_its_terms_depart_from_the_revision() {
+        let pin = |variant: Option<&str>, reason: Option<&str>| Pin {
+            source: "sample_retainer@1".into(),
+            variant: variant.map(Into::into),
+            overrides: reason.map(|reason| Override {
+                reason: reason.into(),
+                terms: Adjustments::default(),
+            }),
+        };
+        assert_eq!(pin(None, None).label(), "sample_retainer@1");
+        assert_eq!(pin(Some("short"), None).label(), "sample_retainer@1 short");
+        assert_eq!(
+            pin(Some("short"), Some("Agreed fee")).label(),
+            format!("sample_retainer@1 {OVERRIDE}")
+        );
+    }
+
+    #[test]
+    fn an_adjustment_keeps_every_term_it_does_not_name() {
+        let terms = parse_library(SAMPLE).unwrap()[0].terms.clone();
+        let adjusted = Adjustments {
+            scope: Some("A narrower scope.".into()),
+            ..Adjustments::default()
+        }
+        .apply(&terms);
+        assert_eq!(adjusted.installments, terms.installments);
+        assert_eq!(adjusted.flat_fee_usd, terms.flat_fee_usd);
+        assert_eq!(adjusted.scope, "A narrower scope.");
+    }
 }

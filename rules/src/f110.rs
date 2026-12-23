@@ -559,4 +559,11 @@ mod tests {
         );
         assert!(!v[0].message.contains("notations/neon_law"), "{v:?}");
     }
+
+    #[test]
+    fn the_templates_directory_itself_is_not_a_misplaced_template() {
+        assert!(F110JurisdictionPath
+            .lint(&at("templates", "title: T"))
+            .is_empty());
+    }
 }

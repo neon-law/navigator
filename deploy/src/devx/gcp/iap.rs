@@ -522,4 +522,16 @@ mod tests {
             .iter()
             .all(|request| !request.url.path().ends_with(":setIamPolicy")));
     }
+
+    /// A binding that names the role and lists nobody gains the member in place,
+    /// so the policy never carries the same role twice.
+    #[test]
+    fn a_role_binding_without_members_gains_the_member_in_place() {
+        let mut policy = json!({"bindings": [{"role": IAP_ROLE}]});
+        super::upsert_member(&mut policy, IAP_ROLE, "user:reviewer@example.test");
+        assert_eq!(
+            policy,
+            json!({"bindings": [{"role": IAP_ROLE, "members": ["user:reviewer@example.test"]}]})
+        );
+    }
 }

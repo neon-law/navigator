@@ -542,6 +542,37 @@ mod tests {
                 .await
                 .unwrap();
             assert!(rows.is_empty());
+            // A record that cannot be read refuses the whole Timeline rather than showing a partial one.
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::cases::open_case(
+                &db,
+                &store::cases::NewCase {
+                    project_id: matter.id,
+                    caption: "Example v. Sample",
+                    forum: None,
+                    jurisdiction: None,
+                    docket_number: None,
+                    judge: None,
+                    posture: "plaintiff",
+                },
+            )
+            .await
+            .unwrap();
+            for table in [
+                "case_docket_entry",
+                "asset",
+                "communication",
+                "person_project_role",
+                "person",
+                "project_calendar_event_backup",
+            ] {
+                store::test_support::hide_table(&pg, table).await;
+                let refused = super::load(&db, matter.id, &matter.code, Some(client.id)).await;
+                assert!(refused.is_err());
+                store::test_support::restore_table(&pg, table).await;
+            }
+            let recovered = super::load(&db, matter.id, &matter.code, Some(client.id)).await;
+            assert!(recovered.unwrap().is_empty());
         })
         .await;
     }

@@ -1030,4 +1030,104 @@ mod tests {
             "two completed receipts for one family are ambiguous"
         );
     }
+
+    /// Every part of a completed import is evidence: one altered count, proof
+    /// or timestamp withdraws the family's ownership until it is put right.
+    #[tokio::test]
+    async fn one_altered_part_of_a_completed_import_withdraws_the_familys_ownership() {
+        crate::test_support::with_captured_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            sqlx::raw_sql(
+                "CREATE TABLE kept_run AS TABLE mirror_backfill_run;
+                 CREATE TABLE kept_checkpoint AS TABLE mirror_backfill_checkpoint",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let checkpoints = "UPDATE mirror_backfill_checkpoint SET";
+            let of = |family: Family| {
+                format!(
+                    "WHERE run_id=(SELECT id FROM mirror_backfill_run WHERE scope='{}')",
+                    family.scope()
+                )
+            };
+            let defects = [
+                (Family::Satellites, "completed_at=NULL"),
+                (Family::Satellites, "verification=jsonb_set(verification,'{differences}','1')"),
+                (
+                    Family::Notation,
+                    "verification=jsonb_set(verification,'{reset_union,compared}','7')",
+                ),
+                (
+                    Family::Notation,
+                    "verification=jsonb_set(verification,'{template_pins}','{\"compared\":0,\"differences\":1}')",
+                ),
+                (
+                    Family::Satellites,
+                    "verification=jsonb_set(verification,'{references}','[{\"field\":\"no_such_column\",\"source_orphans\":0,\"postgres_missing\":0,\"newly_target_missing\":0}]')",
+                ),
+            ];
+            for (family, defect) in defects {
+                require_scope(&pg, family).await.unwrap();
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{checkpoints} {defect} {}", of(family))))
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    require_scope(&pg, family).await,
+                    Err(FamilyError::Receipt)
+                ));
+                sqlx::raw_sql(
+                    "UPDATE mirror_backfill_checkpoint c SET completed_at=k.completed_at,verification=k.verification
+                     FROM kept_checkpoint k WHERE k.run_id=c.run_id AND k.mirror=c.mirror",
+                )
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            let counted = format!(
+                "{checkpoints} verification=jsonb_set(verification,'{{references}}','[{{\"field\":\"person_id\",\"source_orphans\":0,\"postgres_missing\":0,\"newly_target_missing\":0}}]') {} AND mirror='table:testimonial'",
+                of(Family::Satellites)
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(counted))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            require_scope(&pg, Family::Satellites).await.unwrap();
+            for defect in [
+                "UPDATE mirror_backfill_run SET source_receipt=jsonb_set(source_receipt,'{format_version}','2')",
+                "UPDATE mirror_backfill_run r SET source_receipt=k.source_receipt FROM kept_run k WHERE k.id=r.id;
+                 WITH stale AS (INSERT INTO mirror_backfill_run (id,batch_size,status,scope,source_receipt,completed_at)
+                     SELECT gen_random_uuid(),1,'completed','retired-family',source_receipt,now()
+                     FROM kept_run WHERE source_receipt IS NOT NULL LIMIT 1 RETURNING id)
+                 INSERT INTO mirror_backfill_checkpoint SELECT (jsonb_populate_record(c,
+                     jsonb_build_object('run_id',stale.id))).* FROM kept_checkpoint k
+                 JOIN mirror_backfill_checkpoint c ON c.run_id=k.run_id AND c.mirror=k.mirror, stale
+                 WHERE k.mirror='table:testimonial'",
+            ] {
+                sqlx::raw_sql(defect).execute(pg.pool()).await.unwrap();
+                assert!(matches!(
+                    require_scope(&pg, Family::Satellites).await,
+                    Err(FamilyError::Receipt)
+                ));
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_native_database_owns_every_table_without_an_import() {
+        crate::test_support::with_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            assert!(active_for_table(&pg, "testimonial").await.unwrap());
+            require_runtime_scopes(&pg).await.unwrap();
+            require_supported_scopes(&pg).await.unwrap();
+            let imports: i64 = sqlx::query_scalar("SELECT count(*) FROM mirror_backfill_run")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(imports, 0);
+        })
+        .await;
+    }
 }

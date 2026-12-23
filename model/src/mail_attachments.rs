@@ -323,4 +323,12 @@ mod tests {
             html
         ));
     }
+
+    #[test]
+    fn an_unnamed_word_document_keeps_its_word_extension() {
+        assert_eq!(
+            unnamed_part_filename("Application/vnd.openxmlformats-officedocument.wordprocessingml.document; charset=binary"),
+            "attachment.docx"
+        );
+    }
 }

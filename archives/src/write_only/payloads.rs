@@ -251,4 +251,45 @@ mod tests {
             .is_err());
         assert_eq!(Dependencies::required().missing.len(), 4);
     }
+
+    /// An archive item names its digest and size in its own columns, and a
+    /// row without them is referenced with nothing to verify against.
+    #[test]
+    fn an_archive_item_reference_carries_its_digest_and_size_only_when_recorded() {
+        let item = parquet(vec![
+            (
+                "object_key",
+                Arc::new(StringArray::from(vec!["objects/one", "objects/two"])) as ArrayRef,
+            ),
+            (
+                "sha256",
+                Arc::new(StringArray::from(vec![Some("a".repeat(64)), None])) as ArrayRef,
+            ),
+            (
+                "size_bytes",
+                Arc::new(Int64Array::from(vec![Some(9), None])) as ArrayRef,
+            ),
+        ]);
+        let mut dependencies = Dependencies::default();
+        dependencies
+            .observe("project_archive_item", "data/item.parquet", &item)
+            .unwrap();
+        let expected: Vec<_> = dependencies
+            .referenced
+            .iter()
+            .map(|r| (r.expected_sha256.clone(), r.expected_size))
+            .collect();
+        assert_eq!(expected, [(Some("a".repeat(64)), Some(9)), (None, None)]);
+
+        let retyped = parquet(vec![
+            (
+                "object_key",
+                Arc::new(StringArray::from(vec!["objects/one"])) as ArrayRef,
+            ),
+            ("sha256", Arc::new(Int64Array::from(vec![1])) as ArrayRef),
+        ]);
+        assert!(Dependencies::default()
+            .observe("project_archive_item", "data/item.parquet", &retyped)
+            .is_err());
+    }
 }

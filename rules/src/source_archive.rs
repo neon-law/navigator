@@ -880,4 +880,13 @@ mod tests {
             Err(SourceArchiveError::Empty)
         ));
     }
+
+    #[test]
+    fn an_archive_of_directories_alone_is_empty() {
+        let archive = zip(&[("drafts/", b"")]);
+        assert!(matches!(
+            canonicalize(&archive),
+            Err(SourceArchiveError::Empty)
+        ));
+    }
 }

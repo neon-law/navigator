@@ -4478,4 +4478,33 @@ mod tests {
         let other = doc.add_object(dictionary! { "Type" => "Page", "Annots" => 7 });
         assert!(super::annots_slot(&doc, other).is_none());
     }
+
+    #[test]
+    fn merging_detaches_widgets_behind_an_indirect_annots_array() {
+        let mut doc =
+            Document::load_mem(&with_indirect_annots(&blank_acroform(&["a", "b"]))).unwrap();
+        add_page(&mut doc, None);
+        let out = reauthor(
+            &saved(&mut doc),
+            &spec_renaming(&[("a", "sample__name"), ("b", "sample__name")]),
+        )
+        .unwrap();
+        assert_eq!(field_names(&out).unwrap(), ["sample__name"]);
+        assert_eq!(widget_annotation_count(&out).unwrap(), 2);
+    }
+
+    #[test]
+    fn flatten_never_paints_a_text_fields_name_typed_value() {
+        let mut doc = Document::load_mem(&blank_acroform(&["a", "b"])).unwrap();
+        for (field, value) in [
+            ("a", Object::Name(b"NamedValue".to_vec())),
+            ("b", Object::string_literal("Written")),
+        ] {
+            let id = field_id(&doc, field);
+            doc.get_dictionary_mut(id).unwrap().set("V", value);
+        }
+        let text = page_text(&flatten(&saved(&mut doc)).unwrap()).unwrap();
+        assert!(text.contains("Written"));
+        assert!(!text.contains("NamedValue"));
+    }
 }

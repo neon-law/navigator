@@ -291,4 +291,16 @@ mod tests {
         )
         .is_err());
     }
+
+    #[test]
+    fn a_server_response_carries_the_id_it_answers() {
+        let sent = notification(lsp::state::Outgoing::Response {
+            id: json!(7),
+            result: json!({"ok": true}),
+        });
+        assert_eq!(
+            sent,
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"ok": true}})
+        );
+    }
 }

@@ -120,4 +120,14 @@ mod tests {
             |key: &str| hosted(key).or_else(|| (key == "NAVIGATOR_CI_HARNESS").then(|| "1".into()));
         assert!(DocumentModels::from_lookup(harness).unwrap().is_some());
     }
+
+    #[test]
+    fn a_metadata_override_needs_the_harness() {
+        let hosted = |key: &str| match key {
+            GCP_PROJECT_ENV => Some("synthetic".to_owned()),
+            "GOOGLE_METADATA_URL" => Some("http://example.test".to_owned()),
+            _ => None,
+        };
+        assert!(DocumentModels::from_lookup(hosted).is_err());
+    }
 }

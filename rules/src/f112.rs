@@ -234,4 +234,13 @@ workflow:
         use crate::{severity_for_code, Severity};
         assert_eq!(severity_for_code("N112"), Severity::Warning);
     }
+
+    #[test]
+    fn a_workflow_written_inline_reports_the_unbuilt_step_on_line_one() {
+        let inline =
+            "---\ntitle: T\nworkflow: {BEGIN: {x: onchain}, onchain: {y: END}, END: {}}\n---\n";
+        let found = F112WorkflowStepNotBuilt.lint(&file(inline));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].line, 1);
+    }
 }

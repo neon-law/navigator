@@ -851,4 +851,51 @@ mod tests {
         })
         .await;
     }
+
+    /// A call that cannot reach the registry or carries no readable time is
+    /// left for the provider to deliver again.
+    #[tokio::test]
+    async fn a_call_is_not_billed_without_a_registry_or_a_readable_time() {
+        store::test_support::with_required_postgres(async {
+            let secret = store::test_support::twilio::auth_token();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let brand = views::brand::BrandKey::Neon;
+            let (mut state, firm) = registry_state(
+                &db,
+                &pg,
+                brand.as_str(),
+                "+15551234460",
+                &secret,
+                "www.neonlaw.com",
+            )
+            .await;
+            let resolved = crate::twilio_resolution::ResolvedTwilioWebhook {
+                registration: store::brand_phone_numbers::find_by_number(&pg, "+15551234460")
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                firm_id: firm,
+            };
+            let call = InboundCall {
+                call_sid: "CAsynthetic-unread".into(),
+                from: "+15555550100".into(),
+                to: "+15551234460".into(),
+                status: CallStatus::Completed,
+                duration_seconds: Some(6),
+                occurred_at: "not a time".into(),
+            };
+            let conversation = uuid::Uuid::now_v7();
+            assert!(record_billing(&state, &resolved, &call, conversation)
+                .await
+                .is_err());
+            state.twilio_registry = None;
+            assert!(record_billing(&state, &resolved, &call, conversation)
+                .await
+                .is_err());
+            let billed = store::billed_calls::find_by_call_sid(&pg, &call.call_sid).await;
+            assert!(billed.unwrap().is_none());
+        })
+        .await;
+    }
 }

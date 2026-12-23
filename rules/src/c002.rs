@@ -84,4 +84,11 @@ mod tests {
         let v = C002ContentDescription.lint(&file("---\ntitle: Hi\ndescription:\n---\n"));
         assert_eq!(v.len(), 1);
     }
+
+    #[test]
+    fn a_page_without_frontmatter_is_told_it_needs_a_description() {
+        let v = C002ContentDescription.lint(&file("Body only.\n"));
+        assert_eq!(v.len(), 1);
+        assert!(v[0].message.contains("Missing frontmatter"));
+    }
 }

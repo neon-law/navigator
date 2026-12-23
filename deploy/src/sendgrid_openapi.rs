@@ -352,4 +352,54 @@ mod tests {
         std::fs::write(root.join("workflows"), "a file").unwrap();
         assert!(failure(regenerate(root)).starts_with("create generated adapter directory "));
     }
+
+    /// The contract may hold its request body and schema in place or by reference.
+    #[test]
+    fn a_contract_reads_its_required_fields_inline_or_by_reference() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("vendor/sendgrid")).unwrap();
+        let read = |schema: serde_json::Value| {
+            let spec = serde_json::json!({
+                "components": {"schemas": {"Mail": {"required": ["from"]}, "Bad": {"required": [1]}}},
+                "paths": {"/v3/mail/send": {"post": {"operationId": "SendMail",
+                    "requestBody": {"content": {"application/json": {"schema": schema}}}}}},
+            });
+            std::fs::write(root.join(SPEC_PATH), spec.to_string()).unwrap();
+            read_contract(root)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(read(serde_json::json!({"required": ["from"]})), Ok(()));
+        assert_eq!(
+            read(serde_json::json!({"$ref": "#/components/schemas/Mail"})),
+            Ok(())
+        );
+        let bad = read(serde_json::json!({"$ref": "#/components/schemas/Bad"})).unwrap_err();
+        assert!(bad.contains("must be strings"));
+        let unresolved = read(serde_json::json!({"$ref": "#/components/schemas/Gone"}));
+        assert!(unresolved.unwrap_err().contains("no required fields"));
+    }
+
+    /// An adapter that cannot be written is an error that names the file.
+    #[test]
+    fn regenerate_names_an_adapter_it_cannot_write() {
+        let temp = pinned_workspace();
+        let adapter = temp.path().join(ADAPTER_PATH);
+        std::fs::remove_file(&adapter).unwrap();
+        std::fs::create_dir(&adapter).unwrap();
+        let refused = regenerate(temp.path()).unwrap_err().to_string();
+        assert!(refused.contains("adapter"));
+        assert!(adapter.is_dir());
+    }
+
+    #[test]
+    fn regenerating_a_current_adapter_leaves_it_unwritten() {
+        let temp = pinned_workspace();
+        let adapter = temp.path().join(ADAPTER_PATH);
+        let before = std::fs::metadata(&adapter).unwrap().modified().unwrap();
+        regenerate(temp.path()).unwrap();
+        let after = std::fs::metadata(&adapter).unwrap().modified().unwrap();
+        assert_eq!(before, after);
+    }
 }

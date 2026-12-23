@@ -490,4 +490,44 @@ sample_divorce_retainer@2:
         })
         .await;
     }
+
+    /// A lawyer with no matter reads an empty report, and a store that cannot
+    /// answer is an error, never an empty report.
+    #[tokio::test]
+    async fn a_lawyer_without_matters_reads_none_and_a_lost_store_is_an_error() {
+        use super::{retainer_usage, ApiError, LawyerSession};
+        use axum::extract::State;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Retained matter",
+                "usage-lawyer@example.test",
+            )
+            .await;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let read = |session| retainer_usage(State(state.clone()), LawyerSession(session));
+            let mut stranger = session.clone();
+            stranger.person_id = Some(uuid::Uuid::now_v7());
+            let empty = read(stranger).await.unwrap();
+            let body = axum::body::to_bytes(empty.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["revisions"], serde_json::json!([]));
+
+            let client = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Sample Client", "usage-client@example.test"),
+            )
+            .await
+            .unwrap();
+            store::test_support::seed_project_notation(&db, project.id, client.id, None).await;
+            assert!(read(session.clone()).await.is_ok());
+            for table in ["notation", "template"] {
+                store::test_support::hide_table(&pg, table).await;
+                let lost = read(session.clone()).await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(matches!(lost, Err(ApiError::Db(_))));
+            }
+        })
+        .await;
+    }
 }

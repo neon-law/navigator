@@ -351,4 +351,14 @@ mod tests {
         assert!(!fm.contains("code: us__form_990"));
         assert!(!fm.contains("# IRS Form 990"));
     }
+
+    #[test]
+    fn frontmatter_is_read_from_windows_lines_and_without_a_closing_fence() {
+        assert_eq!(
+            frontmatter_block("---\r\ntitle: X\r\n---\r\nbody"),
+            "title: X\r"
+        );
+        assert_eq!(frontmatter_block("---\ntitle: X"), "title: X");
+        assert_eq!(frontmatter_block("# No fence"), "");
+    }
 }

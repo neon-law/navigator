@@ -502,4 +502,13 @@ mod tests {
         assert!(nearest("clothing", Some(9), extract(), 3).is_empty());
         assert!(nearest("clothing", None, extract(), 5).len() >= 2);
     }
+
+    #[test]
+    fn a_manual_entry_with_no_slot_is_matched_only_as_written() {
+        assert!(!super::fills("glue", &[]));
+        assert!(super::fills(
+            "Kits of glue",
+            &["Kits of ".into(), String::new()]
+        ));
+    }
 }

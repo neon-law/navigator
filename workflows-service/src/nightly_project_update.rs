@@ -973,4 +973,31 @@ mod tests {
             "the roster journals an id and a flag, nothing else"
         );
     }
+
+    #[tokio::test]
+    async fn an_unsynced_channel_description_is_named_as_its_own_cause() {
+        let roster = [entry(true)];
+        let report = sweep(&roster, |tag, _| async move {
+            Ok(match tag {
+                Tag::Slack => TagOutcome::Slack(SlackOutcome {
+                    description_failed: true,
+                    canvas_failures: 2,
+                    ..Default::default()
+                }),
+                Tag::Calendar => TagOutcome::Calendar { synced: false },
+                Tag::Membership => TagOutcome::Membership(MembershipOutcome::default()),
+                Tag::Repository => TagOutcome::Repository(RepositoryOutcome::default()),
+            })
+        })
+        .await;
+        assert_eq!(report.slack_failures, 3);
+        assert_eq!((report.calendars_synced, report.failed_projects), (0, 1));
+        let causes: Vec<_> = report
+            .failure_causes
+            .iter()
+            .map(|cause| (cause.reason.as_str(), cause.count))
+            .collect();
+        assert_eq!(causes[0], ("slack_channel_description_failed", 1));
+        assert_eq!(causes[1].1, 2);
+    }
 }

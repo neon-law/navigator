@@ -1401,4 +1401,40 @@ services:
         .expect_err("a double quote");
         assert!(err.contains("contains a double quote"), "{err}");
     }
+
+    /// A figure too large to charge has the shape of a fee, and still cannot price a package.
+    #[test]
+    fn a_figure_too_large_to_charge_cannot_price_a_package() {
+        const HUGE: &str = "$99999999999999999999";
+        let priced = packaged_fixture().replace(
+            "          amount: $50\n",
+            "          amount: $50\n    plan_price:\n      amount: $25\n      plan: Business plan\n",
+        );
+        ServicesCatalog::parse(&priced).expect("a payable catalog");
+        for (figure, refusal) in [
+            ("amount: $350", "member `nv-address` has no payable fee"),
+            (
+                "amount: $50\n",
+                "`llc-file.package.extras[0].amount` has no payable fee",
+            ),
+            ("flat_fee: $50", "`llc-file` has no payable package fee"),
+            (
+                "amount: $25",
+                "`llc-file.plan_price.amount` has no payable fee",
+            ),
+        ] {
+            let (field, _) = figure.split_once('$').unwrap();
+            let end = if figure.ends_with('\n') { "\n" } else { "" };
+            let yaml = priced.replace(figure, &format!("{field}{HUGE}{end}"));
+            assert!(ServicesCatalog::parse(&yaml).unwrap_err().contains(refusal));
+        }
+        let mut catalog = ServicesCatalog::parse(&priced).unwrap();
+        catalog.flat_fee = Some(HUGE.into());
+        let llc = catalog.get("llc-file").unwrap();
+        assert!(catalog
+            .validate_plan_price(llc)
+            .unwrap_err()
+            .contains("has no payable a la carte fee"));
+        assert_eq!(fee_cents("$1.5"), None);
+    }
 }

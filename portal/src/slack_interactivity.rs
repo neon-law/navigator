@@ -528,6 +528,18 @@ mod tests {
             let mut state = crate::expense_forms::tests::api_state(db.clone()).await;
             state.canonical_base_url = Some("https://navigator.example.com".into());
             let (parsed, value) = click();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            for table in ["person", "person_project_role"] {
+                store::test_support::hide_table(&pg, table).await;
+                let (clicked, action) = click();
+                let lost = complete_from_click(&state, &project, &clicked, action, None).await;
+                store::test_support::restore_table(&pg, table).await;
+                assert_eq!(lost.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            }
+            store::test_support::hide_table(&pg, "project").await;
+            let unread = callback(&router, &payload, Some(&secret)).await.0;
+            store::test_support::restore_table(&pg, "project").await;
+            assert_eq!(unread, StatusCode::INTERNAL_SERVER_ERROR);
             let unavailable = complete_from_click(&state, &project, &parsed, value, None).await;
             assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
 

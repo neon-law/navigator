@@ -114,4 +114,11 @@ mod tests {
             "2026-11-01T01:30:00-08:00",
         );
     }
+
+    #[test]
+    fn a_blank_pair_clears_the_default_and_a_half_filled_one_is_refused() {
+        assert_eq!(PublicationDefaults::from_input(" ", ""), Ok(None));
+        assert!(PublicationDefaults::from_input("", "UTC").is_err());
+        assert!(PublicationDefaults::from_input("09:00", "").is_err());
+    }
 }

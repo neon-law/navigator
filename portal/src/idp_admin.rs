@@ -689,4 +689,25 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, super::IdentityAdminError::Upstream));
     }
+
+    /// Without a readable service-account token, no account call is made.
+    #[tokio::test]
+    async fn an_unusable_metadata_token_creates_no_account() {
+        for answer in [
+            ResponseTemplate::new(503),
+            ResponseTemplate::new(200).set_body_string("not a token"),
+        ] {
+            let meta = MockServer::start().await;
+            let idp = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(answer)
+                .mount(&meta)
+                .await;
+            let refused = cfg(idp.uri(), meta.uri())
+                .create_password_account("new@example.com", &synthetic_password())
+                .await;
+            assert!(matches!(refused, Err(super::IdentityAdminError::Token)));
+            assert!(idp.received_requests().await.unwrap().is_empty());
+        }
+    }
 }

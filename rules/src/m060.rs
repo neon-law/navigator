@@ -156,4 +156,10 @@ mod tests {
         );
         assert!(M060TableColumnStyle.lint(&f(s)).is_empty());
     }
+
+    #[test]
+    fn an_empty_cell_fits_the_compact_style() {
+        assert!(super::compact(&["|a||", "|b|c|"]));
+        assert!(!super::compact(&["|a||", "|b| c |"]));
+    }
 }

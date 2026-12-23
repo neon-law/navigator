@@ -358,4 +358,19 @@ mod tests {
         assert!(outside.is_some_and(|message| message.contains("pass --context")));
         assert_eq!(unmounted.as_deref(), Some("read the service-account token"));
     }
+
+    /// A write the API server never answered is an error, not a started or
+    /// deleted Job.
+    #[test]
+    fn a_write_that_reaches_no_api_server_fails() {
+        let api = InCluster::new("http://127.0.0.1:9", "sa-token".into(), "runners", None).unwrap();
+        let job = json!({"kind": "Job", "metadata": {"namespace": "runners"}});
+        for outcome in [
+            api.create(&job),
+            api.unsuspend("forgejo-job-x"),
+            api.delete_job("forgejo-job-x"),
+        ] {
+            assert_eq!(outcome.unwrap_err().to_string(), "reach the Kubernetes API");
+        }
+    }
 }

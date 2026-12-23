@@ -209,4 +209,12 @@ mod tests {
         assert!(deleted_note(at, chrono_tz::America::New_York)
             .starts_with("Deleted in Google Calendar on "));
     }
+
+    #[test]
+    fn a_description_cut_off_inside_a_tag_keeps_its_words() {
+        assert_eq!(
+            plain_text("Bring notes<br>Room 2 <a hre"),
+            "Bring notes\nRoom 2 <a hre"
+        );
+    }
 }

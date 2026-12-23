@@ -489,4 +489,49 @@ Synthetic body"
         })
         .await;
     }
+
+    /// Blank addresses leave the channel off, and mail to someone else's
+    /// mailbox on the same delivery is not this lawyer's.
+    #[test]
+    fn blank_addresses_leave_the_channel_off() {
+        let firm = fixture_firm();
+        let config = Config::from_lookup(|key| match key {
+            "NAVIGATOR_INBOX_FIRM_ID" => Some(firm.to_string()),
+            _ => Some(" , ".into()),
+        });
+        assert!(config.is_none());
+    }
+
+    /// A store that cannot say who wrote, or cannot keep the message, fails
+    /// the delivery so it is retried rather than lost.
+    #[tokio::test]
+    async fn a_lost_store_fails_the_delivery() {
+        with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let storage = storage().await;
+            let firm = store::test_support::seed_firm_with_new_brand(&db, "sample-brand")
+                .await
+                .0;
+            let config = config(&["lawyer@example.com"], firm);
+            let mut mail = email("Client <client@example.com>", "Lawyer <lawyer@example.com>");
+            mail.envelope = Some(SmtpEnvelope {
+                to: vec!["someone-else@example.com".into()],
+                from: None,
+            });
+            assert_eq!(
+                config.receiving_alias(&mail).as_deref(),
+                Some("lawyer@example.com")
+            );
+            for table in ["person", "inbox_conversation"] {
+                store::test_support::hide_table(&pg, table).await;
+                let lost = ingest_for_config(&db, &storage, &mail, Some(config.clone())).await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(lost.is_err());
+            }
+            let kept = ingest_for_config(&db, &storage, &mail, Some(config.clone())).await;
+            assert!(kept.unwrap().is_some());
+        })
+        .await;
+    }
 }

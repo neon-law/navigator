@@ -167,4 +167,74 @@ mod tests {
         assert_eq!(project_code_from_path("/app/projects"), None);
         assert_eq!(project_code_from_path("/app/api/projects/abc"), None);
     }
+
+    /// Only a signed-in person's successful page read of a known matter is a
+    /// visit; anything else passes through unlogged.
+    #[tokio::test]
+    async fn a_visit_is_one_known_persons_successful_page_read() {
+        use axum::{body::Body, http::Request, http::StatusCode, routing::any, Router};
+        use std::sync::{Arc, Mutex};
+        use tower::ServiceExt as _;
+
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Visited matter",
+                "visit-lawyer@example.test",
+            )
+            .await;
+            crate::test_tracing::ensure_callsite_interest();
+            let logged = Buf::default();
+            let writer = logged.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .with_writer(move || writer.clone())
+                .finish();
+            let _guard = tracing::subscriber::set_default(subscriber);
+            let app = Router::new()
+                .route("/app/projects/{project_code}", any(|| async { "page" }))
+                .layer(axum::middleware::from_fn_with_state(
+                    db.clone(),
+                    super::log_project_visit,
+                ));
+            let visit = async |method: &str, code: &str, session: &crate::SessionData| {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(format!("/app/projects/{code}"))
+                    .body(Body::empty())
+                    .unwrap();
+                request.extensions_mut().insert(session.clone());
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let taken = std::mem::take(&mut *logged.0.lock().unwrap());
+                String::from_utf8(taken).unwrap()
+            };
+            let mut unnamed = session.clone();
+            unnamed.person_id = None;
+            for unlogged in [
+                visit("POST", &project.code, &session).await,
+                visit("GET", &project.code, &unnamed).await,
+                visit("GET", "no-such-matter", &session).await,
+            ] {
+                assert!(!unlogged.contains("project visited"));
+            }
+            let seen = visit("GET", &project.code, &session).await;
+            assert!(seen.contains("project visited"));
+            assert!(seen.contains(&project.id.to_string()));
+            assert!(seen.contains("\"preview\":\"none\""));
+        })
+        .await;
+    }
 }

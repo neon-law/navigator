@@ -349,4 +349,35 @@ mod tests {
         assert!(filing_from(source).presentation_copy);
         assert!(!filing_from("---\ncaption_title: ORDER\n---\nBody\n").presentation_copy);
     }
+
+    fn stipulation(fields: &str) -> Result<String, String> {
+        let draft = format!("---\nkind: pleading\njurisdiction: NV\n{fields}---\nBody\n");
+        compose_stipulation(&draft, "Body".into())
+    }
+
+    #[test]
+    fn a_stipulation_closes_with_its_signatories_and_completed_order() {
+        let rendered = stipulation(
+            "signatories:\n  - {name: Sample Contact LLC, firm: Sample Firm, signed_on: 2030-01-02}\norder: IT IS SO ORDERED.\n",
+        )
+        .unwrap();
+        assert!(rendered.contains("| Sample Firm"));
+        assert!(rendered.contains(word::paper::SIGNER_BOX));
+        assert!(rendered.ends_with("IT IS SO ORDERED."));
+        let bare = stipulation("signatories: []\n").unwrap();
+        assert!(bare.ends_with("Body") && !bare.contains(word::paper::PROPOSED_ORDER));
+    }
+
+    #[test]
+    fn a_stipulation_refuses_a_blank_order_or_an_incomplete_signatory() {
+        let refused = |fields: &str| stipulation(fields).unwrap_err();
+        assert!(refused("order: ' '\n").contains("completed text"));
+        assert!(refused("signatories: 7\n").contains("stipulation frontmatter"));
+        let row = |rest: &str| format!("signatories:\n  - {{firm: Sample Firm, {rest}}}\n");
+        assert!(refused(&row("name: ' ', signed_on: 2030-01-02")).contains("single-line name"));
+        assert!(refused(&row(
+            "name: sample signer, signed_on: 2030-01-02, signature: /s/ another signer"
+        ))
+        .contains("must match /s/"));
+    }
 }

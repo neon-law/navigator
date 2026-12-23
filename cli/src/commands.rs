@@ -10726,6 +10726,58 @@ mod signed_out_dispatch_tests {
         assert_eq!(dispatch(cli), ExitCode::SUCCESS);
         assert!(!workspace.exists());
     }
+
+    /// The index verbs reach the site with the flags a person typed.
+    #[tokio::test]
+    #[allow(clippy::large_futures)]
+    async fn index_and_semantic_search_reach_the_site_with_their_flags() {
+        use crate::projects::test_login::{answer, site};
+        let (server, _login) =
+            site(serde_json::json!([{"id": ID, "code": "sample-estate", "name": "Sample"}])).await;
+        let host = server.uri();
+        let route = format!("/app/api/projects/{ID}/document-index");
+        let empty = serde_json::json!({"documents": [], "hits": []});
+        answer(&server, "GET", &route, 200, empty.clone()).await;
+        for tail in ["refresh", "search"] {
+            answer(
+                &server,
+                "POST",
+                &format!("{route}/{tail}"),
+                200,
+                empty.clone(),
+            )
+            .await;
+        }
+        let at = ["--project", "sample-estate", "--host", &host];
+        let commands: Vec<Vec<&str>> = [
+            vec!["project", "index", "--full"],
+            vec!["project", "index", "refresh", "--all", "--dry-run"],
+            vec![
+                "project",
+                "search",
+                "park",
+                "--semantic",
+                "who may park",
+                "--limit",
+                "7",
+            ],
+        ]
+        .into_iter()
+        .map(|head| head.into_iter().chain(at).collect())
+        .collect();
+        let mut bodies = Vec::new();
+        for action in project_verbs(&commands) {
+            assert_eq!(run_projects(action).await, ExitCode::SUCCESS);
+            let requests = server.received_requests().await.unwrap();
+            let body = &requests.last().unwrap().body;
+            bodies.push(serde_json::from_slice(body).unwrap_or(serde_json::Value::Null));
+        }
+        assert_eq!(bodies[1], serde_json::json!({"all": true, "dry_run": true}));
+        assert_eq!(
+            bodies[2],
+            serde_json::json!({"question": "who may park", "words": "park", "limit": 7})
+        );
+    }
 }
 
 #[cfg(test)]
@@ -10832,5 +10884,82 @@ mod gate_entry_tests {
         .unwrap();
         let code = super::run_validate_fix(dir.path());
         assert!(code == ExitCode::SUCCESS || code == ExitCode::from(1));
+    }
+
+    /// A file a cross-file check cannot read stops the run with a usage exit;
+    /// a skipped check would read as a pass.
+    #[test]
+    fn a_file_the_tree_checks_cannot_read_stops_both_gates() {
+        for name in [
+            "templates/notations/letter.md",
+            "services-catalog.yaml",
+            "values.yaml",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+            assert_eq!(
+                super::run_validate_scan(dir.path(), false),
+                ExitCode::from(2)
+            );
+            let gate = super::run_repository_gate(dir.path(), true, false);
+            assert_eq!(gate, ExitCode::from(2));
+        }
+    }
+
+    /// A Project whose Git state cannot be read has an unknown ignore list, so
+    /// the gate refuses rather than reading files Git would not commit.
+    #[test]
+    fn a_project_with_broken_git_state_is_refused_by_the_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("navigator.yaml"), "project:\n").unwrap();
+        std::fs::write(dir.path().join(".git"), "gitdir: /nowhere\n").unwrap();
+        let gate = super::run_repository_gate(dir.path(), true, false);
+        assert_eq!(gate, ExitCode::from(2));
+    }
+
+    /// What the fixer can repair it repairs in place, and a clean result passes.
+    #[test]
+    fn validate_fix_repairs_the_file_and_then_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.md");
+        std::fs::write(&file, "# Synthetic\n\n\n\nOne line.   \n").unwrap();
+        assert_eq!(super::run_validate_fix(dir.path()), ExitCode::SUCCESS);
+        let fixed = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(fixed, "# Synthetic\n\nOne line.\n");
+    }
+
+    /// `--drive-local` checks the Project's synced copy, found under this
+    /// person's Drive folder, and says so when there is none.
+    #[test]
+    fn drive_local_checks_the_synced_copy_or_refuses() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::drive_local_checks_the_synced_copy_or_refuses"
+        )) {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", home.path());
+        let checkout = tempfile::tempdir().unwrap();
+        let people = ["lawyer@example.com", "client@example.com"];
+        crate::projects::repository::emit_scaffold(
+            checkout.path(),
+            "sample-estate",
+            "navigator.example.com",
+            people[0],
+            people[1],
+        )
+        .unwrap();
+        let check =
+            |dir: &std::path::Path| super::run_documents_check(dir, None, true, false, true);
+        assert_eq!(check(home.path()), ExitCode::from(2), "not a checkout");
+        assert_eq!(check(checkout.path()), ExitCode::from(2), "nothing synced");
+        let synced = home
+            .path()
+            .join("Library/CloudStorage/GoogleDrive-lawyer/My Drive/sample-estate");
+        std::fs::create_dir_all(&synced).unwrap();
+        assert_eq!(check(checkout.path()), ExitCode::SUCCESS);
     }
 }

@@ -1948,4 +1948,31 @@ Settlor: {{person__client.name}}
         assert!(!filter.include_file(Path::new("notes.txt")));
         assert!(filter.include_file(Path::new("docs/notes.md")));
     }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_reported_instead_of_passing() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("a.md"), [b'#', b' ', 0xff, b'\n']).unwrap();
+        let report = RuleEngine::new(Vec::new())
+            .lint_directory(dir.path())
+            .unwrap();
+        assert_eq!(report.violations.len(), 1);
+    }
+
+    #[test]
+    fn a_repeated_code_is_judged_only_between_notation_templates() {
+        let dir = TempDir::new().unwrap();
+        let template = "---\nkind: onboarding\ntitle: T\nquestionnaire:\n  BEGIN:\n    _: END\n  END: {}\n---\n\nBody.\n";
+        write(dir.path(), "a/letter.md", template);
+        write(dir.path(), "b/letter.md", "# Plain prose\n");
+        write(dir.path(), "b/letter.txt", template);
+        let found = |dir: &Path| {
+            super::code_uniqueness_violations(dir, &DefaultFileFilter::default())
+                .unwrap()
+                .len()
+        };
+        assert_eq!(found(dir.path()), 0);
+        write(dir.path(), "c/letter.md", template);
+        assert_eq!(found(dir.path()), 1);
+    }
 }

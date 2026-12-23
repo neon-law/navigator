@@ -494,4 +494,41 @@ mod tests {
         })
         .await;
     }
+
+    /// Mail to another address is not support intake, and a receipt the store
+    /// cannot reserve is never sent.
+    #[tokio::test]
+    async fn only_support_mail_with_a_reserved_receipt_is_acknowledged() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let brand = views::brand::BrandKey::Neon.as_str();
+            store::test_support::seed_firm_with_new_brand(&db, brand).await;
+            let service = crate::email::CapturingEmail::new();
+            let storage = crate::test_support::fs_storage().await;
+            let mut email = sample_email();
+            email.to = "other@example.com".into();
+            receive(&db, &storage, &service, &email).await.unwrap();
+            let messages = async || {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM message")
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(messages().await, 0);
+
+            email.to = "staging@neonlaw.com".into();
+            email.message_id = Some("synthetic-receipt@example.com".into());
+            let inbound = ingest_support_email(&db, &storage, &email)
+                .await
+                .unwrap()
+                .unwrap();
+            store::test_support::hide_table(&pg, "message").await;
+            let refused = acknowledge(&db, &service, &email, "staging@neonlaw.com", &inbound).await;
+            store::test_support::restore_table(&pg, "message").await;
+            assert!(refused.is_err());
+            assert!(service.captured().is_empty());
+        })
+        .await;
+    }
 }

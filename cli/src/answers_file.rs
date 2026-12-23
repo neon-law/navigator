@@ -527,4 +527,18 @@ mod tests {
             "{error}"
         );
     }
+
+    /// The refusal tells the lawyer which kind of value it could not send.
+    #[test]
+    fn an_answer_with_no_form_field_is_refused_by_kind() {
+        use serde_yaml::Value;
+        for (value, kind) in [
+            (Value::Null, "null"),
+            (Value::Sequence(Vec::new()), "list"),
+            (Value::Mapping(serde_yaml::Mapping::new()), "map"),
+        ] {
+            let refusal = saved_scalar(&value).unwrap_err().to_string();
+            assert!(refusal.contains(&format!("saved answer is a {kind};")));
+        }
+    }
 }

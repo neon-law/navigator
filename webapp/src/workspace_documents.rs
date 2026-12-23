@@ -1321,6 +1321,26 @@ mod tests {
             let order = page.listed.iter().find(|d| d.name == "order.pdf").unwrap();
             assert!(order.client && order.ext == "pdf");
             assert_eq!(order.date, NaiveDate::from_ymd_opt(2026, 12, 1));
+
+            // Matters read by name, and an unknown view falls back to the list by matter.
+            let earlier = seed_project_on_firm(&db, Some(firm), "A first matter").await;
+            store::projects::designate_dri(&db, earlier.id, lawyer, store::projects::DriSide::Lawyer)
+                .await
+                .unwrap();
+            for (query, view) in [("view=drafts", "drafts"), ("view=other", "matter")] {
+                let page = crate::workspace_agenda::server_harness::serve(
+                    crate::people::ViewerRole::Admin,
+                    Some(lawyer),
+                    query,
+                    db.clone(),
+                    load_documents_page_data(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(page.filters.view, view);
+                let names: Vec<_> = page.matters.iter().map(|m| m.name.as_str()).collect();
+                assert_eq!(names, ["A first matter", "Documented matter"]);
+            }
         })
         .await;
     }

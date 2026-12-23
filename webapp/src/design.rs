@@ -2790,4 +2790,20 @@ mod tests {
         // The donut's rows reappear in the table beneath.
         assert!(html.contains("Estate planning"), "{html}");
     }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn an_unadvertised_sort_key_leaves_the_order_to_the_next_field() {
+        use super::{sort_demo_rows, DemoRow};
+        let row = |name: &str| DemoRow {
+            name: name.to_string(),
+            role: "Lawyer".to_string(),
+        };
+        let mut rows = [row("Alpha"), row("Beta")];
+        sort_demo_rows(&mut rows, "unknown,role,-name");
+        assert_eq!(
+            [rows[0].name.as_str(), rows[1].name.as_str()],
+            ["Beta", "Alpha"]
+        );
+    }
 }

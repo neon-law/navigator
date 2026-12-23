@@ -559,6 +559,18 @@ mod tests {
         );
         assert!(path_segments("/").is_empty());
     }
+
+    #[test]
+    fn a_policy_without_its_entrypoint_fails_at_boot() {
+        let refused = PolicyClient::new("package elsewhere\nallow := true");
+        assert!(matches!(
+            refused,
+            Err(PolicyError::Rego {
+                stage: "compile",
+                ..
+            })
+        ));
+    }
 }
 
 #[cfg(test)]

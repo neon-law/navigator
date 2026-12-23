@@ -317,4 +317,34 @@ mod tests {
         report.next_at = Some(start);
         assert!(report.validate(2, start).is_err());
     }
+
+    #[test]
+    fn a_report_says_who_appeared_what_was_ordered_and_how_each_objective_ended() {
+        assert_eq!(
+            [
+                ObjectiveResult::Met,
+                ObjectiveResult::PartlyMet,
+                ObjectiveResult::NotMet
+            ]
+            .map(ObjectiveResult::label),
+            ["Met", "Partly met", "Not met"]
+        );
+        let start = "2030-01-01T20:00:00Z".parse().unwrap();
+        let mut report = ReportInput {
+            mode: HearingMode::Unknown,
+            appearances: "The filing lawyer appeared".into(),
+            results: Vec::new(),
+            order: " ".into(),
+            next_at: None,
+        };
+        assert_eq!(
+            report.validate(0, start),
+            Err("record who appeared and how")
+        );
+        report.mode = HearingMode::InPerson;
+        assert_eq!(
+            report.validate(0, start),
+            Err("record what the court ordered")
+        );
+    }
 }

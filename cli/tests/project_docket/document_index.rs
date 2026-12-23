@@ -90,13 +90,14 @@ async fn the_index_is_read_refreshed_and_searched_through_the_site() {
             "date": "2026-03-04", "summary": "A synthetic lease."}]})
         .to_string()
     );
-    // The words are matched here and never sent in a URL.
+    // The words are matched here and never sent in a URL. The port and the
+    // Project id may hold any digits.
     assert!(server
         .received_requests()
         .await
         .unwrap()
         .iter()
-        .all(|request| !request.url.as_str().contains("250")));
+        .all(|request| !request.url.query().unwrap_or_default().contains("250")));
     let (ok, preview, _) = run(&["index", "refresh", "--dry-run"]);
     assert!(ok && preview.contains("would read 1 document(s):\n  lease.pdf"));
     let (ok, found, _) = run(&["search", "garage", "--semantic", "When may they park?"]);

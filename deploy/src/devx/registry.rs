@@ -609,4 +609,12 @@ mod tests {
             "ghcr.io/acme"
         );
     }
+
+    /// An unreadable registry is an error; "not published" would let a caller
+    /// overwrite a tag that exists.
+    #[test]
+    fn an_unreadable_registry_never_reports_a_tag_as_absent() {
+        let refused = tag_exists("registry.example", "navigator-web", "26.10.12").unwrap_err();
+        assert!(refused.to_string().contains("cannot list tags"));
+    }
 }

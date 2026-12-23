@@ -1015,6 +1015,7 @@ mod tests {
     /// carries the summary alone, and a Lawyer's carries none. The conflicts check finds a contact by part of a name.
     #[cfg(feature = "server")]
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One seeded matter, read through each view.
     async fn the_report_reads_profit_summaries_by_role_and_finds_a_contact_by_name() {
         use crate::people::ViewerRole;
         use crate::workspace_agenda::server_harness::serve;
@@ -1095,6 +1096,54 @@ mod tests {
             .unwrap();
             assert_eq!(plain.range, "quarter");
             assert!(plain.measures.finances.is_empty());
+
+            // Two matters and two timekeepers read highest first.
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let busier = seed_project_on_firm(&db, Some(firm), "Busier matter").await;
+            store::projects::designate_dri(
+                &db,
+                busier.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let colleague = store::test_support::dri_person(&db).await;
+            store::projects::add_participation(&db, busier.id, colleague, "lawyer")
+                .await
+                .unwrap();
+            for (project, attorney, minutes) in [(&matter, lawyer, 60), (&busier, colleague, 180)] {
+                store::time_entries::create(
+                    &pg,
+                    project.id,
+                    lawyer,
+                    &store::time_entries::NewTimeEntry {
+                        attorney_id: attorney,
+                        performed_on: chrono::Utc::now().date_naive(),
+                        minutes,
+                        description: "Synthetic work".into(),
+                        activity: None,
+                        billable: true,
+                        rate_cents_per_hour: 20_000,
+                        source: store::time_entries::TimeEntrySource::Manual,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            let ranked = Box::pin(serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "",
+                db.clone(),
+                load_scoped_report(),
+            ))
+            .await
+            .unwrap()
+            .measures;
+            let worked: Vec<_> = ranked.attorneys.iter().map(|row| row.worked).collect();
+            assert_eq!(worked, [60_000, 20_000]);
+            assert_eq!(ranked.matters.len(), 2);
         })
         .await;
     }

@@ -292,4 +292,36 @@ mod tests {
         let final_state = rt.current_state(MachineKind::Workflow, person_id).await;
         assert_eq!(final_state, Some(StateName::end()));
     }
+
+    #[tokio::test]
+    async fn a_refused_welcome_is_reported_and_an_unknown_person_receives_none() {
+        use store::people_commands::PeopleCommandError;
+        store::test_support::with_postgres(async {
+            let store = store::test_support::uninitialized_store();
+            let person = store::persons::create(
+                &store,
+                &store::persons::NewPerson::new("Sample Contact", "sample@example.com"),
+            )
+            .await
+            .unwrap();
+            let id = person.id;
+            let mail = crate::email::CapturingEmail::new();
+            let sent = super::send_welcome(&store, &mail, "https://app.example.invalid", id)
+                .await
+                .unwrap();
+            assert_eq!(sent.id, id);
+            assert_eq!(mail.captured()[0].to, "sample@example.com");
+            let missing =
+                super::send_welcome(&store, &mail, "https://app.example.invalid", Uuid::now_v7())
+                    .await;
+            assert!(matches!(missing, Err(PeopleCommandError::NotFound)));
+            assert_eq!(mail.captured().len(), 1);
+            let down = crate::email::SendGridEmail::new("synthetic", "sender@example.com")
+                .with_base_url("http://127.0.0.1:1");
+            let failed =
+                super::send_welcome(&store, &down, "https://app.example.invalid", id).await;
+            assert!(matches!(failed, Err(PeopleCommandError::SendFailed)));
+        })
+        .await;
+    }
 }

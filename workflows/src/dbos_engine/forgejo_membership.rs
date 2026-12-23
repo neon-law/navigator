@@ -255,4 +255,36 @@ mod tests {
         })
         .await;
     }
+
+    struct NoInventory;
+
+    #[async_trait::async_trait]
+    impl Source for NoInventory {
+        async fn firms(&self) -> anyhow::Result<Vec<Uuid>> {
+            anyhow::bail!("synthetic outage")
+        }
+
+        async fn sync(&self, _firm: Uuid) -> anyhow::Result<FirmSync> {
+            anyhow::bail!("synthetic outage")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_night_without_a_firm_inventory_fails() {
+        use sqlx::ConnectOptions;
+
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "forgejo-no-firms"));
+            let workflow = register_workflow(&dbos, Arc::new(NoInventory)).unwrap();
+            dbos.launch().await.unwrap();
+            assert!(workflow
+                .run_with((), dbos::RunOptions::default())
+                .await
+                .is_err());
+            dbos.shutdown().await;
+        })
+        .await;
+    }
 }

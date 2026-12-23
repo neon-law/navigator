@@ -401,4 +401,25 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_firm_scoped_contact_stays_within_the_authorized_firm() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let email = crate::test_fixtures::email();
+            let refused = super::for_firm(
+                &m.db,
+                &json!({"name":"Sample Contact","email":email,"firm_id":uuid::Uuid::new_v4()}),
+                m.lawyer,
+                m.firm,
+            )
+            .await;
+            assert!(matches!(refused, Err(ToolError::InvalidArguments(_))));
+            let absent = store::persons::find_by_email_ci(&m.db, &email)
+                .await
+                .unwrap();
+            assert!(absent.is_none());
+        })
+        .await;
+    }
 }

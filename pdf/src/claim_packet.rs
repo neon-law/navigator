@@ -175,4 +175,16 @@ mod tests {
     fn a_proof_that_is_not_a_pdf_is_refused() {
         assert!(render_claim_packet(&params(), &[b"not a pdf".to_vec()]).is_err());
     }
+
+    #[test]
+    fn an_invoice_without_lines_or_totals_prints_no_empty_table() {
+        let mut params = params();
+        params.invoice.lines.clear();
+        params.invoice.totals.clear();
+        let packet = render_claim_packet(&params, &[]).unwrap();
+        assert_eq!(crate::passage::page_count(&packet).unwrap(), 3);
+        for heading in ["Timekeeper", "Covered by the plan"] {
+            assert_eq!(crate::occurrence_count(&packet, heading).unwrap(), 0);
+        }
+    }
 }

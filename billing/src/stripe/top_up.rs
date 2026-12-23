@@ -300,4 +300,39 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[tokio::test]
+    async fn an_empty_top_up_and_a_foreign_checkout_are_refused() {
+        let server = MockServer::start().await;
+        let purchase = Uuid::now_v7();
+        let stripe = client(&server);
+        let empty = TopUpCheckout {
+            top_up_cents: 0,
+            ..offer(purchase)
+        };
+        let error = stripe.create_top_up_checkout(&empty).await.err().unwrap();
+        assert!(error.to_string().contains("top-up amount missing"));
+        let error = stripe
+            .top_up_state("pi_other", purchase, 1_061)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("invalid checkout identity"));
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        Mock::given(method("POST"))
+            .and(path("/v1/checkout/sessions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"cs_test_top_up", "livemode":false, "status":"open", "payment_status":"unpaid",
+                "client_reference_id":Uuid::now_v7().to_string(), "customer":null, "subscription":null,
+                "url":"https://checkout.stripe.com/c/pay/cs_test_top_up"})))
+            .mount(&server)
+            .await;
+        let error = stripe
+            .create_top_up_checkout(&offer(purchase))
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("invalid checkout"));
+    }
 }

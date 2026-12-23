@@ -206,4 +206,12 @@ mod tests {
         }
         out
     }
+
+    #[test]
+    fn a_marker_with_no_text_is_not_respaced() {
+        let file = f("-   \n");
+        let empty = M030ListMarkerSpace.lint(&file);
+        assert_eq!(empty.len(), 1);
+        assert!(M030ListMarkerSpace.fix(&file, &empty[0]).is_none());
+    }
 }

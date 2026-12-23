@@ -1218,4 +1218,21 @@ mod tests {
         assert!(ini.contains("ENABLE_OPENID_SIGNUP = false"));
         assert!(ini.contains("ACCOUNT_LINKING = disabled"));
     }
+
+    /// A cookie the server clears is gone, and a header without a pair is not a cookie.
+    #[test]
+    fn a_cleared_or_malformed_cookie_is_not_sent_back() {
+        let mut jar = CookieJar::default();
+        jar.store(["session=one; Path=/", "lang=en", "HttpOnly"]);
+        assert_eq!(jar.header().as_deref(), Some("lang=en; session=one"));
+        jar.store(["session=; Max-Age=0", "lang=; Max-Age=0"]);
+        assert_eq!(jar.header(), None);
+    }
+
+    #[test]
+    fn a_redirect_that_is_not_a_url_is_refused() {
+        assert_eq!(path_and_query("http://a.test/b?c=d").unwrap(), "/b?c=d");
+        let refused = path_and_query("/relative").unwrap_err().to_string();
+        assert!(refused.starts_with("parse URL"));
+    }
 }

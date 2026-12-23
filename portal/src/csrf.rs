@@ -475,4 +475,84 @@ mod tests {
             Err(StatusCode::FORBIDDEN)
         );
     }
+
+    /// A body that carries no token is refused on the API surface, and an
+    /// upload whose first field is not the token is refused.
+    #[tokio::test]
+    async fn a_tokenless_body_is_refused_where_the_token_is_required() {
+        use axum::extract::{FromRequest as _, Multipart};
+        use axum::http::{header, Request, StatusCode};
+        use tower::ServiceExt as _;
+
+        let sessions = crate::SessionStore::new("test-key-not-for-production");
+        let session = crate::SessionData::fresh("synthetic-subject", store::persons::Role::Lawyer);
+        let cookie = format!(
+            "{}={}",
+            super::SESSION_COOKIE_NAME,
+            sessions.encode(&session)
+        );
+        let send = async |mode, kind: &str, body: &str| {
+            let request = Request::post("/write")
+                .header(header::HOST, "app.example.test")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, kind)
+                .body(axum::body::Body::from(body.to_owned()))
+                .unwrap();
+            let response = guarded(mode, &sessions).oneshot(request).await.unwrap();
+            response.status()
+        };
+        let form = "application/x-www-form-urlencoded; charset=utf-8";
+        let own = format!("title=Sample&_csrf={}", session.csrf_token);
+        for (mode, kind, body, expected) in [
+            (
+                super::CsrfMode::Strict,
+                "application/json",
+                "{}",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                super::CsrfMode::Form,
+                "application/json",
+                "{}",
+                StatusCode::OK,
+            ),
+            (
+                super::CsrfMode::Form,
+                form,
+                "title=Sample",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                super::CsrfMode::Form,
+                form,
+                "_csrf=another",
+                StatusCode::FORBIDDEN,
+            ),
+            (super::CsrfMode::Form, form, &own, StatusCode::OK),
+        ] {
+            assert_eq!(send(mode, kind, body).await, expected);
+        }
+
+        let cookies = super::Cookies::default();
+        cookies.add(tower_cookies::Cookie::new(
+            super::SESSION_COOKIE_NAME,
+            "synthetic",
+        ));
+        for (body, expected) in [
+            (
+                "--sep\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nSample\r\n--sep--\r\n",
+                StatusCode::FORBIDDEN,
+            ),
+            ("--sep--\r\n", StatusCode::FORBIDDEN),
+            ("not multipart", StatusCode::BAD_REQUEST),
+        ] {
+            let request = Request::post("/upload")
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=sep")
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            let mut multipart = Multipart::from_request(request, &()).await.unwrap();
+            let checked = super::require_multipart_csrf(&cookies, &session, &mut multipart).await;
+            assert_eq!(checked, Err(expected));
+        }
+    }
 }

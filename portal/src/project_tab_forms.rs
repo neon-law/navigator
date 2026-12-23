@@ -269,4 +269,47 @@ mod tests {
         })
         .await;
     }
+
+    /// A lost store never reads as an unknown matter to a person already
+    /// admitted: the tab returns with a flash and keeps its pins.
+    #[tokio::test]
+    async fn a_lost_store_flashes_instead_of_changing_pins() {
+        use axum::extract::{Form, Path, State};
+        use axum::Extension;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Pinned matter",
+                "pin-lawyer@example.test",
+            )
+            .await;
+            let form = || {
+                Form(super::TabForm {
+                    tab: "court-docket".into(),
+                    return_to: String::new(),
+                })
+            };
+            let door = || {
+                (
+                    State(db.clone()),
+                    Some(Extension(session.clone())),
+                    Path(project.code.clone()),
+                )
+            };
+            store::test_support::hide_table(&pg, "project_pinned_tabs").await;
+            let (state, session, code) = door();
+            let pinned = super::pin(state, session, code, form()).await;
+            let (state, session, code) = door();
+            let unpinned = super::unpin(state, session, code, form()).await;
+            store::test_support::restore_table(&pg, "project_pinned_tabs").await;
+            for refused in [pinned, unpinned] {
+                assert!(location(&refused).contains("error="));
+            }
+            assert!(store::pinned_tabs::list(&pg, project.id)
+                .await
+                .unwrap()
+                .is_empty());
+        })
+        .await;
+    }
 }

@@ -964,4 +964,28 @@ mod tests {
         }
         assert_eq!(super::email_metadata(b""), (None, None));
     }
+
+    /// A Word document's paragraphs are searched, and an exported message whose
+    /// sender sits in a nested header list still names that sender.
+    #[test]
+    fn word_text_and_nested_message_headers_are_found() {
+        let word = crate::projects::packet::fixtures::docx(&["The tenant may park."]);
+        let export =
+            br#"{"headers": [{"size": 3}, {"From": "client@example.com"}], "text": "park here"}"#;
+        let root = project(&[("documents/a.docx", &word), ("documents/b.json", export)]);
+        let report = search("park", root.path(), false, 0, false).unwrap();
+        assert!(report.coverage.not_searched.is_empty());
+        let found: Vec<_> = report
+            .hits
+            .iter()
+            .map(|hit| (hit.path.as_str(), hit.from.as_deref()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("documents/a.docx", None),
+                ("documents/b.json", Some("client@example.com")),
+            ]
+        );
+    }
 }

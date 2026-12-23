@@ -1005,4 +1005,52 @@ mod tests {
             })
         ));
     }
+
+    /// Two ranges where one is live is drift, and a refused patch names the policy.
+    #[tokio::test]
+    async fn a_refused_allow_rule_patch_names_the_policy() {
+        let (server, client) = server().await;
+        exists(
+            &server,
+            &format!("{APP}/global/securityPolicies/gate"),
+            json!({"rules": [{"priority": ALLOW_PRIORITY,
+                "match": {"config": {"srcIpRanges": ["192.0.2.10/32"]}}}]}),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/compute/v1/projects/{APP}/global/securityPolicies/gate/patchRule"
+            )))
+            .respond_with(ResponseTemplate::new(412).set_body_string("stale"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let want = ["192.0.2.10/32".to_owned(), "192.0.2.11/32".to_owned()];
+        let mut drift = Vec::new();
+        let refused = converge_policy(&client, APP, "gate", &want, Mode::Apply, &mut drift).await;
+        assert!(matches!(
+            refused,
+            Err(SetupError::BadStatus { operation, status: 412, .. })
+                if operation == "patch the allow rule of gate"
+        ));
+        assert_eq!(drift.len(), 1);
+    }
+
+    /// Checking a project without the policy reports the drift and creates nothing.
+    #[tokio::test]
+    async fn checking_a_missing_policy_only_reports_it() {
+        let (server, client) = server().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let mut drift = Vec::new();
+        let want = ["192.0.2.10/32".to_owned()];
+        converge_policy(&client, APP, "gate", &want, Mode::Check, &mut drift)
+            .await
+            .unwrap();
+        assert_eq!(drift.len(), 1);
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.iter().all(|request| request.method == "GET"));
+    }
 }

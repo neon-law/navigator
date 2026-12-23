@@ -485,4 +485,19 @@ mod tests {
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1, "no reslug for an unchanged slug");
     }
+
+    /// Bytes at the bare root name no folder a pointer could record, so only a
+    /// filed copy plans a move.
+    #[test]
+    fn only_bytes_under_a_folder_plan_a_move() {
+        let root = Path::new("/synthetic");
+        let sha = "a".repeat(64);
+        let memo = pointer("memo", &sha);
+        let from = Path::new("blobs/memo.docx.yaml");
+        let plan = |relative: &str| {
+            planned_move(root, Path::new(relative), from, "memo.docx", &memo).unwrap()
+        };
+        assert!(plan("memo.docx").is_none());
+        assert!(plan("Correspondence/memo.docx").is_some());
+    }
 }

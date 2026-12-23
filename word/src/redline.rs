@@ -863,4 +863,16 @@ mod tests {
         assert_eq!(super::similarity("abcd", "wxyz"), 0);
         assert!(super::similarity("night", "nacht") < 100);
     }
+
+    /// A paragraph mark Word already formats keeps that formatting beside the revision, and an empty inserted
+    /// paragraph is marked without an empty run insertion.
+    #[test]
+    fn a_formatted_or_empty_paragraph_keeps_its_mark() {
+        let formatted = "<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t>New</w:t></w:r></w:p>";
+        let marked = super::inserted_paragraph(formatted, AUTHOR, &mut 1);
+        assert!(marked.contains("<w:rPr><w:ins w:id=\"1\""));
+        assert!(marked.contains("/><w:b/></w:rPr>"));
+        let empty = super::inserted_paragraph("<w:p></w:p>", AUTHOR, &mut 1);
+        assert_eq!(empty.matches("<w:ins ").count(), 1);
+    }
 }

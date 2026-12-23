@@ -771,4 +771,28 @@ mod tests {
             .expect("email_send state must transition on email_sent");
         assert_eq!(after_send.as_str(), "END");
     }
+
+    #[test]
+    fn each_block_refuses_the_wrong_shape_and_a_missing_frontmatter() {
+        let refused = |result: Result<(), crate::spec::WorkflowSpecError>| {
+            assert!(matches!(
+                result,
+                Err(crate::spec::WorkflowSpecError::Yaml(_))
+            ));
+        };
+        refused(workflow_spec_from_yaml("workflow: 7").map(drop));
+        refused(questionnaire_spec_from_yaml("questionnaire: 7").map(drop));
+        refused(prompt_overrides_from_yaml("prompts: 7").map(drop));
+        refused(super::audiences_from_yaml("audiences: 7").map(drop));
+        refused(choices_from_yaml("choices: 7").map(drop));
+        refused(workflow_spec_from_yaml("workflow: [").map(drop));
+        for missing in [
+            workflow_spec_from_template("No frontmatter").map(drop),
+            questionnaire_spec_from_template("No frontmatter").map(drop),
+            prompt_overrides_from_template("No frontmatter").map(drop),
+            choices_from_template("No frontmatter").map(drop),
+        ] {
+            refused(missing);
+        }
+    }
 }

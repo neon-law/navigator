@@ -204,4 +204,10 @@ mod tests {
         assert!(found[1].cancelled);
         assert!(events("not a calendar").is_empty());
     }
+
+    #[test]
+    fn an_escaped_line_break_in_a_title_becomes_a_space() {
+        let raw = "BEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Hearing\\nDepartment A\\\r\nEND:VEVENT\r\n";
+        assert_eq!(events(raw)[0].summary, "Hearing Department A");
+    }
 }

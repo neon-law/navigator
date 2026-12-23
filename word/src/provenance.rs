@@ -382,4 +382,24 @@ mod tests {
         .unwrap();
         assert!(read_provenance(&bytes).is_ok());
     }
+
+    /// A template that is no longer text still refuses the draft cut from it, and hashes as its bytes on disk.
+    #[test]
+    fn a_template_that_is_no_longer_text_is_still_a_mismatch() {
+        let record = ProvenanceRecord {
+            template_path: "templates/nevada/llc.md".into(),
+            template_hash: template_hash(BODY.as_bytes()),
+            block_hashes: super::block_hashes(BODY),
+        };
+        let file = std::env::temp_dir().join(format!("template-hash-{}", std::process::id()));
+        std::fs::write(&file, [0xff, 0xfe]).unwrap();
+        let on_disk = super::template_hash_of_path(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(super::template_hash_of_path(&file).is_err());
+        assert!(matches!(
+            verify_template_hash(&record, &[0xff, 0xfe]),
+            Err(ProvenanceError::HashMismatch { current, blocks, .. })
+                if current == on_disk && blocks.is_empty()
+        ));
+    }
 }

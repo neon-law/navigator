@@ -542,6 +542,12 @@ mod server {
                 assert_eq!(overview.facts.len(), 1);
                 assert_eq!(overview.facts[0].label, "Which city?");
                 assert_eq!(overview.outline[0].detail, "1 open");
+                let pg = store::postgres::PostgresDb::application().await.unwrap();
+                for table in ["template", "notation", "answer"] {
+                    store::test_support::hide_table(&pg, table).await;
+                    assert!(load(&db, &storage, &project).await.is_err());
+                    store::test_support::restore_table(&pg, table).await;
+                }
             })
             .await;
         }

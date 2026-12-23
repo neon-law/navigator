@@ -344,4 +344,46 @@ mod tests {
             morning
         );
     }
+
+    struct Quiet;
+
+    #[async_trait::async_trait]
+    impl super::ReconcileRunner for Quiet {
+        async fn run(&self) -> Result<super::ReconcileReport, ReconcileDbosError> {
+            Ok(super::ReconcileReport::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_finance_channel_slack_cannot_read_fails_the_run_without_a_post() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let dbos = crate::launched_dbos::launch(&pg, "reconcile-slack-down");
+            let slack = wiremock::MockServer::start().await;
+            let workflow = super::register(
+                &dbos,
+                super::Context::with_runner(
+                    std::sync::Arc::new(Quiet),
+                    std::sync::Arc::new(workflows::SlackBotClient::with_base_url(
+                        "synthetic",
+                        slack.uri(),
+                    )),
+                    "C_FINANCE".into(),
+                    false,
+                ),
+            )
+            .unwrap();
+            dbos.launch().await.unwrap();
+            let failed = workflow.run(()).await;
+            crate::launched_dbos::release(dbos).await;
+            assert!(failed.is_err());
+            assert!(slack
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|request| request.url.path() != "/chat.postMessage"));
+        })
+        .await;
+    }
 }

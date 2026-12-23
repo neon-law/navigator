@@ -366,4 +366,30 @@ END: {}
         let spec = crate::retainer_intake_spec();
         assert!(lawyer_review_gates_filing(&spec).is_ok());
     }
+
+    /// Branches that meet again after their reviews are still gated, and a
+    /// rejected review that sends the work back never opens a path around it.
+    #[test]
+    fn branches_that_rejoin_after_review_stay_gated() {
+        let spec = WorkflowSpec::from_yaml(
+            r"
+BEGIN:
+  start: generate_pdf__form
+generate_pdf__form:
+  simple: lawyer_review__simple
+  complex: lawyer_review__complex
+lawyer_review__simple:
+  approved: filing__nv_sos
+  rejected: generate_pdf__form
+lawyer_review__complex:
+  approved: filing__nv_sos
+  rejected: generate_pdf__form
+filing__nv_sos:
+  filed: END
+END: {}
+",
+        )
+        .unwrap();
+        assert!(lawyer_review_gates_filing(&spec).is_ok());
+    }
 }

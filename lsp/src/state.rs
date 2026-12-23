@@ -1285,4 +1285,22 @@ kind: filing\n\
         assert!(!super::on_top_level_key_line("---\nkind: x", 5, "kind"));
         assert!(!super::on_top_level_key_line("# body", 0, "kind"));
     }
+
+    /// Fix-all keeps every separate edit, in document order, whatever part of the file was selected.
+    #[test]
+    fn fix_all_covers_every_line_that_needs_it() {
+        let mut server = Server::new();
+        open(&mut server, "file:///t.md", "ok\n\tone\nfine\n\ttwo\n");
+        let uri = Uri::from_str("file:///t.md").unwrap();
+        let actions = server.code_actions(&uri, Range::default());
+        assert_eq!(actions.len(), 1);
+        let lsp_types::CodeActionOrCommand::CodeAction(all) = &actions[0] else {
+            panic!("fix-all is a code action");
+        };
+        assert_eq!(all.kind, Some(lsp_types::CodeActionKind::SOURCE_FIX_ALL));
+        let edit = serde_json::to_value(all.edit.as_ref().unwrap()).unwrap();
+        let shown = edit.to_string();
+        let lines = ["\"line\":1", "\"line\":3"].map(|line| shown.find(line).unwrap());
+        assert!(lines[0] < lines[1]);
+    }
 }

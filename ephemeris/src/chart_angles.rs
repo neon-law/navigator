@@ -309,4 +309,21 @@ mod tests {
         }
         assert!(chart_angles(10.0, 66.6, 23.44, &HouseSystem::Equal).is_ok());
     }
+
+    #[test]
+    fn unusable_inputs_and_a_horizon_on_the_ecliptic_give_no_angles() {
+        for (armc, latitude, obliquity) in [
+            (f64::NAN, 10.0, 23.44),
+            (0.0, 90.1, 23.44),
+            (0.0, 10.0, 90.0),
+        ] {
+            assert!(matches!(
+                chart_angles(armc, latitude, obliquity, &HouseSystem::Equal),
+                Err(ChartError::InvalidGeometry)
+            ));
+        }
+        let obliquity = 23.44;
+        let coincident = chart_angles(270.0, 90.0 - obliquity, obliquity, &HouseSystem::Equal);
+        assert!(coincident.is_ok_and(|angles| angles.is_none()));
+    }
 }

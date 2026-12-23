@@ -938,4 +938,18 @@ mod tests {
             "parsing {shown} characters took {elapsed:?}"
         );
     }
+
+    #[test]
+    fn a_notice_with_a_broken_tag_and_an_unnamed_recipient_still_reads_its_entry() {
+        let (text, links) =
+            super::reduce_html("Case <a href=\"https://ecf.example.com/doc1/1\">1</a> done <b");
+        assert!(text.contains("Case 1 done"));
+        assert_eq!(links.len(), 1);
+        assert_eq!(super::first_last("Filer, Fern"), "Fern Filer");
+        assert_eq!(super::first_last("Filer, Fern, Jr."), "Filer, Fern, Jr.");
+        assert_eq!(
+            super::message_text(b"Subject: Notice\r\n\r\nPlain body").0,
+            "Plain body"
+        );
+    }
 }

@@ -1382,3 +1382,535 @@ mod schedule_ownership_tests {
         assert!(unregistered.linear_backlog.is_some());
     }
 }
+
+#[cfg(test)]
+mod schedule_loop_tests {
+    use super::*;
+    use chrono::{DateTime, TimeZone, Utc};
+    use dbos::{CancellationToken, WorkflowRef, DBOS};
+    use sqlx::ConnectOptions;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::task::JoinHandle;
+    use uuid::Uuid;
+
+    /// Friday 13:05 UTC: past every slot below, and inside the billing digest's window.
+    fn at() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 18, 13, 5, 0).unwrap()
+    }
+
+    /// A registration with the family's typed handle whose run ends at once.
+    fn stub<P, R, E>(dbos: &DBOS, name: &'static str) -> WorkflowRef<P, R, E>
+    where
+        P: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
+        R: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
+        E: dbos::DurableError,
+    {
+        dbos.register_workflow(name, |_: P| async {
+            Err::<R, dbos::Error<E>>(dbos::Error::Config("synthetic".into()))
+        })
+        .unwrap()
+    }
+
+    /// Every loop that takes its clock from the caller.
+    struct Clocked {
+        beat: heartbeat::HeartbeatWorkflow,
+        nag: general_nag::GeneralNagWorkflow,
+        digest: dri_digest::DriDigestWorkflow,
+        recovery: project_recovery::ProjectRecoveryWorkflow,
+        purge: retention_purge::RetentionPurgeWorkflow,
+        mirror: deadline_mirror::DeadlineMirrorWorkflow,
+        activation: purchase_activation::PurchaseActivationWorkflow,
+        imports: source_imports::SourceImportWorkflow,
+        canary: billing_canary::BillingCanaryWorkflow,
+        costs: billing_digest::BillingDigestWorkflow,
+        weekly: ceo_digest::WeeklyWorkflow,
+    }
+
+    impl Clocked {
+        fn register(dbos: &DBOS) -> Self {
+            Self {
+                beat: stub(dbos, "Heartbeat"),
+                nag: stub(dbos, "GeneralNag"),
+                digest: stub(dbos, "DriDigest"),
+                recovery: stub(dbos, "ProjectRecovery"),
+                purge: stub(dbos, "RetentionPurge"),
+                mirror: stub(dbos, "DeadlineMirror"),
+                activation: stub(dbos, "PurchaseActivation"),
+                imports: stub(dbos, "SourceImport"),
+                canary: stub(dbos, "BillingCanary"),
+                costs: stub(dbos, "BillingDigest"),
+                weekly: stub(dbos, "CeoDigest"),
+            }
+        }
+
+        fn spawn(self, turns: &Arc<AtomicUsize>, stop: &CancellationToken) -> Vec<JoinHandle<()>> {
+            let turns = Arc::clone(turns);
+            let clock: heartbeat::Clock = Arc::new(move || {
+                turns.fetch_add(1, Ordering::SeqCst);
+                at()
+            });
+            vec![
+                tokio::spawn(heartbeat::schedule(self.beat, clock.clone(), stop.clone())),
+                tokio::spawn(general_nag::schedule(self.nag, clock.clone(), stop.clone())),
+                tokio::spawn(dri_digest::schedule(
+                    self.digest,
+                    clock.clone(),
+                    stop.clone(),
+                )),
+                tokio::spawn(project_recovery::schedule(
+                    self.recovery,
+                    clock.clone(),
+                    stop.clone(),
+                )),
+                tokio::spawn(retention_purge::schedule(
+                    self.purge,
+                    clock.clone(),
+                    stop.clone(),
+                )),
+                tokio::spawn(deadline_mirror::schedule(
+                    self.mirror,
+                    clock.clone(),
+                    stop.clone(),
+                )),
+                tokio::spawn(purchase_activation::schedule(
+                    self.activation,
+                    clock.clone(),
+                    stop.clone(),
+                )),
+                tokio::spawn(source_imports::schedule(
+                    self.imports,
+                    clock.clone(),
+                    stop.clone(),
+                )),
+                tokio::spawn(billing_canary::schedule(
+                    self.canary,
+                    clock.clone(),
+                    stop.clone(),
+                )),
+                tokio::spawn(billing_digest::schedule(
+                    self.costs,
+                    clock.clone(),
+                    stop.clone(),
+                )),
+                tokio::spawn(ceo_digest::schedule_weekly(
+                    self.weekly,
+                    clock.clone(),
+                    stop.clone(),
+                )),
+            ]
+        }
+    }
+
+    /// The workflow id each [`Clocked`] loop must start at [`at`].
+    fn slot_ids() -> Vec<String> {
+        vec![
+            heartbeat::workflow_id(heartbeat::slot(at())),
+            general_nag::workflow_id(general_nag::slot(at())),
+            dri_digest::workflow_id(dri_digest::slot(at())),
+            project_recovery::workflow_id(project_recovery::slot(at())),
+            retention_purge::workflow_id(retention_purge::slot(at())),
+            deadline_mirror::workflow_id(deadline_mirror::slot(at())),
+            purchase_activation::workflow_id(purchase_activation::slot(at())),
+            source_imports::workflow_id(source_imports::slot(at())),
+            billing_canary::workflow_id(billing_canary::slot(at())),
+            billing_digest::workflow_id(billing_digest::slot(at())),
+            ceo_digest::workflow_id(ceo_digest::slot(at())),
+        ]
+    }
+
+    async fn yields() {
+        for _ in 0..500 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_start_keeps_every_loop_waiting_for_its_retry() {
+        let dbos = DBOS::new(config("postgres://example.invalid/navigator", "refused"));
+        let (turns, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let clocked = slot_ids().len();
+        let mut loops = Clocked::register(&dbos).spawn(&turns, &stop);
+        loops.push(tokio::spawn(linear_backlog::schedule(
+            stub(&dbos, "LinearBacklog"),
+            stop.clone(),
+        )));
+        loops.push(tokio::spawn(workspace_credit_reconciliation::schedule(
+            stub(&dbos, "WorkspaceCreditReconciliation"),
+            stop.clone(),
+        )));
+        loops.push(tokio::spawn(invoice_reconciliation::schedule(
+            stub(&dbos, "StripeInvoiceReconciliation"),
+            stop.clone(),
+        )));
+        let export = billing::gcp_cost_daily::ExportTable::parse(
+            "example-project.billing.export",
+            concat!("reader@", "example", ".iam.gserviceaccount.com"),
+        )
+        .unwrap();
+        loops.push(gcp_cost_daily::register(&dbos, export).unwrap()(
+            stop.clone(),
+        ));
+        yields().await;
+        assert_eq!(turns.load(Ordering::SeqCst), clocked);
+        yields().await;
+        assert_eq!(turns.load(Ordering::SeqCst), clocked, "no loop spins");
+        assert!(loops.iter().all(|task| !task.is_finished()));
+        stop.cancel();
+        for task in loops {
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    async fn started(dbos: &DBOS, id: &str) {
+        let probe = dbos.retrieve_workflow::<(), dbos::EngineOnly>(id).unwrap();
+        while probe.status().await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn every_loop_starts_its_slot_once_and_waits_for_the_next() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = DBOS::new(config(url.as_str(), "loop-test"));
+            let (turns, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+            let clocked = Clocked::register(&dbos);
+            let backlog = stub(&dbos, "LinearBacklog");
+            dbos.launch().await.unwrap();
+            let mut loops = clocked.spawn(&turns, &stop);
+            loops.push(tokio::spawn(linear_backlog::schedule(
+                backlog,
+                stop.clone(),
+            )));
+            let ids = slot_ids();
+            for id in &ids {
+                tokio::time::timeout(Duration::from_secs(20), started(&dbos, id))
+                    .await
+                    .unwrap();
+            }
+            assert!(loops.iter().all(|task| !task.is_finished()));
+            stop.cancel();
+            for task in loops {
+                task.await.unwrap();
+            }
+            assert_eq!(turns.load(Ordering::SeqCst), ids.len());
+            dbos.shutdown().await;
+        })
+        .await;
+    }
+
+    /// A provider, mailbox, and channel that refuse everything.
+    struct Down;
+
+    #[async_trait::async_trait]
+    impl crate::Notifier for Down {
+        async fn notify(&self, _: String) -> Result<(), crate::notify::NotifyError> {
+            Err(crate::notify::NotifyError::Transport("synthetic".into()))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::email::EmailService for Down {
+        async fn send(
+            &self,
+            _: crate::email::OutboundEmail,
+        ) -> Result<crate::email::SendReceipt, crate::email::EmailError> {
+            Err(crate::email::EmailError::Transport("synthetic".into()))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::billing_canary::BillingCanaryProvider for Down {
+        async fn ensure_contact(
+            &self,
+            _: &billing::ContactRequest,
+        ) -> Result<billing::ContactId, crate::billing_canary::CanaryProviderError> {
+            Err(crate::billing_canary::CanaryProviderError)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl forgejo_membership::Source for Down {
+        async fn firms(&self) -> anyhow::Result<Vec<Uuid>> {
+            anyhow::bail!("synthetic")
+        }
+        async fn sync(
+            &self,
+            _: Uuid,
+        ) -> anyhow::Result<store::firms::forgejo_membership::FirmSync> {
+            anyhow::bail!("synthetic")
+        }
+    }
+
+    /// Records that answer, for contexts whose delivery is [`Down`].
+    struct Readable;
+
+    #[async_trait::async_trait]
+    impl dri_digest::DriDigestSource for Readable {
+        async fn projects(
+            &self,
+        ) -> Result<Vec<store::projects::ProjectDriSummary>, dri_digest::DriDigestError> {
+            Ok(Vec::new())
+        }
+        async fn open_pitch_counts(
+            &self,
+        ) -> Result<Vec<store::projects::BrandOpenPitch>, dri_digest::DriDigestError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl billing_digest::BillingDigestSource for Readable {
+        async fn query(
+            &self,
+            _: &crate::billing_digest::QueryConfig,
+            window_days: u32,
+        ) -> Result<crate::billing_digest::BillingDigestReport, billing_digest::BillingDigestError>
+        {
+            Ok(crate::billing_digest::BillingDigestReport {
+                window_days,
+                as_of: at(),
+                accounts: Vec::new(),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl workspace_credit_reconciliation::Source for Readable {
+        async fn alerts(
+            &self,
+            _: chrono::NaiveDate,
+        ) -> Result<Vec<String>, workspace_credit_reconciliation::ReconcileError> {
+            Ok(vec!["synthetic variance".into()])
+        }
+    }
+
+    /// The error a run ends with, as its journal records it.
+    async fn failure<P, R, E>(workflow: &WorkflowRef<P, R, E>, input: P) -> String
+    where
+        P: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
+        R: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
+        E: dbos::DurableError,
+    {
+        match workflow.run(input).await {
+            Ok(_) => String::new(),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_undelivered_notice_or_unreadable_source_fails_its_run() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = DBOS::new(config(url.as_str(), "undelivered"));
+            let beat = heartbeat::register(&dbos, Arc::new(Down), Arc::new(at)).unwrap();
+            let digest = dri_digest::register(
+                &dbos,
+                dri_digest::Context::with_source(Arc::new(Readable), Arc::new(Down), false),
+            )
+            .unwrap();
+            let canary = billing_canary::register(
+                &dbos,
+                billing_canary::Context::new(Arc::new(Down), Arc::new(Down)),
+            )
+            .unwrap();
+            let costs = crate::billing_digest::DigestConfig::from_env(|key| match key {
+                "BILLING_EXPORT_TABLE" => Some("example.billing.export".into()),
+                "BIGQUERY_PROJECT" => Some("example-project".into()),
+                _ => None,
+            });
+            let costs = billing_digest::register(
+                &dbos,
+                billing_digest::Context::with_adapters(Arc::new(Readable), Arc::new(Down), costs),
+            )
+            .unwrap();
+            let credit = workspace_credit_reconciliation::register(
+                &dbos,
+                workspace_credit_reconciliation::Context::new(Arc::new(Readable), Arc::new(Down)),
+            )
+            .unwrap();
+            let nag = general_nag::register(
+                &dbos,
+                general_nag::Context::with_store(
+                    store::test_support::uninitialized_store(),
+                    pg.clone(),
+                    Arc::new(crate::CapturingSlackBot::new()),
+                    String::new(),
+                    true,
+                ),
+            )
+            .unwrap();
+            let purge = assistant_chat_purge::register(&dbos, pg.clone()).unwrap();
+            dbos.launch().await.unwrap();
+
+            assert!(!failure(&beat, ()).await.is_empty());
+            assert!(!failure(&digest, ()).await.is_empty());
+            let provider = failure(&canary, ()).await;
+            assert!(provider.contains("billing provider contact lookup failed"));
+            let mail = failure(&costs, ()).await;
+            assert!(mail.contains("operations notice delivery failed"));
+            assert!(!failure(&credit, at().date_naive()).await.is_empty());
+            assert!(!failure(&nag, ()).await.is_empty());
+            store::test_support::hide_table(&pg, "matter_workspace_turn").await;
+            let purged = failure(&purge, assistant_chat_purge::manual_input()).await;
+            assert!(purged.contains("could not be purged"));
+            store::test_support::restore_table(&pg, "matter_workspace_turn").await;
+            dbos.shutdown().await;
+        })
+        .await;
+    }
+
+    struct Quiet;
+
+    #[async_trait::async_trait]
+    impl profit_digest::ProfitSource for Quiet {
+        async fn read(
+            &self,
+            _: chrono::NaiveDate,
+        ) -> Result<Vec<profit_digest::FirmProfit>, profit_digest::ProfitDigestError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ceo_digest::DigestSource for Quiet {
+        async fn firms(&self) -> Result<Vec<ceo_digest::FirmRef>, ceo_digest::DigestError> {
+            Ok(Vec::new())
+        }
+        async fn firm_brief(
+            &self,
+            _: Uuid,
+        ) -> Result<ceo_digest::DigestBrief, ceo_digest::DigestError> {
+            Err(ceo_digest::DigestError::Source)
+        }
+        async fn needs_you(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<store::firm_digest::NeedsYouItem>, ceo_digest::DigestError> {
+            Ok(Vec::new())
+        }
+        async fn owners(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<ceo_digest::OwnerContact>, ceo_digest::DigestError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ceo_digest::ProseProvider for Quiet {
+        async fn write_brief(
+            &self,
+            _: &ceo_digest::DigestBrief,
+        ) -> Result<String, ceo_digest::DigestError> {
+            Err(ceo_digest::DigestError::Prose)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl workspace_credit_reconciliation::Source for Quiet {
+        async fn alerts(
+            &self,
+            _: chrono::NaiveDate,
+        ) -> Result<Vec<String>, workspace_credit_reconciliation::ReconcileError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl invoice_reconciliation::Source for Quiet {
+        async fn invoices(
+            &self,
+        ) -> Result<Vec<(Uuid, Uuid)>, invoice_reconciliation::ReconcileError> {
+            Ok(Vec::new())
+        }
+        async fn refresh(&self, _: Uuid, _: Uuid) -> bool {
+            false
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl relationship_graph::Source for Quiet {
+        async fn drifted(&self) -> Result<Vec<Uuid>, relationship_graph::DerivationError> {
+            Ok(Vec::new())
+        }
+        async fn derive(&self, _: Uuid) -> String {
+            String::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_runs_each_enabled_report_and_starts_the_manual_ones_until_shutdown() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let settings = Settings {
+                connection: pg.pool().connect_options().to_url_lossy().into(),
+                app_version: "host-test".into(),
+                executor_id: "local".into(),
+            };
+            let slack = Arc::new(crate::CapturingSlackBot::new());
+            let email = Arc::new(crate::CapturingEmail::new());
+            let notifier = Arc::new(crate::CapturingNotifier::new());
+            let executor = Executor::launch_hosting(
+                &settings,
+                notifier.clone(),
+                Schedules {
+                    billing_digest: Some(billing_digest::Context::with_adapters(
+                        Arc::new(Readable),
+                        email.clone(),
+                        crate::billing_digest::DigestConfig::from_env(|_| None),
+                    )),
+                    profit_digest: Some(profit_digest::Context {
+                        source: Arc::new(Quiet),
+                        slack: slack.clone(),
+                        channel_id: "C000FIXTURE".into(),
+                        base_url: "https://navigator.example.invalid".into(),
+                        notification_scope: None,
+                    }),
+                    ceo_digest: Some(ceo_digest::Context {
+                        source: Arc::new(Quiet),
+                        prose: Arc::new(Quiet),
+                        email: email.clone(),
+                        slack: slack.clone(),
+                        channel_id: "C000FIXTURE".into(),
+                    }),
+                    workspace_credit_reconciliation: Some(
+                        workspace_credit_reconciliation::Context::new(
+                            Arc::new(Quiet),
+                            notifier.clone(),
+                        ),
+                    ),
+                    stripe_invoice_reconciliation: Some(Arc::new(Quiet)),
+                    relationship_graph: Some(relationship_graph::Context::new(Arc::new(Quiet))),
+                    assistant_chat_purge: Some(pg.clone()),
+                    daily_time_review: Some(pg.clone()),
+                    ..Schedules::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert!(executor.probe().is_running());
+            executor.probe().ping_system_database().await.unwrap();
+            let manual = executor.manual_schedules();
+            assert!(manual.start("BillingDigest", "manual-1").await.unwrap());
+            assert!(!manual.start("BillingCanary", "manual-1").await.unwrap());
+            let weekly = ceo_digest::workflow_id(ceo_digest::slot(Utc::now()));
+            for id in ["manual-1", weekly.as_str()] {
+                tokio::time::timeout(Duration::from_secs(20), started(&executor.dbos, id))
+                    .await
+                    .unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(60), executor.shutdown())
+                .await
+                .unwrap();
+            assert!(email.captured().is_empty(), "nothing to bill sends no mail");
+        })
+        .await;
+    }
+}

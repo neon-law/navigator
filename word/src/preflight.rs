@@ -376,4 +376,12 @@ mod tests {
         assert!(!super::is_docx_filename("engagement.pdf"));
         assert!(!super::is_docx_filename("no-extension"));
     }
+
+    #[test]
+    fn an_entry_name_with_a_nul_is_refused() {
+        assert!(matches!(
+            validate_zip(&synthetic_package(&[("parts/a\0.xml", 1)])),
+            Err(WordError::CorruptPackage)
+        ));
+    }
 }

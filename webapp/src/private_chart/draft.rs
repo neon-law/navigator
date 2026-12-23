@@ -374,4 +374,35 @@ mod tests {
             assert!(draft.personal_payload(false).is_err());
         }
     }
+
+    #[test]
+    fn an_impossible_year_leap_second_or_offset_is_refused() {
+        for refused in [
+            Draft {
+                date: "1800-01-01".into(),
+                ..input()
+            },
+            Draft {
+                zone: " ".into(),
+                ..input()
+            },
+            Draft {
+                time: "23:59:60".into(),
+                ..input()
+            },
+            Draft {
+                offset_seconds: "90000".into(),
+                ..input()
+            },
+            Draft {
+                offset_seconds: "east".into(),
+                ..input()
+            },
+        ] {
+            assert_eq!(
+                refused.payload().unwrap_err(),
+                "Check the birth date, clock, time zone, explicit offset and location."
+            );
+        }
+    }
 }

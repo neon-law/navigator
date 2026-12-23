@@ -273,4 +273,18 @@ mod tests {
         assert_eq!(found.credential_key(), "la-superior-credential");
         assert!(find_adapter(&registry, &SiteKey::new("pacer").expect("documented key")).is_none());
     }
+
+    /// An adapter that says nothing about credentials refuses to run without
+    /// one, and an opaque notice key prints as the string the ledger stores.
+    #[test]
+    fn a_silent_adapter_requires_a_login_and_a_notice_key_prints_itself() {
+        let site = SiteKey::new("la-superior").expect("documented key");
+        let adapter = StubAdapter {
+            key: site.clone(),
+            credential: "la-superior-credential",
+        };
+        assert!(adapter.requires_login());
+        let key = NoticeKey::new(&site, "0004", "7");
+        assert_eq!(key.to_string(), "la-superior/0004/7");
+    }
 }

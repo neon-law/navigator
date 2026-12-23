@@ -1517,4 +1517,82 @@ mod tests {
         let error = apply_names(&c, dir.path(), &[], &twice).await.unwrap_err();
         assert!(error.to_string().contains("link one document"), "{error:#}");
     }
+
+    const PROJECT: &str = "0192f0a0-0000-7000-8000-000000000001";
+    const ASSET: &str = "0192f0a0-0000-7000-8000-0000000000aa";
+
+    fn linked_checkout(visibility: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("navigator.yaml"), "project: sample\n").unwrap();
+        std::fs::create_dir(dir.path().join("blobs")).unwrap();
+        for (name, asset) in [("a-other.pdf", PROJECT), ("order.pdf", ASSET)] {
+            let yaml = format!(
+                "kind: filing\nvisibility: {visibility}\ncurrent_version:\n  version: 1\n  asset_id: {asset}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 4\n",
+                "a".repeat(64)
+            );
+            std::fs::write(dir.path().join(format!("blobs/{name}.yaml")), yaml).unwrap();
+        }
+        dir
+    }
+
+    /// The Pointer records what the site says about the linked document, in
+    /// either direction, and an unlinked or already agreeing one is not rewritten.
+    #[tokio::test]
+    async fn a_linked_pointer_follows_the_live_visibility_both_ways() {
+        use crate::projects::test_login::answer;
+        for (recorded, live) in [
+            ("internal", "client"),
+            ("client", "internal"),
+            ("internal", "internal"),
+        ] {
+            let server = wiremock::MockServer::start().await;
+            let projects = json!([{"id": PROJECT, "code": "sample"}]);
+            answer(&server, "GET", "/app/api/projects", 200, projects).await;
+            let documents = json!([{
+                "id": ASSET, "byte_size": 4, "sha256_hex": "a".repeat(64), "filename": "order.pdf",
+                "kind": "filing", "visibility": live, "slug": "order.pdf",
+                "inserted_at": "2026-01-01T00:00:00Z"
+            }]);
+            let route = format!("/app/api/projects/{PROJECT}/documents");
+            answer(&server, "GET", &route, 200, documents).await;
+            let c = entries::Coordinates {
+                base: server.uri(),
+                token: "fixture".into(),
+                project_id: PROJECT.parse().unwrap(),
+                project_code: "sample".into(),
+            };
+            let dir = linked_checkout(recorded);
+            let read = |name: &str| {
+                std::fs::read_to_string(dir.path().join(format!("blobs/{name}.yaml"))).unwrap()
+            };
+            let other = read("a-other.pdf");
+            let linked = json!({"document_asset_id": ASSET});
+            record_live_visibility(&c, &linked, dir.path())
+                .await
+                .unwrap();
+            assert!(read("order.pdf").contains(&format!("visibility: {live}\n")));
+            assert_eq!(read("a-other.pdf"), other);
+
+            let asked = server.received_requests().await.unwrap().len();
+            let absent = json!({"document_asset_id": uuid::Uuid::nil()});
+            record_live_visibility(&c, &absent, dir.path())
+                .await
+                .unwrap();
+            assert_eq!(server.received_requests().await.unwrap().len(), asked);
+        }
+    }
+
+    /// A folder that cannot be walked is an error, never "no filings here".
+    #[test]
+    fn a_checkout_is_searched_for_filings_in_files_and_pointers() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!has_filings(dir.path()).unwrap());
+        assert!(has_filings(linked_checkout("internal").path()).unwrap());
+        let folder = dir.path().join("documents/Docket Filings");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(".DS_Store"), b"x").unwrap();
+        assert!(!has_filings(dir.path()).unwrap());
+        std::fs::write(folder.join("order.pdf"), b"x").unwrap();
+        assert!(has_filings(dir.path()).unwrap());
+    }
 }

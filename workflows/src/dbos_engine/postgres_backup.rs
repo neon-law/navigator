@@ -602,4 +602,42 @@ mod tests {
         assert!(configured("", true)?.is_some());
         Ok(())
     }
+
+    #[tokio::test]
+    async fn a_refused_monitor_start_waits_and_an_undelivered_alert_fails_the_check() {
+        use sqlx::ConnectOptions;
+        let dbos = dbos::DBOS::new(super::super::config(
+            "postgres://example.invalid/navigator",
+            "backup-monitor-refused",
+        ));
+        let monitor: Scheduled = dbos
+            .register_workflow(MONITOR, |_: DateTime<Utc>| std::future::pending())
+            .unwrap();
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(schedule(monitor, stop.clone()));
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!task.is_finished());
+        stop.cancel();
+        task.await.unwrap();
+
+        store::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "backup-alert"));
+            let check: Scheduled = dbos
+                .register_workflow(MONITOR, |checked_at: DateTime<Utc>| async move {
+                    let slack =
+                        crate::SlackBotClient::with_base_url("synthetic", "http://127.0.0.1:1");
+                    let found = ["the WAL archive slot is inactive".to_owned()];
+                    alert(&slack, "C000FIXTURE", checked_at, &found).await
+                })
+                .unwrap();
+            dbos.launch().await.unwrap();
+            assert!(check.run(now()).await.is_err());
+            dbos.shutdown().await;
+        })
+        .await;
+    }
 }

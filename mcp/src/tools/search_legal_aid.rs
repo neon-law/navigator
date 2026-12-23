@@ -143,4 +143,15 @@ mod tests {
             "Eviction defense guide"
         );
     }
+
+    #[tokio::test]
+    async fn a_search_without_usable_terms_is_refused() {
+        for arguments in [json!({"limit": 3}), json!({"query": "   "})] {
+            let refused = call(None, &arguments).await;
+            assert!(matches!(
+                refused,
+                Err(crate::tools::ToolError::InvalidArguments(_))
+            ));
+        }
+    }
 }

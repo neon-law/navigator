@@ -254,4 +254,14 @@ mod tests {
         assert!(!html.contains("Ada Client"), "{html}");
         assert!(html.contains("1 person match"), "{html}");
     }
+
+    #[test]
+    fn people_sharing_a_name_are_listed_by_email_whatever_its_case() {
+        let twins = vec![
+            PersonChoice::new("2", "Sample Client", "Second@example.com"),
+            PersonChoice::new("1", "sample client", "first@example.com"),
+        ];
+        let ids: Vec<String> = alphabetized(twins).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["1", "2"]);
+    }
 }

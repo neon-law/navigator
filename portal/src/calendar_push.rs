@@ -334,4 +334,38 @@ mod tests {
         })
         .await;
     }
+
+    /// A replaced channel the store cannot forget is an error, so the next
+    /// pass tries again.
+    #[tokio::test]
+    async fn a_replaced_channel_that_cannot_be_forgotten_is_an_error() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, _) = store::test_support::seed_calendar_project().await;
+            let calendar = FakeCalendar::default();
+            let base = Some("navigator.example.com");
+            ensure_channel(&db, &calendar, project, base).await.unwrap();
+            assert!(calendar.channels().is_empty());
+            let created = calendar.create_calendar("calendar-test", "UTC").await;
+            store::projects::set_calendar_id(&db, project, &created.unwrap().id)
+                .await
+                .unwrap();
+            ensure_channel(&db, &calendar, project, base).await.unwrap();
+            sqlx::raw_sql(
+                "UPDATE calendar_watch_channels SET expires_at=now()+interval '1 day';
+                 CREATE FUNCTION refuse_forget() RETURNS trigger LANGUAGE plpgsql AS
+                 $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+                 CREATE TRIGGER refuse_forget BEFORE DELETE ON calendar_watch_channels
+                 FOR EACH ROW EXECUTE FUNCTION refuse_forget()",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert!(ensure_channel(&db, &calendar, project, base).await.is_err());
+            sqlx::raw_sql("DROP TRIGGER refuse_forget ON calendar_watch_channels")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+        })
+        .await;
+    }
 }

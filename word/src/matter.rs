@@ -1291,4 +1291,39 @@ mod tests {
         m.court = vec!["EIGHTH JUDICIAL DISTRICT COURT, CLARK COUNTY, NEVADA".into()];
         assert!(!is_clark_county_washington(&m.court));
     }
+
+    #[test]
+    fn an_impossible_trial_or_hearing_date_is_named_and_prints_as_a_blank() {
+        let mut m = matter();
+        m.trial_on = Some("2026-02-30".into());
+        assert_eq!(m.missing(), ["matter.trial_on"]);
+        let mut f = filing();
+        f.hearing_date = Some("2026-02-30".into());
+        assert_eq!(f.missing("CA"), ["hearing_date"]);
+        let case = compose(&matter(), &f, CaptionStyle::Trial).case;
+        assert!(case.contains(&format!("Hearing Date: {FILL}")));
+    }
+
+    #[test]
+    fn an_in_re_side_names_its_role_once_and_a_solo_counsel_heads_the_footer() {
+        let parties = [
+            party("SAMPLE ONE", "Petitioner"),
+            party("SAMPLE TWO", "Petitioner"),
+            party("SAMPLE THREE", "Respondent"),
+        ];
+        assert_eq!(
+            in_re_lines("the Estate of Sample", &parties),
+            [
+                "In re the Estate of Sample:",
+                "Petitioner:",
+                "SAMPLE ONE",
+                "SAMPLE TWO",
+                "And Respondent:",
+                "SAMPLE THREE",
+            ]
+        );
+        let mut counsel = matter().counsel;
+        counsel.firm.clear();
+        assert_eq!(office_lines(&counsel)[0], counsel.name);
+    }
 }

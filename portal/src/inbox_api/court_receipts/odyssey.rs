@@ -179,4 +179,19 @@ mod tests {
         assert!(lookalike_host.rule.jurisdiction.is_empty());
         assert!(lookalike_host.docket_number.is_none());
     }
+
+    #[test]
+    fn a_served_or_unknown_notice_names_its_kind_and_two_courts_name_none() {
+        let served = notice("Served filing", "");
+        assert_eq!(served.kind, Some(ReceiptKind::Served));
+        assert_eq!(notice("Synthetic", "").kind, Some(ReceiptKind::Unknown));
+        let details = |second: &str| {
+            format!("Filing Details\n  Court: SLO - Civil\n  Court: {second}\nFee Details")
+        };
+        assert_eq!(
+            forum(&details("SLO - Civil")).as_deref(),
+            Some("slo - civil")
+        );
+        assert_eq!(forum(&details("Another Court")), None);
+    }
 }

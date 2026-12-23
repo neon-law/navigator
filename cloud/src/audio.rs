@@ -273,4 +273,18 @@ mod tests {
             "expected a decode/no-track error, got {err:?}"
         );
     }
+
+    /// A recording cut off mid-file keeps the audio that arrived.
+    #[test]
+    fn a_truncated_recording_decodes_the_audio_that_arrived() {
+        let wav = pcm_wav(1, 1600, |_| vec![1200]);
+        let bytes = std::fs::read(wav.path()).unwrap();
+        let mut cut = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+        cut.write_all(&bytes[..bytes.len() - 1001]).unwrap();
+        cut.flush().unwrap();
+        let decoded = decode_to_mono_pcm16(cut.path()).unwrap();
+        assert!(!decoded.samples.is_empty());
+        assert!(decoded.samples.len() < 1600);
+        assert!(decoded.samples.iter().all(|sample| *sample == 1200));
+    }
 }

@@ -846,4 +846,20 @@ mod tests {
             Err(ChartError::InvalidGeometry)
         ));
     }
+
+    #[test]
+    fn a_response_whose_instant_is_not_its_requests_instant_is_refused() {
+        let mut response = response();
+        let mut other = response.request.clone();
+        other.birth_time = BirthTime::Exact(LocalBirthTime {
+            local: "2000-01-02T12:00:00".parse().unwrap(),
+            zone: chrono_tz::UTC,
+            offset_seconds: None,
+        });
+        response.instant = other.resolve().unwrap().instant().unwrap();
+        assert!(matches!(
+            AstrocartographyGeometry::from_response(&response),
+            Err(ChartError::InvalidGeometry)
+        ));
+    }
 }

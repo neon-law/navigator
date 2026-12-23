@@ -346,4 +346,14 @@ mod tests {
     fn a_preamble_carries_no_steps() {
         assert!(checklist("[Synthetic preamble hold.]\n\n## I. Scope\n").is_empty());
     }
+
+    /// A blank with no words before it is named by its own words, and an unclosed bracket or term is prose.
+    #[test]
+    fn a_leading_blank_names_itself_and_an_unclosed_one_makes_no_step() {
+        let steps = derive(&[prose("p1", "[TENANT NAME] agrees.")]);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].title, "Tenant name");
+        assert!(derive(&[prose("p2", "See [the note")]).is_empty());
+        assert!(derive(&[prose("p3", "Pay {{custom_money__fee by [DATE]")]).is_empty());
+    }
 }

@@ -85,4 +85,21 @@ mod tests {
         let resolved = resolve_bound_adapter(&adapters, &site(), entry).expect("bound");
         assert_eq!(resolved.site(), &site());
     }
+
+    /// A binding with a typo lists what the registry does hold.
+    #[test]
+    fn an_unbound_adapter_lists_every_registered_adapter() {
+        let config = parse_section(Some(&yaml_section(""))).expect("valid");
+        let entry = config.find_site(&site()).expect("configured");
+        let other = |key: &str| {
+            let key = SiteKey::new(key).expect("valid key");
+            Box::new(MockAdapter::simple(key)) as Box<dyn SiteAdapter>
+        };
+        let adapters = vec![other("pacer"), other("nysaf")];
+        let refused = resolve_bound_adapter(&adapters, &site(), entry).err();
+        let message = refused
+            .expect("no adapter carries the bound key")
+            .to_string();
+        assert!(message.contains("registered adapters: pacer, nysaf"));
+    }
 }

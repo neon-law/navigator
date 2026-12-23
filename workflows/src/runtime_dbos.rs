@@ -276,4 +276,43 @@ mod tests {
             Err(WorkflowRuntimeError::Transport(_))
         ));
     }
+
+    #[tokio::test]
+    async fn a_contextual_signal_and_a_questionnaire_step_back_reach_their_own_handlers() {
+        use crate::spec::MachineKind;
+        use crate::{SignalContext, StateMachineRuntime};
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let id = uuid::Uuid::from_u128(7);
+        let context = SignalContext {
+            acting_person_id: uuid::Uuid::from_u128(99),
+        };
+        for (handler, next) in [
+            ("questionnaire_signal", "client_email"),
+            ("questionnaire_back", "client_name"),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(format!("/notation/{id}/{handler}")))
+                .and(body_partial_json(
+                    serde_json::json!({"acting_person_id": context.acting_person_id}),
+                ))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"next_state": next})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let runtime = DbosNotationRuntime::new(server.uri(), Some("synthetic".into()));
+        let kind = MachineKind::Questionnaire;
+        let next = runtime
+            .signal_with_context(kind, id, "_", Some("Sample Client"), context)
+            .await
+            .unwrap();
+        assert_eq!(next.as_str(), "client_email");
+        let back = runtime.back(kind, id, context).await.unwrap();
+        assert_eq!(back.as_str(), "client_name");
+    }
 }

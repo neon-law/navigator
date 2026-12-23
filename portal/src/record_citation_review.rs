@@ -495,4 +495,26 @@ mod tests {
         assert!(!is_pdf(&asset("application/octet-stream", None)));
         assert!(!is_pdf(&asset("text/plain", Some("notes.pdf"))));
     }
+
+    /// A name two documents share resolves to neither, unless the author pins it.
+    #[test]
+    fn an_ambiguous_document_name_resolves_only_when_the_author_pins_it() {
+        let asset = |slug: &str| -> Asset {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::now_v7(), "storage_key": "assets/test", "byte_size": 1,
+                "sha256_hex": "00", "visibility": "internal", "content_type": "application/pdf",
+                "slug": slug, "filename": "shared-exhibit.pdf",
+                "inserted_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        let (first, second) = (asset("exhibit-a"), asset("exhibit-b"));
+        let pinned = first.id;
+        let assets = HashMap::from([(first.id, first), (second.id, second)]);
+        let names = aliases(&assets, BTreeMap::new());
+        assert_eq!(names.get("exhibit a"), Some(&pinned.to_string()));
+        assert!(!names.contains_key("shared-exhibit"));
+        let names = aliases(&assets, BTreeMap::from([("Shared-Exhibit".into(), pinned)]));
+        assert_eq!(names.get("shared-exhibit"), Some(&pinned.to_string()));
+    }
 }

@@ -1294,4 +1294,11 @@ mod tests {
         );
         assert!(!super::declares_signing_state("No frontmatter here.\n"));
     }
+
+    #[test]
+    fn an_unterminated_loop_or_missing_frontmatter_declares_nothing() {
+        assert!(super::loop_variables("{{#for m in people__members").is_empty());
+        assert!(super::loop_variables("{{#for m in people__members}}").contains("m"));
+        assert!(!super::declares_signing_state("sent_for_signature: {}\n"));
+    }
 }

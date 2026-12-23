@@ -235,4 +235,37 @@ mod tests {
             assert_eq!(domain.unwrap(), default);
         }
     }
+
+    /// The domain a deployment ships is the one it configures; a blank one falls
+    /// back to the site this binary carries.
+    #[test]
+    fn the_primary_domain_is_configured_or_the_built_in_one() {
+        let built_in = views::brand::DEFAULT_BRANDING.primary_domain;
+        for (configured, expected) in [
+            (Some("example.test"), "example.test"),
+            (Some("  "), built_in),
+            (None, built_in),
+        ] {
+            let get = |key: &str| {
+                (key == "NAVIGATOR_PRIMARY_DOMAIN").then(|| configured.map(str::to_owned))?
+            };
+            assert_eq!(primary_domain_with(get).unwrap(), expected);
+        }
+    }
+
+    /// An asset that cannot be copied fails the build and names its field.
+    #[test]
+    fn an_asset_that_cannot_be_copied_names_its_field() {
+        let source = tempdir().unwrap();
+        let manifest: BrandManifest =
+            serde_yaml::from_str("version: 1\nassets:\n  firm_logo: art/firm.svg\n").unwrap();
+        let out = tempdir().unwrap();
+        let absent = copy_assets(&manifest.assets, source.path(), out.path()).unwrap_err();
+        assert!(absent.to_string().starts_with("copying "));
+        assert!(absent.to_string().contains("firm_logo"));
+        let blocked = out.path().join("file");
+        fs::write(&blocked, "").unwrap();
+        let blocked = copy_assets(&manifest.assets, source.path(), &blocked).unwrap_err();
+        assert!(blocked.to_string().starts_with("creating "));
+    }
 }

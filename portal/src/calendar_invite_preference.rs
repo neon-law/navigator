@@ -326,4 +326,50 @@ mod tests {
         })
         .await;
     }
+
+    /// On a simulated-matters site a demo choice the store refuses is reported,
+    /// though the invitation choice before it was saved.
+    #[tokio::test]
+    async fn an_unsaved_demo_choice_is_named() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            // Nextest runs each test in its own process.
+            std::env::set_var(store::config::NAVIGATOR_SIMULATED_MATTERS, "true");
+            assert!(store::config::simulated_matters());
+            let (_, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Demo matter",
+                "demo-lawyer@example.test",
+            )
+            .await;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            sqlx::raw_sql(
+                "ALTER TABLE person ADD CONSTRAINT demo_choice CHECK (NOT simulated_matters_hidden)",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let form = std::collections::HashMap::from([
+                ("invites".to_owned(), "on".to_owned()),
+                ("hide_demo".to_owned(), "on".to_owned()),
+            ]);
+            let person = session.person_id.unwrap();
+            let refused = super::save(
+                axum::extract::State(state),
+                crate::api::AuthedSession(session),
+                axum::extract::Form(form),
+            )
+            .await;
+            assert_eq!(
+                refused.headers()[header::LOCATION],
+                "/app/profile?calendar_invites=unavailable#calendar-invites"
+            );
+            assert!(store::project_calendar::matter_invites(&pg, person)
+                .await
+                .unwrap());
+            assert!(!store::persons::simulated_matters_hidden(person)
+                .await
+                .unwrap());
+        })
+        .await;
+    }
 }

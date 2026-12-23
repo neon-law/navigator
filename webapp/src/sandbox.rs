@@ -595,4 +595,14 @@ mod tests {
         assert!(html.contains("legal-sandbox-composer"), "{html}");
         assert!(html.contains("Is my lease assignable?"), "{html}");
     }
+
+    #[test]
+    fn a_subscription_without_a_grant_has_nothing_remaining() {
+        let empty = SandboxCredit {
+            granted_cents: 0,
+            ..credit(0)
+        };
+        assert_eq!(remaining_percent(&empty), 0);
+        assert_eq!(remaining_percent(&credit(250)), 50);
+    }
 }

@@ -1171,4 +1171,47 @@ mod tests {
         })
         .await;
     }
+
+    /// A signed text with no identity is malformed, and one the Inbox cannot
+    /// keep is refused rather than acknowledged.
+    #[tokio::test]
+    async fn a_signed_text_that_cannot_be_kept_is_not_acknowledged() {
+        store::test_support::with_required_postgres(async {
+            let token = store::test_support::twilio::auth_token();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let number = "+15551234447";
+            let brand = views::brand::BrandKey::Neon.as_str();
+            let (state, _) =
+                registry_state(&db, &pg, brand, number, &token, "www.example.test").await;
+            let send = async |fields: &[(&str, &str)]| {
+                let fields = params(fields);
+                let url = format!("https://www.example.test{SMS_WEBHOOK_PATH}");
+                let mut headers = HeaderMap::new();
+                let signature = twilio_signature(&token, &url, &fields);
+                headers.insert(SIGNATURE_HEADER, signature.parse().unwrap());
+                let body = url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(&fields)
+                    .finish();
+                webhook(State(state.clone()), headers, Bytes::from(body))
+                    .await
+                    .status()
+            };
+            let unaddressed = send(&[("From", "+15555550100")]).await;
+            assert_eq!(unaddressed, StatusCode::BAD_REQUEST);
+            let unnamed = send(&[("From", "+15555550100"), ("To", number)]).await;
+            assert_eq!(unnamed, StatusCode::BAD_REQUEST);
+            store::test_support::refuse_writes(&pg, "message").await;
+            let unkept = send(&[
+                ("MessageSid", "synthetic-unkept"),
+                ("From", "+15555550100"),
+                ("To", number),
+                ("Body", "Synthetic inquiry"),
+            ])
+            .await;
+            store::test_support::accept_writes(&pg, "message").await;
+            assert_eq!(unkept, StatusCode::UNPROCESSABLE_ENTITY);
+        })
+        .await;
+    }
 }

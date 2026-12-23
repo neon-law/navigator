@@ -2088,4 +2088,33 @@ mod tests {
         ));
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
+
+    /// A binding that lists nobody gains the member in place; a policy whose
+    /// bindings are not a list is left for its owner.
+    #[test]
+    fn a_member_joins_a_binding_without_members_and_a_malformed_policy_is_untouched() {
+        let mut policy = json!({"bindings": [{"role": "roles/reader"}]});
+        upsert_member(&mut policy, "roles/reader", "user:reviewer@example.test");
+        assert_eq!(
+            policy,
+            json!({"bindings": [{"role": "roles/reader", "members": ["user:reviewer@example.test"]}]})
+        );
+        let mut malformed = json!({"bindings": "none"});
+        upsert_member(&mut malformed, "roles/reader", "user:reviewer@example.test");
+        assert_eq!(malformed, json!({"bindings": "none"}));
+    }
+
+    /// Without a saved copy of the provider there is no way back, so a
+    /// temporary directory that cannot be written stops the update.
+    #[test]
+    fn a_provider_copy_that_cannot_be_saved_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("TMPDIR", dir.path().join("absent"));
+        let refused = save_wif_provider_preimage(&json!({"name": "providers/github-oidc"}));
+        assert!(matches!(
+            refused,
+            Err(SetupError::AmbiguousLiveState { detail, .. })
+                if detail.starts_with("could not save provider pre-image")
+        ));
+    }
 }

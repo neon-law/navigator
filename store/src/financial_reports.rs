@@ -328,6 +328,28 @@ mod tests {
                 .execute(pg.pool())
                 .await
                 .unwrap();
+            let cost = |day: &str, cents: i64, status: &str, invoice: &str| {
+                let id = Uuid::now_v7();
+                format!(
+                    "INSERT INTO project_costs (id,project_id,occurred_on,payee,description,amount_cents,currency,\
+                     amount_status,billing_status,receipt_document_id,matter_invoice_id,idempotency_key,\
+                     idempotency_payload,inserted_at,updated_at) \
+                     VALUES ('{id}','{entity}','{day}','Vendor','Fee',{cents},'USD','confirmed','{status}',\
+                     '{id}',{invoice},'{id}','{{}}',now(),now());"
+                )
+            };
+            let costs = [
+                cost("2026-11-05", 2_500, "invoiced", &format!("'{invoice}'")),
+                cost("2026-11-06", 700, "unbilled", "NULL"),
+                cost("2026-10-31", 9_000, "unbilled", "NULL"), // outside the window
+                cost("2026-11-07", 4_000, "deleted", "NULL"),
+            ]
+            .concat();
+            let costs = format!("BEGIN; SET LOCAL session_replication_role = replica; {costs} COMMIT;");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(costs))
+                .execute(pg.pool())
+                .await
+                .unwrap();
             let window = Window {
                 start: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
                 end: NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
@@ -335,6 +357,7 @@ mod tests {
             };
             let figures = financials(&pg, &[entity], window).await.unwrap();
             let matter = &figures.matters[&entity];
+            assert_eq!((matter.costs_cents, matter.unbilled_costs_cents), (3_200, 700));
             assert_eq!(matter.billable_minutes, 180);
             assert_eq!(matter.other_minutes, 60);
             assert_eq!(matter.worked_cents, 60_000);

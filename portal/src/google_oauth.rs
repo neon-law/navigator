@@ -640,4 +640,30 @@ mod tests {
         })
         .await;
     }
+
+    /// A token with no email authenticates as its subject, holds no lawyer
+    /// role, and never satisfies a required domain.
+    #[tokio::test]
+    async fn a_token_without_an_email_is_a_client_and_fails_a_domain_check() {
+        crate::test_tracing::ensure_callsite_interest();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/tokeninfo"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "aud": ALLOWED_CLIENT, "azp": ALLOWED_CLIENT, "sub": "12345",
+                "email_verified": "true", "scope": "openid email",
+            })))
+            .mount(&server)
+            .await;
+        let config =
+            |domain| GoogleOauthConfig::for_test([ALLOWED_CLIENT], domain, mock_url(&server));
+        let refused = call(app(config(Some("example.com"))), Some(GOOGLE_TEST_BEARER)).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let admitted = call(app(config(None)), Some(GOOGLE_TEST_BEARER)).await;
+        assert_eq!(admitted.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(admitted.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"12345");
+    }
 }

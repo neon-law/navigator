@@ -835,6 +835,7 @@ mod tests {
     /// what is not yet invoiced, with their timer and the entries awaiting their review.
     #[cfg(feature = "server")]
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One seeded matter, read through each view.
     async fn the_dashboard_totals_the_lawyers_own_time() {
         use crate::people::ViewerRole;
         use crate::workspace_agenda::server_harness::serve;
@@ -915,6 +916,70 @@ mod tests {
             )
             .await;
             assert!(client.is_err());
+
+            // A written-off entry is locked and leaves the unbilled total, and a colleague's time counts for the matter
+            // only.
+            let second = seed_project_on_firm(&db, Some(firm), "Busier matter").await;
+            store::projects::designate_dri(
+                &db,
+                second.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let colleague = store::test_support::dri_person(&db).await;
+            store::projects::add_participation(&db, second.id, colleague, "lawyer")
+                .await
+                .unwrap();
+            for attorney in [lawyer, colleague] {
+                let entry = store::time_entries::create(
+                    &pg,
+                    second.id,
+                    lawyer,
+                    &store::time_entries::NewTimeEntry {
+                        attorney_id: attorney,
+                        performed_on: today,
+                        minutes: 180,
+                        description: "Synthetic resolved work".into(),
+                        activity: Some("L110".into()),
+                        billable: true,
+                        rate_cents_per_hour: 20_000,
+                        source: store::time_entries::TimeEntrySource::Manual,
+                    },
+                )
+                .await
+                .unwrap();
+                store::time_entries::write_off(&pg, entry.id, lawyer, "Synthetic courtesy")
+                    .await
+                    .unwrap();
+            }
+            for project in [matter.id, second.id] {
+                store::billing_cycles::set(
+                    &pg,
+                    project,
+                    lawyer,
+                    store::billing_cycles::Cycle {
+                        cadence: store::billing_cycles::Cadence::Biweekly,
+                        starts_on: today,
+                    },
+                )
+                .await
+                .unwrap();
+                let view = serve(ViewerRole::Admin, Some(lawyer), "", db.clone(), dashboard())
+                    .await
+                    .unwrap();
+                let shown = dioxus_ssr::render_element(dashboard_body(&view));
+                assert!(shown.contains(if project == matter.id {
+                    "1 matter bills on its own cycle."
+                } else {
+                    "2 matters bill on their own cycle."
+                }));
+                assert!(shown.contains("Time entry · locked") && shown.contains("L110"));
+                assert_eq!((view.today_minutes, view.unbilled_minutes), (300, 120));
+                let minutes: Vec<_> = view.projects.iter().map(|p| p.minutes).collect();
+                assert_eq!(minutes, [360, 120]);
+            }
         })
         .await;
     }

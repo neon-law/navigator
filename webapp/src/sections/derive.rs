@@ -1256,4 +1256,52 @@ mod tests {
             format!("/portal/projects/m/documents/{}", shared.id)
         );
     }
+
+    /// A client's receipt appears through its shared Document, titled by that Document, without the firm's note; a
+    /// motion awaiting its docket number keeps its court reference and names an unfiled Document by its slug.
+    #[test]
+    fn a_shared_filing_reaches_the_client_under_its_documents_name() {
+        let shared: store::assets::Asset = serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(), "storage_key": "assets/test", "content_type": "application/pdf",
+            "byte_size": 1, "sha256_hex": "0".repeat(64), "slug": "answer", "visibility": "client",
+            "inserted_at": "2026-03-05T20:00:00Z", "updated_at": "2026-03-05T20:00:00Z",
+        }))
+        .unwrap();
+        let tx: store::efiling_transactions::EfilingTransaction =
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::now_v7(), "project_id": Uuid::nil(), "transaction_id": "TX-0001",
+                "efsp": "synthetic", "court": "Synthetic Court", "case_number": "A-26-000001",
+                "submitted_document_id": null, "status": "accepted", "filed_on": "2026-03-05",
+                "accepted_on": null, "conformed_document_id": shared.id, "needs_entered_order": false,
+                "note": "Internal note", "inserted_at": "2026-03-04T10:00:00Z", "updated_at": "",
+                "envelope": null, "service_status": "pending", "filed_at": null, "party_service": [],
+            }))
+            .unwrap();
+        let assets = [shared.clone()];
+        let client = receipts(std::slice::from_ref(&tx), &assets, true);
+        assert_eq!(client.len(), 1);
+        assert_eq!(client[0].title, "answer");
+        assert!(client[0].note.is_empty());
+        assert_eq!(client[0].submitted, "2026-03-05");
+
+        let mut pending = entry("1", "answer", None);
+        pending.entry_number = None;
+        pending.document_asset_id = Some(shared.id);
+        let cases = [case("defendant")];
+        let entries = [pending];
+        let Docket { items, .. } = docket(&DocketInputs {
+            cases: &cases,
+            entries: &entries,
+            deadlines: &[],
+            assets: &assets,
+            our_names: &[],
+            code: "m",
+            client_lens: false,
+            now: now(),
+            zone: None,
+        });
+        assert_eq!(items[0].document.as_ref().unwrap().label, "answer");
+        assert!(items[0].number.is_empty());
+        assert_eq!(items[0].state, entries[0].court_reference());
+    }
 }

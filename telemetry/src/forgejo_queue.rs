@@ -125,4 +125,16 @@ mod tests {
         assert!(!latest.contains(RECENT_FAILURE));
         provider.shutdown().unwrap();
     }
+
+    #[test]
+    fn a_repositorys_metrics_hold_only_the_latest_snapshot() {
+        let metrics = QueueMetrics::new("example/test");
+        for run in [1, 2] {
+            metrics.replace(Snapshot {
+                waiting: vec![(run, 1.0)],
+                failures: Vec::new(),
+            });
+        }
+        assert_eq!(metrics.snapshot.lock().unwrap().waiting, [(2, 1.0)]);
+    }
 }

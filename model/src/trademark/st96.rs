@@ -280,4 +280,21 @@ mod tests {
         assert_eq!(application.mark.text, "");
         assert_eq!(application.owner.name, "");
     }
+
+    #[test]
+    fn a_natural_person_from_abroad_is_the_owner_and_keeps_a_country() {
+        let owner = |inner: &str| {
+            let xml = format!(
+                "<Transaction><Trademark><Applicant>{inner}</Applicant></Trademark></Transaction>"
+            );
+            parse(&xml).unwrap().owner
+        };
+        let person = owner("<PersonFullName>Sample Contact</PersonFullName><IncorporationCountryCode>CA</IncorporationCountryCode>");
+        assert_eq!(person.name, "Sample Contact");
+        assert_eq!(person.jurisdiction, "CA");
+        assert_eq!(
+            owner("<EntityName>Sample LLC</EntityName>").name,
+            "Sample LLC"
+        );
+    }
 }

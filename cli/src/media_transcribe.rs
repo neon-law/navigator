@@ -630,4 +630,35 @@ printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt""#;
         verify_review(&reviewed, &hash).unwrap();
         assert!(verify_review(&reviewed, &"b".repeat(64)).is_err());
     }
+
+    /// The command finds its tools on `PATH`, writes the draft, and succeeds;
+    /// a second run refuses to overwrite it.
+    #[tokio::test]
+    async fn the_command_writes_a_draft_once_with_the_tools_on_the_path() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_command_writes_a_draft_once_with_the_tools_on_the_path"
+        )) {
+            return;
+        }
+        let fixture = fixture(AUDIO, WHISPER);
+        let paths = std::env::join_paths(
+            std::iter::once(fixture.tools.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        std::env::set_var("PATH", paths);
+        let again = || {
+            run(
+                fixture.source.clone(),
+                fixture.model.clone(),
+                fixture.output.clone(),
+            )
+        };
+        assert_eq!(again().await, ExitCode::SUCCESS);
+        let draft = std::fs::read_to_string(&fixture.output).unwrap();
+        assert!(draft.contains("Synthetic \\| speech"));
+        assert_eq!(again().await, ExitCode::from(2));
+        assert_eq!(std::fs::read_to_string(&fixture.output).unwrap(), draft);
+    }
 }

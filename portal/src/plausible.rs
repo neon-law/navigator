@@ -529,4 +529,10 @@ mod tests {
             )
             .await;
     }
+
+    #[test]
+    fn a_site_without_a_script_adds_nothing_to_the_page() {
+        let site = PlausibleSite { script_id: None };
+        assert_eq!(site.script_tags(), "");
+    }
 }

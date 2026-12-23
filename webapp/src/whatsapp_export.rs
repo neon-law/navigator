@@ -287,4 +287,28 @@ mod tests {
         assert_eq!(rows[1].message, "<Media omitted>");
         assert_eq!(rows[2].message, "Encryption notice");
     }
+
+    /// An impossible calendar date cannot place an image, so the image follows the chat; an image that kept its
+    /// own timestamp says so.
+    #[test]
+    #[cfg(feature = "server")]
+    fn an_impossible_message_date_leaves_the_image_after_the_chat() {
+        assert!(message_time("13/45/26, 9:01 AM").is_none());
+        let image = TimelineImage {
+            name: "Filed image".into(),
+            at: "2026-11-03T09:02:00Z".parse().unwrap(),
+            original_time: true,
+            preview: "/media/image?inline=1".into(),
+            download: "/media/image".into(),
+        };
+        let html = timeline_with_images(
+            "[13/45/26, 9:01 AM] Pat: Undatable",
+            0,
+            "/timeline",
+            "/export",
+            &[image],
+        );
+        assert!(html.find("Undatable").unwrap() < html.find("Filed image").unwrap());
+        assert!(html.contains("Original time 2026-11-03 09:02 UTC"));
+    }
 }

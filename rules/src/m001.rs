@@ -78,4 +78,11 @@ mod tests {
             .lint(&f("### deep first\n#### deeper\n"))
             .is_empty());
     }
+
+    #[test]
+    fn text_that_starts_with_hashes_but_no_space_is_not_a_heading() {
+        assert!(M001HeadingIncrement
+            .lint(&f("# h1\n###tag\n## h2\n"))
+            .is_empty());
+    }
 }

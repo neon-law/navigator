@@ -195,4 +195,16 @@ mod tests {
         response.evaluations = next_response.evaluations;
         assert!(next_batch.matches(&response).is_err());
     }
+
+    #[test]
+    fn an_encoded_value_of_the_wrong_decoded_length_is_refused() {
+        // Unpadded length matches 32 bytes, but it decodes to 33.
+        let long = STANDARD.encode([7_u8; 33]);
+        assert!(decode::<32>(&long)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid screening value"));
+        assert!(decode::<32>("short").is_err());
+        assert_eq!(decode::<32>(&STANDARD.encode([7_u8; 32])).unwrap(), [7; 32]);
+    }
 }

@@ -264,4 +264,9 @@ mod tests {
         assert!(!is_pascal_case("notation"));
         assert!(!is_pascal_case("foo_bar"));
     }
+
+    #[test]
+    fn a_path_with_no_filename_has_no_stem_to_check() {
+        assert!(F103SnakeCaseFilename.lint(&file_named("..")).is_empty());
+    }
 }

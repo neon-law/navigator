@@ -876,4 +876,55 @@ mod tests {
             "{html}"
         );
     }
+
+    /// The gallery reads the published testimonials of the firm that owns the Brand, and shows nothing without one.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_gallery_shows_only_the_owning_firms_published_testimonials() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, person) =
+                store::test_support::seed_firm_with_new_brand(&db, "gallery").await;
+            let matter =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Gallery matter").await;
+            store::testimonials::find_or_create(
+                &db,
+                &store::testimonials::NewTestimonial {
+                    project_id: matter.id,
+                    person_id: person,
+                    quote: "Synthetic quote",
+                    attribution_label: Some("Sample Client".into()),
+                    consented_at: Some("2026-01-01T00:00:00Z".into()),
+                    published_at: Some("2026-01-02T00:00:00Z".into()),
+                    display_order: 1,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(firm_testimonials().await.unwrap().is_empty());
+            sqlx::query(
+                "INSERT INTO firm_brand (firm_id, brand_key) VALUES ($1, $2) \
+                 ON CONFLICT (brand_key) DO UPDATE SET firm_id = $1",
+            )
+            .bind(firm)
+            .bind(views::brand::BrandKey::GuiebShook.as_str())
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let cards = firm_testimonials().await.unwrap();
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].quote, "Synthetic quote");
+        })
+        .await;
+        let mut empty = VirtualDom::new(|| {
+            rsx! {
+                FirmTestimonialGallery {
+                    cards: Vec::new(),
+                    previous: "Previous".to_string(),
+                    next: "Next".to_string(),
+                }
+            }
+        });
+        empty.rebuild_in_place();
+        assert!(!dioxus_ssr::render(&empty).contains("firm-testimonials"));
+    }
 }

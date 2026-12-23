@@ -43,3 +43,31 @@ pub(super) async fn call(
         json!({"content":[{"type":"text","text":"Internal note saved."}],"structuredContent":{"id":id}}),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_empty_note_an_outsider_and_a_failed_write_file_nothing() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let note = |body: &str| json!({"project_id":m.project,"body":body});
+            let empty = call(Some(m.firm), m.lawyer, &note("  ")).await;
+            assert!(matches!(empty, Err(ToolError::InvalidArguments(_))));
+            let outsider = call(Some(m.firm), Uuid::new_v4(), &note("Synthetic note")).await;
+            assert!(matches!(outsider, Err(ToolError::NotFound(_))));
+            store::test_support::refuse_writes(&m.pg, "communication").await;
+            let failed = call(Some(m.firm), m.lawyer, &note("Synthetic note")).await;
+            assert!(
+                matches!(failed, Err(ToolError::Database(m)) if m == "Note could not be saved")
+            );
+            store::test_support::accept_writes(&m.pg, "communication").await;
+            let notes = store::communications::for_project(&m.db, m.project)
+                .await
+                .unwrap();
+            assert!(notes.is_empty());
+        })
+        .await;
+    }
+}

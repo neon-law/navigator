@@ -1158,7 +1158,7 @@ async fn recovery_refuses_shared_access_open_sessions_and_altered_input() {
     ));
     cleanup(options.clone(), reused, same).await;
     let mut outcomes = Vec::new();
-    for case in ["granted", "session", "digest"] {
+    for case in ["granted", "session", "digest", "lineage", "predicate"] {
         let operation = Uuid::new_v4();
         let name = database_name(operation).unwrap();
         let pending = create(options.clone(), operation, tier())
@@ -1181,6 +1181,22 @@ async fn recovery_refuses_shared_access_open_sessions_and_altered_input() {
             "session" => {
                 let target = options.clone().database(&name);
                 session = Some(sqlx::PgConnection::connect_with(&target).await.unwrap());
+            }
+            "lineage" => {
+                sqlx::raw_sql(
+                    "ALTER TABLE public.database_recovery DISABLE TRIGGER USER; \
+                     UPDATE public.database_recovery SET recovery_operation=gen_random_uuid(); \
+                     ALTER TABLE public.database_recovery ENABLE TRIGGER USER",
+                )
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            "predicate" => {
+                sqlx::raw_sql("DROP FUNCTION public.database_recovery_pending()")
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
             }
             _ => {
                 sqlx::raw_sql(
@@ -1216,7 +1232,124 @@ async fn recovery_refuses_shared_access_open_sessions_and_altered_input() {
         [
             ("granted", true, true),
             ("session", true, false),
-            ("digest", true, false)
+            ("digest", true, false),
+            ("lineage", true, false),
+            ("predicate", true, true)
         ]
     );
+}
+
+/// An upgrade changes only the database it names, one runner at a time.
+#[tokio::test]
+async fn an_upgrade_refuses_a_foreign_target_and_a_second_runner() {
+    let options = options();
+    let creation = Uuid::new_v4();
+    let binding = tier();
+    let native = create(options.clone(), creation, binding.clone())
+        .await
+        .unwrap()
+        .initialize()
+        .await
+        .unwrap();
+    let pg = native.postgres();
+    let run = async |tier: TierBinding, operation: Uuid| {
+        upgrade::upgrade_with(pg, creation, &tier, operation, &future_schema(false)).await
+    };
+    for operation in [Uuid::nil(), creation] {
+        assert!(matches!(
+            run(binding.clone(), operation).await,
+            Err(OriginError::Identity)
+        ));
+    }
+    assert!(matches!(
+        run(tier(), Uuid::new_v4()).await,
+        Err(OriginError::Identity)
+    ));
+    wait_upgrade_lease_released(pg).await;
+    let foreign = upgrade(options.clone(), creation, tier(), Uuid::new_v4()).await;
+    assert!(matches!(foreign, Err(OriginError::Identity)));
+    wait_upgrade_lease_released(pg).await;
+    let mut other = pg.pool().acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock((1869769063::bigint << 32) | 1768846704)")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    assert!(matches!(
+        run(binding, Uuid::new_v4()).await,
+        Err(OriginError::Busy)
+    ));
+    drop(other);
+    let intents: i64 = sqlx::query_scalar("SELECT count(*) FROM database_origin_upgrade")
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+    assert_eq!(intents, 0);
+    assert!(admits(pg).await.unwrap());
+    cleanup(options, native.postgres, creation).await;
+}
+
+/// The recorded upgrades form one unbroken chain from the creation. A row that
+/// belongs elsewhere, forks, or hangs loose stops the database being admitted.
+#[tokio::test]
+async fn an_upgrade_record_that_forks_or_hangs_loose_is_refused() {
+    crate::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let current = origin(&pg).await.unwrap().unwrap();
+        let first = future_schema(false);
+        let to = schema_contract_for(&first);
+        let mut target = to.clone();
+        target
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!([29_991_231_000_000_i64, "synthetic"]));
+        assert!(matches!(
+            upgrade::chain(&pg, &current, &serde_json::json!("not a contract")).await,
+            Err(OriginError::Authority)
+        ));
+        sqlx::raw_sql(
+            "ALTER TABLE database_origin_upgrade DISABLE TRIGGER USER; \
+             ALTER TABLE database_origin_upgrade DROP CONSTRAINT database_origin_upgrade_predecessor_operation_key",
+        )
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let authority = authority_contract();
+        let foreign = serde_json::json!([]);
+        let loose = Uuid::new_v4();
+        let cases = [
+            vec![(current.operation, &foreign, true)],
+            vec![(current.operation, &authority, true), (current.operation, &authority, true)],
+            vec![(current.operation, &authority, false), (loose, &authority, true)],
+            vec![(loose, &authority, true)],
+        ];
+        for rows in cases {
+            for (predecessor, authority, completed) in rows {
+                sqlx::query(
+                    "INSERT INTO database_origin_upgrade(upgrade_operation,creation_operation,predecessor_operation, \
+                     from_schema_contract,to_schema_contract,authority_contract,completed_at) \
+                     VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $7 THEN now() END)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(current.operation)
+                .bind(predecessor)
+                .bind(&current.schema)
+                .bind(&to)
+                .bind(authority)
+                .bind(completed)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            assert!(matches!(
+                upgrade::chain(&pg, &current, &target).await,
+                Err(OriginError::Upgrade)
+            ));
+            sqlx::query("DELETE FROM database_origin_upgrade")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+        }
+        assert!(upgrade::chain(&pg, &current, &target).await.unwrap().pending.is_none());
+    })
+    .await;
 }

@@ -11,6 +11,10 @@ use crate::postgres::fixtures::{connect, fresh_schema};
 use crate::postgres::PostgresDb;
 use crate::test_support::{hide_table, restore_table, until_blocked_by, with_postgres};
 
+mod declined;
+mod storage;
+mod stored;
+
 type Held = (sqlx::Transaction<'static, sqlx::Postgres>, i32);
 
 /// Take `table`'s rows out and hold their return in an open transaction, so

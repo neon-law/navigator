@@ -231,4 +231,13 @@ mod tests {
         let err = validate_images_project("example-production", "").unwrap_err();
         assert!(err.to_string().contains("--images-project-id"), "{err}");
     }
+
+    #[test]
+    fn a_refused_archive_project_is_told_which_role_it_already_holds() {
+        let project_id = &environments()[0];
+        let refused = validate_target_among(TenantRole::Archive, project_id, &environments());
+        let message = refused.unwrap_err().to_string();
+        assert!(message.contains("a separate archive project"));
+        assert!(message.contains("an environment"));
+    }
 }

@@ -305,4 +305,39 @@ project:
             .unwrap()
             .is_empty());
     }
+
+    /// A manifest without a Brand is not repointed on a guess: the live row must
+    /// exist and name both its Firm and its Brand.
+    #[tokio::test]
+    async fn a_repoint_needs_the_live_projects_firm_and_brand() {
+        use crate::projects::test_login::{answer, site};
+        let firm = uuid::Uuid::from_u128(1);
+        for (row, missing) in [
+            (json!({"code": "other-matter"}), "no live Project"),
+            (json!({"code": "sample-matter"}), "has no Firm"),
+            (
+                json!({"code": "sample-matter", "firm_id": firm}),
+                "has no Brand",
+            ),
+        ] {
+            let mut row = row;
+            row["id"] = json!(uuid::Uuid::from_u128(2));
+            row["status"] = json!("open");
+            let (server, _login) = site(json!([row])).await;
+            let canonical = server.uri().trim_start_matches("http://").to_owned();
+            let version = json!({"canonical_host": canonical, "staging": false});
+            answer(&server, "GET", "/version", 200, version.clone()).await;
+            let brand = wiremock::MockServer::start().await;
+            answer(&brand, "GET", "/version", 200, version).await;
+            let manifest = MANIFEST.replace("www.brand.example.test", &brand.uri());
+            let root = tempfile::tempdir().unwrap();
+            let dir = checkout(root.path(), &manifest);
+            crate::serving_host::learn(checkout_hosts(root.path())).await;
+            let error = run(root.path(), &server.uri(), false).await.unwrap_err();
+            assert!(error.to_string().contains(missing));
+            let kept = std::fs::read_to_string(dir.join(manifest::FILE)).unwrap();
+            assert_eq!(kept, manifest);
+        }
+        assert_eq!(authority("https://example.test").unwrap(), "example.test");
+    }
 }

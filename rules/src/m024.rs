@@ -69,4 +69,9 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].line, 3);
     }
+
+    #[test]
+    fn repeated_hash_tags_are_not_duplicate_headings() {
+        assert!(M024NoDuplicateHeading.lint(&f("#tag\n\n#tag\n")).is_empty());
+    }
 }

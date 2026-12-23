@@ -1162,4 +1162,57 @@ mod tests {
             ));
         }
     }
+
+    #[tokio::test]
+    async fn an_approval_withdrawn_before_dispatch_skips_the_provider() {
+        store::test_support::with_postgres(async {
+            let server = MockServer::start().await;
+            let digest = intake_digest(ARCHIVE);
+            let result = super::summarize_provider_authorized(
+                Arc::new(MemoryStorage {
+                    bytes: Some(ARCHIVE.to_vec()),
+                }),
+                store::application_store::ApplicationStore::uninitialized(),
+                Some(providers(&server.uri())),
+                SummaryProvider::Gemini,
+                receipt(&digest),
+                config(SummaryProvider::Gemini, &digest),
+                "synthetic-project".into(),
+                Some(Uuid::now_v7()),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(result, ProviderDelivery::Skipped { .. }));
+            assert!(server.received_requests().await.unwrap().is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_slack_post_is_terminal_and_a_lost_store_retries() {
+        use workflows::{SlackBotError, SummaryDeliveryError};
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let refused = |error| super::delivery_error(error, &db, Uuid::now_v7());
+            let slack = refused(SummaryDeliveryError::Slack(SlackBotError::Api(
+                "channel_not_found".into(),
+            )))
+            .await
+            .unwrap_err();
+            assert!(matches!(
+                slack,
+                crate::workflow_step_error::WorkflowStepError::Terminal(_)
+            ));
+            let lost = refused(SummaryDeliveryError::Store(
+                store::email_deliveries::EmailDeliveryError::NotFound,
+            ))
+            .await
+            .unwrap_err();
+            assert!(!matches!(
+                lost,
+                crate::workflow_step_error::WorkflowStepError::Terminal(_)
+            ));
+        })
+        .await;
+    }
 }

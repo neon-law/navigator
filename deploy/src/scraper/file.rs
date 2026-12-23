@@ -979,4 +979,35 @@ mod tests {
         assert!(!outside.path().join("Docket Filings").join(name).exists());
         assert!(!filed_paths(dir.path()).pointer.exists());
     }
+
+    /// Git ignoring only the probe path does not make the filing's own path
+    /// ignored; court bytes Git would commit are never written.
+    #[test]
+    fn a_target_git_would_commit_receives_no_filing() {
+        let (dir, store) = checkout();
+        std::fs::write(
+            dir.path().join(".gitignore"),
+            "/documents/.navigator-ignore-probe\n",
+        )
+        .unwrap();
+        let name = "DKT 0004 - Notice of Hearing.pdf";
+        assert!(matches!(
+            store.file(name, &request("4", "Notice of Hearing")),
+            Err(StorageError::Pointer { name: refused, detail })
+                if refused == name && detail.contains("Git does not ignore it")
+        ));
+        let paths = filed_paths(dir.path());
+        assert!(!paths.bytes.exists() && !paths.pointer.exists());
+    }
+
+    /// An empty download is rejected for good; a retry would fetch the same nothing.
+    #[tokio::test]
+    async fn an_empty_scraped_document_is_rejected_and_never_retried() {
+        let store = MemoryStore::default();
+        let mut document = scraped("4", "Notice of Hearing");
+        document.bytes.clear();
+        let outcome = DktFilingIntake::new(&store).enqueue(&document).await;
+        assert!(matches!(outcome, Err(IntakeError::Rejected { .. })));
+        assert!(store.files.lock().expect("uncontended").is_empty());
+    }
 }

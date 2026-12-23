@@ -418,4 +418,45 @@ mod tests {
             .to_string()
             .contains("stopped unexpectedly"));
     }
+
+    /// An office in the admitting state is used as it stands, and clearing the
+    /// Booking Link is confirmed by its absence.
+    #[tokio::test]
+    async fn an_in_state_office_prints_and_a_cleared_booking_link_is_confirmed() {
+        let server = serve_block(block(
+            json!({ "number": "12345", "status": "active", "license_url": null }),
+            json!({ "state": "NV", "address": ["2 Example Way"],
+                    "phone": "555-0101", "fallback": false }),
+        ))
+        .await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let text = execute(CounselCmd::Block {
+            state: "nv".into(),
+            host: Some(base.clone()),
+        })
+        .await
+        .unwrap();
+        assert!(text.contains("2 Example Way\n555-0101"));
+
+        Mock::given(method("PUT"))
+            .and(path("/app/api/counsel/booking-link"))
+            .and(body_json(json!({ "url": "" })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/counsel"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(identity(None)))
+            .mount(&server)
+            .await;
+        let cleared = execute(CounselCmd::SetBooking {
+            url: "  ".into(),
+            host: Some(base),
+        })
+        .await
+        .unwrap();
+        assert_eq!(cleared, "No Booking Link");
+    }
 }

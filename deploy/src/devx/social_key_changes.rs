@@ -518,4 +518,32 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         let error = set_secret(&path, "NAVIGATOR_META_APP_SECRET", "synthetic value").unwrap_err();
         assert!(error.to_string().contains("deployment was not applied"));
     }
+
+    /// The two files change together: public coordinates that cannot be
+    /// replaced put the encrypted file back as it was.
+    #[test]
+    fn a_config_that_cannot_be_replaced_restores_the_encrypted_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, moved) = (dir.path().join(CONFIG_FILE), dir.path().join("moved"));
+        let original = "EXISTING_SECRET: ENC[ORIGINAL]\n";
+        std::fs::write(&config, "[env]\n").unwrap();
+        std::fs::write(dir.path().join(SECRETS_FILE), original).unwrap();
+        let key = "NAVIGATOR_META_APP_SECRET".to_string();
+        let refused = stage_values(
+            dir.path(),
+            &[(&key, "synthetic-secret".into())],
+            |path, _, _| {
+                std::fs::write(path, "CHANGED: ENC[STAGED]\n")?;
+                std::fs::rename(&config, &moved)?;
+                std::fs::create_dir(&config)?;
+                Ok(())
+            },
+        );
+        assert!(refused.unwrap_err().to_string().contains("rolled back"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(SECRETS_FILE)).unwrap(),
+            original
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
 }

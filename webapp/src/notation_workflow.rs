@@ -562,4 +562,21 @@ mod tests {
             assert!(out.contains("where its run stands"), "{out}");
         }
     }
+
+    /// A state no transition reaches is still drawn, one step past the reachable ones and before the end.
+    #[test]
+    fn an_unreachable_state_is_placed_after_the_reachable_ones() {
+        let states = [
+            state("BEGIN", &[("go", "review")]),
+            state("review", &[("approved", "END")]),
+            state("orphan", &[("approved", "END")]),
+            state("END", &[]),
+        ];
+        let by_name = states
+            .iter()
+            .enumerate()
+            .map(|(index, state)| (state.name.as_str(), index))
+            .collect();
+        assert_eq!(graph_depths(&states, 0, &by_name), [0, 1, 3, 4]);
+    }
 }

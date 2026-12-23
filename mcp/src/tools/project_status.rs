@@ -652,4 +652,24 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_status_whose_records_cannot_be_read_is_a_database_error() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let scope = ReadScope::Membership {
+                person_id: m.lawyer,
+                role: store::persons::Role::Lawyer,
+            };
+            let arguments = json!({"project_id": m.project});
+            assert!(call(&m.db, &scope, &arguments).await.is_ok());
+            for table in ["statutory_deadline", "notation", "person_project_role"] {
+                store::test_support::hide_table(&m.pg, table).await;
+                let failed = call(&m.db, &scope, &arguments).await;
+                assert!(matches!(failed, Err(crate::tools::ToolError::Database(_))));
+                store::test_support::restore_table(&m.pg, table).await;
+            }
+        })
+        .await;
+    }
 }

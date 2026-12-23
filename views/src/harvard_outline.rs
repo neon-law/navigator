@@ -1256,6 +1256,33 @@ mod marker_tests {
         );
         assert_eq!(frontmatter_field("origin_url: ''", "origin_url"), None);
     }
+
+    #[test]
+    fn a_leading_roman_letter_and_a_roman_after_a_higher_unit_keep_their_places() {
+        assert_eq!(super::disambiguate_roman(&[], "(i)", 6), 6);
+        assert_eq!(super::disambiguate_roman(&[], "(i)", 5), 5);
+        assert_eq!(
+            super::disambiguate_roman(&[(5, "I.A.1".into())], "(i)", 6),
+            6
+        );
+        assert_eq!(
+            super::disambiguate_roman(&[(6, "I.(b)".into())], "(i)", 6),
+            7
+        );
+        assert_eq!(super::parse_bold_letter_lead("**AB. Label.** body"), None);
+    }
+
+    /// A page break prints nothing, and an anchor waiting before it does not move to the next page.
+    #[test]
+    fn a_page_break_drops_the_anchor_waiting_before_it() {
+        let parsed = super::blocks(
+            "<!-- navigator-block anchor=\"a\" -->\n<!-- pagebreak -->\n\nNext page.\n",
+        );
+        assert_eq!(parsed.len(), 1);
+        assert!(
+            matches!(&parsed[0], super::Block::Prose { text, anchor: None } if text == "Next page.")
+        );
+    }
 }
 
 #[cfg(test)]

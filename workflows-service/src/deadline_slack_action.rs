@@ -443,4 +443,62 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_missing_deadline_is_gone_and_a_store_failure_is_reported() {
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "sample-brand").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Slack gone fixture").await;
+            let request = request(
+                project.id,
+                Uuid::now_v7(),
+                lawyer_id,
+                "2026-12-12T18:00:00Z",
+            );
+            assert_eq!(complete(&db, &request).await.unwrap(), Outcome::Gone);
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::test_support::hide_table(&pg, "project_deadlines").await;
+            let failed = complete(&db, &request).await;
+            store::test_support::restore_table(&pg, "project_deadlines").await;
+            assert!(matches!(
+                failed,
+                Err(dbos::Error::Application(ActionError::Store))
+            ));
+        })
+        .await;
+    }
+
+    /// Hands out `bot`, or reports the Firm bot unavailable.
+    struct Bots(Option<Arc<dyn workflows::SlackBot>>);
+
+    #[async_trait::async_trait]
+    impl ProjectSlackBots for Bots {
+        async fn for_project(
+            &self,
+            _: &ApplicationStore,
+            _: Uuid,
+        ) -> Result<Arc<dyn workflows::SlackBot>, crate::project_slack::LaneError> {
+            self.0
+                .clone()
+                .ok_or_else(|| crate::project_slack::LaneError::Store("synthetic outage".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn the_message_updates_when_the_bot_answers_and_an_outage_never_fails_the_click() {
+        let db = ApplicationStore::uninitialized();
+        let request = request(Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), "rev-1");
+        let slack = Arc::new(workflows::CapturingSlackBot::new());
+        update_message(&db, &Bots(Some(slack.clone())), &request).await;
+        let updated = slack.updated_messages();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].0, "CPRIVATE");
+
+        update_message(&db, &Bots(None), &request).await;
+        let refusing = wiremock::MockServer::start().await;
+        let bot = workflows::SlackBotClient::with_base_url("synthetic", refusing.uri());
+        update_message(&db, &Bots(Some(Arc::new(bot))), &request).await;
+        assert_eq!(refusing.received_requests().await.unwrap().len(), 1);
+    }
 }

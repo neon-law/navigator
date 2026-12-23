@@ -202,4 +202,32 @@ mod tests {
         assert!(html.contains(r#"target="_blank""#), "{html}");
         assert!(html.contains("opens in a new tab"), "{html}");
     }
+
+    #[test]
+    fn every_avatar_carries_its_own_accent() {
+        fn app() -> Element {
+            let accents = [
+                FeedAccent::Link,
+                FeedAccent::Danger,
+                FeedAccent::Success,
+                FeedAccent::Warning,
+                FeedAccent::Neutral,
+            ];
+            let posts: Vec<FeedPost> = accents
+                .into_iter()
+                .enumerate()
+                .map(|(index, accent)| FeedPost {
+                    accent,
+                    ..post(&format!("p{index}"), "2026-01-15")
+                })
+                .collect();
+            rsx! { Feed { aria_label: "History".to_string(), posts } }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        for name in ["link", "danger", "success", "warning", "neutral"] {
+            assert_eq!(html.matches(&format!("data-accent=\"{name}\"")).count(), 1);
+        }
+    }
 }

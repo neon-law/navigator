@@ -538,6 +538,7 @@ mod tests {
     /// A matter's own template is listed under the matter's code, and a run of it names the matter and sorts first.
     #[cfg(feature = "server")]
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One seeded matter, read through each view.
     async fn a_lawyers_templates_include_each_matters_own_with_its_runs() {
         use crate::workspace_agenda::server_harness::serve;
         use store::test_support::{
@@ -618,6 +619,51 @@ mod tests {
             .await
             .unwrap();
             assert!(client.view == "blank" && client.templates.is_empty());
+
+            // The Firm Library and shared catalog are listed by where they come from, and a run of a replaced version
+            // still shows its matter.
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let shelf = |code: &'static str, firm_id: Option<uuid::Uuid>| {
+                sqlx::query("UPDATE template SET project_id = NULL, firm_id = $2 WHERE code = $1")
+                    .bind(code)
+                    .bind(firm_id)
+            };
+            for code in ["synthetic-shared", "synthetic-firm"] {
+                seed_unpinned_project_template(&db, matter.id, code, code, "person", None).await;
+            }
+            shelf("synthetic-shared", None)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            shelf("synthetic-firm", Some(firm))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            sqlx::query("UPDATE template SET is_current = false WHERE id = $1")
+                .bind(template.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let rows = serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "",
+                db.clone(),
+                template_rows(),
+            )
+            .await
+            .unwrap();
+            for (code, source) in [
+                ("synthetic-shared", "Shared catalog"),
+                ("synthetic-firm", "Firm Library"),
+                (letter, "Earlier version"),
+            ] {
+                assert_eq!(
+                    rows.iter().find(|row| row.code == code).unwrap().source,
+                    source
+                );
+            }
+            assert_eq!(rows[0].matters, std::slice::from_ref(&matter.code));
         })
         .await;
     }

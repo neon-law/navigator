@@ -741,4 +741,23 @@ mod tests {
         assert!(out.contains("Finish"), "{out}");
         assert!(out.contains(r#"aria-disabled="true""#), "{out}");
     }
+
+    #[test]
+    fn a_choice_with_a_glyph_shows_it_as_decoration() {
+        fn app() -> Element {
+            rsx! {
+                ChoiceGroup {
+                    legend: rsx! { "Practice area" },
+                    name: "area".to_string(),
+                    options: vec![
+                        ChoiceGroupOption::new("estate", "Estate planning").icon(IconName::Folder),
+                        ChoiceGroupOption::new("litigation", "Litigation"),
+                    ],
+                }
+            }
+        }
+        let out = ssr(app);
+        assert_eq!(out.matches("nav-choice__icon").count(), 1);
+        assert!(out.contains(r#"nav-choice__icon" aria-hidden="true"><svg"#));
+    }
 }

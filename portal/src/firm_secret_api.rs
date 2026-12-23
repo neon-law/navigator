@@ -444,4 +444,53 @@ mod tests {
         })
         .await;
     }
+
+    /// A scoped session writes nothing, and a lost credential table is an
+    /// error rather than an unset credential.
+    #[tokio::test]
+    async fn a_scoped_session_changes_no_key_and_a_lost_table_is_not_an_unset_token() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "sample-status").await;
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let kms: Arc<dyn cloud::RuntimeKms> = Arc::new(cloud::FakeKms::new("fixture-key"));
+            let mut session = crate::SessionData::fresh("synthetic-subject", Role::Admin);
+            session.person_id = Some(admin);
+            let status = || {
+                token_status(
+                    State(state.clone()),
+                    AdminSession(session.clone()),
+                    Path(firm),
+                    Extension(TokenProvider::Notion),
+                    Extension(kms.clone()),
+                )
+            };
+            assert!(status().await.unwrap().0["active"].is_null());
+            store::test_support::hide_table(&pg, "firm_integration_secret").await;
+            let lost = status().await;
+            store::test_support::restore_table(&pg, "firm_integration_secret").await;
+            assert!(matches!(lost, Err(ApiError::Db(_))));
+
+            let mut scoped = session.clone();
+            scoped.scope = Some(crate::session::SessionScope::Document(
+                crate::session::DocumentScope {
+                    project_id: Uuid::new_v4(),
+                    project_code: "synthetic".into(),
+                },
+            ));
+            let slot = (firm, Account::Operating, KeyKind::Secret, Mode::Sandbox);
+            let written = set(
+                State(state.clone()),
+                AdminSession(scoped.clone()),
+                Path(slot),
+                Extension(kms.clone()),
+                Bytes::from_static(b"fixture"),
+            )
+            .await;
+            assert!(matches!(written, Err(ApiError::Forbidden)));
+            let revoked = delete(State(state.clone()), AdminSession(scoped), Path(slot)).await;
+            assert!(matches!(revoked, Err(ApiError::Forbidden)));
+        })
+        .await;
+    }
 }

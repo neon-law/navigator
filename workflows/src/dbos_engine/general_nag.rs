@@ -379,4 +379,24 @@ mod tests {
 
         super::schedule(workflow, clock, stop).await;
     }
+
+    #[tokio::test]
+    async fn an_unreadable_firm_fails_the_open_matter_count() {
+        store::test_support::with_postgres(async {
+            let context = super::Context::from_lookup(
+                store::test_support::uninitialized_store(),
+                Arc::new(crate::CapturingSlackBot::new()),
+                false,
+                |key| (key == "SLACK_GENERAL_CHANNEL_ID").then(|| "C_GENERAL".to_owned()),
+            )
+            .unwrap();
+            assert!(context.counts.read().await.unwrap().is_empty());
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::test_support::hide_table(&pg, "firm_brand").await;
+            let failed = context.counts.read().await;
+            store::test_support::restore_table(&pg, "firm_brand").await;
+            assert!(matches!(failed, Err(super::GeneralNagError::Counts)));
+        })
+        .await;
+    }
 }

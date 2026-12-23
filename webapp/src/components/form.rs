@@ -2112,4 +2112,38 @@ mod tests {
             "render email and password inputs with Field::email / Field::password: {offenders:#?}"
         );
     }
+
+    /// Only the kinds with a native disabled state lock; a checkbox keeps posting.
+    #[test]
+    fn disabling_a_checkbox_leaves_it_as_it_was() {
+        let html = |field: Field| dioxus_ssr::render_element(field.render());
+        let open = html(Field::checkbox("Agree", "agree", "yes", false));
+        let locked = html(Field::checkbox("Agree", "agree", "yes", false).disabled());
+        assert_eq!(open, locked);
+        assert!(html(Field::text("Name", "name", "").disabled()).contains("disabled"));
+    }
+
+    /// Returning to an answered `person` question shows the person already chosen.
+    #[test]
+    fn a_prior_answer_naming_a_candidate_is_selected_in_the_picker() {
+        fn app() -> Element {
+            let mut fields = question_fields(
+                "person",
+                "Who is the client?",
+                "Sample Client",
+                &QuestionFieldContext {
+                    country_options: Vec::new(),
+                    choices: Vec::new(),
+                    person_candidates: vec![
+                        PersonChoice::new("p-1", "Sample Client", "sample@example.com"),
+                        PersonChoice::new("p-2", "Sample Contact", "contact@example.com"),
+                    ],
+                },
+            );
+            fields.remove(0).render()
+        }
+        let html = ssr(app);
+        assert!(html.contains(r#"value="p-1" selected"#));
+        assert!(!html.contains(r#"value="p-2" selected"#));
+    }
 }

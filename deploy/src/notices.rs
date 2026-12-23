@@ -1080,4 +1080,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         }
         assert!(!out.exists());
     }
+
+    /// A manifest that declares neither a licence nor a file, or cannot be read,
+    /// is reported as undeclared; the next root may still declare it.
+    #[test]
+    fn a_later_root_declares_what_an_unreadable_manifest_does_not() {
+        let krate = Crate {
+            name: "sample".into(),
+            version: "1.0.0".into(),
+        };
+        let roots: Vec<tempfile::TempDir> = [
+            "not toml [",
+            "[lib]\n",
+            "[package]\nname = \"sample\"\n",
+            "[package]\nlicense-file = \"COPYING\"\n",
+        ]
+        .into_iter()
+        .map(|manifest| {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir(root.path().join("sample-1.0.0")).unwrap();
+            std::fs::write(root.path().join("sample-1.0.0/Cargo.toml"), manifest).unwrap();
+            root
+        })
+        .collect();
+        let paths: Vec<_> = roots.iter().map(|root| root.path().to_path_buf()).collect();
+        assert_eq!(super::declared_license(&paths[..3], &krate), None);
+        assert_eq!(
+            super::declared_license(&paths, &krate).as_deref(),
+            Some("see bundled COPYING")
+        );
+    }
 }

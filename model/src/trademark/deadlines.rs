@@ -326,4 +326,15 @@ classes:
             found[1].submission()["request_id"]
         );
     }
+
+    #[test]
+    fn a_filing_without_a_serial_number_proposes_nothing() {
+        let mut application = parse_yaml(APPLICATION).unwrap();
+        application.filed = Some(FiledRecord {
+            serial_number: Some(" ".into()),
+            filing_date: Some(day("2026-12-04")),
+            ..FiledRecord::default()
+        });
+        assert!(proposals(&application).is_empty());
+    }
 }

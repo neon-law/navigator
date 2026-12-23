@@ -436,7 +436,7 @@ mod tests {
     use crate::scraper::adapter::{AdapterError, NoticeKey, NoticeQuery, SiteAdapter, SiteKey};
     use crate::scraper::credentials::parse_portal_logins;
     use crate::scraper::download::DownloadSink;
-    use crate::scraper::fetcher::{FetchRequest, FetchResponse};
+    use crate::scraper::fetcher::{FetchError, FetchRequest, FetchResponse};
     use crate::scraper::session::SessionFactory;
     use crate::scraper::testing::{MockFetcher, StubSessions};
     use std::path::PathBuf;
@@ -853,6 +853,59 @@ mod tests {
         let login = logins.login_for("pacer").expect("the pacer entry resolves");
         assert!(adapter().login(&session, Some(login)).await.is_ok());
         session.shutdown().await.expect("the stub shuts down");
+    }
+
+    fn offline(_: &FetchRequest) -> Result<FetchResponse, FetchError> {
+        Err(FetchError::TooLarge {
+            url: "https://portal.example.test/doc".to_owned(),
+            limit: 10,
+        })
+    }
+
+    /// A fetch that never answers fails the step it interrupted and stages nothing.
+    #[tokio::test]
+    async fn a_failed_fetch_names_its_step_and_stages_nothing() {
+        let fetcher = MockFetcher::with_handler(Arc::new(offline));
+        let query = NoticeQuery {
+            docket: "4:21-cv-00123".to_owned(),
+            since: None,
+        };
+        assert!(matches!(
+            adapter().notices(&fetcher, &query).await,
+            Err(AdapterError::StructureDrift { step, .. }) if step == "docket report"
+        ));
+        let (dir, mut sink) = sink("failed-fetch");
+        assert!(matches!(
+            adapter().download(&fetcher, &notice(), &mut sink).await,
+            Err(AdapterError::StructureDrift { step, .. }) if step == "document download"
+        ));
+        assert_eq!(sink.resume_offset(), 0);
+        drop(sink);
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    /// Staged bytes that cannot be written or replaced are a retryable failure.
+    #[tokio::test]
+    async fn a_staging_failure_is_transient_and_keeps_the_staged_bytes() {
+        let whole = |_: &FetchRequest| {
+            Ok(FetchResponse {
+                status: 200,
+                body: b"%PDF-1.7".to_vec(),
+            })
+        };
+        let fetcher = MockFetcher::with_handler(Arc::new(whole));
+        for staged in [&b""[..], b"%PDF-"] {
+            let (dir, mut sink) = sink("read-only");
+            sink.extend(staged).expect("the first attempt lands");
+            let mut sink = sink.read_only();
+            assert!(matches!(
+                adapter().download(&fetcher, &notice(), &mut sink).await,
+                Err(AdapterError::Transient { step, .. }) if step == "document download"
+            ));
+            assert_eq!(sink.resume_offset(), staged.len() as u64);
+            drop(sink);
+            std::fs::remove_dir_all(&dir).expect("clean up");
+        }
     }
 }
 

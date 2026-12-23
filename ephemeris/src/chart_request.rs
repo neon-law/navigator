@@ -354,4 +354,27 @@ mod tests {
             "a midpoint inside coverage must not hide uncertainty outside coverage"
         );
     }
+
+    #[test]
+    fn a_repeated_body_or_an_unknown_time_outside_the_window_is_refused() {
+        let mut repeated = request(2000);
+        repeated.bodies.push(repeated.bodies[0]);
+        assert!(matches!(
+            repeated.resolve(),
+            Err(ChartError::InvalidBodySelection)
+        ));
+        let unknown = |year| {
+            let mut input = request(2000);
+            input.birth_time = BirthTime::Unknown {
+                date: NaiveDate::from_ymd_opt(year, 6, 1).expect("synthetic date"),
+                zone: chrono_tz::UTC,
+            };
+            input.resolve()
+        };
+        assert!(matches!(
+            unknown(1899),
+            Err(ChartError::OutsideValidatedRange)
+        ));
+        assert!(unknown(1900).is_ok_and(|resolved| resolved.reference().is_none()));
+    }
 }

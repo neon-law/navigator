@@ -668,7 +668,7 @@ jobs:
               --ignore-filename-regex "$live_driver_paths" || test_status=$?
           # The tracked file list defines the exclusions from the required scope.
           # All tests feed both totals. New source paths enter the required scope.
-          required_line_coverage=98.25
+          required_line_coverage=98.50
           jq -er --arg root "$PWD/" --argjson floor "$required_line_coverage" \
               --rawfile exclusions .github/coverage-baseline-exclusions.txt '
             def total: {count: (map(.count) | add // 0), covered: (map(.covered) | add // 0)};

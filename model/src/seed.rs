@@ -710,3 +710,43 @@ pub struct EntityRec {
 pub struct JurisdictionRef {
     pub name: String,
 }
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::{parse_address_seed, validate_yaml, SeedModel};
+
+    fn refusal(model: SeedModel, yaml: &str) -> String {
+        validate_yaml(model, yaml).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn role_seeds_refuse_lookup_fields_that_are_not_their_natural_key() {
+        let yaml = "lookup_fields: [id]\nrecords: []\n";
+        for model in [SeedModel::PersonProjectRole, SeedModel::PersonEntityRole] {
+            assert!(refusal(model, yaml).contains("lookup_fields"));
+        }
+    }
+
+    #[test]
+    fn an_address_seed_names_one_owner_that_its_lookup_fields_declare() {
+        let message = |yaml: &str| parse_address_seed(yaml).unwrap_err().to_string();
+        assert!(message("records: 7\n").contains("parse address seed"));
+        assert!(message("lookup_fields: [line1]\nrecords: []\n").contains("must declare"));
+        let address = "line1: 1 Example St\n    city: Sample\n    region: NV\n    postal_code: '89101'\n    country: US\n";
+        let unowned =
+            format!("lookup_fields: [person_id, line1, postal_code]\nrecords:\n  - {address}");
+        assert!(message(&unowned).contains("exactly the owner"));
+    }
+
+    #[test]
+    fn a_holding_seed_needs_a_party_and_a_share_count_that_is_not_negative() {
+        let holding = |rest: &str| {
+            refusal(
+                SeedModel::CapTableHolding,
+                &format!("lookup_fields: [project_id, holder_id, share_class]\nrecords:\n  - {{share_class: common, {rest}}}\n"),
+            )
+        };
+        assert!(holding("shares: 5").contains("neither a person nor an entity"));
+        assert!(holding("shares: -5, entity: {name: Sample LLC}").contains("zero or more"));
+    }
+}

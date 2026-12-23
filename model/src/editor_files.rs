@@ -165,4 +165,21 @@ mod tests {
             Some(dir.path().join(".~lock.brief.odt#"))
         );
     }
+
+    #[test]
+    fn each_artifact_names_the_rule_that_excludes_it() {
+        for (name, rule) in [
+            ("~$a.docx", "Office lock file"),
+            (".~lock.a.odt#", "LibreOffice lock file"),
+            ("a.tmp", "temporary save"),
+            ("a.pdf.crdownload", "unfinished download"),
+            (".DS_Store", "folder metadata"),
+        ] {
+            let found = classify(name).map(EditorArtifact::rule);
+            assert!(found.is_some_and(|text| text.contains(rule)));
+        }
+        assert!(!path_has_editor_artifact(Path::new(
+            "../Work Product/a.docx"
+        )));
+    }
 }

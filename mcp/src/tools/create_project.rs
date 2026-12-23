@@ -1016,4 +1016,66 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_firm_scoped_connector_opens_under_its_own_brand_and_no_other() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let client = store::people_commands::create_firm_contact(
+                &m.db,
+                "Sample Client",
+                &crate::test_fixtures::email(),
+                m.firm,
+                m.lawyer,
+            )
+            .await
+            .unwrap()
+            .id;
+            let entity = store::firms::find_by_id(&m.db, m.firm)
+                .await
+                .unwrap()
+                .unwrap()
+                .entity_id
+                .unwrap();
+            let own = store::firms::brand_keys_for_firm(&m.db, m.firm)
+                .await
+                .unwrap()
+                .remove(0);
+            let mut principal = Principal::new(m.email.clone());
+            principal.firm_id = Some(m.firm);
+            let open = async |code: &str, brand: Option<&str>, client: Uuid| {
+                call(
+                    &m.db,
+                    Some(&principal),
+                    &json!({"name":"Synthetic Matter","code":code,"entity_id":entity,
+                        "client_dri_person_id":client,"attestation":true,"brand":brand}),
+                )
+                .await
+            };
+            let foreign = open("sample-foreign", Some("unregistered"), client).await;
+            assert!(matches!(
+                foreign,
+                Err(ToolError::InvalidArguments(m)) if m == "Select a Brand registered to the authorized Firm."
+            ));
+            let stranger = open("sample-stranger", None, Uuid::new_v4()).await;
+            assert!(matches!(stranger, Err(ToolError::NotFound(_))));
+            for (code, brand) in [("sample-implied", None), ("sample-named", Some(own.as_str()))] {
+                let opened = open(code, brand, client).await.unwrap();
+                let id = opened["structuredContent"]["id"].as_str().unwrap().parse().unwrap();
+                let project = store::projects::find_by_id(&m.db, id).await.unwrap().unwrap();
+                assert_eq!(project.brand, own);
+                assert_eq!(project.firm_id, Some(m.firm));
+            }
+            let unscoped = Principal::new(m.email.clone());
+            let refused = call(
+                &m.db,
+                Some(&unscoped),
+                &json!({"name":"Synthetic Matter","code":"sample-unscoped","entity_id":entity,
+                    "client_dri_person_id":client,"attestation":true,"brand":own}),
+            )
+            .await;
+            assert!(matches!(refused, Err(ToolError::InvalidArguments(_))));
+        })
+        .await;
+    }
 }

@@ -107,10 +107,44 @@ impl HttpFetcher for HttpFetcherOverReqwest {
 
 #[cfg(test)]
 mod tests {
-    use super::HttpFetcherOverReqwest;
+    use super::{FetchError, FetchRequest, HttpFetcher, HttpFetcherOverReqwest};
 
     #[test]
     fn the_reqwest_fetcher_builds_without_network() {
         assert!(HttpFetcherOverReqwest::new().is_ok());
+    }
+
+    /// A resumed fetch asks for the remainder; a fresh one asks for the whole
+    /// document. A refused connection is an error, not an empty document.
+    #[tokio::test]
+    async fn a_range_is_sent_only_for_a_resumed_fetch() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::header("range", "bytes=5-"))
+            .respond_with(wiremock::ResponseTemplate::new(206).set_body_string("rest"))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("whole"))
+            .mount(&server)
+            .await;
+        let fetcher = HttpFetcherOverReqwest::new().unwrap();
+        let request = |url: String, range_start| FetchRequest {
+            url,
+            range_start,
+            headers: std::collections::BTreeMap::new(),
+        };
+        let resumed = fetcher
+            .fetch(&request(server.uri(), Some(5)))
+            .await
+            .unwrap();
+        assert_eq!((resumed.status, resumed.body), (206, b"rest".to_vec()));
+        let fresh = fetcher.fetch(&request(server.uri(), None)).await.unwrap();
+        assert_eq!((fresh.status, fresh.body), (200, b"whole".to_vec()));
+        let nowhere = request("http://127.0.0.1:1/".into(), None);
+        assert!(matches!(
+            fetcher.fetch(&nowhere).await,
+            Err(FetchError::Request(_))
+        ));
     }
 }

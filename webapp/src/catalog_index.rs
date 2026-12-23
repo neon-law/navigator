@@ -846,4 +846,14 @@ mod tests {
         })
         .await;
     }
+
+    /// A material whose template declares no kind or category gets no empty pill or heading.
+    #[test]
+    fn an_untagged_material_makes_no_group_and_no_pill() {
+        let mut materials = kind_tagged_materials();
+        let (groups, kinds) = (group_by_category(&materials), distinct_kinds(&materials));
+        materials.push(material("Untagged", "/templates/untagged"));
+        assert!(group_by_category(&materials) == groups);
+        assert_eq!(distinct_kinds(&materials), kinds);
+    }
 }

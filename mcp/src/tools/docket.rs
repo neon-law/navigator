@@ -165,3 +165,73 @@ pub(super) async fn record(
               "structuredContent":{"entry":entry}}),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_docket_is_read_and_written_only_through_its_project_and_valid_arguments() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let who = Identity {
+                person_id: m.lawyer,
+                role: store::persons::Role::Lawyer,
+            };
+            let case = cases::open_case(
+                &m.db,
+                &cases::NewCase {
+                    project_id: m.project,
+                    caption: "Sample v. Example",
+                    forum: None,
+                    jurisdiction: None,
+                    docket_number: None,
+                    judge: None,
+                    posture: "defendant",
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+            let scope = json!({"project_id":m.project,"case_id":case});
+            assert!(matches!(
+                list(&m.db, who, m.firm, &json!({"project_id":m.project})).await,
+                Err(ToolError::InvalidArguments(_))
+            ));
+            assert!(matches!(
+                record(&m.db, who, m.firm, &scope).await,
+                Err(ToolError::InvalidArguments(_))
+            ));
+
+            let evidence = store::test_support::seed_body_asset(&m.db, b"synthetic order").await;
+            let mut entry = json!({"project_id":m.project,"case_id":case,"request_id":Uuid::new_v4(),
+                "number_pending":true,"kind":"order","title":"Synthetic order","document_id":evidence});
+            let refused = record(&m.db, who, m.firm, &entry).await.unwrap_err();
+            assert!(matches!(refused, ToolError::NotFound(m) if m == "Project document."));
+
+            sqlx::query("UPDATE asset SET project_id=$2 WHERE id=$1")
+                .bind(evidence)
+                .bind(m.project)
+                .execute(m.pg.pool())
+                .await
+                .unwrap();
+            entry["filed_or_served_on"] = json!("2026-01-15");
+            store::test_support::refuse_writes(&m.pg, "case_docket_entry").await;
+            assert!(matches!(
+                record(&m.db, who, m.firm, &entry).await,
+                Err(ToolError::Database(_))
+            ));
+            store::test_support::accept_writes(&m.pg, "case_docket_entry").await;
+            let empty = list(&m.db, who, m.firm, &scope).await.unwrap();
+            assert_eq!(empty["structuredContent"]["entries"], json!([]));
+
+            store::test_support::hide_table(&m.pg, "case_docket_entry").await;
+            assert!(matches!(
+                list(&m.db, who, m.firm, &scope).await,
+                Err(ToolError::Database(_))
+            ));
+            store::test_support::restore_table(&m.pg, "case_docket_entry").await;
+        })
+        .await;
+    }
+}

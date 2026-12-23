@@ -92,4 +92,9 @@ mod tests {
         assert!(lint.lint(&f("### Guieb & Shook P.C.\n")).is_empty());
         assert_eq!(lint.lint(&f("### Guieb & Shook P.C..\n")).len(), 1);
     }
+
+    #[test]
+    fn a_hash_tag_may_end_in_punctuation() {
+        assert!(M026NoTrailingPunctuation.lint(&f("#tag.\n")).is_empty());
+    }
 }

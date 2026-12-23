@@ -379,4 +379,56 @@ mod tests {
             assert_eq!(BACKUP_CADENCE.slot(boundary).0, boundary.timestamp() / 3600);
         }
     }
+
+    /// `None` cannot list candidates; `Some` names one target of each kind.
+    struct Candidates(Option<uuid::Uuid>);
+
+    #[async_trait::async_trait]
+    impl super::Source for Candidates {
+        async fn candidates(&self) -> Result<Vec<uuid::Uuid>, super::SyncError> {
+            self.0.map(|target| vec![target]).ok_or(super::SyncError {
+                phase: "candidates".into(),
+                status: Some(503),
+                person_id: None,
+                attempts: 1,
+            })
+        }
+        async fn booking_candidates(&self) -> Result<Vec<uuid::Uuid>, super::SyncError> {
+            self.candidates().await
+        }
+        async fn backup(&self, _: uuid::Uuid) -> Result<u64, super::SyncError> {
+            Ok(0)
+        }
+        async fn sync(
+            &self,
+            _: uuid::Uuid,
+        ) -> Result<Vec<super::ParticipantSync>, super::SyncError> {
+            Ok(Vec::new())
+        }
+        async fn sync_booking(&self, _: uuid::Uuid) -> Result<u64, super::SyncError> {
+            Ok(0)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unread_or_refused_candidate_list_keeps_the_calendar_loop_waiting() {
+        for source in [Candidates(None), Candidates(Some(uuid::Uuid::now_v7()))] {
+            let dbos = dbos::DBOS::new(super::super::config(
+                "postgres://example.invalid/navigator",
+                "calendar-refused",
+            ));
+            let start = super::register_schedule(&dbos, std::sync::Arc::new(source)).unwrap();
+            let stop = dbos::CancellationToken::new();
+            let task = start(stop.clone());
+            for _ in 0..200 {
+                tokio::task::yield_now().await;
+            }
+            assert!(!task.is_finished());
+            stop.cancel();
+            tokio::time::timeout(std::time::Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
 }

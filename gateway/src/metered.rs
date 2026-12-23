@@ -544,4 +544,36 @@ mod tests {
             "the refused charge was attempted exactly once"
         );
     }
+
+    /// The production ledger reads and debits the stored grant: the crossing completion is billed, the next refused.
+    #[tokio::test]
+    async fn the_store_ledger_meters_against_the_saved_grant() {
+        use store::application_store::ApplicationStore;
+        store::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let who = store::test_support::dri_person(&db).await;
+            let ledger = super::StoreLedger::new(db.clone());
+            assert!(ledger.find(who, "2026-11").await.unwrap().is_none());
+            let grant = store::sandbox_usage::grant(&db, who, "2026-11")
+                .await
+                .unwrap();
+            let charged = ledger
+                .debit(who, "2026-11", grant.granted_cents + 1)
+                .await
+                .unwrap();
+            assert!(matches!(charged, MeterDecision::Charge { .. }));
+            assert!(
+                ledger
+                    .find(who, "2026-11")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .remaining_cents()
+                    < 0
+            );
+            let refused = ledger.debit(who, "2026-11", 1).await.unwrap();
+            assert!(matches!(refused, MeterDecision::Exhausted));
+        })
+        .await;
+    }
 }

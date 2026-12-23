@@ -900,4 +900,18 @@ mod tests {
             }
         );
     }
+
+    /// Only ASCII digits number a page or paragraph; another script's digit is prose, not a citation.
+    #[test]
+    fn a_number_in_another_scripts_digits_is_not_a_citation() {
+        assert_eq!(parse("Complaint ¶ 3.").len(), 1);
+        assert!(parse("Complaint ¶ ٣.").is_empty());
+        assert!(parse("Complaint at ٣.").is_empty());
+        let expected = RecordRef::Shorthand {
+            form: Shorthand::Id,
+            page: Some(4),
+            lines: None,
+        };
+        assert_eq!(parse("Id. at 4:٣-٤.")[0].reference, expected);
+    }
 }

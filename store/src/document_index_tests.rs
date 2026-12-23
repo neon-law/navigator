@@ -562,3 +562,28 @@ async fn the_index_filters_by_kind_and_date() {
         2
     );
 }
+
+/// The original of a filed message points at the message. Its words are read
+/// once, from the message itself.
+#[tokio::test]
+async fn the_original_of_a_message_points_at_the_message() {
+    let pg = database().await;
+    let (firm, project, person) = matter(&pg).await;
+    choose_embedding(&pg, firm, person).await;
+    let original = file(&pg, project, "letter", "internal").await;
+    let letter = message(&pg, project, "inbound", "first words").await;
+    sqlx::query("UPDATE communication SET asset_id=$2 WHERE id=$1")
+        .bind(letter)
+        .bind(original)
+        .execute(&pg.0)
+        .await
+        .unwrap();
+    let read = subject(&pg, &request_for(&pg, original).await)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        read.source,
+        Source::Pointer("Saved source of the 2026-03-04 message.".into())
+    );
+}

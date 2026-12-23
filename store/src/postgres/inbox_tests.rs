@@ -5766,3 +5766,464 @@ async fn an_unauthored_draft_is_suppressed_and_firm_intake_attachments_stay_with
     })
     .await;
 }
+
+/// Every Inbox decision that reads Firm membership answers with a store error
+/// while it cannot be read. None of them guesses a permission.
+#[tokio::test]
+async fn an_unreadable_firm_membership_is_an_error_and_never_a_permission() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let provider = "synthetic-membership";
+        let message = inbound(
+            f.firm,
+            channel::EMAIL,
+            "owner@example.com",
+            provider,
+            "sample@example.com",
+        );
+        let ingested = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &message)
+            .await
+            .unwrap();
+        let admin = native_review_admin(&f).await;
+        let admin = persons::find_by_id(&f.db, admin).await.unwrap().unwrap();
+        crate::test_support::hide_table(&f.pg, "person_firm_role").await;
+        let detail =
+            pg_inbox::intake_detail_on(&f.pg, &f.db, f.lawyer, ingested.conversation_id).await;
+        assert!(matches!(detail, Err(InboxError::Db(_))));
+        let intake = pg_inbox::list_intake_on(&f.pg, &f.db, f.lawyer).await;
+        assert!(matches!(intake, Err(InboxError::Db(_))));
+        let trash =
+            crate::inbox::set_trashed(&f.db, f.lawyer, ingested.conversation_id, true).await;
+        assert!(matches!(trash, Err(InboxError::Db(_))));
+        let context = crate::inbox::process_context(&f.db, f.lawyer, ingested.message_id).await;
+        assert!(matches!(context, Err(InboxError::Db(_))));
+        let unprocessed = crate::inbox::unprocessed_inbox(&f.db, f.lawyer).await;
+        assert!(matches!(unprocessed, Err(InboxError::Db(_))));
+        let resolve = crate::inbox::triage_reviewer_may_resolve(&f.db, &admin, f.firm).await;
+        assert!(matches!(resolve, Err(InboxError::Db(_))));
+        let reply = crate::inbox::reply_actor_authorized(&f.db, admin.id, f.firm, None).await;
+        assert!(matches!(reply, Err(InboxError::Db(_))));
+        crate::test_support::restore_table(&f.pg, "person_firm_role").await;
+        let trashed: bool =
+            sqlx::query_scalar("SELECT trashed_at IS NOT NULL FROM inbox_conversation WHERE id=$1")
+                .bind(ingested.conversation_id)
+                .fetch_one(f.pg.pool())
+                .await
+                .unwrap();
+        assert!(!trashed);
+        let missing = Uuid::new_v4();
+        assert!(
+            !crate::inbox::triage_reviewer_may_assign(&f.db, &admin, missing)
+                .await
+                .unwrap()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unreadable_person_is_an_error_and_an_absent_one_may_not_reply() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        use crate::inbox::{participant_still_may_reply, reply_actor_authorized};
+        let nobody = Uuid::new_v4();
+        assert!(!participant_still_may_reply(&f.db, nobody, None)
+            .await
+            .unwrap());
+        assert!(!reply_actor_authorized(&f.db, nobody, f.firm, None)
+            .await
+            .unwrap());
+        let message = inbound(
+            f.firm,
+            channel::EMAIL,
+            "owner@example.com",
+            "synthetic-badge",
+            "lawyer@example.com",
+        );
+        let ingested = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &message)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE inbox_conversation SET person_id=$2 WHERE id=$1")
+            .bind(ingested.conversation_id)
+            .bind(f.lawyer)
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        let conversation = pg_inbox::conversation_by_id_on(&f.pg, ingested.conversation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let badges = crate::inbox::person_badges(&f.db, std::slice::from_ref(&conversation));
+        assert_eq!(badges.await.unwrap()[&f.lawyer].name, "Lawyer");
+        crate::test_support::hide_table(&f.pg, "person").await;
+        let conversation = [conversation];
+        let badges = crate::inbox::person_badges(&f.db, &conversation);
+        assert!(badges.await.is_err());
+        assert!(participant_still_may_reply(&f.db, f.lawyer, None)
+            .await
+            .is_err());
+        assert!(reply_actor_authorized(&f.db, f.lawyer, f.firm, None)
+            .await
+            .is_err());
+        crate::test_support::restore_table(&f.pg, "person").await;
+        assert_eq!(
+            crate::inbox::assignee_label(&f.db, Some(nobody))
+                .await
+                .unwrap(),
+            "Unassigned"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_intake_list_names_the_teammate_who_owns_a_conversation() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let message = inbound(
+            f.firm,
+            channel::EMAIL,
+            "owner@example.com",
+            "synthetic-owned",
+            "sample@example.com",
+        );
+        let ingested = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &message)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO person_firm_role (person_id,firm_id,membership) VALUES ($1,$2,'admin') ON CONFLICT DO NOTHING")
+            .bind(f.owner)
+            .bind(f.firm)
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        crate::inbox::work::update_work(
+            f.owner,
+            ingested.conversation_id,
+            crate::inbox::work::WorkChange::Assign {
+                person_id: Some(f.owner),
+            },
+        )
+        .await
+        .unwrap();
+        let rows = pg_inbox::list_intake_on(&f.pg, &f.db, f.owner).await.unwrap();
+        assert_eq!(rows[0].work.owner_name.as_deref(), Some("Owner"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn inbox_work_refuses_an_unknown_tag_and_a_past_snooze() {
+    use crate::inbox::work::{update_work, WorkChange};
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let conversation = assigned_email(&f, "synthetic-work").await.conversation_id;
+        for change in [
+            WorkChange::ReceiptTag {
+                tag: "not-a-receipt-tag".into(),
+                enabled: true,
+            },
+            WorkChange::Snooze {
+                until: Some(chrono::Utc::now() - chrono::Duration::hours(1)),
+            },
+        ] {
+            let refused = update_work(f.owner, conversation, change).await;
+            assert!(matches!(refused, Err(InboxError::Invalid(_))));
+        }
+        let snoozed: bool = sqlx::query_scalar(
+            "SELECT snoozed_until IS NOT NULL FROM inbox_conversation WHERE id=$1",
+        )
+        .bind(conversation)
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap();
+        assert!(!snoozed);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_mailbox_that_cannot_be_read_or_changed_reports_the_store_failure() {
+    use crate::inbox::mailboxes::{
+        ensure_personal_mailbox, mailbox_grants, set_mailbox_grant, shared_mailbox_for_envelope,
+        visible_mailboxes,
+    };
+    use crate::test_support::{hide_table, refuse_writes, restore_table};
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        for person in [f.owner, f.lawyer] {
+            sqlx::query("INSERT INTO person_firm_role (person_id,firm_id,membership) VALUES ($1,$2,'lawyer') ON CONFLICT DO NOTHING")
+                .bind(person)
+                .bind(f.firm)
+                .execute(f.pg.pool())
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE person SET email_confirmed=true")
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        for address in ["", "@example.com", "two words@example.com"] {
+            let refused = ensure_personal_mailbox(&f.db, f.owner, f.firm, address).await;
+            assert!(matches!(refused, Err(InboxError::Denied)));
+        }
+        let mailbox = ensure_personal_mailbox(&f.db, f.owner, f.firm, "owner@example.com")
+            .await
+            .unwrap();
+        // Only the mailbox's owner may share it.
+        let refused = set_mailbox_grant(f.lawyer, mailbox.id, f.lawyer, None, true).await;
+        assert!(matches!(refused, Err(InboxError::NotFound)));
+        refuse_writes(&f.pg, "inbox_mailbox_grant").await;
+        let refused = set_mailbox_grant(f.owner, mailbox.id, f.lawyer, None, true).await;
+        assert!(matches!(refused, Err(InboxError::Db(_))));
+        assert!(mailbox_grants(f.owner, mailbox.id).await.unwrap().is_empty());
+        hide_table(&f.pg, "inbox_mailbox_grant").await;
+        let grants = mailbox_grants(f.owner, mailbox.id).await;
+        assert!(matches!(grants, Err(InboxError::Db(_))));
+        let revoked = set_mailbox_grant(f.owner, mailbox.id, f.lawyer, None, false).await;
+        assert!(matches!(revoked, Err(InboxError::Db(_))));
+        restore_table(&f.pg, "inbox_mailbox_grant").await;
+        hide_table(&f.pg, "inbox_mailbox").await;
+        let ensured = ensure_personal_mailbox(&f.db, f.owner, f.firm, "owner@example.com").await;
+        assert!(matches!(ensured, Err(InboxError::Db(_))));
+        let routed = shared_mailbox_for_envelope(&["intake@example.com".into()]).await;
+        assert!(matches!(routed, Err(InboxError::Db(_))));
+        assert!(matches!(visible_mailboxes(f.owner).await, Err(InboxError::Db(_))));
+        let grants = mailbox_grants(f.owner, mailbox.id).await;
+        assert!(matches!(grants, Err(InboxError::Db(_))));
+        let granted = set_mailbox_grant(f.owner, mailbox.id, f.lawyer, None, true).await;
+        assert!(matches!(granted, Err(InboxError::Db(_))));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_delivery_that_names_two_shared_mailboxes_is_refused() {
+    use crate::inbox::mailboxes::{create_shared_mailbox, shared_mailbox_for_envelope};
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let routes = ["one@example.com", "two@example.com"];
+        for route in routes {
+            create_shared_mailbox(f.owner, f.firm, route, route)
+                .await
+                .unwrap();
+        }
+        let routes = routes.map(str::to_owned);
+        let one = shared_mailbox_for_envelope(&routes[..1]).await.unwrap();
+        assert_eq!(one.unwrap().address, routes[0]);
+        assert!(matches!(
+            shared_mailbox_for_envelope(&routes).await,
+            Err(InboxError::Denied)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_inbox_attachment_needs_its_firms_project_and_a_working_store() {
+    use crate::inbox::ingest_attachment;
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let memory = Arc::new(crate::test_support::MemoryStorage::default());
+        let storage: Arc<dyn cloud::StorageService> = memory.clone();
+        let (pdf, bytes) = ("application/pdf", b"synthetic".as_slice());
+        let file = async |firm: Uuid, project: Option<Uuid>, name: &str| {
+            ingest_attachment(&f.db, &storage, firm, project, name, pdf, bytes).await
+        };
+        let missing = file(f.firm, Some(Uuid::new_v4()), "sample.pdf").await;
+        assert!(matches!(missing, Err(InboxError::NotFound)));
+        let foreign = file(Uuid::new_v4(), Some(f.project), "sample.pdf").await;
+        assert!(matches!(foreign, Err(InboxError::CrossFirm)));
+        memory
+            .fail_before_write
+            .store(2, std::sync::atomic::Ordering::SeqCst);
+        for project in [Some(f.project), None] {
+            let failed = file(f.firm, project, "sample").await;
+            assert!(matches!(failed, Err(InboxError::Db(_))));
+        }
+        let filed = file(f.firm, Some(f.project), "sample").await.unwrap();
+        let stored = crate::assets::find_by_id(&f.db, filed.asset_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.filename.as_deref(), Some("sample.bin"));
+        // The Firm's receipt is for the bytes it received, not for a digest it names.
+        let retained = file(f.firm, None, "sample").await.unwrap();
+        let receipt = |digest: &str| {
+            let digest = digest.to_owned();
+            let pg = f.pg.clone();
+            async move {
+                pg_inbox::record_attachment_receipt_on(&pg, f.firm, retained.asset_id, &digest)
+                    .await
+            }
+        };
+        receipt(&retained.sha256).await.unwrap();
+        assert!(matches!(
+            receipt("synthetic").await,
+            Err(InboxError::Denied)
+        ));
+        sqlx::query("UPDATE inbox_attachment_receipt SET sha256=repeat('0',64)")
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            receipt(&retained.sha256).await,
+            Err(InboxError::Denied)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_scheduled_preview_reads_only_the_projects_of_its_brand() {
+    use crate::inbox::{
+        assignment_candidates, court_assignment_projects, pacer_assignment_project,
+        MailboxPreviewScope,
+    };
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let scope = |firm_id: Uuid, brand: &str| MailboxPreviewScope {
+            firm_id,
+            brand_key: brand.into(),
+            provider_account: "owner@example.com".into(),
+            includes_unbranded_intake: false,
+        };
+        let brand: String = sqlx::query_scalar("SELECT brand FROM project WHERE id=$1")
+            .bind(f.project)
+            .fetch_one(f.pg.pool())
+            .await
+            .unwrap();
+        let (ours, other) = (scope(f.firm, &brand), scope(f.firm, "sample-brand"));
+        let foreign = scope(Uuid::new_v4(), &brand);
+        let project = Some(f.project);
+        let pacer = async |scope: &MailboxPreviewScope, project: Option<Uuid>| {
+            pacer_assignment_project(f.firm, Some(scope), project).await
+        };
+        assert_eq!(pacer(&ours, project).await.unwrap(), project);
+        assert_eq!(pacer(&other, project).await.unwrap(), None);
+        assert_eq!(pacer(&ours, None).await.unwrap(), None);
+        assert!(matches!(
+            pacer(&foreign, project).await,
+            Err(InboxError::Denied)
+        ));
+        let court = async |scope: &MailboxPreviewScope| {
+            court_assignment_projects(f.firm, Some(scope), "NV", None, &[], None).await
+        };
+        assert!(matches!(court(&foreign).await, Err(InboxError::Denied)));
+        assert!(court(&other).await.unwrap().0.is_empty());
+        let candidates = async |scope: &MailboxPreviewScope| {
+            let addresses = vec![(f.firm, "lawyer@example.com".to_owned())];
+            assignment_candidates(&f.db, addresses, Some(scope)).await
+        };
+        assert!(matches!(
+            candidates(&foreign).await,
+            Err(InboxError::Denied)
+        ));
+        let of_brand = candidates(&ours).await.unwrap();
+        let of_other = candidates(&other).await.unwrap();
+        let key = (f.firm, "lawyer@example.com".to_owned());
+        assert_eq!(of_brand[&key].open_projects, vec![f.project]);
+        assert!(of_other
+            .get(&key)
+            .is_none_or(|found| found.open_projects.is_empty()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unreadable_identity_or_processing_mark_is_reported() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let message = inbound(
+            f.firm,
+            channel::FACEBOOK,
+            "page-1",
+            "synthetic-dm",
+            "sender-1",
+        );
+        let ingested = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &message)
+            .await
+            .unwrap();
+        let conversation = pg_inbox::conversation_by_id_on(&f.pg, ingested.conversation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let identity = crate::inbox::sender_identity(&f.db, &conversation).await;
+        assert!(identity.unwrap().is_none());
+        crate::test_support::hide_table(&f.pg, "person_external_identity").await;
+        let identity = crate::inbox::sender_identity(&f.db, &conversation).await;
+        assert!(matches!(identity, Err(InboxError::Db(_))));
+
+        let now = chrono::Utc::now();
+        let refused = crate::inbox::mark_processed(
+            &f.db,
+            ingested.message_id,
+            crate::inbox::route::ALL[0],
+            now,
+            Some("not-an-outcome"),
+        );
+        assert!(matches!(refused.await, Err(InboxError::InvalidRoute(_))));
+        sqlx::query("UPDATE message SET processed_at='yesterday' WHERE id=$1")
+            .bind(ingested.message_id)
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            pg_inbox::process_state_on(&f.pg, ingested.message_id).await,
+            Err(InboxError::Db(_))
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_text_is_not_linked_to_a_contact_whose_numbers_cannot_be_read_or_saved() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let account = format!("+{}", 15_550_100_000_u64);
+        let number = format!("+{}", 15_555_550_131_u64);
+        let contact = NewPerson::with_role("Sample Contact", "sample@example.com", Role::Client);
+        let contact = persons::create(&f.db, &contact).await.unwrap();
+        let sms = inbound(f.firm, channel::SMS, &account, "synthetic-link", &number);
+        let sms = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &sms)
+            .await
+            .unwrap();
+        let link = async || {
+            pg_inbox::link_contact_phone_on(
+                &f.pg,
+                &f.db,
+                f.owner,
+                sms.conversation_id,
+                &contact.email,
+            )
+            .await
+        };
+        let reply = pg_inbox::queue_social_reply_on(
+            &f.pg,
+            &f.db,
+            f.owner,
+            sms.conversation_id,
+            "Hello",
+            "public",
+        );
+        assert!(matches!(reply.await, Err(InboxError::Denied)));
+        crate::test_support::hide_table(&f.pg, "person_phone").await;
+        assert!(matches!(link().await, Err(InboxError::Db(_))));
+        crate::test_support::restore_table(&f.pg, "person_phone").await;
+        crate::test_support::refuse_writes(&f.pg, "person_phone").await;
+        assert!(matches!(link().await, Err(InboxError::Db(_))));
+        persons::set_phone(&f.db, contact.id, Some("+17025550140"))
+            .await
+            .unwrap();
+        assert!(matches!(link().await, Err(InboxError::Db(_))));
+        let linked: Option<Uuid> =
+            sqlx::query_scalar("SELECT person_id FROM inbox_conversation WHERE id=$1")
+                .bind(sms.conversation_id)
+                .fetch_one(f.pg.pool())
+                .await
+                .unwrap();
+        assert_eq!(linked, None);
+        crate::test_support::accept_writes(&f.pg, "person_phone").await;
+        link().await.unwrap();
+    })
+    .await;
+}

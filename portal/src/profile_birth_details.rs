@@ -153,7 +153,7 @@ mod tests {
     /// Only Vesta's browser session reaches the store; each outcome returns to the matching profile.
     #[tokio::test]
     async fn the_doors_save_and_remove_only_on_vesta_for_the_signed_person() {
-        store::test_support::with_native_application_fixture(|db, _| async move {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
             let person = store::test_support::ensure_person(
                 &db,
                 &store::persons::NewPerson::with_role(
@@ -212,6 +212,23 @@ mod tests {
                 assert_eq!(
                     location(&removed),
                     "/portal/profile?birth_details=removed#birth-details"
+                );
+                let unsigned = remove(
+                    State(state.clone()),
+                    session(None, store::persons::Role::Client),
+                )
+                .await;
+                assert_eq!(unsigned.status(), StatusCode::FORBIDDEN);
+                store::test_support::hide_table(&pg, "person_birth_details").await;
+                let lost = remove(
+                    State(state.clone()),
+                    session(Some(person.id), store::persons::Role::Client),
+                )
+                .await;
+                store::test_support::restore_table(&pg, "person_birth_details").await;
+                assert_eq!(
+                    location(&lost),
+                    "/portal/profile?birth_details=unavailable#birth-details"
                 );
                 let unknown = save(
                     State(state.clone()),

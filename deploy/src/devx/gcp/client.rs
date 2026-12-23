@@ -680,4 +680,16 @@ mod tests {
         assert!(error.starts_with("shell command failed: navigator-absent-program apply"));
         assert!(!error.contains("synthetic"));
     }
+
+    /// A program that stops reading its input fails the step; its input may
+    /// carry a credential, so the error never repeats it.
+    #[tokio::test]
+    async fn a_program_that_closes_its_input_early_is_an_error_without_the_input() {
+        let client = GcpClient::new(Arc::new(StaticToken("t".into())));
+        let input = "synthetic".repeat(200_000);
+        let refused = client.shell_out_with_stdin("true", &[], Some(&input)).await;
+        let message = refused.expect_err("the write fails").to_string();
+        assert!(message.contains("write stdin"));
+        assert!(!message.contains("synthetic"));
+    }
 }

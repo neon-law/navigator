@@ -276,6 +276,28 @@ pub mod derive {
             assert!(!view.contingent);
             assert!(view.bars.is_empty());
         }
+
+        /// The source of the odds is stated as recorded, never as a lawyer's own estimate.
+        #[test]
+        fn each_odds_source_has_its_own_label_and_no_odds_has_none() {
+            use super::{source_label, OddsSource};
+            assert_eq!(
+                source_label(Some(OddsSource::StageDefault)),
+                "Stage default"
+            );
+            assert_eq!(source_label(Some(OddsSource::Actual)), "Actual outcome");
+            assert_eq!(source_label(None), "");
+        }
+
+        #[test]
+        fn the_estimate_shows_the_day_it_was_recorded() {
+            let MatterProjection::Contingent(mut projection) = worked_example() else {
+                unreachable!()
+            };
+            projection.estimate_recorded_at = Some("2026-11-01T18:30:00Z".parse().unwrap());
+            let view = view(&MatterProjection::Contingent(projection));
+            assert_eq!(view.estimated_on.as_deref(), Some("2026-11-01"));
+        }
     }
 }
 

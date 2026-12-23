@@ -1514,4 +1514,12 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, VertexError::InvalidModelOutput));
     }
+
+    #[test]
+    fn a_model_url_without_an_override_uses_the_regional_host() {
+        assert_eq!(
+            model_url(None, "sample", "us-west4", "google", "gemini-test", "predict"),
+            "https://us-west4-aiplatform.googleapis.com/v1/projects/sample/locations/us-west4/publishers/google/models/gemini-test:predict"
+        );
+    }
 }

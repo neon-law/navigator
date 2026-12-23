@@ -73,4 +73,12 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].line, 1);
     }
+
+    #[test]
+    fn a_tilde_fence_needs_a_language_too() {
+        assert_eq!(M040FencedCodeLanguage.lint(&f("~~~\nx\n~~~\n")).len(), 1);
+        assert!(M040FencedCodeLanguage
+            .lint(&f("~~~text\nx\n~~~\n"))
+            .is_empty());
+    }
 }

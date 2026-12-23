@@ -875,4 +875,31 @@ mod tests {
             );
         }
     }
+
+    /// The fallback finds the arming run among the other workflows on the same commit.
+    #[tokio::test]
+    async fn the_fallback_reads_the_automerge_run_among_other_workflows() {
+        let server = MockServer::start().await;
+        let run = |path: &str| {
+            serde_json::json!({"path": path, "status": "completed", "conclusion": "failure",
+                "html_url": "https://ci.example.test/1"})
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO}/actions/runs")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "workflow_runs": [run(".github/workflows/ci.yml"), run(AUTOMERGE_WORKFLOW_PATH)],
+            })))
+            .mount(&server)
+            .await;
+        let client = GitHubClient::for_test(&server.uri(), REPO);
+        let found = automerge_run_diagnosis(&client, HEAD).await;
+        let expected = WorkflowRun {
+            path: AUTOMERGE_WORKFLOW_PATH.into(),
+            status: "completed".into(),
+            conclusion: Some("failure".into()),
+            html_url: "https://ci.example.test/1".into(),
+        };
+        assert_eq!(found, describe_automerge_run(Some(&expected)));
+        assert_ne!(found, describe_automerge_run(None));
+    }
 }

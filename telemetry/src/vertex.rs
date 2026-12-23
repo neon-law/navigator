@@ -157,4 +157,21 @@ mod tests {
         );
         assert_eq!(super::model_label("Synthetic model"), "other");
     }
+
+    #[test]
+    fn each_failure_has_its_own_label() {
+        use super::Failure;
+        let labels: std::collections::BTreeSet<_> = [
+            Failure::Configuration,
+            Failure::Authentication,
+            Failure::Retryable,
+            Failure::Transport,
+            Failure::InvalidResponse,
+            Failure::InvalidModelOutput,
+        ]
+        .into_iter()
+        .map(Failure::label)
+        .collect();
+        assert_eq!(labels.len(), 6);
+    }
 }

@@ -108,4 +108,13 @@ mod tests {
     fn ignores_a_template_without_origin_url() {
         assert!(lint("templates/notations/neon_law/mutual_nda.md", "title: T").is_empty());
     }
+
+    #[test]
+    fn a_page_without_frontmatter_declares_no_origin() {
+        let page = SourceFile {
+            path: PathBuf::from("templates/letter.md"),
+            contents: "origin_url: https://example.test\n".into(),
+        };
+        assert!(F128OriginUrlOnlyOnForms.lint(&page).is_empty());
+    }
 }

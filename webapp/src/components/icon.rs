@@ -454,4 +454,10 @@ mod tests {
             Some(IconName::LibraScales)
         );
     }
+
+    #[test]
+    fn a_folder_and_a_journal_are_named_in_the_catalog() {
+        assert_eq!(IconName::Folder.glyph(), "folder");
+        assert_eq!(IconName::JournalText.glyph(), "journal-text");
+    }
 }

@@ -122,4 +122,13 @@ mod tests {
         assert!(registered_court("ecf-cand", "cand.uscourts.gov.example.test").is_none());
         assert!(registered_court("reporter", "cand.uscourts.gov").is_none());
     }
+
+    /// Without a readable notice body, the subject names the case.
+    #[test]
+    fn an_unreadable_notice_takes_its_case_number_from_the_subject() {
+        let subject = "Activity in Case 0:00-cv-00001-ABC Synthetic filing";
+        let sender = ["ecf-cand", "cand.uscourts.gov"].join("@");
+        let read = notice(&sender, subject, "").unwrap();
+        assert_eq!(read.docket_number.as_deref(), Some("0:00-cv-00001-ABC"));
+    }
 }

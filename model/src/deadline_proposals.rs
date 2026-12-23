@@ -796,4 +796,49 @@ mod tests {
             "record the reviewed authorization for remote appearance"
         );
     }
+
+    #[test]
+    fn a_calculated_date_cites_a_rule_and_never_sets_a_trial_day() {
+        let page = |role: &str| {
+            json!({
+                "role":role, "id":Uuid::from_u128(1), "sha256_hex":"ab".repeat(32),
+                "page":1, "rects":[{"x":0.1,"y":0.1,"width":0.7,"height":0.2}]
+            })
+        };
+        let calculated = |kind: &str, category: &str| {
+            serde_json::from_value::<Draft>(json!({
+                "kind":"calculated", "title":"File response", "timezone":"UTC",
+                "due_on":"2030-07-16", "category":category,
+                "calculation":{
+                    "trigger":"Service", "trigger_on":"2030-06-25", "offset_days":21,
+                    "counting_basis":"calendar_days", "authority_kind":kind
+                },
+                "evidence":[page("trigger"),page("authority")]
+            }))
+            .unwrap()
+            .reviewed_due()
+        };
+        assert!(calculated("court_rule", "court").is_ok());
+        assert!(calculated("court_order", "court").is_err());
+        assert!(calculated("court_rule", "trial_day")
+            .unwrap_err()
+            .contains("filed order or stipulation"));
+    }
+
+    #[test]
+    fn mixed_hearing_settings_name_no_single_source() {
+        let setting = |roles: [&str; 2]| {
+            let evidence = roles.map(|role| json!({"role":role,"id":Uuid::from_u128(1),"sha256_hex":"ab".repeat(32),"page":1}));
+            serde_json::from_value::<Draft>(json!({
+                "kind":"court_setting","title":"Hearing","timezone":"UTC","evidence":evidence
+            }))
+            .unwrap()
+            .hearing_setting_role()
+        };
+        assert_eq!(
+            setting(["hearing_notice", "hearing_notice"]),
+            Some(Role::HearingNotice)
+        );
+        assert_eq!(setting(["hearing_notice", "court_calendar"]), None);
+    }
 }

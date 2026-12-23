@@ -104,4 +104,10 @@ mod tests {
             .lint(&f("1. a\n99999999999. b\n2. c\n"))
             .is_empty());
     }
+
+    #[test]
+    fn a_list_that_starts_at_a_later_number_counts_up_from_it() {
+        assert!(M029OLPrefix.lint(&f("4. a\n5. b\n6. c\n")).is_empty());
+        assert_eq!(M029OLPrefix.lint(&f("4. a\n9. b\n")).len(), 1);
+    }
 }

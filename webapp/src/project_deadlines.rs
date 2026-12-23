@@ -978,4 +978,10 @@ mod tests {
             assert!(all_day.time.is_empty());
         }
     }
+
+    #[test]
+    fn an_unknown_role_or_authority_reads_plainly() {
+        assert_eq!(role_label("clerk"), "Deadline");
+        assert_eq!(authority_kind_label("rumor"), "Unstated authority");
+    }
 }

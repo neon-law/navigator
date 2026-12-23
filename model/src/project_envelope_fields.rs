@@ -359,4 +359,22 @@ mod tests {
             Kind::Text.docusign_collection()
         );
     }
+
+    #[test]
+    fn a_placed_field_stays_on_the_packets_pages_and_an_unplaced_one_has_no_coordinates() {
+        let mut fields = serde_yaml::from_str::<FieldSpec>(
+            "fields:\n  - {role: applicant, kind: text, label: note, position: {page: 2, x: 1, y: 2}}\n",
+        )
+        .unwrap()
+        .fields;
+        assert_eq!(validate(&fields, 2, |_| true), Ok(()));
+        assert!(validate(&fields, 1, |_| true)
+            .unwrap_err()
+            .contains("outside the packet's page range"));
+        assert!(fields[0].docusign().get("pageNumber").is_some());
+        fields[0].position = None;
+        let tab = fields[0].docusign();
+        assert!(tab.get("pageNumber").is_none());
+        assert_eq!(tab["tabLabel"], "note");
+    }
 }

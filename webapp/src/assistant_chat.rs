@@ -379,3 +379,46 @@ fn ChatConversation(view: ChatView, active: ChatLabel) -> Element {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The chat page exists only for a signed-in Client; anyone else gets an empty 404 page.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn only_a_client_finds_the_chat_page() {
+        use crate::workspace_agenda::server_harness::serve;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (_, lawyer) = store::test_support::seed_firm_with_new_brand(&db, "chat-page").await;
+            sqlx::query("UPDATE person SET role = 'lawyer' WHERE id = $1")
+                .bind(lawyer)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            for person in [None, Some(lawyer)] {
+                let view = serve(
+                    crate::people::ViewerRole::Client,
+                    person,
+                    "",
+                    db.clone(),
+                    load_assistant_chat(),
+                )
+                .await
+                .unwrap();
+                assert!(!view.found && view.disclaimer.is_empty());
+            }
+        })
+        .await;
+    }
+
+    /// Debug output of the panel names it and leaves the session token out.
+    #[test]
+    fn the_panels_debug_output_carries_no_session_value() {
+        let panel = ChatPanelData {
+            csrf: "synthetic-value".into(),
+            ..ChatPanelData::default()
+        };
+        assert_eq!(format!("{panel:?}"), "ChatPanelData { .. }");
+    }
+}

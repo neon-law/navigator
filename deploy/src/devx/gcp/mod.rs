@@ -2008,4 +2008,31 @@ mod tests {
             "DEPLOY.md must not regress the completed substrates, DNS cutover, or staging rollout",
         );
     }
+
+    /// A named archive bucket is created, gets its lifecycle, and is the bucket
+    /// the runtime identity is granted; an unnamed one is not created.
+    #[tokio::test]
+    async fn an_archive_bucket_is_provisioned_only_when_it_is_named() {
+        for named in [true, false] {
+            let client = offline_dry_run_client();
+            let config = super::SetupConfig {
+                archives_bucket: named.then(|| "example-archives".to_owned()),
+                public_base_url: Some("https://www.example.test".into()),
+                ..super::SetupConfig::default()
+            };
+            super::run(&client, "example-deploy", &config)
+                .await
+                .unwrap();
+            let calls = client.recorded_calls();
+            let touched = calls.iter().any(|call| {
+                call.url.contains("example-archives")
+                    || call
+                        .body
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("example-archives")
+            });
+            assert_eq!(touched, named);
+        }
+    }
 }

@@ -270,4 +270,46 @@ mod server_tests {
             ChartBirthSource::ProfileMissing | ChartBirthSource::ProfileUnavailable
         ));
     }
+
+    /// The Vesta page follows the profile: missing until birth details are saved, and unavailable when unreadable.
+    #[tokio::test]
+    async fn the_vesta_page_follows_the_saved_birth_details() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let person = store::test_support::dri_person(&db).await;
+            let source = || {
+                let db = db.clone();
+                async move {
+                    serve_at(
+                        VESTA_CHART_PATH,
+                        BirthDetailsPerson(Some(person)),
+                        ViewerRole::Client,
+                        Some(person),
+                        db,
+                        get_personal_chart(),
+                    )
+                    .await
+                    .unwrap()
+                    .birth_source
+                }
+            };
+            assert!(source().await == ChartBirthSource::ProfileMissing);
+            store::person_birth_details::save(
+                &pg,
+                person,
+                &store::person_birth_details::BirthDetails {
+                    birth_date: "2000-01-01".parse().unwrap(),
+                    birth_time: "12:00:00".parse().unwrap(),
+                    city: "Sample City".into(),
+                    country: "NZ".into(),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(source().await == ChartBirthSource::ProfileSaved);
+            store::test_support::hide_table(&pg, "person_birth_details").await;
+            assert!(source().await == ChartBirthSource::ProfileUnavailable);
+            store::test_support::restore_table(&pg, "person_birth_details").await;
+        })
+        .await;
+    }
 }

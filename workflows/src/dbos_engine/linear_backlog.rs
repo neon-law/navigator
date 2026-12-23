@@ -851,4 +851,34 @@ mod tests {
         })
         .await;
     }
+
+    #[test]
+    fn a_destination_must_be_a_channel_id_with_its_own_key() {
+        let context = |channel: Option<&'static str>, key: Option<&'static str>| {
+            Context::from_lookup(
+                Arc::new(crate::CapturingSlackBot::new()),
+                move |name| match name {
+                    CHANNEL => channel.map(str::to_owned),
+                    API_KEY => key.map(str::to_owned),
+                    _ => None,
+                },
+            )
+        };
+        assert!(context(None, Some("synthetic")).unwrap().is_none());
+        assert!(context(Some(" "), None).unwrap().is_none());
+        for name in ["#backlog", "C01backlog"] {
+            assert!(matches!(
+                context(Some(name), Some("synthetic")),
+                Err(super::super::SettingsError::Invalid(CHANNEL))
+            ));
+        }
+        assert!(matches!(
+            context(Some("C012BACKLOG"), None),
+            Err(super::super::SettingsError::Missing(API_KEY))
+        ));
+        assert!(matches!(
+            context(Some("C012BACKLOG"), Some("line\nbreak")),
+            Err(super::super::SettingsError::Invalid(API_KEY))
+        ));
+    }
 }

@@ -330,4 +330,31 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn a_publication_result_is_named_as_one() {
+        let mut notice = identity();
+        notice.event = PostNoticeEvent::PublicationResult;
+        let text = notice.render_notice("https://navigator.example").unwrap();
+        assert!(text.starts_with("Post publication result recorded."));
+        assert_eq!(notice.render_notice("not an origin"), None);
+    }
+
+    #[test]
+    fn a_refused_or_rate_limited_attempt_is_not_reconciled() {
+        let classify =
+            |error: SlackBotError| classify_post_notice_attempt("CPRODUCTION", &Err(error));
+        assert_eq!(
+            classify(SlackBotError::RateLimited {
+                retry_after_seconds: Some(9)
+            }),
+            PostNoticeAttempt::RetryAfterRateLimit { seconds: Some(9) }
+        );
+        for refused in [
+            SlackBotError::HttpStatus(403),
+            SlackBotError::Api("channel_not_found".into()),
+        ] {
+            assert_eq!(classify(refused), PostNoticeAttempt::Rejected);
+        }
+    }
 }

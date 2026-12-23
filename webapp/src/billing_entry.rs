@@ -415,4 +415,20 @@ mod tests {
         assert!(html.contains("drawer bulk priced"));
         assert!(html.contains("data-priceable=\"true\""));
     }
+
+    #[test]
+    fn a_day_is_named_by_how_recent_it_is() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+        let before = |days| day_label(today, today - chrono::Days::new(days));
+        assert_eq!(before(0), "Today");
+        assert_eq!(before(1), "Yesterday");
+        assert_eq!(before(2), "Sat, Feb 28");
+    }
+
+    /// Nobody signed in is principal of no Firm, so no Brand's rates open to them.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn no_signed_in_person_is_principal_of_no_firm() {
+        assert!(principal_firms(None).await.is_empty());
+    }
 }

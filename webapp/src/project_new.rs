@@ -1038,6 +1038,12 @@ mod tests {
             assert_eq!(checked.conflict_hits[0].code, matter.code);
             let blank = load(ViewerRole::Admin, "conflict=%20").await.unwrap();
             assert!(blank.found && blank.conflict_hits.is_empty());
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            for table in ["entity", "person", "entity_type", "jurisdiction"] {
+                store::test_support::hide_table(&pg, table).await;
+                assert!(load(ViewerRole::Admin, "").await.is_err());
+                store::test_support::restore_table(&pg, table).await;
+            }
         })
         .await;
     }

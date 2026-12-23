@@ -1090,6 +1090,38 @@ pub mod derive {
             );
         }
 
+        /// A signed line, an unnamed signer, and a submission step the workflow has not reached each read in words.
+        #[test]
+        fn a_signed_deliverable_an_unnamed_signer_and_an_unreached_filing_read_plainly() {
+            use store::signatures::SignatureState;
+            let mut deal = agreement("client_signature");
+            deal.workflow = vec!["client_signature".into(), "mailroom_send".into()];
+            let mut unnamed = signature(SignatureState::Completed);
+            unnamed.field = None;
+            deal.signatures = vec![unnamed];
+            let lines = checklist(&[&deal], "m", true);
+            assert_eq!((lines[0].status.as_str(), lines[0].done), ("Signed", true));
+            assert_eq!(signatures(&[&deal])[0].signatory, "Signer");
+            assert_eq!(requirements(&[&deal])[0].status, "Not started");
+        }
+
+        /// A revision with no file name is called by its document's name.
+        #[test]
+        fn nameless_revisions_are_called_by_their_document() {
+            let revision = || {
+                serde_json::from_value::<store::assets::Asset>(serde_json::json!({
+                    "id": uuid::Uuid::now_v7(), "storage_key": "assets/test",
+                    "content_type": "application/pdf", "byte_size": 1, "sha256_hex": "",
+                    "slug": "side-letter", "visibility": "firm",
+                    "inserted_at": "2026-03-05T20:00:00Z", "updated_at": "2026-03-05T20:00:00Z",
+                }))
+                .unwrap()
+            };
+            let shown = redlines(&[revision(), revision()], true);
+            assert_eq!(shown[0].document, "side-letter");
+            assert_eq!(shown[0].revisions[1].label, "side-letter");
+        }
+
         #[test]
         fn a_client_sees_only_published_client_revisions() {
             let revision = |name: &str, published: bool, visibility: &str| store::assets::Asset {

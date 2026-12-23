@@ -157,4 +157,43 @@ mod tests {
         })
         .await;
     }
+
+    /// A note the store refuses returns to the tab with a flash, and nothing
+    /// is recorded.
+    #[tokio::test]
+    async fn a_note_the_store_refuses_is_flashed_and_not_recorded() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Noted matter",
+                "note-lawyer@example.test",
+            )
+            .await;
+            let add = |body: &str| {
+                create(
+                    State(db.clone()),
+                    Some(Extension(session.clone())),
+                    Path(project.code.clone()),
+                    Form(NoteForm { body: body.into() }),
+                )
+            };
+            store::test_support::refuse_writes(&pg, "communication").await;
+            let refused = add("Synthetic note").await;
+            store::test_support::accept_writes(&pg, "communication").await;
+            let location = refused.headers()[axum::http::header::LOCATION].to_str();
+            assert!(location.unwrap().contains("error="));
+            let count = async || {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM communication")
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(count().await, 0);
+            let added = add("Synthetic note").await;
+            let location = added.headers()[axum::http::header::LOCATION].to_str();
+            assert!(!location.unwrap().contains("error="));
+            assert_eq!(count().await, 1);
+        })
+        .await;
+    }
 }
