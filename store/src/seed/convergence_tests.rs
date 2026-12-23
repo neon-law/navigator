@@ -203,6 +203,9 @@ async fn intake_grants_wait_for_their_person_and_surface_a_refused_write() {
             "UPDATE person SET email='former-bot@example.com' WHERE email='jev-e2e-bot@neonlaw.com'",
         )
         .await;
+        // The seed finds a Person by any mailbox they hold, so the bot is
+        // absent only once its claim on the seeded address is gone too.
+        execute(&pg, "DELETE FROM person_mailbox WHERE id='jev-e2e-bot@neonlaw.com'").await;
         seed_e2e_bot_intake_access(&db).await.unwrap();
         assert_eq!(count(&pg, granted).await, 1);
     })
