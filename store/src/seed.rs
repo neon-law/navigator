@@ -1156,7 +1156,7 @@ async fn reconcile_person_project_roles(
         let key = format!("{} / {}", rec.person.email, rec.project.code);
         let refused_key = key.clone();
         async {
-        let person = crate::persons::find_by_email_ci(application_store, &rec.person.email)
+        let person = crate::persons::find_by_any_email(application_store, &rec.person.email)
             .await?
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -1241,7 +1241,7 @@ async fn reconcile_person_entity_roles(
         let key = format!("{} / {} / {}", rec.person.email, rec.entity.name, rec.role);
         let refused_key = key.clone();
         async {
-            let person = crate::persons::find_by_email_ci(application_store, &rec.person.email)
+            let person = crate::persons::find_by_any_email(application_store, &rec.person.email)
                 .await?
                 .ok_or_else(|| {
                     anyhow::anyhow!(
@@ -1320,7 +1320,7 @@ async fn reconcile_relationship_logs(
         let key = format!("{} / {} / {}", rec.subject.email, rec.action, rec.detail);
         let refused_key = key.clone();
         async {
-            let person = crate::persons::find_by_email_ci(application_store, &rec.subject.email)
+            let person = crate::persons::find_by_any_email(application_store, &rec.subject.email)
                 .await?
                 .ok_or_else(|| {
                     anyhow::anyhow!(
@@ -1494,7 +1494,7 @@ async fn resolve_reference_party(
     match (person, entity) {
         (Some(person), _) => {
             let email = person.email.trim().to_string();
-            match crate::persons::find_by_email_ci(application_store, &email).await? {
+            match crate::persons::find_by_any_email(application_store, &email).await? {
                 Some(existing) => Ok(Some(crate::project_references::Party::person(existing.id))),
                 None if dry_run => Ok(None),
                 None => {
@@ -1603,7 +1603,7 @@ async fn reconcile_addresses(
                 ..Default::default()
             };
             let (owner, addresses) = if let Some(person) = rec.person {
-                let found = crate::persons::find_by_email_ci(application_store, &person.email)
+                let found = crate::persons::find_by_any_email(application_store, &person.email)
                     .await?
                     .ok_or_else(|| {
                         anyhow::anyhow!(
@@ -2478,7 +2478,7 @@ async fn ensure_dev_person(
     email: &str,
     role: crate::persons::Role,
 ) -> anyhow::Result<Uuid> {
-    let existing = crate::persons::find_by_email_ci(application_store, email).await?;
+    let existing = crate::persons::find_by_any_email(application_store, email).await?;
     let row = crate::persons::find_or_create(
         application_store,
         &crate::persons::NewPerson::with_role(name, email, role),
@@ -2988,7 +2988,7 @@ async fn seed_credentials(
 ) -> anyhow::Result<()> {
     for rec in parse::<CredentialRec>(canonical::CREDENTIAL, "Credential.yaml")? {
         let Some(p) =
-            crate::persons::find_by_email_ci(application_store, &rec.person.email).await?
+            crate::persons::find_by_any_email(application_store, &rec.person.email).await?
         else {
             continue;
         };
@@ -3486,7 +3486,7 @@ async fn ensure_seeded_firm(
     if let Some(firm) = crate::firms::find_by_entity_id(application_store, entity.id).await? {
         return Ok(firm);
     }
-    let admin_dri = crate::persons::find_by_email_ci(application_store, INITIAL_ADMIN_DRI_EMAIL)
+    let admin_dri = crate::persons::find_by_any_email(application_store, INITIAL_ADMIN_DRI_EMAIL)
         .await?
         .ok_or_else(|| {
             anyhow::anyhow!(
@@ -3730,7 +3730,7 @@ async fn seed_fixture_intake_access(application_store: &ApplicationStore) -> any
         return Ok(());
     };
     let Some(lawyer) =
-        crate::persons::find_by_email_ci(application_store, "lawyer@neonlaw.com").await?
+        crate::persons::find_by_any_email(application_store, "lawyer@neonlaw.com").await?
     else {
         return Ok(());
     };
@@ -3760,7 +3760,7 @@ async fn seed_e2e_bot_intake_access(application_store: &ApplicationStore) -> any
     let Some(firm) = crate::firms::find_by_entity_id(application_store, entity.id).await? else {
         return Ok(());
     };
-    let Some(bot) = crate::persons::find_by_email_ci(application_store, E2E_BOT_EMAIL).await?
+    let Some(bot) = crate::persons::find_by_any_email(application_store, E2E_BOT_EMAIL).await?
     else {
         return Ok(());
     };
@@ -3929,7 +3929,7 @@ async fn seed_persons(
         );
         let email = rec.email.clone();
         let wanted_phones = rec.wanted_phones()?;
-        let before = crate::persons::find_by_email_ci(application_store, &email).await?;
+        let before = crate::persons::find_by_any_email(application_store, &email).await?;
         let person = crate::persons::find_or_create(
             application_store,
             &crate::persons::NewPerson {
@@ -3973,7 +3973,7 @@ async fn seed_testimonials(
             continue;
         };
         let Some(person) =
-            crate::persons::find_by_email_ci(application_store, &rec.person.email).await?
+            crate::persons::find_by_any_email(application_store, &rec.person.email).await?
         else {
             continue;
         };
@@ -4071,7 +4071,7 @@ async fn seed_user_roles(
         let requested = parse_role_token(&rec.role);
         require_firm_domain(&rec.person.email, requested)?;
         let Some(p) =
-            crate::persons::find_by_email_ci(application_store, &rec.person.email).await?
+            crate::persons::find_by_any_email(application_store, &rec.person.email).await?
         else {
             continue;
         };
@@ -4505,7 +4505,7 @@ async fn seed_answers(
             continue;
         };
         let Some(p) =
-            crate::persons::find_by_email_ci(application_store, &rec.person_email).await?
+            crate::persons::find_by_any_email(application_store, &rec.person_email).await?
         else {
             continue;
         };
@@ -4541,7 +4541,7 @@ async fn seed_person_entity_roles(
     for rec in parse::<PersonEntityRoleRec>(canonical::PERSON_ENTITY_ROLE, "PersonEntityRole.yaml")?
     {
         let Some(p) =
-            crate::persons::find_by_email_ci(application_store, &rec.person.email).await?
+            crate::persons::find_by_any_email(application_store, &rec.person.email).await?
         else {
             continue;
         };
@@ -4582,7 +4582,7 @@ async fn seed_person_project_roles(
         "sample/PersonProjectRole.yaml",
     )? {
         let Some(p) =
-            crate::persons::find_by_email_ci(application_store, &rec.person.email).await?
+            crate::persons::find_by_any_email(application_store, &rec.person.email).await?
         else {
             continue;
         };
@@ -8986,6 +8986,47 @@ records:
                 .expect("delete-your-data brand");
             assert_eq!(dyd.typeface.as_deref(), Some("plus-jakarta-sans"));
             assert_eq!(dyd.primary_color.as_deref(), Some("#b91c1c"));
+        })
+        .await;
+    }
+
+    /// A lawyer who moves their primary address keeps the seeded one as an
+    /// alias; the next boot must find them by it rather than refuse to start.
+    #[tokio::test]
+    async fn seed_is_idempotent_when_a_seeded_email_is_only_an_alias() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            seed_canonical(&application_store, &fs_storage().await)
+                .await
+                .expect("initial seed");
+            let nick = persons::find_by_email_ci(&application_store, "nick@neonlaw.com")
+                .await
+                .unwrap()
+                .expect("nick exists");
+            persons::edit(
+                &application_store,
+                nick.id,
+                &crate::persons::PersonEdit {
+                    email: Some("moved@example.test".into()),
+                    ..crate::persons::PersonEdit::default()
+                },
+            )
+            .await
+            .expect("move Nick's primary address");
+            persons::add_alias(&application_store, nick.id, "nick@neonlaw.com")
+                .await
+                .expect("keep the seeded address as an alias");
+
+            let rerun = seed_canonical(&application_store, &fs_storage().await)
+                .await
+                .expect("re-seeding must resolve a seeded address held as an alias");
+            assert_eq!(rerun.persons_inserted, 0);
+            let holder = persons::find_by_any_email(&application_store, "nick@neonlaw.com")
+                .await
+                .unwrap()
+                .expect("the alias still resolves");
+            assert_eq!(holder.id, nick.id);
+            assert_eq!(holder.email, "moved@example.test");
         })
         .await;
     }

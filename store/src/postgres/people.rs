@@ -1146,21 +1146,30 @@ pub(crate) async fn create_with_origin(
     Ok(row)
 }
 
+/// The Person `email` belongs to: its primary holder, or else the Person
+/// holding it as a `person_mailbox` alias.
+async fn by_mailbox(pg: &PostgresDb, email: &str) -> Result<Option<Person>, PersonError> {
+    if let Some(row) = by_email(pg, email).await? {
+        return Ok(Some(row));
+    }
+    match mailbox_holder(pg, email.trim()).await? {
+        Some(id) => by_id(pg, id).await,
+        None => Ok(None),
+    }
+}
+
 pub(crate) async fn find_or_create(
     pg: &PostgresDb,
     db: &ApplicationStore,
     input: &NewPerson,
 ) -> Result<Person, PersonError> {
-    if let Some(row) = by_email(pg, &input.email).await? {
+    if let Some(row) = by_mailbox(pg, &input.email).await? {
         return Ok(row);
     }
     match create(pg, db, input).await {
-        Err(PersonError::EmailTaken) => {
-            let row = by_email(pg, &input.email)
-                .await?
-                .ok_or(PersonError::WriteReturnedNothing)?;
-            Ok(row)
-        }
+        Err(PersonError::EmailTaken) => by_mailbox(pg, &input.email)
+            .await?
+            .ok_or(PersonError::WriteReturnedNothing),
         result => result,
     }
 }
