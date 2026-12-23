@@ -43,14 +43,14 @@ use crate::components::{
     FooterSocialLink, FormCard, GitHubStars, Hero, HeroAlign, HeroLevel, Honeypot, Icon, IconName,
     LawyerPortalBreadcrumb, LegalBlueprintDisclaimer, LocalTime, NavigatorDestination,
     NavigatorFooter, NavigatorFooterLink, NavigatorNavbar, NavigatorShell, NotationDocument,
-    NotationDocumentData, OpenTermLink, Pagination, Panel, PeopleListInputs, PersonChoice,
-    PersonPicker, PricingCard, PricingSection, Progress, PublicShell, QuestionStage, RowActions,
-    RunParagraph, SampleMattersBanner, SealRole, SealSigner, SealState, Separator,
-    SeparatorOrientation, SignatureSeal, SignatureSealData, SiteFooterLegal, SiteHeader,
-    SiteNavLink, SocialMeta, SortState, Stage, StageWidth, StarRepoButton, StatEntry, StatGrid,
-    StatusCell, StatusStrip, StepMeta, Stepper, StepperPanel, Tab, Tabs, TestimonialCard,
-    TestimonialCards, TestimonialSection, Toast, ToastTone, ToggleGroup, ToggleOption,
-    THEME_STYLESHEET_HREF,
+    NotationDocumentData, OpenTermLink, Pagination, PaidInto, PaidIntoChip, PaidIntoPath, Panel,
+    PeopleListInputs, PersonChoice, PersonPicker, PricingCard, PricingSection, Progress,
+    PublicShell, QuestionStage, RowActions, RunParagraph, SampleMattersBanner, SealRole,
+    SealSigner, SealState, Separator, SeparatorOrientation, SignatureSeal, SignatureSealData,
+    SiteFooterLegal, SiteHeader, SiteNavLink, SocialMeta, SortState, Stage, StageWidth,
+    StarRepoButton, StatEntry, StatGrid, StatusCell, StatusStrip, StepMeta, Stepper, StepperPanel,
+    Tab, Tabs, TestimonialCard, TestimonialCards, TestimonialSection, Toast, ToastTone,
+    ToggleGroup, ToggleOption, THEME_STYLESHEET_HREF,
 };
 // The vendor marks come from their own module rather than the theme root: they
 // are the one component whose colours are a third party's rather than the
@@ -2007,6 +2007,12 @@ fn MatterPrimitivesShowcase() -> Element {
                 Badge { tone: BadgeTone::Blocked, "Blocked" }
                 " "
                 Badge { tone: BadgeTone::Source, "Source" }
+            }
+            PaidIntoPath { account: PaidInto::trust(Some("NV")), total: "$495.00".to_string() }
+            p {
+                PaidIntoChip { account: PaidInto::trust(Some("NV")) }
+                " "
+                PaidIntoChip { account: PaidInto::Operating }
             }
             Panel {
                 id: "design-next-steps".to_string(),

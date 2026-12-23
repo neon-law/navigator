@@ -5,6 +5,7 @@
 //! pending Matter Billing Batches, and Attorney Rates. Actions on one matter (generating or sending an invoice,
 //! recording a payment, filing a legal plan claim, setting a rate) stay on that matter's Finances tab, which every
 //! row links to.
+use crate::components::{PaidInto, PaidIntoChip};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -538,6 +539,7 @@ struct InvoiceRow {
     balance_cents: i64,
     /// `draft`, `sent`, `partial`, `paid`, `overdue`, `void` or `uncollectible`.
     status: String,
+    paid_into: Option<PaidInto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -547,6 +549,7 @@ struct DraftRow {
     entries: usize,
     total_cents: i64,
     due: chrono::NaiveDate,
+    paid_into: PaidInto,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -599,6 +602,11 @@ pub async fn get_billing_invoices() -> Result<InvoicesView, ServerFnError> {
                 entries: batch.entry_ids.len(),
                 total_cents: batch.total_cents,
                 due: batch.due_date,
+                paid_into: if batch.stripe_iolta {
+                    PaidInto::trust(batch.trust_state.as_deref())
+                } else {
+                    PaidInto::Operating
+                },
             });
         }
     }
@@ -608,6 +616,7 @@ pub async fn get_billing_invoices() -> Result<InvoicesView, ServerFnError> {
     let month_start = chrono::Datelike::with_day(&today, 1).unwrap_or(today);
     let mut collected = 0;
     let mut sent = Vec::new();
+    let mut routes = std::collections::HashMap::new();
     for invoice in &invoices {
         let Some(project) = by_id.get(&invoice.project_id) else {
             continue;
@@ -645,6 +654,12 @@ pub async fn get_billing_invoices() -> Result<InvoicesView, ServerFnError> {
             total_cents: invoice.amount_cents,
             balance_cents: balance,
             status: status.into(),
+            paid_into: PaidInto::of_invoice(
+                invoice,
+                routes
+                    .entry(project.firm_id)
+                    .or_insert_with(|| crate::project_billing::trust_routes(project.firm_id)),
+            ),
         });
     }
     sent.sort_by(|a, b| {
@@ -716,6 +731,14 @@ fn invoices_body(view: &InvoicesView) -> Element {
         .collect();
     let outstanding: i64 = open.iter().map(|i| i.balance_cents).sum();
     let overdue: Vec<_> = open.iter().filter(|i| i.status == "overdue").collect();
+    let mut accounts = std::collections::BTreeMap::new();
+    for invoice in &open {
+        if let Some(account) = &invoice.paid_into {
+            let (cents, count) = accounts.entry(account).or_insert((0i64, 0usize));
+            *cents += invoice.balance_cents;
+            *count += 1;
+        }
+    }
     let overdue_total: i64 = overdue.iter().map(|i| i.balance_cents).sum();
     let short = |d: Option<chrono::NaiveDate>| {
         d.map_or_else(|| "—".into(), |d| d.format("%b %-d").to_string())
@@ -738,14 +761,26 @@ fn invoices_body(view: &InvoicesView) -> Element {
             {tab_button("claims", "Legal plan claims", view.plans.len())}
         }
         if tab == "sent" {
+            if !accounts.is_empty() {
+                section { class: "paid-into-accounts", "aria-label": "Outstanding by account",
+                    for (account, (cents, count)) in accounts {
+                        div { class: "card stat",
+                            div { PaidIntoChip { account: account.clone() } }
+                            div { class: "v", "{dollars(cents)}" }
+                            div { class: "d", {format!("outstanding on {count} invoice{}", if count == 1 { "" } else { "s" })} }
+                        }
+                    }
+                }
+            }
             div { class: "card", table { class: "mtable",
-                thead { tr { th { "Invoice" } th { "Matter" } th { class: "hide-sm", "Issued" } th { class: "hide-sm", "Due" } th { class: "r", "Total" } th { class: "r hide-sm", "Balance" } th { class: "r", "Status" } } }
+                thead { tr { th { "Invoice" } th { "Matter" } th { "Paid into" } th { class: "hide-sm", "Issued" } th { class: "hide-sm", "Due" } th { class: "r", "Total" } th { class: "r hide-sm", "Balance" } th { class: "r", "Status" } } }
                 tbody {
-                    if view.sent.is_empty() { tr { td { colspan: 7, class: "muted", "No invoices sent yet." } } }
+                    if view.sent.is_empty() { tr { td { colspan: 8, class: "muted", "No invoices sent yet." } } }
                     for i in &view.sent {
                         tr { "data-href": "/app/projects/{i.code}/invoices",
                             "data-facts": crate::item_drawer::facts("Invoice", &i.reference, &[
                                 ("Matter", &i.matter),
+                                ("Paid into", &i.paid_into.as_ref().map_or_else(|| "Outside Stripe".to_owned(), PaidInto::name)),
                                 ("Issued", &short(i.issued)),
                                 ("Due", &short(i.due)),
                                 ("Total", &dollars_cents(i.total_cents)),
@@ -754,6 +789,7 @@ fn invoices_body(view: &InvoicesView) -> Element {
                             ], "Open matter invoices"),
                             td { a { href: "/app/projects/{i.code}/invoices", b { "{i.reference}" } } }
                             td { class: "mname", b { style: "font-weight:500", "{i.matter}" } }
+                            td { if let Some(account) = i.paid_into.clone() { PaidIntoChip { account } } else { "—" } }
                             td { class: "hide-sm", "{short(i.issued)}" }
                             td { class: "hide-sm", "{short(i.due)}" }
                             td { class: "r num", "{dollars_cents(i.total_cents)}" }
@@ -790,16 +826,18 @@ fn invoices_body(view: &InvoicesView) -> Element {
             div { class: "card",
                 div { class: "card-head", h2 { "Drafts" } span { class: "sub", "waiting to be sent" } }
                 table { class: "mtable",
-                    thead { tr { th { "Matter" } th { class: "r hide-sm", "Entries" } th { class: "r hide-sm", "Due" } th { class: "r", "Total" } th { class: "r", "Status" } } }
+                    thead { tr { th { "Matter" } th { "Paid into" } th { class: "r hide-sm", "Entries" } th { class: "r hide-sm", "Due" } th { class: "r", "Total" } th { class: "r", "Status" } } }
                     tbody {
                         for d in &view.drafts {
                             tr { "data-href": "/app/projects/{d.code}/invoices",
                                 "data-facts": crate::item_drawer::facts("Draft invoice", &d.matter, &[
+                                    ("Paid into", &d.paid_into.name()),
                                     ("Entries", &d.entries.to_string()),
                                     ("Due", &d.due.format("%B %-d, %Y").to_string()),
                                     ("Total", &dollars_cents(d.total_cents)),
                                 ], "Review and send"),
                                 td { class: "mname", a { href: "/app/projects/{d.code}/invoices", b { "{d.matter}" } span { "{d.code}" } } }
+                                td { PaidIntoChip { account: d.paid_into.clone() } }
                                 td { class: "r num hide-sm", "{d.entries}" }
                                 td { class: "r hide-sm", {d.due.format("%b %-d").to_string()} }
                                 td { class: "r num", b { "{dollars_cents(d.total_cents)}" } }
@@ -1580,7 +1618,8 @@ mod tests {
 
     #[test]
     fn invoices_total_outstanding_and_overdue_balances() {
-        let row = |status: &str, balance: i64| InvoiceRow {
+        let row = |status: &str, balance: i64, paid_into| InvoiceRow {
+            paid_into: Some(paid_into),
             reference: "INV-1".into(),
             code: "sample".into(),
             matter: "Sample".into(),
@@ -1594,7 +1633,11 @@ mod tests {
             common: common(),
             tab: "sent".into(),
             drafts: Vec::new(),
-            sent: vec![row("overdue", 20_000), row("sent", 30_000), row("paid", 0)],
+            sent: vec![
+                row("overdue", 20_000, PaidInto::trust(Some("CA"))),
+                row("sent", 30_000, PaidInto::Operating),
+                row("paid", 0, PaidInto::trust(Some("WA"))),
+            ],
             plans: Vec::new(),
             collected_cents: 12_500,
         }));
@@ -1605,6 +1648,8 @@ mod tests {
             "1 past due",
             "$125",
             "pill inv-overdue",
+            "California IOLTA",
+            "outstanding on 1 invoice",
             "Part paid",
         ] {
             if text == "Part paid" {

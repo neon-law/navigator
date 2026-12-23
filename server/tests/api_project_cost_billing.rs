@@ -171,7 +171,7 @@ async fn exercise_billing_review() {
     );
     let review = open_review(&app, &project.code, &cookie, &session.csrf_token).await;
     assert!(review.contains("Synthetic certified mail"));
-    assert!(review.contains("Trust destination: California IOLTA"));
+    assert!(review.contains("California IOLTA"));
     assert!(review.contains("/CA/acct_ReviewCA"));
     assert!(review.contains("Create Stripe draft"));
 
@@ -213,7 +213,7 @@ async fn assert_no_trust_route(
         "Configure the California IOLTA route before billing these expenses through trust.";
     let review = open_review(app, &project.code, cookie, csrf).await;
     assert!(review.contains(message));
-    assert!(!review.contains("Trust destination:"));
+    assert!(!review.contains("paid-into--trust"));
     let response = app
         .clone()
         .oneshot(

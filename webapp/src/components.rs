@@ -58,6 +58,7 @@ pub mod local_time;
 pub mod navigator_chrome;
 pub mod notation_document;
 pub mod pagination;
+pub mod paid_into;
 pub mod panel;
 pub mod people_list;
 pub mod person_picker;
@@ -132,6 +133,7 @@ pub use notation_document::{
     NotationSection, OpenTermLink, NOTATION_DOCUMENT_STYLESHEET_HREF,
 };
 pub use pagination::Pagination;
+pub use paid_into::{PaidInto, PaidIntoChip, PaidIntoPath};
 pub use panel::Panel;
 pub use people_list::PeopleListInputs;
 pub use person_picker::{PersonChoice, PersonPicker};

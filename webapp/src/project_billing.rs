@@ -17,7 +17,9 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Badge, BadgeTone, Empty, Field, FormCard, Heading};
+use crate::components::{
+    Badge, BadgeTone, Empty, Field, FormCard, Heading, PaidInto, PaidIntoChip, PaidIntoPath,
+};
 use crate::portal_project_detail::TrustView;
 
 /// The plan, this matter's verified terms, and the plan's fees in effect today. The fee schedule is
@@ -294,6 +296,9 @@ pub struct InvoiceRow {
     pub issued_on: String,
     /// `true` once its payments settle it.
     pub settled: bool,
+    /// The bank account its payment lands in; `None` for money recorded outside Stripe.
+    #[serde(default)]
+    pub paid_into: Option<PaidInto>,
 }
 
 /// Comparison the lawyer reviews before a replacement may be sent.
@@ -1424,6 +1429,7 @@ pub fn BillingTab(
                                 tr {
                                     th { scope: "col", "Issued" }
                                     th { scope: "col", "Reference" }
+                                    th { scope: "col", "Paid into" }
                                     th { scope: "col", "Status" }
                                     th { scope: "col", "Total" }
                                     th { scope: "col", "Paid" }
@@ -1436,6 +1442,7 @@ pub fn BillingTab(
                                         "data-href": row.stripe_url.clone(),
                                         "data-facts": crate::item_drawer::facts("Invoice", &row.reference, &[
                                             ("Issued", &display_date(&row.issued_on)),
+                                            ("Paid into", &row.paid_into.as_ref().map_or_else(|| "Outside Stripe".to_owned(), PaidInto::name)),
                                             ("Status", &row.status),
                                             ("Total", &row.amount),
                                             ("Paid", &row.paid),
@@ -1452,6 +1459,9 @@ pub fn BillingTab(
                                             } else {
                                                 "{row.reference}"
                                             }
+                                        }
+                                        td {
+                                            if let Some(account) = row.paid_into.clone() { PaidIntoChip { account } } else { "—" }
                                         }
                                         td {
                                             if row.settled {
@@ -1675,7 +1685,8 @@ fn advance_deposit_form(code: &str, csrf: &str, advance: &AdvanceDepositView) ->
     rsx! {
         section { class: "lawyer-detail__subsection",
             h3 { "Advance deposit" }
-            p { class: "nav-muted", "An unsent Stripe draft for unearned funds, payable to the {state} trust account." }
+            p { class: "nav-muted", "An unsent Stripe draft for unearned funds." }
+            PaidIntoPath { account: PaidInto::trust(Some(state)) }
             form { class: "lawyer-detail__inline-form", method: "post", action: "/app/projects/{code}/invoices",
                 input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                 input { r#type: "hidden", name: "advance_request", value: "{request}" }
@@ -1701,19 +1712,19 @@ fn advance_deposit_form(code: &str, csrf: &str, advance: &AdvanceDepositView) ->
 /// draft is unsent, but this step says where the money will land before it
 /// is created.
 fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Element {
-    let destination = generate.trust_state.as_deref().map(|state| {
-        if state == "CA" {
-            "California IOLTA"
-        } else {
-            state
-        }
-    });
+    let destination = match generate.stripe_iolta {
+        Some(true) => Some(PaidInto::trust(generate.trust_state.as_deref())),
+        Some(false) if generate.resuming => Some(PaidInto::Operating),
+        _ => None,
+    };
     rsx! {
         p { class: "nav-muted",
             {if let Some(note) = generate.note.as_deref() {
                 note
             } else if generate.stripe_iolta == Some(true) {
-                "This creates an unsent Stripe draft collected into the trust account below. Earned fees then move from trust to Operating."
+                "This creates an unsent Stripe draft. Nothing reaches the client until you send it."
+            } else if generate.resuming {
+                "This resumes the draft already approved for the Firm's Operating account."
             } else {
                 "No trust account receives this matter's payments: link the state's IOLTA, or, by exception, approve the Firm's Operating account for earned work with a reason."
             }}
@@ -1726,8 +1737,8 @@ fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Eleme
                 ul { for invoice in generate.open_invoices.iter() { li { "{invoice}" } } }
             }
         }
-        if let Some(destination) = destination {
-            p { strong { "Trust destination: {destination}" } }
+        if let Some(account) = destination {
+            PaidIntoPath { account, total: generate.total.clone() }
         }
         div { class: "nav-table-wrap",
             table { class: "nav-table matter-billing-generate-preview",
@@ -1784,16 +1795,14 @@ fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Eleme
             if !generate.held.is_empty() {
                 input { r#type: "hidden", name: "hold", value: "{held_ids(generate, None, None).iter().map(ToString::to_string).collect::<Vec<_>>().join(\",\")}" }
             }
-            if !generate.flat_fee || generate.stripe_iolta != Some(true) {
-                label { class: "matter-billing-operating",
-                    "By exception, collect into Operating instead (earned work only) — reason"
-                    textarea {
-                        class: "nav-input",
-                        name: "operating_reason",
-                        rows: "2",
-                        maxlength: "1000",
-                        required: generate.stripe_iolta != Some(true),
-                    }
+            // A resumed draft's account is already fixed.
+            if !generate.resuming && generate.stripe_iolta != Some(true) {
+                {operating_reason(true)}
+            } else if !generate.resuming && !generate.flat_fee {
+                details { class: "matter-billing-operating",
+                    summary { "Pay into Operating instead" }
+                    p { class: "nav-muted", "For earned work only. A reason here sends this invoice to the Firm’s Operating account instead of the IOLTA above." }
+                    {operating_reason(false)}
                 }
             }
             button {
@@ -1803,6 +1812,15 @@ fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Eleme
             }
         }
         a { class: "nav-link", href: "/app/projects/{code}/billing", "Not now" }
+    }
+}
+
+/// The reason a lawyer records to collect earned work into Operating.
+fn operating_reason(required: bool) -> Element {
+    rsx! {
+        label { class: "nav-label", "Reason for paying into Operating"
+            textarea { class: "nav-input", name: "operating_reason", rows: "2", maxlength: "1000", required }
+        }
     }
 }
 
@@ -1929,7 +1947,7 @@ pub(crate) async fn read_billing(
         })
         .collect();
 
-    let invoice_rows = ledger_invoice_rows(application_store, project_id).await?;
+    let invoice_rows = ledger_invoice_rows(application_store, project_id, project.firm_id).await?;
 
     let costs = store::project_costs::for_expense_review(pg, &[project_id], false)
         .await
@@ -2092,14 +2110,34 @@ fn commit_url(repository: &str, commit_id: &str) -> Option<String> {
     Some(url.to_string())
 }
 
+/// The Firm's trust routes, for naming an invoice's account. Invalid routes already refuse every trust invoice, so a
+/// list that only names accounts still renders.
+#[cfg(feature = "server")]
+pub(crate) fn trust_routes(firm: Option<uuid::Uuid>) -> Vec<store::firm_secrets::TrustRoute> {
+    firm.and_then(|firm| store::firm_secrets::firm_trust_routes(firm).ok())
+        .unwrap_or_default()
+}
+
+/// The Stripe dashboard page of an invoice, on the account that holds it: without the account, Stripe opens whichever
+/// one the lawyer last used.
+#[cfg(feature = "server")]
+fn stripe_invoice_url(account: Option<&str>, id: &str) -> String {
+    let account = account
+        .map(|account| format!("{account}/"))
+        .unwrap_or_default();
+    format!("https://dashboard.stripe.com/{account}invoices/{id}")
+}
+
 /// The matter's invoices as the tab renders them, from the Matter Invoice
 /// ledger.
 #[cfg(feature = "server")]
 pub(crate) async fn ledger_invoice_rows(
     application_store: &store::application_store::ApplicationStore,
     project_id: uuid::Uuid,
+    firm: Option<uuid::Uuid>,
 ) -> Result<Vec<InvoiceRow>, ServerFnError> {
     use store::matter_invoices::{Source, Status};
+    let routes = trust_routes(firm);
     let invoices = store::matter_invoices::for_projects(application_store, &[project_id])
         .await
         .map_err(crate::lawyer_project_detail::server_error)?;
@@ -2112,7 +2150,7 @@ pub(crate) async fn ledger_invoice_rows(
                 .external_id
                 .as_ref()
                 .filter(|_| row.source == Source::Stripe)
-                .map(|id| format!("https://dashboard.stripe.com/invoices/{id}")),
+                .map(|id| stripe_invoice_url(row.stripe_account_id.as_deref(), id)),
             source: row.source.as_str().to_owned(),
             reference: row.reference.clone(),
             status: row.status.as_str().to_owned(),
@@ -2135,6 +2173,7 @@ pub(crate) async fn ledger_invoice_rows(
                 .map(|on| on.format("%Y-%m-%d").to_string())
                 .unwrap_or_default(),
             settled: row.status == Status::Paid,
+            paid_into: PaidInto::of_invoice(row, &routes),
         })
         .collect())
 }
@@ -3033,6 +3072,7 @@ mod tests {
             InvoiceRow {
                 reference: "INV-123".into(),
                 stripe_url: Some("https://dashboard.stripe.com/invoices/in_test".into()),
+                paid_into: Some(PaidInto::trust(Some("WA"))),
                 source: "stripe".into(),
                 amount: "$400.00".into(),
                 paid: "$100.00".into(),
@@ -3053,6 +3093,10 @@ mod tests {
         assert!(html.contains("$100.00"), "missing payment");
         assert!(html.contains("$300.00"), "missing ledger balance");
         assert!(html.contains("https://dashboard.stripe.com/invoices/in_test"));
+        assert!(
+            html.contains("Washington IOLTA"),
+            "the row names its account"
+        );
         assert!(html.contains("Check 1001"));
         // The row shows its number once; the drawer it opens carries it too.
         assert_eq!(html.matches(">INV-123<").count(), 1);
@@ -3367,6 +3411,37 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "server")]
+    fn an_invoice_opens_in_the_stripe_account_that_holds_it() {
+        assert_eq!(
+            stripe_invoice_url(Some("acct_Washington"), "in_test"),
+            "https://dashboard.stripe.com/acct_Washington/invoices/in_test"
+        );
+        assert_eq!(
+            stripe_invoice_url(None, "in_test"),
+            "https://dashboard.stripe.com/invoices/in_test"
+        );
+    }
+
+    #[test]
+    fn a_resumed_operating_draft_shows_its_account_and_asks_no_second_reason() {
+        let html = ssr_billing_with(
+            Vec::new(),
+            Vec::new(),
+            GenerateInvoiceView {
+                ready: true,
+                resuming: true,
+                total: "$495.00".into(),
+                stripe_iolta: Some(false),
+                ..GenerateInvoiceView::default()
+            },
+            true,
+        );
+        assert!(html.contains("paid-into--operating") && html.contains("already approved"));
+        assert!(!html.contains("operating_reason"));
+    }
+
+    #[test]
     fn nothing_to_invoice_is_a_disabled_action_with_an_explanation() {
         let html = ssr_billing_with(
             Vec::new(),
@@ -3475,11 +3550,7 @@ mod tests {
         assert!(html.contains(r#"href="/app/projects/acme/billing""#));
         // Earned work collects into the state IOLTA; Operating is an optional, reasoned exception.
         assert!(
-            html.contains("collected into the trust account below"),
-            "missing the trust explanation"
-        );
-        assert!(
-            html.contains("California IOLTA"),
+            html.contains("California IOLTA") && html.contains("Once earned"),
             "missing the trust destination"
         );
         assert!(

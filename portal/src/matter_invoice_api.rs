@@ -2642,6 +2642,14 @@ mod tests {
             mount(
                 &server,
                 "POST",
+                "/v1/invoices/in_fresh",
+                200,
+                stripe_invoice_body("in_fresh", "draft", 2_500),
+            )
+            .await;
+            mount(
+                &server,
+                "POST",
                 "/v1/invoices/in_fresh/finalize",
                 200,
                 stripe_invoice_body("in_fresh", "open", 2_500),
@@ -2762,6 +2770,14 @@ mod tests {
             mount(
                 &server,
                 "GET",
+                "/v1/invoices/in_durable_draft",
+                200,
+                stripe_invoice_body("in_durable_draft", "draft", 2_500),
+            )
+            .await;
+            mount(
+                &server,
+                "POST",
                 "/v1/invoices/in_durable_draft",
                 200,
                 stripe_invoice_body("in_durable_draft", "draft", 2_500),

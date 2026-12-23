@@ -76,6 +76,12 @@ A Firm administrator can run `navigator firm stripe-customers reconcile --firm "
 identity drift, and duplicate email groups separately for each Stripe account. The report makes no provider writes. It
 lists Customer and Person IDs so the administrator can review the records in their original account.
 
+Clients pay a Matter Invoice by ACH debit only. Navigator sets that on each draft and again when it sends, whatever the
+Stripe account's dashboard allows.
+
+The invoice preview, the matter's **Invoices** list, and the Billing workspace's **Invoices** page name the account each
+invoice is paid into. Teal marks a state IOLTA and amber marks Operating.
+
 ## Money collected outside Stripe
 
 A check, a wire, or cash is recorded on the same ledger with `navigator project invoice record`, naming its method and
