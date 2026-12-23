@@ -86,6 +86,27 @@ pub(super) struct WorklistQuery {
     totals_only: bool,
 }
 
+/// The Firm's Projects the caller may see, for a caller with directory access.
+async fn visible_firm_projects(
+    state: &ApiState,
+    session: &crate::SessionData,
+    firm: Uuid,
+) -> Result<Vec<Uuid>, ApiError> {
+    legal_plans_api::authorize(state, session, firm, FirmCapability::ViewDirectory).await?;
+    let projects = store::access::visible_projects_as_lawyer(
+        &state.application_store,
+        session.person_id,
+        session.role,
+    )
+    .await
+    .map_err(ApiError::Db)?;
+    Ok(projects
+        .into_iter()
+        .filter(|project| project.firm_id == Some(firm))
+        .map(|project| project.id)
+        .collect())
+}
+
 pub(super) async fn worklist(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
@@ -96,21 +117,7 @@ pub(super) async fn worklist(
         legal_plans_api::authorize(&state, &session, firm, FirmCapability::ViewPlanMetrics).await?;
         None
     } else {
-        legal_plans_api::authorize(&state, &session, firm, FirmCapability::ViewDirectory).await?;
-        let projects = store::access::visible_projects_as_lawyer(
-            &state.application_store,
-            session.person_id,
-            session.role,
-        )
-        .await
-        .map_err(ApiError::Db)?;
-        Some(
-            projects
-                .into_iter()
-                .filter(|project| project.firm_id == Some(firm))
-                .map(|project| project.id)
-                .collect::<Vec<_>>(),
-        )
+        Some(visible_firm_projects(&state, &session, firm).await?)
     };
     let pg = match legal_plans_api::plan_store().await {
         Ok(pg) => pg,
@@ -118,6 +125,23 @@ pub(super) async fn worklist(
     };
     Ok(response(
         plan_claims::worklist(&pg, firm, projects.as_deref()).await,
+    ))
+}
+
+/// Plan-billable work, member-billable work, and expenses for every plan
+/// matter the caller may see, claimed or not.
+pub(super) async fn billable(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path(firm): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let projects = visible_firm_projects(&state, &session, firm).await?;
+    let pg = match legal_plans_api::plan_store().await {
+        Ok(pg) => pg,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    Ok(response(
+        store::plan_billable::read(&pg, firm, &projects).await,
     ))
 }
 

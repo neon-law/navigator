@@ -2208,6 +2208,16 @@ fn canonical_document(base: &str) -> Value {
             "responses": { "200": { "description": "Each payment's deposit check; per paid line, the matched claim and action (`record_payment`, `add_reference` for a payment entered by hand, `already_recorded`, or `review`); and every `review` line across all payments" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Firm or Project outside the caller's scope" }, "409": { "description": "A recorded payment reference conflicts" }, "422": { "description": "Missing Explanation of Payment or an invalid line" }, "503": { "description": "Legal Plan storage unavailable" } }
           }
         },
+        "/app/api/firms/{id}/legal-plan-billable": {
+          "get": {
+            "summary": "Report plan-billable work, member-billable work, and expenses for every plan matter",
+            "description": "One row per plan matter the caller may see, claimed or not, grouped by Legal Plan with confirmed totals. `plan_cents` is logged time at the plan's rates up to the cap, less submitted claims; `member_cents` is time past an hourly cap at the member rate; `expenses_cents` is confirmed, unbilled Project Costs. An amount the records cannot settle is null, its blank terms are named in `missing_terms`, and it is in no total.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": { "200": { "description": "Plan matters and confirmed totals by Legal Plan" }, "404": { "description": "Firm outside the caller's scope" } }
+          }
+        },
         "/app/api/firms/{id}/legal-plan-collections": {
           "get": {
             "summary": "Review plan claims and confirmed net collections",

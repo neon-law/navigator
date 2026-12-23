@@ -3161,7 +3161,7 @@ route_allow if {
 firm_collections_path if {
     count(input.path) == 5
     array.slice(input.path, 0, 3) == ["app", "api", "firms"]
-    input.path[4] == "legal-plan-collections"
+    input.path[4] in {"legal-plan-collections", "legal-plan-billable"}
 }
 
 route_allow if {

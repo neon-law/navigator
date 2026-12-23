@@ -3907,10 +3907,14 @@ test_claim_packet_and_filing_rules_require_lawyer_tier if {
 }
 
 test_legal_plan_collections_require_lawyer_tier if {
-    path := ["app", "api", "firms", "sample", "legal-plan-collections"]
-    authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
-    not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
-    not authz.allow with input as {"path": path, "method": "GET", "session": clerk_session}
+    every report in ["legal-plan-collections", "legal-plan-billable"] {
+        path := ["app", "api", "firms", "sample", report]
+        authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
+        not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
+        not authz.allow with input as {"path": path, "method": "GET", "session": clerk_session}
+        not authz.allow with input as {"path": path, "method": "GET", "session": {"role": "owner", "source": "ci"}}
+        not authz.allow with input as {"path": path, "method": "POST", "session": lawyer_session}
+    }
 }
 
 test_plan_intake_admits_lawyers_to_review_and_decide if {

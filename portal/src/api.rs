@@ -487,6 +487,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             get(plan_claims_api::worklist),
         ),
         (
+            "GET",
+            "/app/api/firms/{id}/legal-plan-billable",
+            get(plan_claims_api::billable),
+        ),
+        (
             "POST",
             "/app/api/firms/{id}/legal-plan-payments",
             post(plan_claims_api::match_payments)
