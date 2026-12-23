@@ -165,6 +165,7 @@ pub mod personal_projects;
 pub mod persons;
 pub mod pinned_tabs;
 pub mod plan_assignment;
+pub mod plan_billable;
 pub mod plan_claims;
 pub mod plan_disengagement;
 pub mod plan_first_contacts;

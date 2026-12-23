@@ -51,12 +51,14 @@ async fn legal_plan_verbs_call_the_firm_and_project_doors() {
     let site = Site::start().await;
     let plans = format!("/app/api/firms/{FIRM}/legal-plans");
     let collections = format!("/app/api/firms/{FIRM}/legal-plan-collections");
+    let billable = format!("/app/api/firms/{FIRM}/legal-plan-billable");
     let plan = site.door("legal-plan");
     let claims = site.door("legal-plan-claims");
     for (method, path) in [
         ("GET", &plans),
         ("POST", &plans),
         ("GET", &collections),
+        ("GET", &billable),
         ("GET", &plan),
         ("PATCH", &plan),
         ("GET", &claims),
@@ -89,6 +91,12 @@ async fn legal_plan_verbs_call_the_firm_and_project_doors() {
             ],
             "GET",
             &collections,
+            None,
+        ),
+        (
+            vec!["legal-plans", "--firm", FIRM, "billable", "--json"],
+            "GET",
+            &billable,
             None,
         ),
         (

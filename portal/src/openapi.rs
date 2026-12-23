@@ -2208,6 +2208,16 @@ fn canonical_document(base: &str) -> Value {
             "responses": { "200": { "description": "Each payment's deposit check; per paid line, the matched claim and action (`record_payment`, `add_reference` for a payment entered by hand, `already_recorded`, or `review`); and every `review` line across all payments" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Firm or Project outside the caller's scope" }, "409": { "description": "A recorded payment reference conflicts" }, "422": { "description": "Missing Explanation of Payment or an invalid line" }, "503": { "description": "Legal Plan storage unavailable" } }
           }
         },
+        "/app/api/firms/{id}/legal-plan-billable": {
+          "get": {
+            "summary": "Report plan-billable work, member-billable work, and expenses for every plan matter",
+            "description": "One row per plan matter the caller may see, claimed or not, grouped by Legal Plan with confirmed totals. `plan_cents` is logged time at the plan's rates up to the cap, less submitted claims; `member_cents` is time past an hourly cap at the member rate; `expenses_cents` is confirmed, unbilled Project Costs. An amount the records cannot settle is null, its blank terms are named in `missing_terms`, and it is in no total.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": { "200": { "description": "Plan matters and confirmed totals by Legal Plan" }, "404": { "description": "Firm outside the caller's scope" } }
+          }
+        },
         "/app/api/firms/{id}/legal-plan-collections": {
           "get": {
             "summary": "Review plan claims and confirmed net collections",
@@ -4290,6 +4300,18 @@ fn canonical_document(base: &str) -> Value {
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "invoice_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["amount_cents", "received_on", "source", "reason"], "properties": { "amount_cents": { "type": "integer", "minimum": 1 }, "received_on": { "type": "string", "format": "date" }, "source": { "type": "string", "enum": ["in_person", "check", "wire", "other"] }, "external_id": { "type": "string" }, "payer": { "type": "string" }, "reason": { "type": "string" } } } } } },
             "responses": { "201": { "description": "The invoice and the recorded payment", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No such Project or invoice, or the caller has no firm-side participation" }, "409": { "description": "That payment is recorded with another amount" }, "422": { "description": "Invalid payment, or a void or uncreated invoice" } }
+          }
+        },
+        "/app/api/projects/{id}/invoices/{invoice_id}": {
+          "get": { "summary": "Read one matter invoice with its lines", "description": "The Matter Invoice with the line items it was composed with and its promotion code. An invoice recorded outside Stripe has no lines.", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "invoice_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "The Matter Invoice and its `line_items`", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No such Project or invoice, or the caller has no firm-side participation" } } }
+        },
+        "/app/api/projects/{id}/invoices/{invoice_id}/update": {
+          "post": {
+            "summary": "Edit an unsent Stripe draft",
+            "description": "Changes the draft's due date, memo, or lines in Stripe first, then on the matter invoice. The invoice keeps its id, status, and destination, and nothing is sent. An absent field keeps what the draft has; an empty `memo` clears it; `lines` replace every line. Lines that carry approved time or expenses, a credit, a replacement, or an Operating approval are refused: delete the draft and create it again.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "invoice_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "properties": { "terms": { "type": "string", "enum": ["on_receipt", "net_15", "net_30"] }, "due_on": { "type": "string", "format": "date" }, "memo": { "type": "string", "maxLength": 1000 }, "lines": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "object" } }, "discount": { "type": "object" } } } } } },
+            "responses": { "200": { "description": "The edited draft and its `line_items`", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No such Project or invoice, or the caller has no firm-side participation" }, "422": { "description": "Nothing to change, invalid terms or lines, lines that cannot be replaced, or an invoice that is sent, paid, closed, or finalized in Stripe" }, "502": { "description": "Stripe refused" } }
           }
         },
         "/app/api/projects/{id}/invoices/{invoice_id}/delete-draft": {

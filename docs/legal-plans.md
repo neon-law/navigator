@@ -215,6 +215,30 @@ rate are verified. Recorded and filed fees for that benefit draw from the same c
 amount once. Matters lacking a verified hourly ceiling appear in the unverified count. The totals cover the Projects
 visible to that billing report.
 
+### Report plan-billable work on every plan matter
+
+`navigator legal-plans --firm <firm-id> --host <host> billable` prints one row for each plan matter you can see,
+including matters with no claim, and confirmed totals for each plan. Add `--json` for structured output. The command
+reads only.
+
+| Column | What it shows |
+| --- | --- |
+| Plan | Logged billable time at the plan's rates, limited by the cap, less the amounts of submitted claims. |
+| Member | Time past an hourly cap at the member rate. Zero for a dollar cap or a flat fee. |
+| Expenses | Confirmed, unbilled Project Costs. The member pays these; they stay out of the plan amount. |
+| Status | Accruing, ready to claim, claimed, paid, missing terms, or unknown. |
+| Missing terms | Each blank term the amount needs. |
+
+- Time logged by a Clerk takes the paralegal rate. All other time takes the plan rate. Attorney time fills an hourly cap
+  first.
+- Work is ready to claim when its cap is used, or when the Project is closed or carries `--closed-on`. Until then it is
+  accruing. Logged work on a flat fee is ready to claim.
+- A matter is claimed when submitted claims cover the plan amount, and paid when confirmed cash covers those claims.
+- A matter with a blank benefit, cap, or rate prints `unknown` for its plan and member amounts and stays out of the
+  plan's totals. So does a contested and uncontested benefit, a consultation-only benefit, and a matter with a submitted
+  claim that records no amount. Record the terms with `navigator project legal-plan set`.
+- Expenses print `unknown` when a cost is not in USD.
+
 ### Record time from the CLI
 
 Hourly benefits are claimed from recorded time. `navigator project time` records work that has no commit, such as calls,

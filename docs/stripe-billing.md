@@ -45,9 +45,18 @@ surcharge.
 ```bash
 navigator project invoice create --line "Retainer=1,500" --advance --terms net-15
 navigator project invoice create --line "Consultation=500" --write-off 1:Courtesy --credit 100 --credit-reason "Deposit received"
+navigator project invoice show <id>
+navigator project invoice update <id> --due-on 2027-01-15 --memo "Thank you"
 navigator project invoice send <id>
 navigator project invoice record --method check --external-id 1001 --amount 250 --issued-on 2026-11-27 --paid
 ```
+
+`navigator project invoice show <id>` prints one invoice with its line items. `navigator project invoice update <id>`
+changes an unsent draft's due date (`--due-on` or `--terms`), memo, or lines, in Stripe first and then on the Matter
+Invoice. The invoice keeps its ID, status, and destination, and nothing is sent. An option left out keeps what the draft
+has, an empty `--memo` clears the memo, and `--line` replaces every line. Lines that carry approved time or expenses, a
+credit, a replacement, or an Operating approval stay as reviewed: delete that draft and create it again. A sent, paid,
+or closed invoice is refused with the verb that applies.
 
 Use **Advance deposit** on the matter's Billing tab to draft a reviewed amount for unearned funds. Set the USD amount
 and description and confirm the matter's state trust destination. The resulting Matter Billing Batch has one advance
@@ -172,6 +181,34 @@ To replace an issued invoice, create a Stripe draft with `--replaces-invoice <or
 original total. The draft shows the original total, payments carried, and the replacement balance. Disable collection on
 the original, then the responsible lawyer runs `navigator project invoice approve-replacement <draft-uuid>
 --original-inactive`. Send the reviewed draft after approval.
+
+## Restricted key permissions
+
+A Firm's `secret` key for a Stripe account can be a restricted key (`rk_test_` or `rk_live_`). Navigator calls only the
+resources below; grant each one the access shown and leave every other resource at None. Write includes Read.
+
+- **Account: Read.** `GET /v1/account` confirms the key belongs to the recorded account before any write.
+- **Customers: Write.** `GET` and `POST /v1/customers` and `/v1/customers/{id}` create the payer and keep its identity
+  current.
+- **Invoices: Write.** `POST /v1/invoices` and `/v1/invoices/{id}`, with `/add_lines`, `/remove_lines`, `/finalize`,
+  `/send`, `/void`, and `/mark_uncollectible`, and `DELETE /v1/invoices/{id}` draft, edit, send, and close an invoice.
+  `GET /v1/invoices/{id}`, `/lines`, `/v1/invoices/search`, and `/v1/invoice_payments` import and reconcile it.
+- **Invoice items: Write.** `POST /v1/invoiceitems` adds the lines of a draft.
+- **Promotion codes: Read.** `GET /v1/promotion_codes` resolves a discount code named on a draft.
+- **Events: Read.** `GET /v1/events` finds the `invoice.sent` event before a send is retried or shown to the client.
+- **Charges: Read.** `GET /v1/charges` reads the charges on a paid invoice and the charge that paid a credit top-up.
+- **Disputes: Read.** Expanded on each charge, to hold an invoice whose charge is contested.
+- **Refunds: Read.** `GET /v1/refunds` records a refund on the ledger.
+- **Balance transactions: Read.** Expanded on refunds and on a top-up's charge, to read Stripe's processing fee at cost.
+- **Checkout Sessions: Write.** `POST /v1/checkout/sessions` opens a credit top-up, and `GET
+  /v1/checkout/sessions/{id}` confirms it or a purchase.
+- **PaymentIntents: Read.** Expanded on a top-up's Checkout Session, to reach the charge that paid it.
+- **Subscriptions: Read.** `GET /v1/subscriptions/{id}` confirms a subscription purchase is active.
+
+Requests for a state trust account that is a connected account carry the `Stripe-Account` header, so the platform key
+needs the same access under its Connect permissions. The webhook signing secret is a separate credential and takes no
+key permission. Store the key with `navigator site firm secret set`; see [Rotating Firm credentials from the
+CLI](third-party-integrations.md#rotating-firm-credentials-from-the-cli).
 
 ## Two-account provider test
 

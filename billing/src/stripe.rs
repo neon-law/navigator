@@ -67,6 +67,18 @@ pub struct ComposedDraft<'a> {
     pub memo: Option<&'a str>,
 }
 
+/// What a lawyer changes on an unsent draft through [`StripeInvoiceClient::update_draft`]. An absent field keeps
+/// what the draft has.
+pub struct DraftEdit<'a> {
+    pub due_date: Option<chrono::NaiveDate>,
+    /// The memo the client sees; an empty memo clears it.
+    pub memo: Option<&'a str>,
+    /// The lines that replace the draft's lines.
+    pub lines: Option<&'a [crate::InvoiceLine]>,
+    /// A promotion code discounts the draft, so its lines sum to the subtotal.
+    pub discounted: bool,
+}
+
 fn provider_error(message: &str) -> BillingError {
     BillingError::Provider(message.to_owned())
 }
@@ -1490,6 +1502,107 @@ impl StripeInvoiceClient<'_> {
         }
     }
 
+    /// Change an unsent draft in place: its due date, memo, and lines. Lines are replaced whole after reading the
+    /// lines the draft holds, so repeating an edit that stopped partway converges on the requested lines. Nothing
+    /// is sent.
+    pub async fn update_draft(&self, id: &str, edit: &DraftEdit<'_>) -> Result<(), BillingError> {
+        #[derive(Deserialize)]
+        struct Lines {
+            data: Vec<StripeObject>,
+            has_more: bool,
+        }
+        if !stripe_identifier(id, "in_") {
+            return Err(provider_error("invalid invoice identity"));
+        }
+        let key = || Uuid::now_v7().to_string();
+        let due = edit.due_date.map(|day| {
+            (day.and_time(chrono::NaiveTime::MIN).and_utc().timestamp() + 86_399).to_string()
+        });
+        let mut fields = Vec::new();
+        if let Some(due) = &due {
+            fields.push(("due_date", due.as_str()));
+        }
+        if let Some(memo) = edit.memo {
+            fields.push(("description", memo));
+        }
+        if !fields.is_empty() {
+            let _: StripeObject = self
+                .call(
+                    Method::POST,
+                    &format!("invoices/{id}"),
+                    Some(&key()),
+                    &fields,
+                )
+                .await?;
+        }
+        let mut expected = None;
+        if let Some(lines) = edit.lines {
+            let current: Lines = self
+                .call(
+                    Method::GET,
+                    &format!("invoices/{id}/lines"),
+                    None,
+                    &[("limit", "100")],
+                )
+                .await?;
+            if current.has_more {
+                return Err(provider_error("Stripe draft has too many lines to replace"));
+            }
+            let mut removed = Vec::new();
+            for (index, line) in current.data.iter().enumerate() {
+                removed.push((format!("lines[{index}][id]"), line.id.clone()));
+                removed.push((format!("lines[{index}][behavior]"), "delete".to_owned()));
+            }
+            let mut added = Vec::new();
+            let mut total = 0i64;
+            for (index, line) in lines.iter().enumerate() {
+                let amount = line
+                    .unit_amount_cents
+                    .saturating_mul(i64::from(line.quantity));
+                total = total.saturating_add(amount);
+                added.push((format!("lines[{index}][amount]"), amount.to_string()));
+                added.push((
+                    format!("lines[{index}][description]"),
+                    line.description.clone(),
+                ));
+            }
+            for (verb, form) in [("remove_lines", &removed), ("add_lines", &added)] {
+                if form.is_empty() {
+                    continue;
+                }
+                let form: Vec<(&str, &str)> = form
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                    .collect();
+                let _: StripeObject = self
+                    .call(
+                        Method::POST,
+                        &format!("invoices/{id}/{verb}"),
+                        Some(&key()),
+                        &form,
+                    )
+                    .await?;
+            }
+            expected = Some(total);
+        }
+        let draft: Invoice = self
+            .call(Method::GET, &format!("invoices/{id}"), None, &[])
+            .await?;
+        let lines_total = if edit.discounted {
+            draft.subtotal
+        } else {
+            draft.total
+        };
+        if draft.id != id
+            || draft.livemode != self.live_mode()
+            || draft.status != "draft"
+            || expected.is_some_and(|total| total != lines_total)
+        {
+            return Err(provider_error("Stripe draft does not match the edit"));
+        }
+        Ok(())
+    }
+
     /// Email an invoice already finalized (in Stripe, or by an earlier attempt that stopped before sending) under
     /// the same `{key}/send` a full send uses, so a retry never sends twice.
     pub async fn send_finalized(&self, key: Uuid, id: &str) -> Result<SentInvoice, BillingError> {
@@ -2364,6 +2477,112 @@ mod one_off_tests {
         stripe.delete_draft("in_gone").await.unwrap();
         for refused in ["in_kept", "in_swapped", "in_unavailable", "not_an_invoice"] {
             assert!(stripe.delete_draft(refused).await.is_err(), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft_edit_changes_terms_and_replaces_lines_only_while_it_stays_a_draft() {
+        let server = MockServer::start().await;
+        let draft = |id: &str, status: &str, total: i64, subtotal: i64| {
+            json!({"id": id, "livemode": false, "auto_advance": false, "status": status,
+                "currency": "usd", "total": total, "subtotal": subtotal})
+        };
+        let object = |id: &str| json!({"id": id, "livemode": false});
+        let lines = |ids: &[&str], more: bool| json!({"data": ids.iter().map(|id| object(id)).collect::<Vec<_>>(), "has_more": more});
+        // The exact writes for one draft, mounted ahead of the stand-ins below.
+        for (path, fields) in [
+            ("", vec!["due_date=1798761599", "description=Thank+you"]),
+            (
+                "/remove_lines",
+                vec![
+                    "lines%5B0%5D%5Bid%5D=il_old",
+                    "lines%5B0%5D%5Bbehavior%5D=delete",
+                ],
+            ),
+            (
+                "/add_lines",
+                vec![
+                    "lines%5B0%5D%5Bamount%5D=5000",
+                    "lines%5B1%5D%5Bamount%5D=-500",
+                    "lines%5B1%5D%5Bdescription%5D=Courtesy",
+                ],
+            ),
+        ] {
+            let mut write = Mock::given(matchers::method("POST"))
+                .and(matchers::path(format!("/v1/invoices/in_synthetic{path}")));
+            for field in fields {
+                write = write.and(matchers::body_string_contains(field));
+            }
+            write
+                .respond_with(ResponseTemplate::new(200).set_body_json(object("in_synthetic")))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        for (id, status, total, subtotal, held, more) in [
+            ("in_synthetic", "draft", 4_500, 4_500, vec!["il_old"], false),
+            ("in_empty", "draft", 4_000, 4_500, vec![], false),
+            ("in_short", "draft", 100, 100, vec![], false),
+            ("in_open", "open", 4_500, 4_500, vec![], false),
+            ("in_long", "draft", 4_500, 4_500, vec!["il_old"], true),
+        ] {
+            for (method, path, body) in [
+                ("POST", format!("/v1/invoices/{id}"), object(id)),
+                (
+                    "GET",
+                    format!("/v1/invoices/{id}"),
+                    draft(id, status, total, subtotal),
+                ),
+                (
+                    "GET",
+                    format!("/v1/invoices/{id}/lines"),
+                    lines(&held, more),
+                ),
+                ("POST", format!("/v1/invoices/{id}/add_lines"), object(id)),
+            ] {
+                Mock::given(matchers::method(method))
+                    .and(matchers::path(path))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(&server)
+                    .await;
+            }
+        }
+        let line = |description: &str, quantity: u32, cents: i64| crate::InvoiceLine {
+            description: description.into(),
+            quantity,
+            unit_amount_cents: cents,
+            account_code: "200".into(),
+            project_cost_id: None,
+            cost_source_reference: None,
+        };
+        let replacement = [line("Consultation", 2, 2_500), line("Courtesy", 1, -500)];
+        let stripe = client(&server);
+        let edit = DraftEdit {
+            due_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 31),
+            memo: Some("Thank you"),
+            lines: Some(&replacement),
+            discounted: false,
+        };
+        stripe.update_draft("in_synthetic", &edit).await.unwrap();
+        // A draft with no lines yet adds only; a promotion code compares the subtotal.
+        let discounted = DraftEdit {
+            due_date: None,
+            memo: None,
+            lines: Some(&replacement),
+            discounted: true,
+        };
+        stripe.update_draft("in_empty", &discounted).await.unwrap();
+        // Terms alone leave the lines unread.
+        let terms = DraftEdit {
+            lines: None,
+            ..edit
+        };
+        stripe.update_draft("in_short", &terms).await.unwrap();
+        for refused in ["in_short", "in_open", "in_long", "not_an_invoice"] {
+            assert!(
+                stripe.update_draft(refused, &edit).await.is_err(),
+                "{refused}"
+            );
         }
     }
 

@@ -1746,9 +1746,11 @@ fn unresolved_reference_or(reference: &str, fallback: &str) -> anyhow::Error {
         reference_id_segment(reference).and_then(|segment| gmail_web_id(&segment))
     {
         return anyhow!(
-            "Gmail web id {web_id:?} is a browser reference. Open the intended message in Gmail, \
-             choose Show original and copy its URL, or use the API ID from the Gmail connector. \
-             Run `navigator mail search` to find a conversation's API thread ID."
+            "Gmail web id {web_id:?} is a browser reference whose number is not an API ID. Open \
+             the intended message in Gmail and choose Show original. Copy its URL when that URL \
+             carries `msg-f:`. For mail this mailbox started the URL carries `msg-a:`: copy the \
+             Message ID shown on that page and run `navigator mail search --unscoped \
+             'rfc822msgid:<Message ID>'`, which prints the API thread ID to pass here."
         );
     }
     anyhow!("{fallback}: {reference}")
@@ -5724,6 +5726,9 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
             "{message}"
         );
         assert!(message.contains("Show original"), "{message}");
+        // Show original names mail the mailbox started by `msg-a:` too, so the
+        // next step is a search on the Message ID that page shows.
+        assert!(message.contains("rfc822msgid:<Message ID>"), "{message}");
         let plain = unresolved_reference("notes/draft-body.txt").to_string();
         assert!(plain.contains("neither"), "{plain}");
     }

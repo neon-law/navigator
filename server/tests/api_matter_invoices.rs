@@ -173,6 +173,36 @@ async fn exercise_advance() {
         .fetch_one(pg.pool())
         .await
         .unwrap();
+    // Editing the unsent draft's due date keeps its id, amount, lines, and status; its reviewed lines stay.
+    let update = format!("{url}/{invoice}/update");
+    let (status, edited) = draft(&router, &update, &auth, &json!({"due_on": "2099-01-15"})).await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["id"], json!(invoice));
+    assert_eq!(edited["status"], "draft");
+    assert_eq!(edited["amount_cents"], 12345);
+    assert_eq!(edited["due_on"], "2099-01-15");
+    assert_eq!(edited["line_items"].as_array().unwrap().len(), 1);
+    let lines = json!({"lines": [{"description": "Synthetic edit", "unit_amount_cents": 500}]});
+    assert_eq!(
+        draft(&router, &update, &auth, &lines).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let shown = router
+        .clone()
+        .oneshot(
+            Request::get(format!("{url}/{invoice}"))
+                .header("authorization", &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(shown.status(), StatusCode::OK);
+    let shown = axum::body::to_bytes(shown.into_body(), 16_384)
+        .await
+        .unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&shown).unwrap(), edited);
+
     let delete = format!("{url}/{invoice}/delete-draft");
     let (status, deleted) = draft(&router, &delete, &auth, &json!({})).await;
     assert_eq!(status, StatusCode::OK, "{deleted}");
@@ -470,7 +500,17 @@ async fn mount_synthetic_stripe(stripe: &MockServer, request: Uuid, person: Uuid
     Mock::given(matchers::method("GET")).and(matchers::path("/v1/invoices/in_AdvanceFixture"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id":"in_AdvanceFixture","livemode":false,"auto_advance":false,"status":"draft","currency":"usd","total":12345,"subtotal":12345
-        }))).expect(2).mount(stripe).await;
+        }))).expect(4).mount(stripe).await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/invoices/in_AdvanceFixture"))
+        .and(matchers::body_string_contains("due_date=4072204799"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":"in_AdvanceFixture","livemode":false})),
+        )
+        .expect(1)
+        .mount(stripe)
+        .await;
     Mock::given(matchers::method("DELETE"))
         .and(matchers::path("/v1/invoices/in_AdvanceFixture"))
         .respond_with(

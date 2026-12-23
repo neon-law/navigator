@@ -487,6 +487,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             get(plan_claims_api::worklist),
         ),
         (
+            "GET",
+            "/app/api/firms/{id}/legal-plan-billable",
+            get(plan_claims_api::billable),
+        ),
+        (
             "POST",
             "/app/api/firms/{id}/legal-plan-payments",
             post(plan_claims_api::match_payments)
@@ -985,6 +990,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/projects/{id}/invoices/records",
             post(crate::matter_invoice_api::record),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/invoices/{invoice_id}",
+            get(crate::matter_invoice_api::show),
+        ),
+        (
+            "POST",
+            "/app/api/projects/{id}/invoices/{invoice_id}/update",
+            post(crate::matter_invoice_api::update),
         ),
         (
             "POST",

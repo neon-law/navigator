@@ -3843,14 +3843,18 @@ test_time_entry_proposals_require_lawyer_tier if {
 test_matter_invoice_verbs_require_lawyer_tier if {
     base := ["app", "api", "projects", "sample", "invoices"]
     payment_lookup := array.concat(base, ["invoice", "payments"])
-    authz.allow with input as {"path": payment_lookup, "method": "GET", "session": lawyer_session}
-    not authz.allow with input as {"path": payment_lookup, "method": "GET", "session": client_session}
-    not authz.allow with input as {"path": payment_lookup, "method": "GET", "session": clerk_session}
+    reads := [payment_lookup, array.concat(base, ["invoice"])]
+    every path in reads {
+        authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
+        not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
+        not authz.allow with input as {"path": path, "method": "GET", "session": clerk_session}
+    }
     writes := [
         {"path": base, "method": "POST"},
         {"path": array.concat(base, ["drafts"]), "method": "POST"},
         {"path": array.concat(base, ["records"]), "method": "POST"},
         {"path": array.concat(base, ["invoice", "send"]), "method": "POST"},
+        {"path": array.concat(base, ["invoice", "update"]), "method": "POST"},
         {"path": array.concat(base, ["invoice", "replacement"]), "method": "POST"},
         {"path": array.concat(base, ["invoice", "payments"]), "method": "POST"},
         {"path": array.concat(base, ["invoice", "void"]), "method": "POST"},
@@ -3903,10 +3907,14 @@ test_claim_packet_and_filing_rules_require_lawyer_tier if {
 }
 
 test_legal_plan_collections_require_lawyer_tier if {
-    path := ["app", "api", "firms", "sample", "legal-plan-collections"]
-    authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
-    not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
-    not authz.allow with input as {"path": path, "method": "GET", "session": clerk_session}
+    every report in ["legal-plan-collections", "legal-plan-billable"] {
+        path := ["app", "api", "firms", "sample", report]
+        authz.allow with input as {"path": path, "method": "GET", "session": lawyer_session}
+        not authz.allow with input as {"path": path, "method": "GET", "session": client_session}
+        not authz.allow with input as {"path": path, "method": "GET", "session": clerk_session}
+        not authz.allow with input as {"path": path, "method": "GET", "session": {"role": "owner", "source": "ci"}}
+        not authz.allow with input as {"path": path, "method": "POST", "session": lawyer_session}
+    }
 }
 
 test_plan_intake_admits_lawyers_to_review_and_decide if {

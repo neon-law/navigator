@@ -298,15 +298,23 @@ signature during that review.
 
 `navigator mail id '<gmail web URL or id>'` prints the Gmail API ID offline. It reads a conversation link or the
 message-specific URL from Gmail's **Show original** menu. Pass that ID to a Gmail client that takes API IDs, such as the
-Gmail connector. For browser references such as `thread-a` and `msg-a`, Navigator reports the decoded reference and asks
-you to copy the intended message's **Show original** URL or use its API ID.
+Gmail connector.
+
+A link to mail the mailbox started decodes to a `thread-a` or `msg-a` browser reference, whose number is not an API ID,
+and Gmail's API offers no lookup by it. `mail id`, `mail save`, `mail parse`, and `mail attachments` report the decoded
+reference and the next step: open **Show original**, copy the Message ID that page shows, and search for it. The search
+prints the API thread ID, which every one of those verbs accepts.
+
+```bash
+navigator mail search --unscoped 'rfc822msgid:<Message ID>'
+```
 
 ### Read a Gmail conversation
 
 `navigator mail read <thread>` accepts a Gmail API thread ID or a conversation URL copied from Gmail, including
 `https://mail.google.com/mail/u/0/#inbox/<thread>`. For a message-specific Gmail URL, the CLI looks up the message's
-thread before displaying it. If Gmail's browser token cannot be resolved, run `navigator mail search` to find the API
-thread ID.
+thread before displaying it. If Gmail's browser token cannot be resolved, find the API thread ID with the `rfc822msgid:`
+search above.
 
 ## Recipients
 

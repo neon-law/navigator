@@ -1475,6 +1475,81 @@ pub async fn attach_stripe(
     find(project, id).await?.ok_or(MatterInvoiceError::NotFound)
 }
 
+/// What a lawyer changes on an unsent draft. An absent field keeps what the draft has.
+#[derive(Clone, Debug, Default)]
+pub struct DraftEdit {
+    pub due_on: Option<NaiveDate>,
+    /// The memo the client sees; `Some(None)` clears it.
+    pub memo: Option<Option<String>>,
+    /// The lines that replace the draft's lines, and their total.
+    pub lines: Option<(serde_json::Value, i64)>,
+}
+
+/// An invoice's frozen composition, and whether its lines stay as composed: lines that carry approved time or
+/// expenses, a credit, a replacement, or an Operating approval are reviewed evidence, so only a new draft changes
+/// them.
+///
+/// # Errors
+/// [`MatterInvoiceError::NotFound`] off the Project.
+pub async fn composed(
+    project: Uuid,
+    id: Uuid,
+) -> Result<(serde_json::Value, bool), MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    sqlx::query_as(
+        "SELECT coalesce(m.composition, '{}'::jsonb),
+                m.destination = 'operating' IS TRUE
+                OR coalesce(m.composition->'credit', 'null'::jsonb) <> 'null'::jsonb
+                OR m.composition ? 'project_cost_links'
+                OR EXISTS (SELECT FROM matter_invoice_replacement r WHERE r.replacement_invoice_id = m.id)
+                OR EXISTS (SELECT FROM matter_billing_batch b WHERE b.id = m.request_id)
+                OR EXISTS (SELECT FROM time_entry t WHERE t.matter_invoice_id = m.id)
+                OR EXISTS (SELECT FROM project_costs c WHERE c.matter_invoice_id = m.id)
+         FROM matter_invoice m WHERE m.project_id=$1 AND m.id=$2",
+    )
+    .bind(project)
+    .bind(id)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(authority::AccountingAuthorityError::from)?
+    .ok_or(MatterInvoiceError::NotFound)
+}
+
+/// Apply a lawyer's edit to an unsent Stripe draft. The invoice keeps its id, status, and destination.
+///
+/// # Errors
+/// [`MatterInvoiceError::Invalid`] when the invoice is no longer an unsent Stripe draft.
+pub async fn update_draft(
+    project: Uuid,
+    id: Uuid,
+    edit: &DraftEdit,
+) -> Result<MatterInvoice, MatterInvoiceError> {
+    let pg = authority::authority().await?;
+    let (lines, amount) = edit.lines.clone().unzip();
+    let query = sqlx::query(
+        "UPDATE matter_invoice SET due_on=coalesce($3, due_on),
+           memo=CASE WHEN $4 THEN $5 ELSE memo END,
+           amount_cents=coalesce($7, amount_cents),
+           composition=CASE WHEN $6::jsonb IS NULL THEN composition
+             ELSE jsonb_set(coalesce(composition, '{}'::jsonb), '{line_items}', $6) END,
+           updated_at=now()
+         WHERE project_id=$1 AND id=$2 AND source='stripe' AND status='draft'",
+    )
+    .bind(project)
+    .bind(id)
+    .bind(edit.due_on)
+    .bind(edit.memo.is_some())
+    .bind(edit.memo.clone().flatten())
+    .bind(lines)
+    .bind(amount);
+    if authority::execute(&pg, query).await? != 1 {
+        return Err(MatterInvoiceError::Invalid(
+            "only an unsent Stripe draft is edited",
+        ));
+    }
+    find(project, id).await?.ok_or(MatterInvoiceError::NotFound)
+}
+
 /// One invoice as the Firm-wide invoice graphs consume it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FirmInvoice {

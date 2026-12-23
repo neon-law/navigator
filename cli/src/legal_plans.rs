@@ -51,6 +51,12 @@ pub enum LegalPlansCmd {
         #[arg(long, requires = "filing_review")]
         counts_only: bool,
     },
+    /// Report what each plan and its member owe on every plan matter, claimed or not.
+    Billable {
+        /// Print the machine-readable report.
+        #[arg(long)]
+        json: bool,
+    },
     /// Match a provider's payments to the Firm's claims by claim number.
     Payments {
         #[command(subcommand)]
@@ -256,6 +262,7 @@ fn finish(command: &str, result: Result<Value>) -> ExitCode {
 
 pub async fn run(firm: String, host: Option<String>, action: LegalPlansCmd) -> ExitCode {
     let print_practice = matches!(action, LegalPlansCmd::PracticeEconomics { json: false });
+    let print_billable = matches!(action, LegalPlansCmd::Billable { json: false });
     let filing_review = matches!(
         action,
         LegalPlansCmd::Collections {
@@ -280,6 +287,9 @@ pub async fn run(firm: String, host: Option<String>, action: LegalPlansCmd) -> E
             "legal-plans",
             result.and_then(|value| render_filing_review(&value, counts_only)),
         );
+    }
+    if print_billable {
+        return crate::billing::finish("legal-plans", result.map(|value| render_billable(&value)));
     }
     if print_practice {
         return crate::billing::finish(
@@ -364,6 +374,80 @@ fn render_practice_economics(report: &Value) -> String {
         .filter_map(Value::as_str)
     {
         let _ = writeln!(text, "\n{note}");
+    }
+    text
+}
+
+/// One table per Legal Plan, a row per plan matter, then the plan's
+/// confirmed totals. An amount the site could not settle prints `unknown`.
+fn render_billable(report: &Value) -> String {
+    use crate::billing::money;
+    use comfy_table::Table;
+    use std::fmt::Write as _;
+
+    let mut text = String::new();
+    for (plan, totals) in report["plans"].as_object().into_iter().flatten() {
+        let mut table = Table::new();
+        table.set_header([
+            "Matter",
+            "Plan case",
+            "Logged",
+            "Plan",
+            "Member",
+            "Expenses",
+            "Status",
+            "Missing terms",
+        ]);
+        for row in totals["matters"].as_array().into_iter().flatten() {
+            let minutes = row["attorney_minutes"]
+                .as_i64()
+                .zip(row["paralegal_minutes"].as_i64())
+                .map_or_else(
+                    || "unknown".to_owned(),
+                    |(attorney, paralegal)| {
+                        format!(
+                            "{}:{:02}",
+                            (attorney + paralegal) / 60,
+                            (attorney + paralegal) % 60
+                        )
+                    },
+                );
+            let missing: Vec<&str> = row["missing_terms"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            table.add_row([
+                row["project"].as_str().unwrap_or_default().to_owned(),
+                row["plan_case_number"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                minutes,
+                money(row["plan_cents"].as_i64()),
+                money(row["member_cents"].as_i64()),
+                money(row["expenses_cents"].as_i64()),
+                row["status"]
+                    .as_str()
+                    .unwrap_or("unknown")
+                    .replace('_', " "),
+                missing.join(", "),
+            ]);
+        }
+        let _ = writeln!(
+            text,
+            "{plan}\n{table}\nConfirmed totals: {} ready to claim, {} accruing, {} member, {} expenses. \
+             Matters with an unknown plan amount, left out of the totals: {}.\n",
+            money(totals["ready_to_claim_cents"].as_i64()),
+            money(totals["accruing_cents"].as_i64()),
+            money(totals["member_cents"].as_i64()),
+            money(totals["expenses_cents"].as_i64()),
+            totals["unconfirmed_matters"].as_u64().unwrap_or_default(),
+        );
+    }
+    if text.is_empty() {
+        text.push_str("The Firm has no plan matters you can see.");
     }
     text
 }
@@ -482,13 +566,8 @@ async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd
     match action {
         LegalPlansCmd::List => call(client.get(route).bearer_auth(token), "list").await,
         LegalPlansCmd::PracticeEconomics { .. } => {
-            call(
-                client
-                    .get(format!("{base}/app/api/firms/{firm}/practice-economics"))
-                    .bearer_auth(token),
-                "practice economics",
-            )
-            .await
+            let route = format!("{base}/app/api/firms/{firm}/practice-economics");
+            call(client.get(route).bearer_auth(token), "practice economics").await
         }
         LegalPlansCmd::Collections { totals_only, .. } => {
             let route = format!("{base}/app/api/firms/{firm}/legal-plan-collections");
@@ -500,6 +579,10 @@ async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd
                 "collections",
             )
             .await
+        }
+        LegalPlansCmd::Billable { .. } => {
+            let route = format!("{base}/app/api/firms/{firm}/legal-plan-billable");
+            call(client.get(route).bearer_auth(token), "billable").await
         }
 
         LegalPlansCmd::Payments { action } => payments::run(base, token, firm, action).await,
@@ -1879,6 +1962,109 @@ mod dispatch_tests {
         assert!(review.contains("Verified amount"), "{review}");
         assert!(review.contains("$150.00"), "{review}");
         assert!(render_filing_review(&json!({}), false).is_err());
+    }
+
+    #[tokio::test]
+    async fn billable_lists_every_plan_matter_with_confirmed_totals_and_unknown_amounts() {
+        use crate::commands::Cli;
+        use clap::Parser as _;
+
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        let firm = Uuid::now_v7();
+        let row = |project: &str, plan: Value, member: Value, expenses: i64, status: &str| {
+            json!({
+                "project": project, "plan_case_number": format!("case-{project}"),
+                "attorney_minutes": 690, "paralegal_minutes": 30, "plan_cents": plan,
+                "member_cents": member, "expenses_cents": expenses, "claimed_cents": 0,
+                "status": status, "missing_terms": if plan.is_null() { json!(["cap", "plan rate"]) } else { json!([]) },
+            })
+        };
+        let report = json!({"plans": {"Synthetic Plan": {
+            "ready_to_claim_cents": 100_000, "accruing_cents": 7_000, "member_cents": 30_000,
+            "expenses_cents": 2_000, "unconfirmed_matters": 1,
+            "matters": [
+                row("matter-a", json!(70_000), json!(30_000), 2_000, "ready_to_claim"),
+                row("matter-d", Value::Null, Value::Null, 0, "missing_terms"),
+                {"project": "matter-e"},
+            ],
+        }}});
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/firms/{firm}/legal-plan-billable")))
+            .and(header("authorization", "Bearer test-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&report))
+            .expect(2)
+            .mount(&server)
+            .await;
+        for json in [false, true] {
+            let mut args = vec![
+                "navigator",
+                "legal-plans",
+                "--firm",
+                "synthetic",
+                "billable",
+            ];
+            args.extend(json.then_some("--json"));
+            assert!(Cli::try_parse_from(args).is_ok());
+            assert_eq!(
+                run(
+                    firm.to_string(),
+                    Some(server.uri()),
+                    LegalPlansCmd::Billable { json }
+                )
+                .await,
+                ExitCode::SUCCESS
+            );
+        }
+        let text = render_billable(&report);
+        let cells = |name: &str| -> Vec<String> {
+            let line = text.lines().find(|line| line.contains(name)).unwrap();
+            line.split('|')
+                .map(|cell| cell.trim().to_owned())
+                .filter(|cell| !cell.is_empty())
+                .collect()
+        };
+        assert_eq!(
+            cells("matter-a"),
+            [
+                "matter-a",
+                "case-matter-a",
+                "12:00",
+                "$700.00",
+                "$300.00",
+                "$20.00",
+                "ready to claim"
+            ]
+        );
+        assert_eq!(
+            cells("matter-d"),
+            [
+                "matter-d",
+                "case-matter-d",
+                "12:00",
+                "unknown",
+                "unknown",
+                "$0.00",
+                "missing terms",
+                "cap, plan rate"
+            ]
+        );
+        assert_eq!(
+            cells("matter-e"),
+            ["matter-e", "unknown", "unknown", "unknown", "unknown", "unknown"]
+        );
+        assert!(text.starts_with("Synthetic Plan\n"), "{text}");
+        assert!(
+            text.contains(
+                "Confirmed totals: $1000.00 ready to claim, $70.00 accruing, $300.00 member, $20.00 \
+                 expenses. Matters with an unknown plan amount, left out of the totals: 1."
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            render_billable(&json!({"plans": {}})),
+            "The Firm has no plan matters you can see."
+        );
     }
 
     #[tokio::test]

@@ -488,8 +488,9 @@ route_allow if {
 # Matter invoices (ENG-1342, LAW-506): POST /app/api/projects/{id}/invoices
 # drafts one Stripe invoice from the matter's unbilled work, and GET lists
 # the matter's invoices; POST .../invoices/{drafts,records} composes a draft
-# or records money collected outside Stripe; POST .../invoices/{invoice}/
-# {send,payments,void,uncollectible} acts on one. Lawyer tier, the same gate
+# or records money collected outside Stripe; GET .../invoices/{invoice} reads
+# one with its lines; POST .../invoices/{invoice}/
+# {send,update,payments,void,uncollectible} acts on one. Lawyer tier, the same gate
 # the `LawyerSession` extractor applies; the handler resolves
 # `store::access::matter_viewer` and answers 404 for a caller with no
 # firm-side participation row, Owner and Admin included.
@@ -519,6 +520,16 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "invoices"
+    count(input.path) == 6
+    input.method == "GET"
+    is_lawyer(input.session)
+}
+
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "invoices"
     input.path[6] == "payments"
     count(input.path) == 7
     input.method == "GET"
@@ -530,7 +541,7 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "invoices"
-    input.path[6] in {"send", "payments", "void", "uncollectible", "replacement", "pdf"}
+    input.path[6] in {"send", "update", "payments", "void", "uncollectible", "replacement", "pdf"}
     count(input.path) == 7
     input.method == "POST"
     is_lawyer(input.session)
@@ -3150,7 +3161,7 @@ route_allow if {
 firm_collections_path if {
     count(input.path) == 5
     array.slice(input.path, 0, 3) == ["app", "api", "firms"]
-    input.path[4] == "legal-plan-collections"
+    input.path[4] in {"legal-plan-collections", "legal-plan-billable"}
 }
 
 route_allow if {

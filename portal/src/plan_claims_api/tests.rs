@@ -414,6 +414,18 @@ async fn a_closed_project_reconciles_claims_through_the_authenticated_routes() {
         let (code, report) = read(&collections, lawyer, Role::Lawyer).await;
         assert_eq!(code, StatusCode::OK, "{report}");
         assert_eq!(report["plans"]["ARAG"]["closed_projects_without_claim_count"], 1);
+        let billable = format!("/app/api/firms/{firm}/legal-plan-billable");
+        let foreign_billable = format!("/app/api/firms/{foreign}/legal-plan-billable");
+        assert_eq!(read(&foreign_billable, lawyer, Role::Lawyer).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(read(&billable, lawyer, Role::Client).await.0, StatusCode::UNAUTHORIZED);
+        let (code, unclaimed) = read(&billable, lawyer, Role::Lawyer).await;
+        assert_eq!(code, StatusCode::OK, "{unclaimed}");
+        assert_eq!(unclaimed["plans"]["ARAG"]["unconfirmed_matters"], 1);
+        let matter = &unclaimed["plans"]["ARAG"]["matters"][0];
+        assert_eq!(matter["project"], "synthetic-closed-claim");
+        assert_eq!(matter["attorney_minutes"], 18);
+        assert!(matter["plan_cents"].is_null());
+        assert_eq!(matter["status"], "missing_terms");
 
         let claim_id = Uuid::new_v4();
         let make_event = |id, event: Value| json!({
