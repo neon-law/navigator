@@ -3706,7 +3706,7 @@ async fn seed_member_roles(
         let Some(membership) = crate::firms::FirmMembership::for_role(person.role) else {
             continue;
         };
-        crate::firms::ensure_membership(
+        match crate::firms::ensure_membership(
             application_store,
             &crate::firms::NewPersonFirmRole {
                 person_id: person.id,
@@ -3716,7 +3716,12 @@ async fn seed_member_roles(
                 is_dri: false,
             },
         )
-        .await?;
+        .await
+        {
+            // The Firm's approved email domain decides who joins it; the seed does not.
+            Ok(()) | Err(crate::firms::FirmError::UnapprovedEmailDomain) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(())
 }
@@ -9027,6 +9032,61 @@ records:
                 .expect("the alias still resolves");
             assert_eq!(holder.id, nick.id);
             assert_eq!(holder.email, "moved@example.test");
+        })
+        .await;
+    }
+
+    /// A Firm's approved email domain governs new assignments. The seed keeps
+    /// the members it already has and never forces one in past the policy, so
+    /// a boot after an Owner sets the domain still starts.
+    #[tokio::test]
+    async fn seed_is_idempotent_when_the_firm_approves_another_email_domain() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            seed_canonical(&application_store, &fs_storage().await)
+                .await
+                .expect("initial seed");
+            let entity = entities::find_by_name(&application_store, super::FIRM_ENTITY_NAME)
+                .await
+                .unwrap()
+                .expect("the practice entity");
+            let firm = crate::firms::find_by_entity_id(&application_store, entity.id)
+                .await
+                .unwrap()
+                .expect("the practice Firm");
+            let bot = persons::find_by_email_ci(&application_store, super::E2E_BOT_EMAIL)
+                .await
+                .unwrap()
+                .expect("the bot exists");
+            crate::firms::remove_membership(&application_store, Role::Owner, None, bot.id, firm.id)
+                .await
+                .expect("remove one seeded member");
+            let kept = crate::firms::memberships_for_firm(&application_store, firm.id)
+                .await
+                .unwrap()
+                .len();
+            assert!(kept > 0, "a seeded member remains to be re-granted");
+            crate::firms::update(
+                &application_store,
+                Role::Owner,
+                None,
+                firm.id,
+                &crate::firms::FirmEdit {
+                    approved_email_domain: Some("approved.example".into()),
+                    ..crate::firms::FirmEdit::default()
+                },
+            )
+            .await
+            .expect("approve another domain");
+
+            seed_canonical(&application_store, &fs_storage().await)
+                .await
+                .expect("re-seeding must start under the Firm's email domain policy");
+            let after = crate::firms::memberships_for_firm(&application_store, firm.id)
+                .await
+                .unwrap();
+            assert_eq!(after.len(), kept);
+            assert!(after.iter().all(|row| row.person_id != bot.id));
         })
         .await;
     }
