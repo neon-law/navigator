@@ -1195,7 +1195,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         &stored_deadlines,
         chrono::Utc::now(),
         false,
-        Some(zone),
+        Some(&clocks),
     );
     let scheduled_events = if active_tab == MatterTab::Calendar {
         match dioxus_fullstack_core::FullstackContext::extract::<

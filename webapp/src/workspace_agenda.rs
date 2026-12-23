@@ -616,41 +616,50 @@ fn deadline_tone(category: Option<&str>, authority_kind: &str) -> String {
         .into()
 }
 
-/// Each matter calendar's time zone, for the matters with a timed deadline. A timed deadline (a hearing or meeting) is
-/// stored as an instant; it is shown on its matter calendar's own clock, as the drawer and Google Calendar show it, not
-/// in UTC.
+/// The clocks of each matter with a deadline that has a time. The calendar's clock places an item on its day and hour,
+/// as the drawer and Google Calendar do; the court's labels it.
 #[cfg(feature = "server")]
-async fn matter_zones(
+async fn matter_clocks(
     db: &store::application_store::ApplicationStore,
     deadlines: &[store::project_deadlines::Deadline],
     by_id: &std::collections::HashMap<Uuid, &store::projects::Project>,
-) -> Result<std::collections::HashMap<Uuid, store::projects::CalendarZone>, ServerFnError> {
+) -> Result<std::collections::HashMap<Uuid, store::deadline_clocks::DeadlineClocks>, ServerFnError>
+{
     use crate::lawyer_project_detail::server_error;
     let mut zones = std::collections::HashMap::new();
-    for d in deadlines.iter().filter(|d| d.due_on.is_none()) {
+    let timed = |d: &store::project_deadlines::Deadline| {
+        d.due_on.as_ref().is_none_or(|on| on.cutoff.is_some())
+    };
+    for d in deadlines.iter().filter(|d| timed(d)) {
         if zones.contains_key(&d.project_id) {
             continue;
         }
         if let Some(p) = by_id.get(&d.project_id) {
-            let zone = store::projects::calendar_timezone(db, p)
+            let rows: Vec<_> = deadlines
+                .iter()
+                .filter(|row| row.project_id == d.project_id)
+                .cloned()
+                .collect();
+            let clocks = store::deadline_clocks::DeadlineClocks::for_matter(db, p, &rows)
                 .await
                 .map_err(server_error)?;
-            zones.insert(d.project_id, zone);
+            zones.insert(d.project_id, clocks);
         }
     }
     Ok(zones)
 }
 
 /// A deadline's day, whether its cutoff has passed, its `HH:MM` and that time with its zone: a dated deadline's own day
-/// and cutoff, a timed one's on its matter calendar's clock.
+/// and cutoff, a timed one's on its matter calendar's clock. The `HH:MM` is what the calendar grid places and posts back,
+/// so only the label reads the court's clock.
 #[cfg(feature = "server")]
 fn deadline_day_and_time(
     d: &store::project_deadlines::Deadline,
-    zone: Option<&store::projects::CalendarZone>,
+    clocks: Option<&store::deadline_clocks::DeadlineClocks>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(NaiveDate, bool, Option<String>, Option<String>), ServerFnError> {
-    let local = match (&d.due_on, zone) {
-        (None, Some(zone)) => on_clock(&d.due_at, zone),
+    let local = match (&d.due_on, clocks) {
+        (None, Some(clocks)) => on_clock(&d.due_at, &clocks.calendar()),
         _ => None,
     };
     let (date, past_cutoff) = deadline_timing(
@@ -665,26 +674,16 @@ fn deadline_day_and_time(
         Some(day) => day.cutoff.map(|t| t.format("%H:%M").to_string()),
         None => local.map(|(_, time)| time),
     };
-    Ok((date, past_cutoff, time, deadline_when(d, zone)))
+    Ok((date, past_cutoff, time, deadline_when(d, clocks)))
 }
 
 /// A deadline's time as the lists show it, with its zone and the Firm's (`10 AM PT (1 PM ET)`); `None` all day.
 #[cfg(feature = "server")]
 fn deadline_when(
     d: &store::project_deadlines::Deadline,
-    zone: Option<&store::projects::CalendarZone>,
+    clocks: Option<&store::deadline_clocks::DeadlineClocks>,
 ) -> Option<String> {
-    use chrono::TimeZone;
-    let local = match &d.due_on {
-        Some(day) => day
-            .timezone
-            .from_local_datetime(&day.date.and_time(day.cutoff?))
-            .earliest()?,
-        None => chrono::DateTime::parse_from_rfc3339(&d.due_at)
-            .ok()?
-            .with_timezone(zone?),
-    };
-    Some(crate::project_deadlines::moment_label(local))
+    crate::project_deadlines::local_moment(d, clocks).map(crate::project_deadlines::moment_label)
 }
 
 /// How a deadline sits on the calendar: movable while open, all day unless it is an appearance, and an appearance's
@@ -768,16 +767,16 @@ async fn recorded_agenda_entries(
             .into_iter()
             .map(|person| (person.id, person.name))
             .collect();
-    let zones = matter_zones(db, &deadlines, by_id).await?;
+    let zones = matter_clocks(db, &deadlines, by_id).await?;
     let mut entries = Vec::new();
     for d in deadlines {
         let Some(p) = by_id.get(&d.project_id) else {
             continue;
         };
         let offer = coverage.get(&d.id).copied();
-        let zone = zones.get(&d.project_id);
+        let clocks = zones.get(&d.project_id);
         entries.push(recorded_deadline_entry(
-            d, p, zone, &owners, offer, actor, now,
+            d, p, clocks, &owners, offer, actor, now,
         )?);
     }
     entries.extend(task_and_court_entries(
@@ -794,13 +793,13 @@ async fn recorded_agenda_entries(
 fn recorded_deadline_entry(
     d: store::project_deadlines::Deadline,
     p: &store::projects::Project,
-    zone: Option<&store::projects::CalendarZone>,
+    clocks: Option<&store::deadline_clocks::DeadlineClocks>,
     owners: &std::collections::HashMap<Uuid, String>,
     offer: Option<&model::hearing_work::CoverageOffer>,
     actor: Option<Uuid>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Entry, ServerFnError> {
-    let (date, past_cutoff, time, when) = deadline_day_and_time(&d, zone, now)?;
+    let (date, past_cutoff, time, when) = deadline_day_and_time(&d, clocks, now)?;
     let owner = d.owner_person_id.and_then(|id| owners.get(&id).cloned());
     let title = deadline_title(
         d.title.as_deref(),
@@ -2426,7 +2425,7 @@ pub(super) mod tests {
                 &store::cases::NewCase {
                     project_id: matter.id,
                     caption: "Example v. Sample",
-                    forum: None,
+                    forum: Some("Superior Court of the State of California, County of Los Angeles"),
                     jurisdiction: None,
                     docket_number: None,
                     judge: None,
@@ -2512,7 +2511,9 @@ pub(super) mod tests {
                 .find(|e| e.title == "Scheduling order")
                 .unwrap();
             assert!(hearing.slot.needs_time && hearing.slot.minutes == Some(90));
-            assert!(hearing.time.is_some(), "a timed deadline shows its time");
+            // The grid places and saves New York's clock; the label reads the court's beside it.
+            assert_eq!(hearing.time.as_deref(), Some("11:00"));
+            assert_eq!(hearing.when.as_deref(), Some("8 AM PT (11 AM ET)"));
             assert_eq!(hearing.deadline.as_ref().unwrap().owner, "Unassigned");
             assert!(
                 hearing.href.starts_with(&format!(

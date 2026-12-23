@@ -48,6 +48,9 @@ pub struct ItemDrawerView {
     pub all_day: bool,
     /// `HH:MM`, when the item has a time.
     pub time: Option<String>,
+    /// The zone the edit form's time is in and saves in (`ET`); empty when unknown.
+    #[serde(default)]
+    pub time_zone: String,
     /// The date as read: "Tuesday, December 8, 2026 · 9:30 AM".
     pub when: String,
     pub matter_code: String,
@@ -252,7 +255,7 @@ fn edit_section(view: &ItemDrawerView) -> Element {
                 div { class: "row-2",
                     label { "Date" input { class: "nav-input", r#type: "date", name: "date", value: "{date}", required: view.kind != "task" } }
                     if view.kind != "task" {
-                        label { "Time" input { class: "nav-input", r#type: "time", name: "time", value: "{time}", required: view.needs_time, "data-all-day-time": "true" } }
+                        label { if view.time_zone.is_empty() { "Time" } else { "Time ({view.time_zone})" } input { class: "nav-input", r#type: "time", name: "time", value: "{time}", required: view.needs_time, "data-all-day-time": "true" } }
                     }
                 }
                 if view.needs_time {
@@ -493,6 +496,7 @@ mod tests {
             date: NaiveDate::from_ymd_opt(2026, 11, 5),
             all_day: false,
             time: Some("09:30".into()),
+            time_zone: "ET".into(),
             when: "Thursday, November 5, 2026 · 9:30 AM".into(),
             matter_code: "shook-law".into(),
             matter_name: "Shook law".into(),

@@ -775,13 +775,22 @@ async fn project_detail_data() -> Result<ProjectDetailView, ServerFnError> {
     let zone = store::projects::calendar_timezone(&application_store, &project)
         .await
         .map_err(server_error)?;
+    let deadlines = store::project_deadlines::list(&application_store, id)
+        .await
+        .map_err(server_error)?;
+    let clocks = store::deadline_clocks::DeadlineClocks::for_project(
+        &application_store,
+        &project,
+        zone,
+        &deadlines,
+    )
+    .await
+    .map_err(server_error)?;
     let deadline_groups = crate::project_deadlines::deadline_groups(
-        &store::project_deadlines::list(&application_store, id)
-            .await
-            .map_err(server_error)?,
+        &deadlines,
         chrono::Utc::now(),
         true,
-        Some(zone),
+        Some(&clocks),
     );
     let viewer = preview.map_or_else(
         || {
