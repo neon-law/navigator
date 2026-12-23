@@ -197,7 +197,6 @@ fn run_with<R: CommandRunner>(
         plan.key,
         plan.host,
         branding.firm.site_name,
-        cfg.staging,
         timeout_secs,
     );
     let mut ready = tls.verdict == Verdict::Ready;

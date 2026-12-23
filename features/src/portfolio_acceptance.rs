@@ -114,8 +114,8 @@ pub const SCENARIOS: &[Scenario] = &[
         status: 200,
         present: &[
             "synthetic-portfolio-intake.md",
-            "Sample matters",
-            "purposefully a demo environment",
+            "Simulated matters",
+            "For legal advice, contact",
         ],
         absent: &[
             "synthetic-portfolio-firm-only.md",

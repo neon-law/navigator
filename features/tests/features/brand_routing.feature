@@ -56,6 +56,7 @@ Feature: Public routing on the firm's own host
     Examples:
       | path       |
       | /notations |
+      | /lawyers   |
       | /contact   |
 
   Scenario Outline: A retired practice path answers 404 rather than redirecting

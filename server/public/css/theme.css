@@ -5264,6 +5264,11 @@ a.lawyer-detail__fact-value:focus-visible {
   text-wrap: balance;
 }
 
+.sample-matters-banner__body a {
+  color: inherit;
+  text-decoration: underline;
+}
+
 .sample-matters-banner__label {
   /* Uppercased in CSS rather than in the copy so an assistive technology reads
      the words rather than spelling out a shouted string. */

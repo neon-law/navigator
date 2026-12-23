@@ -6221,7 +6221,7 @@ mod tests {
             banner.contains(webapp::components::SAMPLE_MATTERS_BANNER_ID),
             "{banner}"
         );
-        assert!(banner.contains("Sample matters"), "{banner}");
+        assert!(banner.contains("Simulated matters"), "{banner}");
     }
 
     /// The route-scoped policy widens `img-src`/`font-src` to the deployment
