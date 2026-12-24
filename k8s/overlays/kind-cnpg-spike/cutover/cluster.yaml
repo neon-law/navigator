@@ -8,7 +8,7 @@ metadata:
   name: navigator-pg-cutover
 spec:
   instances: 1
-  imageName: ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0@sha256:0d12232c1da964df264f3f572f67f0bdc1699132ba15c41a8adf4789467ca128
+  imageName: ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0@sha256:0e2bfda88a5f7f06e4ef26a6bed48637f3b20e14a3ecd3912ccceb7ba770603f
   postgresUID: 999
   postgresGID: 999
   enableSuperuserAccess: true
