@@ -19,6 +19,8 @@ With Google Workspace selected, an Owner can configure the following on the Firm
 - **Google Drive on:** each Project carries a private Drive folder, and the Project page links it.
 - **Google Drive off:** Drive links and the Drive folder setting disappear from Project pages. A recorded folder id
   stays stored.
+- **Drive Export:** a shared drive ID makes each merge copy the Project's documents there. See
+  [Drive Export](drive-export.md).
 
 A Firm without a saved Drive choice has Drive off. [Guieb & Shook P.C.](guieb--shook-pc.md) has both on.
 

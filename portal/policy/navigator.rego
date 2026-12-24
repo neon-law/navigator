@@ -1861,6 +1861,7 @@ route_allow if {
     not input.path[4] == "labels"
     not input.path[4] == "references"
     not input.path[4] == "handoffs"
+    not input.path[4] == "drive-export"
     is_authenticated(input.session)
 }
 
@@ -1992,6 +1993,27 @@ route_allow if {
 route_allow if {
     input.path == ["app", "api", "seed"]
     input.method == "POST"
+    is_lawyer(input.session)
+}
+
+# Start this CD run's Drive Export: POST /app/api/drive-export. Lawyer tier at
+# the policy, because the CI session is attributed to the Project's lawyer DRI.
+# The handler then requires a Drive Export session, which names the Project.
+route_allow if {
+    input.path == ["app", "api", "drive-export"]
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+# Read a merge commit's Drive Export: GET /app/api/projects/{id}/drive-export.
+# Lawyer tier only. The handler collapses a matter the caller cannot see to 404.
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "drive-export"
+    count(input.path) == 5
+    input.method == "GET"
     is_lawyer(input.session)
 }
 

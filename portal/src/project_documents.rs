@@ -342,8 +342,15 @@ pub async fn drive_import(
 /// keys are shared with Calendar and Contacts, so only the drive declares
 /// Drive ingest.
 fn drive_settings_absent() -> bool {
+    ingest_drive_id().is_none()
+}
+
+/// The Projects shared drive that Drive ingest reads.
+pub(crate) fn ingest_drive_id() -> Option<String> {
     std::env::var("NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID")
-        .map_or(true, |value| value.trim().is_empty())
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// The authorization and import behind [`drive_import`], with the Drive client

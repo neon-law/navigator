@@ -14,7 +14,11 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod export;
 mod tree;
+pub use export::{
+    ExportDrive, ExportDrives, ExportItem, ExportPlacement, FakeExportDrive, GoogleExportDrives,
+};
 pub use tree::{
     DriveFolderAccess, DriveIsolationBlock, DriveIsolationOutcome, DrivePermissionAccess,
     DriveTreeFile, DriveTreeFolder,

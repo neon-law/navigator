@@ -1071,8 +1071,9 @@ hudson ops forgejo setup <firm-slug>/<code> --url <forgejo-origin> --check-conte
 ```
 
 `cd.yml` runs on every push to `main` as one job. Its `documents` step runs `navigator project gate --check --ci`, its
-`seeds` step runs `navigator site import --ci` without `--overwrite`, and its last step posts the main-push notice to
-the Project's private channel (see [CD on Forgejo](forgejo-deployment.md#cd-on-forgejo)).
+`seeds` step runs `navigator site import --ci` without `--overwrite`, its `drive` step starts the Project's [Drive
+Export](glossary/drive-export.md), and its last step posts the main-push notice to the Project's private channel (see
+[CD on Forgejo](forgejo-deployment.md#cd-on-forgejo)).
 
 Use `navigator project gate --check --since <ref>` for a read-only comparison of tracked Pointers changed since the
 merge base with the reference. A removed Pointer whose live document is still open is reported as a pending deletion. CI

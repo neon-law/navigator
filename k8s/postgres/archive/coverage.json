@@ -695,6 +695,27 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "drive_export_item",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "drive_export_purge",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "drive_export_run",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "document_upload_session",
         "kind": "table",
         "accessible": true

@@ -29,6 +29,7 @@ pub mod doctor;
 pub mod document_check;
 pub mod document_index;
 pub mod drift;
+pub mod drive_export;
 pub mod drive_ingest;
 pub mod efiling;
 pub mod feedback_check;

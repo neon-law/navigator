@@ -6299,6 +6299,57 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/drive-export": {
+          "post": {
+            "summary": "Start or follow this CD run's Drive Export",
+            "description": "The CD run on a Project repository's `main` starts the Project's Drive Export and calls again until `status` is no longer `running`. Navigator copies the documents; the runner receives no document and no Drive credential. The Project, commit, and run come from the session, so the request has no body. Authorization: the Drive Export session that `POST /auth/ci/forgejo/drive-export-token` mints; any other session returns 403.",
+            "responses": {
+              "200": { "description": "Where the run stands", "content": { "application/json": { "schema": { "type": "object", "required": ["commit_sha", "status", "report"], "properties": {
+                  "commit_sha": { "type": "string" },
+                  "status": { "type": "string", "enum": ["running", "exported", "failed", "refused", "no_destination"] },
+                  "report": { "type": "object", "properties": {
+                    "copied": { "type": "integer" },
+                    "unchanged": { "type": "integer" },
+                    "purged": { "type": "integer", "description": "Purged documents deleted from Drive." },
+                    "removed": { "type": "array", "items": { "type": "string" }, "description": "Documents still in Drive that the Project no longer lists." },
+                    "failed": { "type": "array", "items": { "type": "string" }, "description": "Documents that did not reach Drive, each with its reason." },
+                    "reason": { "type": "string", "description": "Why the run as a whole stopped." }
+                  } }
+                } } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "Not a Drive Export session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "The Project no longer exists", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
+        "/app/api/projects/{id}/drive-export": {
+          "get": {
+            "summary": "Read a merge commit's Drive Export",
+            "description": "The latest Drive Export recorded for one merge commit. Authorization: lawyer tier with firm-side access to the Project. Out of scope is `404`.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "commit", "in": "query", "required": true, "schema": { "type": "string" }, "description": "The full merge commit id." }
+            ],
+            "responses": {
+              "200": { "description": "The latest run for the commit", "content": { "application/json": { "schema": { "type": "object", "required": ["commit_sha", "status", "report"], "properties": {
+                  "commit_sha": { "type": "string" },
+                  "status": { "type": "string", "enum": ["running", "exported", "failed", "refused", "no_destination"] },
+                  "report": { "type": "object", "properties": {
+                    "copied": { "type": "integer" },
+                    "unchanged": { "type": "integer" },
+                    "purged": { "type": "integer", "description": "Purged documents deleted from Drive." },
+                    "removed": { "type": "array", "items": { "type": "string" }, "description": "Documents still in Drive that the Project no longer lists." },
+                    "failed": { "type": "array", "items": { "type": "string" }, "description": "Documents that did not reach Drive, each with its reason." },
+                    "reason": { "type": "string", "description": "Why the run as a whole stopped." }
+                  } }
+                } } } } },
+              "400": { "description": "`commit` is not a full commit id", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "403": { "description": "Not lawyer tier", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+              "404": { "description": "No visible Project, or no export recorded for the commit", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+            }
+          }
+        },
         "/app/api/projects/{id}/events/main-push": {
           "post": {
             "summary": "Report a push to a Project repository's main",

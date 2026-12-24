@@ -3380,6 +3380,19 @@ test_keys_owner_only if {
     not authz.allow with input as {"path": ["app", "owner", "keys", "test"], "method": "POST", "session": lawyer_session}
 }
 
+# ---------- Drive Export (lawyer tier; the handler re-checks the CI scope) ----------
+
+test_drive_export_is_lawyer_tier if {
+	start := {"path": ["app", "api", "drive-export"], "method": "POST"}
+	read := {"path": ["app", "api", "projects", "p1", "drive-export"], "method": "GET"}
+	every route in [start, read] {
+		authz.allow with input as object.union(route, {"session": lawyer_session})
+		not authz.allow with input as object.union(route, {"session": client_session})
+		not authz.allow with input as object.union(route, {"session": clerk_session})
+		not authz.allow with input as object.union(route, {"session": null})
+	}
+}
+
 # ---------- POST /app/api/projects/{id}/events/main-push (lawyer tier; the handler re-checks the CI scope) ----------
 
 test_lawyer_can_report_a_main_push if {

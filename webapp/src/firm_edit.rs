@@ -71,6 +71,9 @@ pub struct FirmEditView {
     /// Whether the Firm's Projects use Google Drive folders. Read for the Owner only.
     #[serde(default)]
     pub google_drive: bool,
+    /// The shared drive receiving the Firm's Drive Export. Read for the Owner only.
+    #[serde(default)]
+    pub export_drive_id: Option<String>,
     /// The Firm-owned Brand selected as the base website.
     pub portal_theme_brand_key: Option<String>,
     /// The Brands this Firm owns, the only ones the theme picker offers.
@@ -233,6 +236,13 @@ pub async fn get_firm_edit_form() -> Result<FirmEditView, ServerFnError> {
         && store::firms::google_drive(id)
             .await
             .map_err(|error| ServerFnError::new(error.to_string()))?;
+    let export_drive_id = if role == ViewerRole::Owner {
+        store::firms::export_drive(id)
+            .await
+            .map_err(|error| ServerFnError::new(error.to_string()))?
+    } else {
+        None
+    };
     Ok(FirmEditView {
         found: true,
         rules_repository: store::firms::rules_repository(id)
@@ -250,6 +260,7 @@ pub async fn get_firm_edit_form() -> Result<FirmEditView, ServerFnError> {
         ]
         .map(minutes),
         google_drive,
+        export_drive_id,
         name: firm.name,
         status: firm.status,
         entity_id: firm.entity_id.map(|id| id.to_string()),
@@ -472,6 +483,15 @@ fn integration_cards(view: &FirmEditView) -> Element {
                 fields: vec![on_off("Google Drive", "google_drive", view.google_drive)
                     .help("On gives each matter a private Drive folder and shows it on the matter page. Off hides Drive.")],
             }
+            FormCard {
+                title: "Drive Export".to_string(),
+                action: format!("/app/admin/firms/{}/edit", view.id),
+                submit_label: "Save Drive Export".to_string(),
+                heading: Heading::H2,
+                csrf_token: Some(view.csrf_token.clone()),
+                fields: vec![Field::text("Shared drive ID", "export_drive_id", view.export_drive_id.clone().unwrap_or_default())
+                    .help("After every merge, Navigator copies each matter’s current documents to this shared drive. The drive must block sharing outside its members and outside your organization. Leave blank to turn the export off.")],
+            }
         }
 
     }
@@ -555,6 +575,7 @@ mod tests {
             deadline_end_of_business: "17:00".into(),
             deadline_effort: ["360", "240", "30", "15"].map(str::to_owned),
             google_drive: false,
+            export_drive_id: Some("example-export-drive".into()),
             portal_theme_brand_key: Some("guieb-shook".to_string()),
             owned_brands: vec![
                 FirmBrandOption {
@@ -594,12 +615,15 @@ mod tests {
         let html = render(&fixture);
         assert!(html.contains(r#"name="google_calendar""#));
         assert!(html.contains(r#"name="google_drive""#));
+        assert!(html.contains(r#"name="export_drive_id""#));
+        assert!(html.contains(r#"value="example-export-drive""#));
         assert!(html.contains(r#"<option value="on" selected"#), "{html}");
         assert!(html.contains(r#"<option value="off" selected"#), "{html}");
         fixture.role = ViewerRole::Admin;
         let html = render(&fixture);
         assert!(!html.contains(r#"name="google_calendar""#));
         assert!(!html.contains(r#"name="google_drive""#));
+        assert!(!html.contains(r#"name="export_drive_id""#));
     }
 
     #[test]

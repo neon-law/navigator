@@ -84,12 +84,28 @@ pub struct DocumentScope {
     pub project_code: String,
 }
 
+/// Lets one CD run on `main` start and follow its own Project's Drive Export.
+/// The commit and run come from Forgejo's signed claims, so the runner can
+/// name neither another Project nor another commit. It carries no document
+/// bytes and no Drive credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriveExportScope {
+    pub project_id: Uuid,
+    pub project_code: String,
+    /// The merge commit the run reports on.
+    pub commit_sha: String,
+    /// The CD run and attempt, which a retry within the run repeats.
+    pub run_key: String,
+}
+
 /// The server-enforced capabilities of a CI session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SessionScope {
     Seed(SeedScope),
     Document(DocumentScope),
+    DriveExport(DriveExportScope),
 }
 
 impl SessionScope {
@@ -98,6 +114,9 @@ impl SessionScope {
     pub fn allows_request(&self, method: &str, path: &str) -> bool {
         match self {
             Self::Seed(scope) => method == "POST" && path == scope.endpoint,
+            Self::DriveExport(_) => {
+                method == "POST" && path == crate::drive_export_api::DRIVE_EXPORT_ENDPOINT
+            }
             Self::Document(scope) => {
                 (method == "POST"
                     && (path == format!("/app/api/projects/{}/events/main-push", scope.project_id)
@@ -129,7 +148,7 @@ impl SessionScope {
     pub fn as_seed(&self) -> Option<&SeedScope> {
         match self {
             Self::Seed(scope) => Some(scope),
-            Self::Document(_) => None,
+            Self::Document(_) | Self::DriveExport(_) => None,
         }
     }
 }
@@ -405,6 +424,28 @@ mod tests {
             assert!(!scope.allows_request("POST", &other), "{other}");
         }
         assert!(!scope.allows_request("POST", &format!("/app/api/projects/{id}/events/other")));
+    }
+
+    /// A Drive Export session starts its own export and reaches nothing else.
+    #[test]
+    fn a_drive_export_scope_reaches_only_its_own_endpoint() {
+        let id = uuid::Uuid::now_v7();
+        let scope = super::SessionScope::DriveExport(super::DriveExportScope {
+            project_id: id,
+            project_code: "sample".into(),
+            commit_sha: "a".repeat(40),
+            run_key: "7.1".into(),
+        });
+        assert!(scope.allows_request("POST", "/app/api/drive-export"));
+        assert!(!scope.allows_request("GET", "/app/api/drive-export"));
+        assert!(!scope.allows_request("GET", "/app/api/projects"));
+        assert!(!scope.allows_request("GET", &format!("/app/api/projects/{id}/drive-export")));
+        assert!(scope.as_seed().is_none());
+        let encoded = serde_json::to_value(&scope).unwrap();
+        assert_eq!(
+            serde_json::from_value::<super::SessionScope>(encoded).unwrap(),
+            scope
+        );
     }
 
     #[test]

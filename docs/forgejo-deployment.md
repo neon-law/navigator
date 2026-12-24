@@ -151,7 +151,9 @@ Forgejo Actions can exchange a signed ID token for a short-lived, read-only Navi
 `POST /auth/ci/forgejo/seed-token` mints the seed session. Only the CD workflow on `refs/heads/main`, through a `push`
 or `workflow_dispatch`, gets a writing session. The gate on a pull request gets a dry-run-only one, and the gate on
 `main` is refused. Each session is bound to the Project row whose `repository_url` is the signing repository, and is
-attributed to that Project's lawyer DRI. The Forgejo Actions exchange is the only way a Project repository's CI run
+attributed to that Project's lawyer DRI. `POST /auth/ci/forgejo/drive-export-token` mints a session that can start and
+follow one [Drive Export](glossary/drive-export.md). Only the CD workflow on `main` gets it, and the session names the
+commit and run from Forgejo's signed claims. The Forgejo Actions exchange is the only way a Project repository's CI run
 obtains a Navigator session.
 
 ### CD on Forgejo
@@ -163,10 +165,12 @@ install, each step is one `navigator` line:
 1. `documents` runs `navigator project gate --check --ci` against the merged tree.
 2. `seeds` runs `navigator site import --ci`, which reads the host from `navigator.yaml`. It runs even when `documents`
    failed, and it never passes `--overwrite`.
-3. The notice runs `navigator project notify-main-push --ci`, which posts the main-push notice to the Project's private
-   channel. It runs after the first two, reports their combined outcome, and never fails the run: `continue-on-error`
-   sits on its step, because Forgejo reports a job marked `continue-on-error` as failed all the same. The notice links
-   the commit and the pull request that Forgejo records for the exact merged commit.
+3. `drive` runs `navigator project drive-export --ci` when `documents` passed. It starts the Project's
+   [Drive Export](glossary/drive-export.md) and waits for the result. A Firm with no export drive passes.
+4. The notice runs `navigator project notify-main-push --ci`, which posts the main-push notice to the Project's private
+   channel. It runs last, reports their combined outcome, and never fails the run: `continue-on-error` sits on its step,
+   because Forgejo reports a job marked `continue-on-error` as failed all the same. The notice links the commit and the
+   pull request that Forgejo records for the exact merged commit.
 
 `navigator jj push` follows the `cd.yml` push run and its jobs for the exact merge commit, then rests the working copy
 on that merged `main`.

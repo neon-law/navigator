@@ -2008,6 +2008,17 @@ pub enum ProjectsCmd {
         #[arg(long, required = true)]
         ci: bool,
     },
+    /// Copy this Project's current documents to the Firm's Google shared drive.
+    ///
+    /// Run by a Project repository's CD workflow after its document check.
+    /// Navigator does the copying; the runner receives no document and no
+    /// Drive credential. A Firm with no Drive Export drive is reported and
+    /// passes.
+    DriveExport {
+        /// Required: this runs only from CI, with the run's OIDC token.
+        #[arg(long, required = true)]
+        ci: bool,
+    },
     /// This checkout's declared matter pages: `init` proposes a `pages:`
     /// block from the pinned Project Skills, Drafts, and live data.
     Pages {
@@ -5528,6 +5539,10 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         ProjectsCmd::NotifyMainPush { gate, ci: _ } => {
             let notified = projects::main_push::notify(std::path::Path::new("."), gate).await;
             finished(notified, "navigator: main-push notice not sent", 1)
+        }
+        ProjectsCmd::DriveExport { ci: _ } => {
+            let exported = projects::drive_export::run(std::path::Path::new(".")).await;
+            finished(exported, "navigator: Drive Export", 1)
         }
         ProjectsCmd::Surfaces { action } => match action {
             SurfacesCmd::Archive {
@@ -10768,6 +10783,7 @@ mod signed_out_dispatch_tests {
             vec!["project", "gate", "--tracked-files"],
             vec!["project", "gate", "--check", "--since", "main"],
             vec!["project", "notify-main-push", "--gate", "pass", "--ci"],
+            vec!["project", "drive-export", "--ci"],
             vec!["project", "skill", "status"],
             // Every stored host refuses the connection.
             vec!["project", "deadline", "list"],

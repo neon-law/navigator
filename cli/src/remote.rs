@@ -665,6 +665,9 @@ pub const DOCUMENT_MINT_PATH: &str = "/auth/ci/forgejo/document-token";
 /// run's OIDC token. The deployment decides write versus dry-run from the run.
 pub const SEED_MINT_PATH: &str = "/auth/ci/forgejo/seed-token";
 
+/// The `/auth/ci/*` door that lets a CD run on `main` start its Drive Export.
+pub const DRIVE_EXPORT_MINT_PATH: &str = "/auth/ci/forgejo/drive-export-token";
+
 /// Whether this runner can request an OIDC ID token. Forgejo's runner exports
 /// both variables empty when the job did not opt in, so empty is unset.
 #[must_use]
@@ -695,9 +698,19 @@ async fn resolve_ci(host: &str) -> Result<(String, String)> {
 /// and document-integrity reads; lawyer-tier attribution never widens that
 /// capability.
 pub async fn resolve_ci_document(host: &str) -> Result<(String, String)> {
+    resolve_ci_door(host, DOCUMENT_MINT_PATH).await
+}
+
+/// Exchange this run's Actions OIDC ID token for a session that can start and
+/// follow this repository's Drive Export, and nothing else.
+pub async fn resolve_ci_drive_export(host: &str) -> Result<(String, String)> {
+    resolve_ci_door(host, DRIVE_EXPORT_MINT_PATH).await
+}
+
+async fn resolve_ci_door(host: &str, mint_path: &str) -> Result<(String, String)> {
     let base = credentials::base_url(host);
-    preflight_dns(&base, DOCUMENT_MINT_PATH)?;
-    let minted = mint_actions_ci_token(&base, DOCUMENT_MINT_PATH).await?;
+    preflight_dns(&base, mint_path)?;
+    let minted = mint_actions_ci_token(&base, mint_path).await?;
     minted.credentials(&base)
 }
 
