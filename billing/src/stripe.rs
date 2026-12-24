@@ -79,6 +79,13 @@ pub struct DraftEdit<'a> {
     pub discounted: bool,
 }
 
+/// Matter invoices collect by ACH debit only; without this, Stripe offers every method the account's dashboard
+/// enables, cards and pay-later included.
+const ACH_ONLY: (&str, &str) = (
+    "payment_settings[payment_method_types][0]",
+    "us_bank_account",
+);
+
 fn provider_error(message: &str) -> BillingError {
     BillingError::Provider(message.to_owned())
 }
@@ -381,8 +388,9 @@ impl<'a> StripeInvoiceClient<'a> {
             .ok_or_else(|| provider_error("no active coupon has that code"))
     }
 
-    /// Finalize a reviewed draft and send it. A zero-balance invoice is
-    /// finalized as a record (Stripe marks it paid) and never sent.
+    /// Finalize a reviewed draft and send it, payable by ACH only however the
+    /// draft was made. A zero-balance invoice is finalized as a record
+    /// (Stripe marks it paid) and never sent.
     pub async fn finalize_and_send(
         &self,
         key: Uuid,
@@ -392,6 +400,14 @@ impl<'a> StripeInvoiceClient<'a> {
         if !stripe_identifier(id, "in_") {
             return Err(provider_error("invalid invoice identity"));
         }
+        let _: StripeObject = self
+            .call(
+                Method::POST,
+                &format!("invoices/{id}"),
+                Some(&format!("{key}/ach")),
+                &[ACH_ONLY],
+            )
+            .await?;
         let finalized: SentInvoice = self
             .call(
                 Method::POST,
@@ -496,6 +512,7 @@ impl<'a> StripeInvoiceClient<'a> {
             ("collection_method", "send_invoice"),
             ("due_date", due),
             ("pending_invoice_items_behavior", "exclude"),
+            ACH_ONLY,
         ];
         fields.extend(extra.iter().map(|(name, value)| (*name, value.as_str())));
         let discounted = extra.iter().any(|(name, _)| name.starts_with("discounts["));
@@ -957,6 +974,7 @@ mod tests {
             Mock::given(matchers::method("POST"))
                 .and(matchers::path("/v1/invoices"))
                 .and(matchers::body_string_contains("navigator_advance%5D=true"))
+                .and(matchers::body_string_contains("=us_bank_account"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"id": invoice_id, "livemode": false})),
@@ -1269,7 +1287,7 @@ pub struct InvoiceCharge {
     /// The sum Stripe has refunded against the charge so far.
     #[serde(default)]
     pub amount_refunded: i64,
-    invoice: String,
+    payment_intent: Option<String>,
     livemode: bool,
     /// Present only when expanded; [`StripeInvoiceClient::invoice_charges`]
     /// always expands it.
@@ -1277,24 +1295,40 @@ pub struct InvoiceCharge {
     pub dispute: Option<ChargeDispute>,
 }
 
-/// A chargeback Stripe is holding or has resolved against a charge.
+/// A chargeback or returned ACH debit Stripe holds or has resolved against
+/// a charge.
 #[derive(Debug, Deserialize)]
 pub struct ChargeDispute {
     pub id: String,
+    /// The amount in dispute, positive.
+    pub amount: i64,
+    pub created: i64,
     /// `needs_response`, `under_review`, `warning_under_review`, `won`,
     /// `lost`, `warning_closed`, per Stripe's dispute lifecycle.
     pub status: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub balance_transactions: Vec<ChargeRefundFee>,
 }
 
 impl ChargeDispute {
-    /// Whether money on the charge is contested right now: a dispute being
-    /// held or adjudicated, as opposed to one already won or lost.
+    /// Whether the payer's bank has taken the money back for good. A
+    /// returned ACH debit starts here, with no contested stage.
     #[must_use]
-    pub fn is_active(&self) -> bool {
-        matches!(
-            self.status.as_str(),
-            "needs_response" | "under_review" | "warning_under_review"
-        )
+    pub fn is_lost(&self) -> bool {
+        self.status == "lost"
+    }
+
+    /// Whether the invoice cannot be read as paid: its money is contested
+    /// or already gone.
+    #[must_use]
+    pub fn holds_invoice(&self) -> bool {
+        self.is_lost()
+            || matches!(
+                self.status.as_str(),
+                "needs_response" | "under_review" | "warning_under_review"
+            )
     }
 }
 
@@ -1769,23 +1803,34 @@ impl StripeInvoiceClient<'_> {
         self.check_sent(id, amount_cents, invoice)
     }
 
-    /// The invoice's charges, disputes expanded, so refunds and chargebacks
-    /// read back under the same snapshot discipline the invoice status does
-    /// (ENG-1441).
+    /// The charges behind the invoice's payments, disputes expanded, so
+    /// refunds and chargebacks read back under the same snapshot discipline
+    /// the invoice status does (ENG-1441). A Stripe charge names its payment
+    /// intent and not its invoice, so the invoice's payments lead to it.
     pub async fn invoice_charges(&self, id: &str) -> Result<Vec<InvoiceCharge>, BillingError> {
+        let mut out = Vec::new();
+        for payment in self.invoice_payments(id).await? {
+            if let Some(intent) = payment.payment.payment_intent {
+                out.extend(self.payment_charges(&intent).await?);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn payment_charges(&self, intent: &str) -> Result<Vec<InvoiceCharge>, BillingError> {
         #[derive(Deserialize)]
         struct Page {
             data: Vec<InvoiceCharge>,
             has_more: bool,
         }
-        if !stripe_identifier(id, "in_") {
-            return Err(provider_error("invalid invoice identity"));
+        if !stripe_identifier(intent, "pi_") {
+            return Err(provider_error("invalid payment identity"));
         }
         let mut out = Vec::new();
         let mut cursor = None::<String>;
         loop {
             let mut query = vec![
-                ("invoice", id),
+                ("payment_intent", intent),
                 ("limit", "100"),
                 ("expand[]", "data.dispute"),
             ];
@@ -1794,11 +1839,11 @@ impl StripeInvoiceClient<'_> {
             }
             let page: Page = self.call(Method::GET, "charges", None, &query).await?;
             if page.data.iter().any(|charge| {
-                charge.invoice != id
+                charge.payment_intent.as_deref() != Some(intent)
                     || charge.livemode != self.live_mode()
-                    || !stripe_identifier(&charge.id, "ch_")
+                    || !charge_identifier(&charge.id)
             }) {
-                return Err(provider_error("Stripe charge does not match its invoice"));
+                return Err(provider_error("Stripe charge does not match its payment"));
             }
             if !page.has_more {
                 out.extend(page.data);
@@ -1821,7 +1866,7 @@ impl StripeInvoiceClient<'_> {
             data: Vec<ChargeRefund>,
             has_more: bool,
         }
-        if !stripe_identifier(charge, "ch_") {
+        if !charge_identifier(charge) {
             return Err(provider_error("invalid charge identity"));
         }
         let mut out = Vec::new();
@@ -1839,7 +1884,8 @@ impl StripeInvoiceClient<'_> {
             if page.data.iter().any(|refund| {
                 refund.charge != charge
                     || refund.livemode != self.live_mode()
-                    || !stripe_identifier(&refund.id, "re_")
+                    || !(stripe_identifier(&refund.id, "re_")
+                        || stripe_identifier(&refund.id, "pyr_"))
             }) {
                 return Err(provider_error("Stripe refund does not match its charge"));
             }
@@ -1876,6 +1922,11 @@ impl StripeInvoiceClient<'_> {
         }
         Ok(invoice)
     }
+}
+
+/// A card charge is `ch_`; an ACH debit is `py_`, and its refund `pyr_`.
+fn charge_identifier(value: &str) -> bool {
+    stripe_identifier(value, "ch_") || stripe_identifier(value, "py_")
 }
 
 fn stripe_identifier(value: &str, prefix: &str) -> bool {
@@ -2217,9 +2268,40 @@ mod one_off_tests {
             .all(|request| request.url.path() != "/v1/invoiceitems"));
     }
 
+    /// The draft update that limits an invoice to ACH before it is finalized.
+    async fn accept_ach(server: &MockServer, id: &str) {
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path(format!("/v1/invoices/{id}")))
+            .and(matchers::body_string(
+                "payment_settings%5Bpayment_method_types%5D%5B0%5D=us_bank_account",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"id": id, "livemode": false})),
+            )
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_draft_stripe_will_not_limit_to_ach_is_never_finalized() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::path("/v1/invoices/in_synthetic"))
+            .respond_with(ResponseTemplate::new(400))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(client(&server)
+            .finalize_and_send(Uuid::nil(), "in_synthetic", None)
+            .await
+            .is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn a_replacement_with_a_changed_stripe_total_is_never_sent() {
         let server = MockServer::start().await;
+        accept_ach(&server, "in_synthetic").await;
         Mock::given(matchers::method("POST"))
             .and(matchers::path("/v1/invoices/in_synthetic/finalize"))
             .respond_with(ResponseTemplate::new(200).set_body_json(sent("open", 0)))
@@ -2241,6 +2323,7 @@ mod one_off_tests {
     #[tokio::test]
     async fn finalize_sends_a_balance_once_and_records_a_zero_invoice_without_sending() {
         let server = MockServer::start().await;
+        accept_ach(&server, "in_synthetic").await;
         Mock::given(matchers::method("POST"))
             .and(matchers::path("/v1/invoices/in_synthetic/finalize"))
             .respond_with(ResponseTemplate::new(200).set_body_json(sent("open", 0)))
@@ -2263,6 +2346,7 @@ mod one_off_tests {
         assert_eq!((invoice.status.as_str(), invoice.total), ("open", 10_000));
 
         let zero = MockServer::start().await;
+        accept_ach(&zero, "in_zero").await;
         let mut paid = sent("paid", 0);
         paid["id"] = json!("in_zero");
         paid["total"] = json!(0);
@@ -2292,6 +2376,7 @@ mod one_off_tests {
         );
 
         let draft = MockServer::start().await;
+        accept_ach(&draft, "in_synthetic").await;
         Mock::given(matchers::method("POST"))
             .and(matchers::path("/v1/invoices/in_synthetic/finalize"))
             .respond_with(ResponseTemplate::new(200).set_body_json(sent("draft", 0)))
@@ -2646,8 +2731,8 @@ mod one_off_tests {
         let server = MockServer::start().await;
         let payment = |id: &str, invoice: &str| {
             json!({"id": id, "amount_paid": 5000, "status_transitions": {"paid_at": 1_700_000_000},
-                "payment": {"type": "charge"}, "invoice": invoice, "livemode": false,
-                "currency": "usd", "status": "paid"})
+                "payment": {"type": "payment_intent", "payment_intent": format!("pi_{id}")},
+                "invoice": invoice, "livemode": false, "currency": "usd", "status": "paid"})
         };
         mount_pages(
             &server,
@@ -2657,13 +2742,13 @@ mod one_off_tests {
             json!({"has_more": false, "data": [payment("inpay_two", "in_synthetic")]}),
         )
         .await;
-        let charge = |id: &str, invoice: &str| json!({"id": id, "amount_refunded": 0, "invoice": invoice, "livemode": false});
+        let charge = |id: &str, intent: &str| json!({"id": id, "amount_refunded": 0, "payment_intent": intent, "livemode": false});
         mount_pages(
             &server,
             "/v1/charges",
             "ch_one",
-            json!({"has_more": true, "data": [charge("ch_one", "in_synthetic")]}),
-            json!({"has_more": false, "data": [charge("ch_two", "in_other")]}),
+            json!({"has_more": true, "data": [charge("ch_one", "pi_inpay_one")]}),
+            json!({"has_more": false, "data": [charge("ch_two", "pi_other")]}),
         )
         .await;
         let refund = |id: &str| {
@@ -2707,6 +2792,16 @@ mod one_off_tests {
     async fn stalled_pages_are_refused_and_final_pages_are_returned() {
         let server = MockServer::start().await;
         let stalled = json!({"has_more": true, "data": []});
+        let ach = json!({"has_more": false, "data": [{
+            "id": "inpay_ach", "amount_paid": 100, "status_transitions": {"paid_at": 1_700_000_000},
+            "payment": {"payment_intent": "pi_ach"}, "invoice": "in_ach", "livemode": false,
+            "currency": "usd", "status": "paid"}]});
+        Mock::given(matchers::path("/v1/invoice_payments"))
+            .and(matchers::query_param("invoice", "in_ach"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ach))
+            .with_priority(1)
+            .mount(&server)
+            .await;
         for endpoint in ["/v1/customers", "/v1/events", "/v1/invoice_payments"] {
             Mock::given(matchers::method("GET"))
                 .and(matchers::path(endpoint))
@@ -2716,22 +2811,23 @@ mod one_off_tests {
         }
         Mock::given(matchers::method("GET"))
             .and(matchers::path("/v1/charges"))
+            .and(matchers::query_param("payment_intent", "pi_ach"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"has_more": false,
-                "data": [{"id": "ch_one", "invoice": "in_synthetic", "livemode": false}]})),
+                "data": [{"id": "py_one", "payment_intent": "pi_ach", "livemode": false}]})),
             )
             .mount(&server)
             .await;
         let refund = |charge: &str| {
-            json!({"id": "re_one", "amount": 100, "created": 1_700_000_000,
+            json!({"id": "pyr_one", "amount": 100, "created": 1_700_000_000,
                 "status": "succeeded", "charge": charge, "livemode": false})
         };
         Mock::given(matchers::method("GET"))
             .and(matchers::path("/v1/refunds"))
-            .and(matchers::query_param("charge", "ch_one"))
+            .and(matchers::query_param("charge", "py_one"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_body_json(json!({"has_more": false, "data": [refund("ch_one")]})),
+                    .set_body_json(json!({"has_more": false, "data": [refund("py_one")]})),
             )
             .mount(&server)
             .await;
@@ -2756,10 +2852,10 @@ mod one_off_tests {
         assert!(stalled(
             stripe.invoice_payments("in_synthetic").await.map(drop)
         ));
-        let charges = stripe.invoice_charges("in_synthetic").await.unwrap();
+        let charges = stripe.invoice_charges("in_ach").await.unwrap();
         assert_eq!(charges.len(), 1);
-        assert_eq!(charges[0].id, "ch_one");
-        let refunds = stripe.charge_refunds("ch_one").await.unwrap();
+        assert_eq!(charges[0].id, "py_one");
+        let refunds = stripe.charge_refunds("py_one").await.unwrap();
         assert_eq!(refunds.len(), 1);
         assert!(matches!(
             stripe.charge_refunds("ch_two").await,
@@ -2991,18 +3087,22 @@ mod one_off_tests {
             .unwrap()
             .iter()
             .all(|r| r.method.as_str() == "GET"));
-        for (status, active) in [
+        for (status, holds) in [
             ("needs_response", true),
             ("under_review", true),
             ("warning_under_review", true),
             ("won", false),
-            ("lost", false),
+            ("lost", true),
         ] {
             let dispute = ChargeDispute {
                 id: "dp_synthetic".into(),
+                amount: 100,
+                created: 0,
                 status: status.into(),
+                reason: None,
+                balance_transactions: Vec::new(),
             };
-            assert_eq!(dispute.is_active(), active, "{status}");
+            assert_eq!(dispute.holds_invoice(), holds, "{status}");
         }
     }
 
@@ -3133,6 +3233,7 @@ mod one_off_tests {
     #[tokio::test]
     async fn an_invoice_stripe_leaves_in_draft_after_the_send_is_refused() {
         let server = MockServer::start().await;
+        accept_ach(&server, "in_synthetic").await;
         for (step, status) in [("finalize", "open"), ("send", "draft")] {
             Mock::given(matchers::path(format!("/v1/invoices/in_synthetic/{step}")))
                 .respond_with(ResponseTemplate::new(200).set_body_json(sent(status, 0)))

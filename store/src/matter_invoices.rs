@@ -111,8 +111,10 @@ pub enum Status {
     Paid,
     Void,
     Uncollectible,
-    /// A charge on the invoice is under a Stripe dispute (ENG-1441). The
-    /// provider snapshot's own status returns when the dispute resolves.
+    /// A charge on the invoice is under a Stripe dispute, or lost one
+    /// (ENG-1441): a returned ACH debit is a dispute that opens lost. The
+    /// provider snapshot's own status returns only when the Firm keeps the
+    /// money.
     Disputed,
 }
 
@@ -200,8 +202,8 @@ impl MatterInvoice {
             .saturating_add(self.carried_payment_cents)
     }
 
-    /// What the invoice still asks to be paid; zero once it is settled,
-    /// void, or uncollectible.
+    /// What the invoice is still owed; zero once it is settled, void, or
+    /// uncollectible. A disputed payment counts until the bank takes it back.
     #[must_use]
     pub fn balance_due_cents(&self) -> i64 {
         collectible_balance(self.status, self.amount_cents, self.amount_paid_cents)
@@ -209,7 +211,7 @@ impl MatterInvoice {
 }
 
 fn collectible_balance(status: Status, amount_cents: i64, paid_cents: i64) -> i64 {
-    if matches!(status, Status::Sent | Status::Draft) {
+    if matches!(status, Status::Sent | Status::Draft | Status::Disputed) {
         (amount_cents - paid_cents).max(0)
     } else {
         0
@@ -683,9 +685,9 @@ pub async fn stripe_refresh_queue() -> Result<Vec<(Uuid, Uuid)>, MatterInvoiceEr
 
 /// Apply provider status and verified delivery on the existing invoice.
 /// Preserve newer statuses and the private state of void and imported records.
-/// A live chargeback holds the invoice's status while it is contested
-/// (ENG-1441): `dispute_active` marks a `sent` or `paid` invoice `disputed`,
-/// and a dispute's resolution lets the snapshot's own status through.
+/// A chargeback holds the invoice's status while it is contested or once it
+/// is lost (ENG-1441): `dispute_active` marks a `sent` or `paid` invoice
+/// `disputed`, and a dispute won lets the snapshot's own status through.
 pub async fn reconcile_stripe_status(
     invoice: &MatterInvoice,
     status: Status,
@@ -884,12 +886,14 @@ pub async fn record_refund(
             "a pending, draft, or void invoice takes no refund",
         ));
     }
-    let paid = payments(invoice)
-        .await?
-        .iter()
-        .map(|payment| payment.amount_cents)
-        .sum::<i64>();
-    if paid - input.amount_cents < 0 {
+    let rows = payments(invoice).await?;
+    // Every later event reads the same refund again.
+    let recorded = rows.iter().any(|payment| {
+        payment.source == input.source
+            && payment.external_id.as_deref() == Some(input.external_id.trim())
+    });
+    let paid = rows.iter().map(|payment| payment.amount_cents).sum::<i64>();
+    if !recorded && paid - input.amount_cents < 0 {
         return Err(MatterInvoiceError::Conflict("refund"));
     }
     let pg = authority::authority().await?;
