@@ -1,22 +1,17 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use desktop::files::{root_path, Entry, FileView, Workspace, ROOT_ENV};
+use desktop::files::{Entry, FileView, Workspace};
 use dioxus::prelude::*;
 
 #[component]
 pub(super) fn Browse(view: FileView) -> Element {
-    let configured = std::env::var_os(ROOT_ENV).map(PathBuf::from);
-    let root = use_hook(|| {
-        std::env::home_dir()
-            .map(|home| root_path(&home, configured.as_deref()))
-            .or_else(|| configured.filter(|path| path.is_absolute()))
-    });
+    let root = use_hook(|| std::env::home_dir().map(|home| home.join("Navigator")));
     let label = root.as_ref().map(|path| path.display().to_string());
     let mut workspace = use_resource(move || {
         let root = root.clone();
         async move {
-            let root = root.ok_or("Set NAVIGATOR_WORKSPACE_ROOT to an absolute folder path.")?;
+            let root = root.ok_or("This account has no home folder.")?;
             read_disk(move || Workspace::open(&root)).await
         }
     });
@@ -29,7 +24,7 @@ pub(super) fn Browse(view: FileView) -> Element {
                     h2 { "Workspace unavailable" }
                     if let Some(root) = label { p { "{root}" } }
                     p { "{error}" }
-                    p { "Create ~/Navigator or set NAVIGATOR_WORKSPACE_ROOT to your local backup folder and relaunch." }
+                    p { "Open Sync to create ~/Navigator, then retry." }
                     button { onclick: move |_| workspace.restart(), "Retry" }
                 }
             },

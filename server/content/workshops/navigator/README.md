@@ -734,11 +734,11 @@ than on their first real upload.
 
 ### Work in a Project with Jujutsu
 
-Keep each local checkout directly under the configured workspace root. Start in that top-level folder for workspace
-commands. Jujutsu (`jj`) can work alongside Git in a colocated checkout, so the Project keeps its Git remote.
+Every local checkout lives at `~/Navigator/<code>`. Start in `~/Navigator` for workspace commands. Jujutsu (`jj`) can
+work alongside Git in a colocated checkout, so the Project keeps its Git remote.
 
 ```bash
-cd sample-litigation
+cd ~/Navigator/sample-litigation
 jj git init --colocate
 jj status
 jj log
@@ -807,7 +807,7 @@ one is actually needed.
 
 ```bash
 navigator project doctor --project <code>
-navigator project drift --dir ~/neon-law
+navigator project drift
 ```
 
 `doctor` reports whether this machine and this Project's coordinates agree — the repository URL and the Drive folder.

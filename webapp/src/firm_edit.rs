@@ -71,8 +71,6 @@ pub struct FirmEditView {
     /// Whether the Firm's Projects use Google Drive folders. Read for the Owner only.
     #[serde(default)]
     pub google_drive: bool,
-    /// The Google shared drive that holds the Firm's Project repositories.
-    pub shared_folder: Option<String>,
     /// The Firm-owned Brand selected as the base website.
     pub portal_theme_brand_key: Option<String>,
     /// The Brands this Firm owns, the only ones the theme picker offers.
@@ -235,13 +233,6 @@ pub async fn get_firm_edit_form() -> Result<FirmEditView, ServerFnError> {
         && store::firms::google_drive(id)
             .await
             .map_err(|error| ServerFnError::new(error.to_string()))?;
-    let shared_folder = if role == ViewerRole::Owner {
-        store::firms::shared_folder(id)
-            .await
-            .map_err(|error| ServerFnError::new(error.to_string()))?
-    } else {
-        None
-    };
     Ok(FirmEditView {
         found: true,
         rules_repository: store::firms::rules_repository(id)
@@ -259,7 +250,6 @@ pub async fn get_firm_edit_form() -> Result<FirmEditView, ServerFnError> {
         ]
         .map(minutes),
         google_drive,
-        shared_folder,
         name: firm.name,
         status: firm.status,
         entity_id: firm.entity_id.map(|id| id.to_string()),
@@ -482,15 +472,6 @@ fn integration_cards(view: &FirmEditView) -> Element {
                 fields: vec![on_off("Google Drive", "google_drive", view.google_drive)
                     .help("On gives each matter a private Drive folder and shows it on the matter page. Off hides Drive.")],
             }
-            FormCard {
-                title: "Shared folder".to_string(),
-                action: format!("/app/admin/firms/{}/edit", view.id),
-                submit_label: "Save shared folder".to_string(),
-                heading: Heading::H2,
-                csrf_token: Some(view.csrf_token.clone()),
-                fields: vec![Field::text("Shared drive name", "shared_folder", view.shared_folder.clone().unwrap_or_default())
-                    .help("On a Mac, Navigator keeps Project repositories in this Google shared drive. Everyone with access to the drive can read them. Leave blank to use the Navigator folder in each person’s home folder.")],
-            }
         }
 
     }
@@ -574,7 +555,6 @@ mod tests {
             deadline_end_of_business: "17:00".into(),
             deadline_effort: ["360", "240", "30", "15"].map(str::to_owned),
             google_drive: false,
-            shared_folder: Some("Example Team".into()),
             portal_theme_brand_key: Some("guieb-shook".to_string()),
             owned_brands: vec![
                 FirmBrandOption {
@@ -614,15 +594,12 @@ mod tests {
         let html = render(&fixture);
         assert!(html.contains(r#"name="google_calendar""#));
         assert!(html.contains(r#"name="google_drive""#));
-        assert!(html.contains(r#"name="shared_folder""#));
-        assert!(html.contains(r#"value="Example Team""#));
         assert!(html.contains(r#"<option value="on" selected"#), "{html}");
         assert!(html.contains(r#"<option value="off" selected"#), "{html}");
         fixture.role = ViewerRole::Admin;
         let html = render(&fixture);
         assert!(!html.contains(r#"name="google_calendar""#));
         assert!(!html.contains(r#"name="google_drive""#));
-        assert!(!html.contains(r#"name="shared_folder""#));
     }
 
     #[test]

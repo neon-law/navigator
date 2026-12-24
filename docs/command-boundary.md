@@ -86,12 +86,12 @@ own persistence logic.
   session for the exact `navigator.yaml` host, it also reads each live revision chain and fails on missing or drifted
   pointers. An absent or expired session prints an explicit live-check skip; a rejected session or failed read is an
   error. Validation never uploads or rewrites a document.
-- **Checkout catch-up.** Run `navigator project catch-up` from an existing Project checkout, or pass `--workspace <dir>`
-  to process local checkouts for the signed-in site's active Projects. It verifies each recorded Forgejo origin, fetches
-  `main`, and moves the unnamed working change onto it. For conflicting Pointers, it takes the side with every field
-  from the other side and the same shared values. Other unresolved files remain in Jujutsu for review. The offline gate
-  and live document check run on a temporary copy of the resulting revision. Catch-up leaves remote branches alone. A
-  checkout whose live Project is closed or archived is reported as skipped and left on its release.
+- **Checkout catch-up.** Run `navigator project catch-up` from an existing Project checkout, or pass `--workspace`
+  to process the checkouts in `~/Navigator` for the signed-in site's active Projects. It verifies each recorded Forgejo
+  origin, fetches `main`, and moves the unnamed working change onto it. For conflicting Pointers, it takes the side with
+  every field from the other side and the same shared values. Other unresolved files remain in Jujutsu for review. The
+  offline gate and live document check run on a temporary copy of the resulting revision. Catch-up leaves remote
+  branches alone. A checkout whose live Project is closed or archived is reported as skipped and left on its release.
 - **Authority filing.** `navigator site authorities create --class <class> --citation <citation> --title <title> --file
   <path>` reads the archive locally and sends it with the stored bearer to `POST /app/api/authorities`. An Authority is
   global reference data and takes no `--project`. Repeating a citation returns the existing Authority. `navigator site

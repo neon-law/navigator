@@ -5187,7 +5187,7 @@ pub(crate) async fn projects_create_with_checkout(
     closed_at: Option<chrono::DateTime<chrono::Utc>>,
     firm: Option<&str>,
     brand: Option<&str>,
-    workspace: crate::projects::setup::WorkspaceMode<'_>,
+    workspace: crate::projects::setup::WorkspaceMode,
 ) -> ExitCode {
     run(async {
         // Caller-correctable and independent of any connection: resolved
@@ -5211,7 +5211,7 @@ pub(crate) async fn projects_create_with_checkout(
 
         let (base, token) = resolve(host)?;
         let client = reqwest::Client::new();
-        if matches!(workspace, crate::projects::setup::WorkspaceMode::Finish(_)) && project_code_exists(Some(&base), code).await? {
+        if matches!(workspace, crate::projects::setup::WorkspaceMode::Finish) && project_code_exists(Some(&base), code).await? {
             anyhow::bail!("Project code `{code}` already exists; run navigator project setup {code}");
         }
 
@@ -19383,7 +19383,6 @@ mod tests {
         async fn opening_a_project_under_a_taken_code_creates_nothing() {
             let (server, _login, _) = site().await;
             let host = server.uri();
-            let dir = tempfile::tempdir().unwrap();
             let exit = projects_create_with_checkout(
                 Some(&host),
                 "Acme",
@@ -19397,7 +19396,7 @@ mod tests {
                 None,
                 None,
                 None,
-                crate::projects::setup::WorkspaceMode::Finish(Some(dir.path())),
+                crate::projects::setup::WorkspaceMode::Finish,
             )
             .await;
             assert_eq!(exit, ExitCode::from(2));

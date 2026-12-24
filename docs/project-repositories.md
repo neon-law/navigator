@@ -903,13 +903,12 @@ Forgejo rejects the Firm's token, rotate it in the Firm's Integration secrets an
 
 ## Reviewing a Project release
 
-From the workspace root, run `navigator sync --bump <tag>` with the matching Navigator release. The command selects the
-sole staging checkout in the workspace, or the one supplied via `--staging-project <checkout>`. The staging checkout's
-`project.host` must be `www.neonlaw.com`. Before any change, the command verifies that the deployment's `/version`
-reports `"staging": true` for the configured host and checks the stored session for every selected host. `--dry-run`
-lists the selected Projects, session expirations and any required login commands. Repeat `--exclude <checkout-name>` to
-omit a checkout from session discovery, workspace sync, release preparation, review and deployment. Repeat the same
-command to resume.
+Run `navigator sync --bump <tag>` with the matching Navigator release. The command selects the sole staging checkout in
+the workspace, or the one supplied via `--staging-project <checkout>`. The staging checkout's `project.host` must be
+`www.neonlaw.com`. Before any change, the command verifies that the deployment's `/version` reports `"staging": true`
+for the configured host and checks the stored session for every selected host. `--dry-run` lists the selected Projects,
+session expirations and any required login commands. Repeat `--exclude <checkout-name>` to omit a checkout from session
+discovery, workspace sync, release preparation, review and deployment. Repeat the same command to resume.
 
 Before any review opens, the command reads each Project's live status. A closed or archived Project whose
 `navigator.yaml` does not declare `no_live_row` stays on its release: the preview and the run list it under `skipped`
@@ -1398,17 +1397,15 @@ lawyer lens, read from the same skeletons the gate checks.
 
 ## Local checkouts
 
-`navigator sync --host <host>` keeps the signed-in person's participating open and pitch Projects under the selected
-workspace root. Run Navigator from that directory for workspace operations. On a Mac, sync and watch keep each Project
-in its Firm's [Firm Shared Folder](glossary/firm-shared-folder.md) when that Firm names one. Otherwise the default is
-`~/Navigator` . Set `NAVIGATOR_WORKSPACE_ROOT` to an absolute path or a path relative to your home directory to select
-another root. An explicit `--dir` takes precedence and resolves relative to the current directory. `navigator project
-create` and `navigator project scaffold --resume` sync new checkouts through this resolver; scaffold's `--dir` still
-selects its repository destination. `navigator sync` , `project create` , and `project watch` accept `--dir` for the
-root, and watch defaults to it. Each clone includes the Project's committed Agent Skills under `.agents/skills/` . `sync
---dry-run` reports checkout presence separately from whether a source repository is configured, and the workspace drift
-below. It does not contact a forge, create the root, or change files. It reports retained closed checkouts that match
-the selected host. A failed checkout leaves the opened Project available for a sync retry.
+Every Project checkout lives at `~/Navigator/<code>`. No setting, flag, or cloud folder moves it, so a skill, script, or
+agent can name that path directly. Google Drive holds copies of documents, never a checkout.
+
+`navigator sync --host <host>` keeps the signed-in person's participating open and pitch Projects there.
+`navigator project create` and `navigator project scaffold --resume` sync new checkouts there; scaffold's `--dir` still
+selects its repository destination. Each clone includes the Project's committed Agent Skills under `.agents/skills/` .
+`sync --dry-run` reports checkout presence separately from whether a source repository is configured, and the workspace
+drift below. It does not contact a forge, create the root, or change files. It reports retained closed checkouts that
+match the selected host. A failed checkout leaves the opened Project available for a sync retry.
 
 Before changing files, sync checks the stored Navigator session for `--host` and each distinct `project.host` in the
 immediate Project checkouts. In a terminal, sync and fleet release review open browser sign-ins one at a time for
@@ -1433,40 +1430,35 @@ individual workspace skill and link changes.
 Navigator icon in the Dock while it is running. The app runs Project watch in its **Sync** view and needs `jj` and `git`
 for sync. `scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI and app icon inside it.
 
-The **Files** view opens only `~/Navigator` or the single folder selected by `NAVIGATOR_WORKSPACE_ROOT`. To browse the
-local Google Drive backup, quit the app and run `NAVIGATOR_WORKSPACE_ROOT="/path/to/backup" navigator desktop`. Each
-checkout shows its `documents/` folder, `README.md`, and `drafts/` folder. The **Mail** view shows the checkout's saved
-mail separately, including copies still under `documents/mail/`. Both views skip symbolic links and offer read-only
-previews for UTF-8 text up to 256 KiB. Use the green window button to enter macOS full screen.
+The **Files** view opens only `~/Navigator`. Each checkout shows its `documents/` folder, `README.md`, and `drafts/`
+folder. The **Mail** view shows the checkout's saved mail separately, including copies still under `documents/mail/`.
+Both views skip symbolic links and offer read-only previews for UTF-8 text up to 256 KiB. Use the green window button to
+enter macOS full screen.
 
 Switch to **Chats** and back without losing the selected file, the expanded folders, or the conversation. Chats use
 local demo replies and last until the app quits. The chat reads the messages you type and has no access to your files.
 
-Run `navigator sync --source` to clone or refresh the Navigator source repository at `<root>/Navigator`. Use `--dry-run`
-to preview the destination without fetching. The source checkout uses its verified upstream and preserves local work.
-This command uses Git access to the source repository and requires no Navigator site session.
+Run `navigator sync --source` to clone or refresh the Navigator source repository at `~/Navigator/Navigator`. Use
+`--dry-run` to preview the destination without fetching. The source checkout uses its verified upstream and preserves
+local work. This command uses Git access to the source repository and requires no Navigator site session.
 
-For a shared workspace across deployments, run Project sync once per host. Each Project occupies `<root>/<code>` and
-keeps its manifest host. Use separate roots for distinct Projects with the same code. When deployment aliases expose the
-same Project, use its manifest host for that checkout.
+Run Project sync once per host. Each Project occupies `~/Navigator/<code>` and keeps its manifest host. When deployment
+aliases expose the same Project, use its manifest host for that checkout.
 
 ### Move an existing workspace
 
-Keep the current root selected with `NAVIGATOR_WORKSPACE_ROOT` until the new release is installed. Before switching
-roots, stop workspace watchers and record scheduled jobs and Git worktrees that refer to absolute checkout paths. At
-cutover, move any existing destination aside so its contents remain available while you verify the move. Move the
-workspace as a unit so relative skill links stay together. Use Git's worktree move or repair command for linked
-checkouts as applicable.
+A workspace kept anywhere else moves to `~/Navigator` once. Stop workspace watchers and record scheduled jobs and Git
+worktrees that refer to absolute checkout paths. Move any existing `~/Navigator` aside so its contents remain available
+while you verify the move. Move the workspace as a unit so relative skill links stay together. Use Git's worktree move
+or repair command for linked checkouts as applicable.
 
-From the new root, verify Jujutsu and Git status, both forge remotes where configured, and the relative skill links. Run
-`navigator sync --dir . --host <host> --dry-run` and run `navigator project gate` in each checkout. Update scheduled
-paths and the configured root after those checks pass. Keep the preserved destination and original path during
-verification so you can reverse the move and restore the original setting. Once the new release and the migrated
-workspace pass these checks, remove the old destination only after retaining any files you still need.
+Verify Jujutsu and Git status, the Forgejo remote, and the relative skill links. Run `navigator sync --host <host>
+--dry-run` and run `navigator project gate` in each checkout, then update scheduled paths. Remove the old destination
+only after retaining any files you still need.
 
 ### The workspace root
 
-The same sync maintains the root around the checkouts in two layers:
+The same sync maintains `~/Navigator` around the checkouts in two layers:
 
 | Path | Holds | Owner |
 | -- | -- | -- |
@@ -1478,12 +1470,12 @@ The same sync maintains the root around the checkouts in two layers:
 | `<code>/.claude/skills/` | Links to the generic skills plus that Project's Firm skills | Sync |
 
 Workspace skills cover shared review and drafting procedures. A Project carries skills tied to its own repository,
-including the Project setup, Deadline and delivery procedures. Run `navigator sync` at the workspace root to update
-workspace skills. A Project skill with the same name takes precedence in that checkout, and sync reports the shadow.
+including the Project setup, Deadline and delivery procedures. Run `navigator sync` to update workspace skills. A
+Project skill with the same name takes precedence in that checkout, and sync reports the shadow.
 
-Run `navigator skill list --dir <workspace>` for the release, Firm, workspace-local, and user-level Agent Skills. The
-list shows overlapping names, identical skill folders, older user-level copies, and Firm skills shadowed by the release.
-Use `--json` for structured output.
+Run `navigator skill list` for the release, Firm, workspace-local, and user-level Agent Skills. The list shows
+overlapping names, identical skill folders, older user-level copies, and Firm skills shadowed by the release. Use
+`--json` for structured output.
 
 Run `navigator skill move <name> --to firm --dry-run` to check a workspace-local skill and preview a move. A live move
 validates a staged copy, opens a signed review from Firm main with cached Forgejo credentials, and records it in the
@@ -1599,17 +1591,17 @@ so a row whose URL names a different repository is drift with no checkout involv
 a machine holding the clones knows what repositories exist. This section is the second half.
 
 ```bash
-navigator project drift --host <host> --dir .
-navigator project drift --host <host> --dir . --all --json
+navigator project drift --host <host>
+navigator project drift --host <host> --all --json
 ```
 
 The same drift run also reads the caller's participating open and pitch Projects and fails for each missing local
-checkout. This coverage check includes an empty checkout root.
+checkout. This coverage check includes an empty `~/Navigator`.
 
-It reads every checkout directly under `--dir` — the [local checkout root](#local-checkouts) — and takes the live
-Project codes from `project_codes` on the reconciliation report. The codes rather than the findings, because a row that
-is entirely fine produces no finding: an absence in the finding set would mean "reconciled" and "does not exist"
-indistinguishably, and the whole question here is which codes exist.
+It reads every checkout directly under [`~/Navigator`](#local-checkouts) and takes the live Project codes from
+`project_codes` on the reconciliation report. The codes rather than the findings, because a row that is entirely fine
+produces no finding: an absence in the finding set would mean "reconciled" and "does not exist" indistinguishably, and
+the whole question here is which codes exist.
 
 The rowless-repository check does not use `GET /app/api/projects`. That route returns the caller's matters, scoped by
 `store::access::visible_projects` scopes to participation rows for every firm tier, Owner and Admin included — so a
@@ -1798,13 +1790,13 @@ apply-project-code-rename` renames the Forgejo repository and writes that URL. F
 the job until the operator marks each one complete. A second rename waits until the open follow-up is finished.
 
 **List, describe, and set.** `navigator project list` scans the Projects visible to the session, with lifecycle, opening
-date, one-line summary, and whether the configured workspace holds a checkout; `--query` filters by code or summary,
-`--status` by lifecycle, and `--json` emits structured output. The Project description is a client-safe scope summary of
-about 200 words, edited in the web app or with `navigator project set <code> --description "…"` and read on the lawyer
-Overview or with `navigator project status <code>`; the [Nightly Project Update](glossary/nightly-project-update.md)
-copies it to the internal Slack channel. `navigator project set --timezone` sets the Project calendar's IANA zone.
-Without one, the calendar uses the governing jurisdiction's single zone, then the zone shared by the current case
-venues, then `America/New_York`; changing the default leaves saved Deadline dates and hearing instants in place.
+date, one-line summary, and whether `~/Navigator` holds a checkout; `--query` filters by code or summary, `--status` by
+lifecycle, and `--json` emits structured output. The Project description is a client-safe scope summary of about 200
+words, edited in the web app or with `navigator project set <code> --description "…"` and read on the lawyer Overview or
+with `navigator project status <code>`; the [Nightly Project Update](glossary/nightly-project-update.md) copies it to
+the internal Slack channel. `navigator project set --timezone` sets the Project calendar's IANA zone. Without one, the
+calendar uses the governing jurisdiction's single zone, then the zone shared by the current case venues, then
+`America/New_York`; changing the default leaves saved Deadline dates and hearing instants in place.
 `navigator project create --onboarding-jurisdiction <state>` and `navigator project set --jurisdiction <state>` set the
 onboarding jurisdiction; Project status and the lawyer's matter details show it.
 

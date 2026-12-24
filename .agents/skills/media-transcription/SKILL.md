@@ -34,7 +34,7 @@ more than speed.
 
 ## 2. Collect the files into the matter
 
-Work from the Project checkout under the configured workspace root. Put media in the git-ignored
+Work from the Project checkout at `~/Navigator/<code>`. Put media in the git-ignored
 `documents/client-production/<YYYY.MM.DD>_<topic>/`. Never commit media, and never commit transcripts either, because
 they are client data.
 

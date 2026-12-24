@@ -12,11 +12,11 @@ Project's repository, given the Tasks, Deadlines, and unsent drafts it calls for
 date, the follow-up a message needs, or a draft's recipient or purpose is uncertain, ask the lawyer. A message leaves
 the inbox only after its filing reads back.
 
-Run `/triage-email` from the configured Navigator workspace root. Discover eligible Projects from immediate child
-checkouts with a `navigator.yaml`. Verify each candidate's code, host, and the lawyer's access against Navigator. Use
-only Projects with a verified checkout in this workspace. File general Firm mail, including notices, receipts,
-newsletters, and vendor mail, in the Firm's private administrative Project once the lawyer confirms that fit for the
-message or its category. Keep messages without a confirmed destination in Gmail and bring them to the lawyer.
+Run `/triage-email` from `~/Navigator`. Discover eligible Projects from immediate child checkouts with a
+`navigator.yaml`. Verify each candidate's code, host, and the lawyer's access against Navigator. Use only Projects with
+a verified checkout in this workspace. File general Firm mail, including notices, receipts, newsletters, and vendor
+mail, in the Firm's private administrative Project once the lawyer confirms that fit for the message or its category.
+Keep messages without a confirmed destination in Gmail and bring them to the lawyer.
 
 Use the Gmail MCP connector for all mailbox operations and verify the connected account before reading. If it needs
 sign-in, stop and report it. Compare the connected account's address with the mailbox that `navigator mail route

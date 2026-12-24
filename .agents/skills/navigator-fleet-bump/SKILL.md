@@ -7,7 +7,8 @@ description: >-
 
 # Navigator fleet bump
 
-Run from the approved workspace root. A staging-only pilot uses the single-Project workflow in the version-bump skill.
+Run from `~/Navigator`, which holds every Project checkout at `~/Navigator/<code>`. A staging-only pilot uses the
+single-Project workflow in the version-bump skill.
 
 1. **Sign in first, one host at a time.** Collect the distinct `project.host` values from each checkout's
    `navigator.yaml`. For each host, run `navigator site whoami --host <host>`. When it reports an expired or missing
@@ -27,14 +28,14 @@ Run from the approved workspace root. A staging-only pilot uses the single-Proje
 4. **Preview, then run.** Repeat without `--dry-run` once the scope is correct.
 
    ```sh
-   navigator sync --bump <release> --dir "$PWD" --dry-run
+   navigator sync --bump <release> --dry-run
    ```
 
    Add `--staging-project <checkout>` to choose the canary when there are several staging checkouts. The preview still
-   covers the approved workspace. Check the reported sessions, Forgejo credentials, archive receipts, Forgejo package,
-   required branch protection, and document findings before delivery. Use `--exclude <checkout>` for an approved
-   exclusion or a verified duplicate whose canonical checkout is included. Use `--draft` when requested. Get the
-   lawyer’s approval before using a release candidate in production.
+   covers every checkout in `~/Navigator`. Check the reported sessions, Forgejo credentials, archive receipts, Forgejo
+   package, required branch protection, and document findings before delivery. Use `--exclude <checkout>` for an
+   approved exclusion or a verified duplicate whose canonical checkout is included. Use `--draft` when requested. Get
+   the lawyer’s approval before using a release candidate in production.
 5. **Resume with the same arguments** until the required Forgejo reviews merge and the `cd` run on each merge commit
    succeeds. Record blockers in the private release handoff. Keep matter contents and document pointers intact during
    the bump and bring any required record repairs to the lawyer.

@@ -127,7 +127,7 @@ fn site_candidate(project: &serde_json::Value) -> Option<Candidate> {
     })
 }
 
-pub async fn run(query: &str, host: Option<&str>, dir: Option<&Path>, json: bool) -> ExitCode {
+pub async fn run(query: &str, host: Option<&str>, dir: &Path, json: bool) -> ExitCode {
     let site = match crate::remote::visible_project_rows(host).await {
         Ok(projects) => projects.iter().filter_map(site_candidate).collect(),
         Err(error) => {
@@ -135,16 +135,7 @@ pub async fn run(query: &str, host: Option<&str>, dir: Option<&Path>, json: bool
             Vec::new()
         }
     };
-    let checkouts = match super::workspace_root::searched(dir) {
-        Ok(roots) => roots
-            .iter()
-            .flat_map(|root| local_checkouts(root))
-            .collect(),
-        Err(error) => {
-            eprintln!("navigator: project find: {error:#}");
-            Vec::new()
-        }
-    };
+    let checkouts = local_checkouts(dir);
     let matches = rank(query, merge(site, checkouts));
     if json {
         match serde_json::to_string_pretty(&matches) {
@@ -208,10 +199,9 @@ pub async fn list(
 ) -> ExitCode {
     let result: anyhow::Result<()> = async {
         let projects = crate::remote::visible_project_rows(host).await?;
-        let roots = super::workspace_root::searched(None)?;
-        let checkouts: std::collections::HashSet<_> = roots
-            .iter()
-            .flat_map(|root| local_checkouts(root))
+        let root = super::workspace_root::root()?;
+        let checkouts: std::collections::HashSet<_> = local_checkouts(&root)
+            .into_iter()
             .map(|row| row.code)
             .collect();
         let query = query.unwrap_or_default().trim().to_lowercase();
@@ -378,7 +368,7 @@ mod tests {
             "code: x\n",
         )
         .unwrap();
-        let dir = Some(root.path());
+        let dir = root.path();
         assert_eq!(
             run("crullar", Some(&host), dir, false).await,
             ExitCode::SUCCESS
@@ -415,7 +405,7 @@ mod tests {
         let linked = elsewhere.path().join("linked");
         std::os::unix::fs::symlink(elsewhere.path(), &linked).unwrap();
         assert_eq!(
-            run("divorce", Some(unreachable), Some(&linked), false).await,
+            run("divorce", Some(unreachable), &linked, false).await,
             ExitCode::FAILURE,
             "a linked root is not searched"
         );
@@ -434,11 +424,11 @@ mod tests {
         std::fs::write(&file, b"a file").unwrap();
         let host = server.uri();
         assert_eq!(
-            run("acme", Some(&host), Some(&file), true).await,
+            run("acme", Some(&host), &file, true).await,
             ExitCode::SUCCESS
         );
         assert_eq!(
-            run("acme", Some("signed-out.example.test"), Some(&file), true).await,
+            run("acme", Some("signed-out.example.test"), &file, true).await,
             ExitCode::FAILURE
         );
     }

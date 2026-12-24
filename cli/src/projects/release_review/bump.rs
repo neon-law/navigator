@@ -8,7 +8,7 @@ use crate::{
     credentials,
     projects::{
         forge_forgejo::ForgejoForge, manifest, release_preflight, repository, watch,
-        workspace_root, workspace_skills,
+        workspace_skills,
     },
 };
 use anyhow::{ensure, Context, Result};
@@ -353,7 +353,7 @@ fn sessions<'a>(
 
 #[cfg(test)]
 async fn run(
-    dir: Option<&Path>,
+    root: &Path,
     tag: &str,
     draft: bool,
     dry_run: bool,
@@ -362,7 +362,7 @@ async fn run(
     rollout_id: Option<&str>,
 ) -> ExitCode {
     run_approved(
-        dir,
+        root,
         tag,
         draft,
         dry_run,
@@ -376,7 +376,7 @@ async fn run(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_approved(
-    dir: Option<&Path>,
+    root: &Path,
     tag: &str,
     draft: bool,
     dry_run: bool,
@@ -390,7 +390,7 @@ pub(crate) async fn run_approved(
         str::to_owned,
     );
     match bump_approved(
-        dir,
+        root,
         tag,
         draft,
         dry_run,
@@ -416,7 +416,7 @@ pub(crate) async fn run_approved(
 
 #[cfg(test)]
 async fn bump(
-    dir: Option<&Path>,
+    root: &Path,
     tag: &str,
     draft: bool,
     dry_run: bool,
@@ -425,7 +425,7 @@ async fn bump(
     rollout_id: &str,
 ) -> Result<bool> {
     bump_approved(
-        dir,
+        root,
         tag,
         draft,
         dry_run,
@@ -440,7 +440,7 @@ async fn bump(
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // The sequence orders rollout side effects.
 async fn bump_approved(
-    dir: Option<&Path>,
+    root: &Path,
     tag: &str,
     draft: bool,
     dry_run: bool,
@@ -461,9 +461,8 @@ async fn bump_approved(
         model::archive_receipts::valid_rollout_id(rollout_id),
         "rollout IDs are 3 to 96 lowercase letters, digits, '.', '_' or '-'"
     );
-    let root = workspace_root::selected(dir)?;
-    crate::serving_host::learn(crate::projects::repoint::checkout_hosts(&root)).await;
-    let mut fleet = Fleet::read_with(&root, excluded, staging_project, upstream.is_staging)?;
+    crate::serving_host::learn(crate::projects::repoint::checkout_hosts(root)).await;
+    let mut fleet = Fleet::read_with(root, excluded, staging_project, upstream.is_staging)?;
     if let Some(head) = approved_head {
         let object = format!("{head}^{{commit}}");
         let matching = std::iter::once(&fleet.staging)
@@ -1732,7 +1731,7 @@ pub(super) mod tests {
         assert_eq!(fleet.projects.keys().collect::<Vec<_>>(), ["matter"]);
         // Outside a dry run, a Navigator other than the tag refuses to generate files.
         let error = bump(
-            Some(&root),
+            &root,
             "1.0.0",
             false,
             false,
@@ -1744,7 +1743,7 @@ pub(super) mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("Navigator 1.0.0"), "{error:#}");
         assert_eq!(
-            run(Some(&root), "not-a-tag", false, true, &[], None, None).await,
+            run(&root, "not-a-tag", false, true, &[], None, None).await,
             ExitCode::FAILURE
         );
         Ok(())
@@ -1805,7 +1804,7 @@ pub(super) mod tests {
         let _login = sessions_for(&["https://www.neonlaw.com"], 7_200).await;
         assert!(
             !bump(
-                Some(&root),
+                &root,
                 "26.12.3",
                 false,
                 true,
@@ -1816,7 +1815,7 @@ pub(super) mod tests {
             .await?
         );
         assert_eq!(
-            run(Some(&root), "26.12.3", false, true, &[], None, None).await,
+            run(&root, "26.12.3", false, true, &[], None, None).await,
             ExitCode::FAILURE
         );
         let error = recheck_sessions(&root.join("matter"), "").unwrap_err();
@@ -2631,7 +2630,7 @@ pub(super) mod tests {
             let root = root.clone();
             async move {
                 bump_approved(
-                    Some(&root),
+                    &root,
                     "26.12.3",
                     false,
                     true,
@@ -2663,7 +2662,7 @@ pub(super) mod tests {
         let root = temp.path().canonicalize()?;
         fleet(&root)?;
         let _login = sessions_for(&["https://www.neonlaw.com"], 7_200).await;
-        assert!(!bump(Some(&root), "26.12.3", false, false, &[], None, ROLLOUT).await?);
+        assert!(!bump(&root, "26.12.3", false, false, &[], None, ROLLOUT).await?);
         Ok(())
     }
 
@@ -3318,7 +3317,7 @@ pub(super) mod tests {
         let tag = crate::cli_version();
         let staging = Some(project.root.as_path());
         bump_approved(
-            Some(root),
+            root,
             tag,
             draft,
             false,
@@ -3383,7 +3382,7 @@ pub(super) mod tests {
         // A preview over the same fleet waits for its Forgejo credential.
         let staging = Some(project.root.as_path());
         let ready = bump_approved(
-            Some(&root),
+            &root,
             tag,
             false,
             true,

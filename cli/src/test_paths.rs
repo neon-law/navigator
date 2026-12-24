@@ -8,6 +8,7 @@ use std::thread::LocalKey;
 
 thread_local! {
     pub(crate) static CREDENTIALS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    pub(crate) static WORKSPACE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     pub(crate) static JJ: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 

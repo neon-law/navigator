@@ -70,7 +70,7 @@ fn the_text_listing_names_every_layer_and_a_move_names_its_destination() {
     );
     write(root.path(), ".firm/sample/skills/demo/SKILL.md", SKILL);
     write(root.path(), ".agents/skills/demo/SKILL.md", SKILL);
-    list(Some(root.path()), false, &[]).unwrap();
+    list(root.path(), false, &[]).unwrap();
     assert_eq!(
         [
             Layer::Release,
@@ -274,8 +274,8 @@ async fn the_list_command_prints_a_filtered_workspace_inventory() {
     let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
     assert!(names.contains(&"demo"));
     assert!(!names.contains(&".draft") && !names.contains(&"more"));
+    let _root = crate::test_paths::Override::new(&crate::test_paths::WORKSPACE, root.path().into());
     let list = |json, filters: Vec<(String, String)>, vendor: Option<&str>| SkillCommand::List {
-        dir: Some(root.path().to_path_buf()),
         json,
         filters,
         vendor: vendor.map(str::to_owned),
@@ -297,8 +297,11 @@ async fn the_list_command_prints_a_filtered_workspace_inventory() {
         ExitCode::SUCCESS
     );
     // A workspace root that is a file cannot be inventoried.
+    let _file = crate::test_paths::Override::new(
+        &crate::test_paths::WORKSPACE,
+        root.path().join(".agents/skills/demo/SKILL.md"),
+    );
     let broken = SkillCommand::List {
-        dir: Some(root.path().join(".agents/skills/demo/SKILL.md")),
         json: false,
         filters: Vec::new(),
         vendor: None,
@@ -318,10 +321,10 @@ async fn the_move_command_refuses_a_skill_the_release_layer_owns() {
         "skill:demo\n",
     );
     write(root.path(), ".agents/skills/demo/SKILL.md", SKILL);
+    let _root = crate::test_paths::Override::new(&crate::test_paths::WORKSPACE, root.path().into());
     let move_to = |name: &str| SkillCommand::Move {
         name: name.into(),
         to: LayerTarget::Firm,
-        dir: Some(root.path().to_path_buf()),
         firm: None,
         host: None,
         dry_run: true,

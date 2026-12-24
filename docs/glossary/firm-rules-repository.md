@@ -10,11 +10,11 @@ differ from the Navigator Firm slug. The [Firm Library](firm-library.md) is the 
 defaults. A Firm can name its Firm Library, `library`, as the rules repository so skills, Drafts, and Clauses live in
 one repository; `navigator sync` then keeps a single checkout under `.firm/<firm-slug>/`.
 
-Put supplemental skills at `skills/<name>/SKILL.md` and shared Firm instructions in `AGENTS.md`. Run `navigator sync`
-from the workspace root to refresh `.firm/<firm-slug>/` and link the skills under `.agents/skills/<firm-slug>/`. Each
-Project receives only its owning Firm's links. A same-named Firm skill governs over the Navigator default for that
-Firm's Projects. A workspace where every checkout resolves to the same Firm also uses its override for the workspace
-link. The Navigator default stays readable under `.agents/skills/<skill>/`.
+Put supplemental skills at `skills/<name>/SKILL.md` and shared Firm instructions in `AGENTS.md`. Run `navigator sync` to
+refresh `.firm/<firm-slug>/` and link the skills under `.agents/skills/<firm-slug>/`. Each Project receives only its
+owning Firm's links. A same-named Firm skill governs over the Navigator default for that Firm's Projects. A workspace
+where every checkout resolves to the same Firm also uses its override for the workspace link. The Navigator default
+stays readable under `.agents/skills/<skill>/`.
 
 If a checkout exists at `.firm/<firm-slug>/` for a different origin, move it outside `.firm/` and run sync again. This
 preserves the existing checkout while sync clones the repository currently bound to the Firm.

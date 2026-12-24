@@ -210,9 +210,6 @@ enum Command {
         /// Approve an exact, locally signed, pointer-only advance of a saved release review.
         #[arg(long, requires = "bump", conflicts_with_all = ["dry_run", "draft"])]
         approve_review_head: Option<String>,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder on a Mac, then `~/Navigator`).
-        #[arg(long)]
-        dir: Option<PathBuf>,
         /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
         #[arg(long)]
         dry_run: bool,
@@ -292,12 +289,10 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ReleaseCmd {
-    /// Open or resume reviews for signed release topics in the selected workspace.
+    /// Open or resume reviews for signed release topics in `~/Navigator`.
     Review {
         #[arg(long)]
         tag: String,
-        #[arg(long)]
-        dir: Option<PathBuf>,
         /// Land ready reviews and verify deployment and remote main revisions.
         #[arg(long)]
         land: bool,
@@ -413,26 +408,23 @@ async fn run_release(action: ReleaseCmd) -> ExitCode {
         ReleaseCmd::ArchiveReceipt { action } => crate::archive_receipts::run(action).await,
         ReleaseCmd::Review {
             tag,
-            dir,
             land,
             staging_project,
             dry_run,
-        } => match projects::release_review::run(
-            dir.as_deref(),
-            &tag,
-            land,
-            &staging_project,
-            dry_run,
-        )
-        .await
-        {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(err) => {
-                eprintln!("navigator release review: {err:#}");
-                ExitCode::FAILURE
+        } => {
+            let review = async {
+                let root = projects::workspace_root::root()?;
+                projects::release_review::run(&root, &tag, land, &staging_project, dry_run).await
+            };
+            match review.await {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(err) => {
+                    eprintln!("navigator release review: {err:#}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         ReleaseCmd::Preflight { repo, revision } => {
             projects::release_preflight::run(&repo, &revision)
         }
@@ -863,26 +855,28 @@ fn dispatch(cli: Cli) -> ExitCode {
             staging_project,
             rollout_id,
             approve_review_head,
-            dir,
             dry_run,
             verbose,
-        } => match bump {
-            Some(tag) => runtime().block_on(projects::release_review::bump::run_approved(
-                dir.as_deref(),
-                &tag,
-                draft,
-                dry_run,
-                &exclude,
-                staging_project.as_deref(),
-                rollout_id.as_deref(),
-                approve_review_head.as_deref(),
-            )),
-            None if source => {
-                runtime().block_on(projects::watch::run_source_sync(dir.as_deref(), dry_run))
+        } => match (workspace(), bump) {
+            (Err(code), _) => code,
+            (Ok(root), Some(tag)) => {
+                runtime().block_on(projects::release_review::bump::run_approved(
+                    &root,
+                    &tag,
+                    draft,
+                    dry_run,
+                    &exclude,
+                    staging_project.as_deref(),
+                    rollout_id.as_deref(),
+                    approve_review_head.as_deref(),
+                ))
             }
-            None => runtime().block_on(projects::watch::run_sync(
+            (Ok(root), None) if source => {
+                runtime().block_on(projects::watch::run_source_sync(&root, dry_run))
+            }
+            (Ok(root), None) => runtime().block_on(projects::watch::run_sync(
                 &host.expect("clap requires --host for Project sync"),
-                dir.as_deref(),
+                &root,
                 dry_run,
                 verbose,
             )),
@@ -902,11 +896,18 @@ fn dispatch(cli: Cli) -> ExitCode {
     }
 }
 
+/// The workspace root, or the exit code once its problem is reported.
+fn workspace() -> Result<PathBuf, ExitCode> {
+    projects::workspace_root::root().map_err(|error| {
+        eprintln!("navigator: {error:#}");
+        ExitCode::from(2)
+    })
+}
+
 #[cfg(target_os = "macos")]
 fn run_desktop() -> ExitCode {
     let executable = std::env::current_exe().and_then(std::fs::canonicalize).ok();
-    let root = std::env::var_os(projects::workspace_root::WORKSPACE_ROOT_ENV);
-    launch_desktop(desktop_launcher(executable.as_deref(), root.as_deref()))
+    launch_desktop(desktop_launcher(executable.as_deref()))
 }
 
 #[cfg(target_os = "macos")]
@@ -933,10 +934,7 @@ fn run_desktop() -> ExitCode {
 }
 
 #[cfg(target_os = "macos")]
-fn desktop_launcher(
-    executable: Option<&Path>,
-    root: Option<&std::ffi::OsStr>,
-) -> std::process::Command {
+fn desktop_launcher(executable: Option<&Path>) -> std::process::Command {
     let enclosing = executable
         .and_then(|path| path.ancestors().nth(4))
         .filter(|app| app.extension().is_some_and(|ext| ext == "app"))
@@ -953,12 +951,6 @@ fn desktop_launcher(
         open.arg("-a").arg(app);
     } else {
         open.args(["-b", "com.neonlaw.navigator.desktop"]);
-    }
-    if let Some(root) = root {
-        let mut setting = std::ffi::OsString::from(projects::workspace_root::WORKSPACE_ROOT_ENV);
-        setting.push("=");
-        setting.push(root);
-        open.arg("--env").arg(setting);
     }
     open
 }
@@ -1640,17 +1632,14 @@ pub enum ProjectsCmd {
     },
     /// Fetch Project main and move local Jujutsu work onto it without pushing.
     CatchUp {
-        /// Catch up existing checkouts across this workspace. Omit for this Project.
-        #[arg(long, value_name = "DIR")]
-        workspace: Option<PathBuf>,
+        /// Catch up every checkout in `~/Navigator`. Omit for this Project.
+        #[arg(long)]
+        workspace: bool,
         #[command(flatten)]
         host: HostOpt,
     },
     /// Watch participating open and pitch Projects, fetch bookmarks, and download document revisions.
     Watch {
-        /// Directory holding one checkout per Project. Defaults to the shared workspace root.
-        #[arg(long)]
-        dir: Option<PathBuf>,
         /// Keep repositories current without downloading document revisions.
         #[arg(long)]
         checkouts_only: bool,
@@ -1775,9 +1764,6 @@ pub enum ProjectsCmd {
         /// Brand key worn by the Firm. Requires --firm.
         #[arg(long, requires = "firm")]
         brand: Option<String>,
-        /// Select the local Project checkout root. Defaults to the shared workspace root.
-        #[arg(long)]
-        dir: Option<PathBuf>,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -1934,10 +1920,6 @@ pub enum ProjectsCmd {
     Drift {
         #[command(flatten)]
         host: HostOpt,
-        /// Directory holding the Project repository checkouts, one per
-        /// repository. Defaults to the configured workspace root.
-        #[arg(long)]
-        dir: Option<PathBuf>,
         /// Also list the repositories that declare they have no live row.
         #[arg(long)]
         all: bool,
@@ -2109,9 +2091,6 @@ pub enum ProjectsCmd {
         query: String,
         #[command(flatten)]
         host: HostOpt,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder on a Mac, then `~/Navigator`).
-        #[arg(long)]
-        dir: Option<PathBuf>,
         /// Emit matches as JSON.
         #[arg(long)]
         json: bool,
@@ -5351,23 +5330,23 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             })
             .await
         }
-        ProjectsCmd::CatchUp { workspace, host } => {
-            projects::catch_up::run(workspace.as_deref(), host.host.as_deref()).await
-        }
+        ProjectsCmd::CatchUp {
+            workspace: all,
+            host,
+        } => match all.then(workspace).transpose() {
+            Ok(root) => projects::catch_up::run(root.as_deref(), host.host.as_deref()).await,
+            Err(code) => code,
+        },
         ProjectsCmd::Watch {
-            dir,
             host,
             checkouts_only,
             json,
-        } => {
-            projects::watch::run(
-                dir.as_deref(),
-                host.host.as_deref(),
-                checkouts_only,
-                json,
-            )
-            .await
-        }
+        } => match workspace() {
+            Ok(root) => {
+                projects::watch::run(&root, host.host.as_deref(), checkouts_only, json).await
+            }
+            Err(code) => code,
+        },
         ProjectsCmd::Sync {
             dry_run,
             yes,
@@ -5402,7 +5381,6 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             closed_at,
             firm,
             brand,
-            dir,
             host,
         } => {
             remote::projects_create_with_checkout(
@@ -5418,7 +5396,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 closed.then_some(closed_at).flatten(),
                 firm.as_deref(),
                 brand.as_deref(),
-                projects::setup::WorkspaceMode::Finish(dir.as_deref()),
+                projects::setup::WorkspaceMode::Finish,
             )
             .await
         }
@@ -5516,19 +5494,12 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         }
         ProjectsCmd::Drift {
             host,
-            dir,
             all,
             json,
-        } => {
-            let dir = match projects::workspace_root::selected(dir.as_deref()) {
-                Ok(dir) => dir,
-                Err(error) => {
-                    eprintln!("navigator project drift: {error:#}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            projects::drift::run(host.host.as_deref(), &dir, all, json).await
-        }
+        } => match workspace() {
+            Ok(root) => projects::drift::run(host.host.as_deref(), &root, all, json).await,
+            Err(code) => code,
+        },
         ProjectsCmd::Gate {
             tracked_files: true,
             ..
@@ -5694,9 +5665,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         ProjectsCmd::Find {
             query,
             host,
-            dir,
             json,
-        } => projects::find::run(&query, host.host.as_deref(), dir.as_deref(), json).await,
+        } => match workspace() {
+            Ok(root) => projects::find::run(&query, host.host.as_deref(), &root, json).await,
+            Err(code) => code,
+        },
         ProjectsCmd::Index { action, read } => match action {
             None => projects::document_index::list(read).await,
             Some(IndexCmd::Refresh {
@@ -8161,26 +8134,11 @@ mod gate_helpers_tests {
 
     #[test]
     fn sync_can_apply_or_preview_the_same_active_inventory() {
-        assert!(Cli::try_parse_from(["navigator", "sync", "--host", "site.example.test"]).is_ok());
-        assert!(Cli::try_parse_from([
-            "navigator",
-            "sync",
-            "--host",
-            "site.example.test",
-            "--dir",
-            "/tmp/project-roots"
-        ])
-        .is_ok());
-        assert!(Cli::try_parse_from([
-            "navigator",
-            "sync",
-            "--host",
-            "site.example.test",
-            "--dir",
-            "/tmp/project-roots",
-            "--dry-run"
-        ])
-        .is_ok());
+        let sync = ["navigator", "sync", "--host", "site.example.test"];
+        let parses = |more: &[&str]| Cli::try_parse_from(sync.iter().chain(more)).is_ok();
+        assert!(parses(&[]));
+        assert!(parses(&["--dry-run"]));
+        assert!(!parses(&["--dir", "/tmp/project-roots"]));
         assert!(Cli::try_parse_from([
             "navigator",
             "project",
@@ -8193,9 +8151,7 @@ mod gate_helpers_tests {
             "client@example.test",
             "--entity-name",
             "Synthetic LLC",
-            "--attest",
-            "--dir",
-            "/tmp/project-roots"
+            "--attest"
         ])
         .is_ok());
         assert!(Cli::try_parse_from([
@@ -9073,8 +9029,6 @@ mod gate_helpers_tests {
                 "review",
                 "--tag",
                 "26.11.29",
-                "--dir",
-                root,
                 "--staging-project",
                 root,
             ],
@@ -9105,33 +9059,24 @@ mod gate_helpers_tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn desktop_launches_the_installed_app_with_one_optional_workspace_setting() {
-        use std::ffi::OsStr;
+    fn desktop_launches_the_installed_app() {
         let bundle = Path::new("/Applications/Navigator.app");
-        let installed = desktop_launcher(
-            Some(&bundle.join("Contents/Resources/bin/navigator")),
-            Some(OsStr::new("/example/Drive Backup")),
-        );
+        let installed = desktop_launcher(Some(&bundle.join("Contents/Resources/bin/navigator")));
         assert_eq!(
             installed.get_args().collect::<Vec<_>>(),
-            [
-                "-a",
-                "/Applications/Navigator.app",
-                "--env",
-                "NAVIGATOR_WORKSPACE_ROOT=/example/Drive Backup"
-            ]
+            ["-a", "/Applications/Navigator.app"]
         );
         let keg = tempfile::tempdir().unwrap();
         let executable = keg.path().join("bin/navigator");
         let app = keg.path().join("Navigator.app");
         std::fs::create_dir(&app).unwrap();
-        let homebrew = desktop_launcher(Some(&executable), None);
+        let homebrew = desktop_launcher(Some(&executable));
         assert_eq!(
             homebrew.get_args().collect::<Vec<_>>(),
-            [OsStr::new("-a"), app.as_os_str()]
+            [std::ffi::OsStr::new("-a"), app.as_os_str()]
         );
         std::fs::remove_dir(&app).unwrap();
-        let standalone = desktop_launcher(Some(&executable), None);
+        let standalone = desktop_launcher(Some(&executable));
         assert_eq!(
             standalone.get_args().collect::<Vec<_>>(),
             ["-b", "com.neonlaw.navigator.desktop"]
@@ -9569,8 +9514,17 @@ mod signed_out_dispatch_tests {
 
     /// Sign in to a different host so the credential store exists but holds
     /// nothing for [`HOST`].
-    async fn signed_out() -> crate::projects::test_login::Login {
-        crate::projects::test_login::signed_in("http://127.0.0.1:1").await
+    /// The workspace root is absent, so no verb reads a real `~/Navigator`.
+    async fn signed_out() -> (
+        crate::projects::test_login::Login,
+        crate::test_paths::Override,
+    ) {
+        let login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+        let root = crate::test_paths::Override::new(
+            &crate::test_paths::WORKSPACE,
+            "/nonexistent/workspace".into(),
+        );
+        (login, root)
     }
 
     /// Parse every invocation.
@@ -9731,22 +9685,27 @@ mod signed_out_dispatch_tests {
         }
     }
 
-    /// A workspace root that is a file is refused before any drift is read.
+    /// `~/Navigator` that is a file stops each workspace verb before any work.
     #[test]
-    fn drift_needs_a_workspace_folder() {
+    fn workspace_verbs_need_a_workspace_folder() {
         if crate::test_paths::run_in_subprocess(concat!(
             module_path!(),
-            "::drift_needs_a_workspace_folder"
+            "::workspace_verbs_need_a_workspace_folder"
         )) {
             return;
         }
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::env::set_var(
-            crate::projects::workspace_root::WORKSPACE_ROOT_ENV,
-            file.path(),
-        );
-        let drift = parse_all(&[vec!["project", "drift"]]).remove(0);
-        assert_eq!(dispatch(drift), ExitCode::FAILURE);
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", home.path());
+        std::fs::write(home.path().join("Navigator"), "").unwrap();
+        for command in parse_all(&[
+            vec!["sync", "--host", HOST],
+            vec!["project", "watch"],
+            vec!["project", "drift"],
+            vec!["project", "find", "estate"],
+            vec!["project", "catch-up", "--workspace"],
+        ]) {
+            assert_eq!(dispatch(command), ExitCode::from(2));
+        }
     }
 
     /// The desktop verb reports whether the application opened.
@@ -10280,14 +10239,12 @@ mod signed_out_dispatch_tests {
                     "sample-new",
                     "--client-email",
                     "client@example.test",
-                    "--dir",
-                    "/nonexistent/sample-new",
                 ],
                 &h,
             ),
             with(&["project", "calendar"], &p),
             with(&["project", "doctor"], &p),
-            with(&["project", "drift", "--dir", "/nonexistent/workspace"], &h),
+            with(&["project", "drift"], &h),
             with(
                 &[
                     "project",
@@ -10646,26 +10603,11 @@ mod signed_out_dispatch_tests {
             vec![
                 "project", "list", "--query", "estate", "--json", "--host", HOST,
             ],
-            vec![
-                "project",
-                "find",
-                "estate",
-                "--host",
-                HOST,
-                "--dir",
-                "/nonexistent",
-            ],
+            vec!["project", "find", "estate", "--host", HOST],
             vec!["project", "search", "estate", "--record", "docket"],
             vec!["project", "notations", "--json"],
             vec!["project", "onboard", "--host", HOST],
-            vec![
-                "project",
-                "drift",
-                "--dir",
-                "/nonexistent/workspace",
-                "--host",
-                HOST,
-            ],
+            vec!["project", "drift", "--host", HOST],
             vec!["project", "deadline", "coverage", "--host", HOST],
             with(
                 &["project", "legal-plan", "claim"],
@@ -10730,22 +10672,8 @@ mod signed_out_dispatch_tests {
             .block_on(signed_out());
         let commands: Vec<Vec<&str>> = vec![
             vec!["site", "whoami", "--host", HOST],
-            vec![
-                "sync",
-                "--host",
-                HOST,
-                "--dir",
-                "/nonexistent/workspace",
-                "--dry-run",
-            ],
-            vec![
-                "sync",
-                "--bump",
-                "26.12.19",
-                "--dir",
-                "/nonexistent/workspace",
-                "--dry-run",
-            ],
+            vec!["sync", "--host", HOST, "--dry-run"],
+            vec!["sync", "--bump", "26.12.19", "--dry-run"],
             vec!["site", "blog", "--host", HOST, "status", "vesta", "example"],
             vec![
                 "notation",
@@ -10793,11 +10721,8 @@ mod signed_out_dispatch_tests {
                 &h,
             ),
             with(&["project", "setup", "sample-estate"], &h),
-            with(
-                &["project", "catch-up", "--workspace", "/nonexistent/work"],
-                &h,
-            ),
-            with(&["project", "watch", "--dir", "/nonexistent/work"], &h),
+            with(&["project", "catch-up", "--workspace"], &h),
+            with(&["project", "watch"], &h),
             vec!["project", "sync", "--dry-run"],
             vec!["project", "search", "estate", "--dir", "/nonexistent/work"],
             vec![
@@ -10997,8 +10922,6 @@ mod signed_out_dispatch_tests {
                 "no-such-skill",
                 "--to",
                 "firm",
-                "--dir",
-                "/nonexistent/workspace",
                 "--dry-run",
             ],
         ];
@@ -11014,9 +10937,9 @@ mod signed_out_dispatch_tests {
         // A dry run names the source checkout it would create and writes nothing.
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("workspace");
-        let dir = workspace.to_str().unwrap();
-        let cli = Cli::try_parse_from(["navigator", "sync", "--source", "--dry-run", "--dir", dir])
-            .unwrap();
+        let _root =
+            crate::test_paths::Override::new(&crate::test_paths::WORKSPACE, workspace.clone());
+        let cli = Cli::try_parse_from(["navigator", "sync", "--source", "--dry-run"]).unwrap();
         assert_eq!(dispatch(cli), ExitCode::SUCCESS);
         assert!(!workspace.exists());
     }

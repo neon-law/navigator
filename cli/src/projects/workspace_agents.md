@@ -2,8 +2,8 @@
 
 # Navigator workspace
 
-This folder is a Navigator workspace root. Each child folder is one Project repository, named for its Project code.
-`navigator sync` maintains everything else here.
+This folder is `~/Navigator`, the only home for Project checkouts. Each Project repository lives at
+`~/Navigator/<code>`. `navigator sync` maintains everything else here.
 
 ## Rules from each Firm
 
@@ -117,13 +117,13 @@ matches before applying a disposition to the reviewed revision. Preserve schedul
 
 ### Attorney daily review
 
-From the Projects folder, run `/today`, or run `navigator calendar --date today` with the attorney's own Navigator
-session. Run it for each relevant production host with `--host` and use `--timezone` for the attorney's local IANA time
-zone. Review calendar events and due or overdue Deadlines and Tasks. Check the three coverage blocks and read
-`undated_tasks` for open Tasks with no due date. Use `navigator project task list --open --host <host>` for a separate
-Task read, or `/app/tasks` if the CLI read fails. Use the signed-in Project list to check coverage for every case where
-the attorney has firm-side participation, regardless of who owns the Task or Deadline. Open the Tasks and Deadlines tabs
-for participating Projects outside the agenda's open-Project inventory or workspace Tasks view. Use those views to check
+From `~/Navigator`, run `/today`, or run `navigator calendar --date today` with the attorney's own Navigator session.
+Run it for each relevant production host with `--host` and use `--timezone` for the attorney's local IANA time zone.
+Review calendar events and due or overdue Deadlines and Tasks. Check the three coverage blocks and read `undated_tasks`
+for open Tasks with no due date. Use `navigator project task list --open --host <host>` for a separate Task read, or
+`/app/tasks` if the CLI read fails. Use the signed-in Project list to check coverage for every case where the attorney
+has firm-side participation, regardless of who owns the Task or Deadline. Open the Tasks and Deadlines tabs for
+participating Projects outside the agenda's open-Project inventory or workspace Tasks view. Use those views to check
 upcoming work and report coverage gaps.
 
 Review again when new information changes the plan. Recalculate work targets from the verified schedule and record

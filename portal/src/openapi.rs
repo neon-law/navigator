@@ -1460,8 +1460,7 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "type": "array", "items": { "type": "object", "required": ["name", "slug", "repository_url"], "properties": {
                   "name": { "type": "string", "description": "The Firm's display name." },
                   "slug": { "type": "string", "description": "The Firm's immutable slug." },
-                  "repository_url": { "type": ["string", "null"], "description": "`<forgejo root>/<organization>/library.git`." },
-                  "shared_folder": { "type": ["string", "null"], "description": "The Google shared drive that holds the Firm's Project repositories on a Mac. Shown only to the Firm's own team and Owners." }
+                  "repository_url": { "type": ["string", "null"], "description": "`<forgejo root>/<organization>/library.git`." }
                 } } }
               } } },
               "401": { "description": "No authenticated session", "content": { "application/json": {

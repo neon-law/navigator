@@ -29,8 +29,6 @@ pub(crate) enum SkillCommand {
     /// List installed Agent Skills and report overlaps between layers.
     List {
         #[arg(long)]
-        dir: Option<PathBuf>,
-        #[arg(long)]
         json: bool,
         /// Keep skills whose `metadata:` holds KEY=VALUE, case-insensitively;
         /// repeat to require several (`--metadata vendor=tyler`).
@@ -54,9 +52,6 @@ pub(crate) enum SkillCommand {
         name: String,
         #[arg(long, value_enum)]
         to: LayerTarget,
-        /// Workspace root (defaults to the configured workspace).
-        #[arg(long)]
-        dir: Option<PathBuf>,
         /// Firm slug when the workspace has more than one Firm Rules Repository.
         #[arg(long)]
         firm: Option<String>,
@@ -310,9 +305,22 @@ fn flag_overlaps(rows: &mut [Row]) {
 }
 
 pub(crate) async fn run(action: SkillCommand) -> ExitCode {
-    let result = match action {
+    let result = match super::workspace_root::root() {
+        Ok(root) => dispatch(&root, action).await,
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("navigator skill: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn dispatch(root: &Path, action: SkillCommand) -> Result<()> {
+    match action {
         SkillCommand::List {
-            dir,
             json,
             mut filters,
             vendor,
@@ -328,48 +336,21 @@ pub(crate) async fn run(action: SkillCommand) -> ExitCode {
             ] {
                 filters.extend(value.map(|value| (key.to_string(), value)));
             }
-            list(dir.as_deref(), json, &filters)
+            list(root, json, &filters)
         }
         SkillCommand::Move {
             name,
             to,
-            dir,
             firm,
             host,
             dry_run,
-        } => {
-            review::move_skill(
-                &name,
-                to,
-                dir.as_deref(),
-                firm.as_deref(),
-                host.as_deref(),
-                dry_run,
-            )
-            .await
-        }
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("navigator skill: {error:#}");
-            ExitCode::FAILURE
-        }
+        } => review::move_skill(&name, to, root, firm.as_deref(), host.as_deref(), dry_run).await,
     }
 }
 
-fn workspace(dir: Option<&Path>) -> Result<PathBuf> {
-    let cwd = std::env::current_dir()?;
-    let configured = std::env::var_os(super::workspace_root::WORKSPACE_ROOT_ENV)
-        .is_some_and(|value| !value.is_empty());
-    let detected = (!configured && cwd.join(SKILLS).is_dir()).then_some(cwd.as_path());
-    super::workspace_root::selected(dir.or(detected))
-}
-
-fn list(dir: Option<&Path>, json: bool, filters: &[(String, String)]) -> Result<()> {
-    let root = workspace(dir)?;
+fn list(root: &Path, json: bool, filters: &[(String, String)]) -> Result<()> {
     let home = std::env::home_dir().context("cannot locate user-level Agent Skills")?;
-    let mut rows = inventory(&root, &home)?;
+    let mut rows = inventory(root, &home)?;
     rows.retain(|row| matches(row, filters));
     if json {
         println!("{}", serde_json::to_string_pretty(&rows)?);

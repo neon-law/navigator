@@ -8,7 +8,7 @@ use super::{
     forge::{ArmOutcome, DeploymentRun, Forge, ReviewRef, ReviewRequest},
     forge_forgejo::ForgejoForge,
     lifecycle::{git, git_text},
-    manifest, push, workspace, workspace_root, workspace_sessions, workspace_skills,
+    manifest, push, workspace, workspace_sessions, workspace_skills,
 };
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
@@ -163,14 +163,14 @@ impl Mode {
 }
 
 pub(crate) async fn run(
-    dir: Option<&Path>,
+    root: &Path,
     tag: &str,
     land: bool,
     staging_project: &Path,
     dry_run: bool,
 ) -> Result<bool> {
     run_with(
-        dir,
+        root,
         tag,
         land,
         staging_project,
@@ -182,7 +182,7 @@ pub(crate) async fn run(
 
 #[allow(clippy::too_many_lines)] // Keep the ordered fleet checks together.
 async fn run_with(
-    dir: Option<&Path>,
+    root: &Path,
     tag: &str,
     land: bool,
     staging_project: &Path,
@@ -190,7 +190,6 @@ async fn run_with(
     upstream: Upstream,
 ) -> Result<bool> {
     crate::release::parse(tag)?;
-    let root = workspace_root::selected(dir)?;
     ensure!(root.is_dir(), "workspace is not a directory");
     let staging_project = staging_project
         .canonicalize()
@@ -209,7 +208,7 @@ async fn run_with(
         (upstream.is_staging)(&crate::credentials::base_url(staging_host)),
         "the staging Project must target a staging deployment"
     );
-    workspace_sessions::check(&root, Some(staging_host), dry_run).await?;
+    workspace_sessions::check(root, Some(staging_host), dry_run).await?;
     if dry_run {
         return Ok(true);
     }
@@ -220,7 +219,7 @@ async fn run_with(
     let mut rows = BTreeMap::new();
     let mut complete = true;
     let mut live = BTreeMap::new();
-    for checkout in workspace_skills::project_directories(&root)? {
+    for checkout in workspace_skills::project_directories(root)? {
         let checkout = checkout.canonicalize()?;
         if checkout == staging_project {
             continue;
@@ -2391,36 +2390,28 @@ mod tests {
         let staging = outside.path().join("canary");
         std::fs::create_dir(&staging)?;
         let refusal = |result: Result<bool>| result.unwrap_err().to_string();
-        assert!(
-            refusal(run(Some(&root), "bad", false, &staging, true).await)
-                .contains("release version")
-        );
-        assert!(refusal(run(Some(&root), "2.0.0", false, &root, true).await)
+        assert!(refusal(run(&root, "bad", false, &staging, true).await).contains("release version"));
+        assert!(refusal(run(&root, "2.0.0", false, &root, true).await)
             .contains("separate staging Project"));
-        assert!(
-            refusal(run(Some(&root), "2.0.0", false, &staging, true).await)
-                .contains("needs navigator.yaml")
-        );
+        assert!(refusal(run(&root, "2.0.0", false, &staging, true).await)
+            .contains("needs navigator.yaml"));
         std::fs::write(
             staging.join("navigator.yaml"),
             "project:\n  host: https://firm.example.test\n  name: canary\n",
         )
         .unwrap();
-        assert!(
-            refusal(run(Some(&root), "2.0.0", false, &staging, true).await)
-                .contains("staging deployment")
-        );
+        assert!(refusal(run(&root, "2.0.0", false, &staging, true).await)
+            .contains("staging deployment"));
         std::fs::write(
             staging.join("navigator.yaml"),
             "project:\n  host: www.neonlaw.com\n  name: canary\n",
         )
         .unwrap();
-        assert!(run(Some(&root), "2.0.0", false, &staging, true).await?);
+        assert!(run(&root, "2.0.0", false, &staging, true).await?);
         let file = root.join("file");
         std::fs::write(&file, "")?;
         assert!(
-            refusal(run(Some(&file), "2.0.0", false, &staging, true).await)
-                .contains("not a directory")
+            refusal(run(&file, "2.0.0", false, &staging, true).await).contains("not a directory")
         );
         Ok(())
     }
@@ -3640,7 +3631,7 @@ mod tests {
         )
         .await;
         checkout("b-closed")?;
-        let batch = || run_with(Some(root), tag, true, &project.root, false, loopback());
+        let batch = || run_with(root, tag, true, &project.root, false, loopback());
         assert!(batch().await?);
 
         // A checkout without its own repository stops the batch there.

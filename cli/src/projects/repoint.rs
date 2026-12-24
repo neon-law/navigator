@@ -336,8 +336,7 @@ project:
             let error = run(root.path(), &server.uri(), false).await.unwrap_err();
             assert!(error.to_string().contains(missing));
             let synced =
-                crate::projects::watch::run_sync(&server.uri(), Some(root.path()), true, false)
-                    .await;
+                crate::projects::watch::run_sync(&server.uri(), root.path(), true, false).await;
             assert_ne!(synced, std::process::ExitCode::SUCCESS);
             let kept = std::fs::read_to_string(dir.join(manifest::FILE)).unwrap();
             assert_eq!(kept, manifest);

@@ -1285,9 +1285,9 @@ async fn workspace_sync_clones_and_refreshes_from_the_forgejo_origin() {
         ("GIT_CONFIG_KEY_0", origin_rewrite.as_str()),
         ("GIT_CONFIG_VALUE_0", ORIGIN),
     ];
-    let sync = ["sync", "--host", &host, "--dir", "checkouts"];
+    let sync = ["sync", "--host", &host];
     navigator_in(dir, &sync, &env).await.succeeded();
-    let checkout = dir.join("checkouts/sample");
+    let checkout = dir.join("Navigator/sample");
     assert!(checkout.join(".jj").is_dir());
     assert_eq!(git(&checkout, &["remote"]).trim(), "origin");
     let origin = ["config", "--get-all", "remote.origin.url"];
@@ -1348,8 +1348,6 @@ async fn failed_project_provisioning_resumes_without_creating_a_second_project()
         "contact@example.test",
         "--entity-name",
         "Synthetic Entity",
-        "--dir",
-        "checkouts",
         "--attest",
         "--host",
         &host,

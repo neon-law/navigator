@@ -319,7 +319,7 @@ async fn run_prompted(
     if imported != ExitCode::SUCCESS {
         return Ok(imported);
     }
-    super::watch::sync_project(host, &code, None).await?;
+    super::watch::sync_project(host, &code, &super::workspace_root::root()?).await?;
     Ok(ExitCode::SUCCESS)
 }
 
