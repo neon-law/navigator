@@ -99,14 +99,11 @@ pub async fn transactional_page_view() -> Result<TransactionalPageView, ServerFn
 /// The page's route entry.
 #[component]
 pub fn TransactionalPageEntry() -> Element {
-    let resource = use_server_future(transactional_page_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        TransactionalPage { chrome: view.chrome, content: view.content }
-    }
+    crate::loaded_page(transactional_page_view, |view| {
+        rsx! {
+            TransactionalPage { chrome: view.chrome, content: view.content }
+        }
+    })
 }
 
 /// The pure transactional page. Prop-driven, so it server-renders and

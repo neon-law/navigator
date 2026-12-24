@@ -38,14 +38,6 @@ struct SlackProvider {
 
 #[async_trait::async_trait]
 impl IntegrationProviders for SlackProvider {
-    async fn notion(
-        &self,
-        _: &ApplicationStore,
-        _: Uuid,
-    ) -> Result<Arc<dyn cloud::NotionService>, IntegrationError> {
-        Err(IntegrationError::CredentialMissing)
-    }
-
     async fn slack(
         &self,
         _: &ApplicationStore,

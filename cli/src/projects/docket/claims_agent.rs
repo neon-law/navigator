@@ -94,13 +94,9 @@ fn notices(text: &str, links: Vec<ClaimLink>) -> Option<ClaimsNotice> {
 #[must_use]
 pub fn is_claims_agent_sender(address: &str) -> bool {
     let domain = address.rsplit('@').next().unwrap_or(address);
-    VENDOR_DOMAINS.iter().any(|vendor| {
-        domain == *vendor
-            || domain.ends_with(&format!(".{vendor}"))
-            || domain
-                .strip_prefix(vendor)
-                .is_some_and(|rest| rest.starts_with('.'))
-    })
+    VENDOR_DOMAINS
+        .iter()
+        .any(|vendor| domain == *vendor || domain.ends_with(&format!(".{vendor}")))
 }
 
 /// Every agent link whose URL is a document download.
@@ -429,7 +425,11 @@ mod tests {
                 "{address} is a claims-agent sender"
             );
         }
-        for address in ["notices@notkroll.com", "clerk@ecf.nvb.uscourts.gov"] {
+        for address in [
+            "notices@notkroll.com",
+            "notices@kroll.com.example.test",
+            "clerk@ecf.nvb.uscourts.gov",
+        ] {
             assert!(
                 !is_claims_agent_sender(&address.to_ascii_lowercase()),
                 "{address} is not a claims-agent sender"

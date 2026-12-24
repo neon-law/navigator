@@ -432,6 +432,35 @@ mod tests {
     use super::super::fixtures::{packet, paper_lines, paper_pdf, Pdf};
     use super::*;
 
+    /// Every page of a proposed order carries the label in its footer.
+    #[test]
+    fn a_proposed_order_is_labelled_on_every_page() {
+        let manifest = Manifest {
+            court: Some("wa-clark-superior".into()),
+            ..Manifest::default()
+        };
+        let profile = Profile::named(manifest.court.as_deref()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("2026.12.09_order-on-motion.pdf");
+        Pdf::new()
+            .page(&[(72.0, 200.0, "ORDER"), (72.0, 760.0, "PROPOSED ORDER")])
+            .page(&[(72.0, 300.0, "IT IS ORDERED."), (72.0, 760.0, "ORDER")])
+            .write(&path);
+        let paper = Paper {
+            path,
+            stage: Stage::PreFiling,
+            title: "order-on-motion".into(),
+        };
+        let report = check_paper(&paper, &manifest, &profile);
+        assert!(
+            report.findings.iter().any(|finding| finding
+                .message
+                .contains("PROPOSED in its footer; page(s) 2 do not")),
+            "{:?}",
+            report.findings
+        );
+    }
+
     #[test]
     fn the_acceptance_packet_passes_file_ready_and_reports_pre_filing() {
         let dir = packet();

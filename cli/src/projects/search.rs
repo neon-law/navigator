@@ -82,13 +82,9 @@ pub fn run(
     match search(pattern, dir, ignore_case, context, court_only) {
         Ok(report) => {
             if json {
-                match serde_json::to_string_pretty(&report) {
-                    Ok(rendered) => println!("{rendered}"),
-                    Err(error) => {
-                        eprintln!("navigator: could not render search report: {error}");
-                        return ExitCode::from(2);
-                    }
-                }
+                let rendered =
+                    serde_json::to_string_pretty(&report).expect("invariant: a report serializes");
+                println!("{rendered}");
             } else {
                 for hit in &report.hits {
                     let location = hit.page.map_or_else(

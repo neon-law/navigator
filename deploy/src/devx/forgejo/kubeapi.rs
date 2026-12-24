@@ -369,18 +369,13 @@ mod tests {
     #[test]
     fn the_pod_identity_is_required_outside_a_cluster() {
         let keys = ["KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT"];
-        let previous = keys.map(std::env::var_os);
+        let previous = crate::test_env::RestoreEnv::of(keys);
         std::env::remove_var(keys[0]);
         let outside = InCluster::from_pod("runners").err().map(|e| e.to_string());
         std::env::set_var(keys[0], "127.0.0.1");
         std::env::set_var(keys[1], "1");
         let unmounted = InCluster::from_pod("runners").err().map(|e| e.to_string());
-        for (key, value) in keys.into_iter().zip(previous) {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
+        drop(previous);
         assert!(outside.is_some_and(|message| message.contains("pass --context")));
         assert_eq!(unmounted.as_deref(), Some("read the service-account token"));
     }

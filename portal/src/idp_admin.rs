@@ -395,10 +395,12 @@ mod tests {
             .expect(1)
             .mount(&idp)
             .await;
+        let logged = crate::test_tracing::capture_text();
         assert!(cfg(idp.uri(), meta.uri())
             .create_password_account("existing@example.com", &synthetic_password())
             .await
             .is_err());
+        assert!(logged.text().contains("creation refused status=400"));
         assert_eq!(idp.received_requests().await.expect("requests").len(), 1);
     }
 
@@ -523,31 +525,6 @@ mod tests {
     /// `table_invalid_schema` ("Cannot convert value to floating point").
     #[tokio::test]
     async fn non_2xx_logs_status_as_a_json_number() {
-        use std::io::Write;
-        use std::sync::{Arc, Mutex};
-        use tracing_subscriber::fmt::MakeWriter;
-
-        // A `MakeWriter` that appends every emitted byte into a shared buffer
-        // so the test can inspect the JSON the subscriber wrote.
-        #[derive(Clone)]
-        struct Buf(Arc<Mutex<Vec<u8>>>);
-        impl Write for Buf {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(b);
-                Ok(b.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> MakeWriter<'a> for Buf {
-            type Writer = Buf;
-            fn make_writer(&'a self) -> Buf {
-                self.clone()
-            }
-        }
-
-        crate::test_tracing::ensure_callsite_interest();
         let meta = MockServer::start().await;
         let idp = MockServer::start().await;
         mock_metadata(&meta).await;
@@ -558,17 +535,11 @@ mod tests {
             .mount(&idp)
             .await;
 
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(Buf(buf.clone()))
-            .finish();
+        let logs = crate::test_tracing::capture_json();
 
         // `#[tokio::test]` runs on a current-thread runtime, so the `warn!`
         // fires on this thread and the thread-local default captures it.
         let err = {
-            let _guard = tracing::subscriber::set_default(subscriber);
             cfg(idp.uri(), meta.uri())
                 .lookup_by_email("x@example.com")
                 .await
@@ -576,7 +547,7 @@ mod tests {
         };
         assert!(matches!(err, super::IdentityAdminError::Upstream));
 
-        let logged = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let logged = logs.text();
         let line = logged
             .lines()
             .find(|l| l.contains("idp-admin: lookup non-2xx"))
@@ -693,9 +664,15 @@ mod tests {
     /// Without a readable service-account token, no account call is made.
     #[tokio::test]
     async fn an_unusable_metadata_token_creates_no_account() {
-        for answer in [
-            ResponseTemplate::new(503),
-            ResponseTemplate::new(200).set_body_string("not a token"),
+        for (answer, reported) in [
+            (
+                ResponseTemplate::new(503),
+                "metadata token non-2xx status=503",
+            ),
+            (
+                ResponseTemplate::new(200).set_body_string("not a token"),
+                "metadata token parse failed",
+            ),
         ] {
             let meta = MockServer::start().await;
             let idp = MockServer::start().await;
@@ -703,10 +680,12 @@ mod tests {
                 .respond_with(answer)
                 .mount(&meta)
                 .await;
+            let logged = crate::test_tracing::capture_text();
             let refused = cfg(idp.uri(), meta.uri())
                 .create_password_account("new@example.com", &synthetic_password())
                 .await;
             assert!(matches!(refused, Err(super::IdentityAdminError::Token)));
+            assert!(logged.text().contains(reported), "expected `{reported}`");
             assert!(idp.received_requests().await.unwrap().is_empty());
         }
     }

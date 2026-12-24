@@ -398,4 +398,29 @@ service_papers: [petition]",
         let html = render(&inner).unwrap();
         assert!(html.contains("<title>Filing packet</title>"));
     }
+
+    /// `--open` hands the written page to the platform opener.
+    #[test]
+    fn the_written_page_is_opened_on_request() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_written_page_is_opened_on_request"
+        )) {
+            return;
+        }
+        let bin = tempfile::tempdir().unwrap();
+        let opened = bin.path().join("opened");
+        crate::media_transcribe::tests::fake_tool(
+            bin.path(),
+            "open",
+            &format!("printf '%s' \"$1\" > '{}'", opened.display()),
+        );
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.path().display()));
+        let dir = packet();
+        assert_eq!(run(dir.path(), true), ExitCode::SUCCESS);
+        let page = std::fs::read_to_string(&opened).unwrap();
+        assert!(page.ends_with(PAGE), "{page}");
+        std::env::set_var("PATH", "");
+        assert_ne!(run(dir.path(), true), ExitCode::SUCCESS);
+    }
 }

@@ -1252,11 +1252,7 @@ async fn fetch_asset(client: &reqwest::Client, url: &str, dest: &Path) -> anyhow
         .bytes()
         .await
         .with_context(|| format!("read body from GET {url}"))?;
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create `{}`", parent.display()))?;
-    }
-    std::fs::write(dest, &bytes).with_context(|| format!("write `{}`", dest.display()))?;
+    write_file(dest, &bytes)?;
     Ok(true)
 }
 
@@ -1525,7 +1521,8 @@ fn placeholder_bytes_for(rel: &str) -> anyhow::Result<Vec<u8>> {
     }
 }
 
-fn write_stub(dest: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+/// Write `bytes` to `dest`, creating the folders above it first.
+fn write_file(dest: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create `{}`", parent.display()))?;
@@ -1556,7 +1553,7 @@ fn stub_referenced_content(content_dir: &Path, out: &Path) -> u8 {
             destination_for_ref(out, rel),
             placeholder_bytes_for(rel).with_context(|| format!("build placeholder for `{rel}`")),
         ) {
-            (Ok(dest), Ok(bytes)) => match write_stub(&dest, &bytes) {
+            (Ok(dest), Ok(bytes)) => match write_file(&dest, &bytes) {
                 Ok(()) => written += 1,
                 Err(e) => errored.push(format!("{rel}: {e:#}")),
             },
@@ -1841,11 +1838,7 @@ async fn download(storage: &dyn StorageService, out: &Path) -> anyhow::Result<us
             .get(&key)
             .await
             .with_context(|| format!("download `{key}`"))?;
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("create `{}`", parent.display()))?;
-        }
-        std::fs::write(&dest, &obj.bytes).with_context(|| format!("write `{}`", dest.display()))?;
+        write_file(&dest, &obj.bytes)?;
         println!("  ← {key} → {} ({} bytes)", dest.display(), obj.bytes.len());
         pulled += 1;
     }
@@ -2406,53 +2399,28 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         );
     }
 
-    struct UnreadableStorage;
-
-    #[async_trait::async_trait]
-    impl StorageService for UnreadableStorage {
-        async fn put(
-            &self,
-            key: &str,
-            _bytes: &[u8],
-            _content_type: &str,
-        ) -> Result<(), StorageError> {
-            Err(StorageError::Gcs {
-                key: key.to_string(),
-                message: "connection reset".to_string(),
-            })
-        }
-
-        async fn get(&self, key: &str) -> Result<StoredObject, StorageError> {
-            Err(StorageError::Gcs {
-                key: key.to_string(),
-                message: "connection reset".to_string(),
-            })
-        }
-
-        async fn delete(&self, key: &str) -> Result<(), StorageError> {
-            Err(StorageError::Gcs {
-                key: key.to_string(),
-                message: "connection reset".to_string(),
-            })
-        }
-
-        async fn signed_url(
-            &self,
-            key: &str,
-            _expires_in: Duration,
-        ) -> Result<String, StorageError> {
-            Err(StorageError::Gcs {
-                key: key.to_string(),
-                message: "connection reset".to_string(),
-            })
-        }
+    /// The bucket `example-assets` behind an endpoint that refuses every call.
+    async fn refusing_bucket() -> (MockServer, cloud::GcsStorage) {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(403).set_body_string("access is denied"))
+            .mount(&server)
+            .await;
+        let storage = cloud::GcsStorage::new_from_config(cloud::GcsStorageConfig {
+            bucket: "example-assets".to_owned(),
+            endpoint: Some(server.uri()),
+        })
+        .await
+        .unwrap();
+        (server, storage)
     }
 
     #[tokio::test]
     async fn unreadable_storage_fails_the_preflight() {
         let root = TempDir::new().unwrap();
         let refs = applicable_asset_refs(root.path()).unwrap();
-        let error = verify_required_public_assets(&UnreadableStorage, "example-assets", &refs)
+        let (_server, storage) = refusing_bucket().await;
+        let error = verify_required_public_assets(&storage, "example-assets", &refs)
             .await
             .expect_err("an unreadable bucket is not a published bucket")
             .to_string();
@@ -2460,7 +2428,7 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
             error.contains(&format!("0 missing, {} could not be checked", refs.len())),
             "{error}"
         );
-        assert!(error.contains("connection reset"), "{error}");
+        assert!(error.contains("403 Forbidden"), "{error}");
         assert!(
             error.contains("Publish every required public asset"),
             "{error}"
@@ -4300,16 +4268,13 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
                 .await;
             server
         });
-        let previous = std::env::var_os("NAVIGATOR_STORAGE_ENDPOINT");
+        let previous = crate::test_env::RestoreEnv::of(["NAVIGATOR_STORAGE_ENDPOINT"]);
         std::env::set_var("NAVIGATOR_STORAGE_ENDPOINT", server.uri());
         let content = content_dir_referencing("img/demo/hero.png");
         let out = TempDir::new().unwrap();
         let orphans = run_orphans(content.path(), Some("example-assets".into()));
         let pulled = run_pull(out.path(), Some("example-assets".into()));
-        match previous {
-            Some(value) => std::env::set_var("NAVIGATOR_STORAGE_ENDPOINT", value),
-            None => std::env::remove_var("NAVIGATOR_STORAGE_ENDPOINT"),
-        }
+        drop(previous);
         assert_eq!(orphans, ExitCode::SUCCESS);
         assert_eq!(pulled, ExitCode::SUCCESS);
         assert_eq!(
@@ -4442,31 +4407,28 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
 
     #[tokio::test]
     async fn a_failed_upload_names_the_key_it_was_writing() {
+        let (_server, refused) = refusing_bucket().await;
         let dir = TempDir::new().unwrap();
         fs::write(dir.path().join("hero.png"), b"png").unwrap();
         stage_full_gorp_family(dir.path());
         for file in GORP_SERIF.files() {
             fs::write(dir.path().join(file), b"face").unwrap();
         }
-        let image = upload(&UnreadableStorage, dir.path()).await.unwrap_err();
+        let image = upload(&refused, dir.path()).await.unwrap_err();
         assert_eq!(image.to_string(), "upload `img/hero.png`");
-        let font = upload_font_family(&UnreadableStorage, dir.path(), &GORP_SERIF)
+        let font = upload_font_family(&refused, dir.path(), &GORP_SERIF)
             .await
             .unwrap_err();
         assert!(font.to_string().starts_with("upload `"));
         assert!(font.to_string().contains(&GORP_SERIF.prefix()));
-        let bundle = upload_gorp_otf_zip(&UnreadableStorage, dir.path())
-            .await
-            .unwrap_err();
+        let bundle = upload_gorp_otf_zip(&refused, dir.path()).await.unwrap_err();
         assert_eq!(bundle.to_string(), format!("upload `{GORP_OTF_ZIP_KEY}`"));
         let absent = dir.path().join("absent");
-        let missing = upload_font_family(&UnreadableStorage, &absent, &GORP_SERIF)
+        let missing = upload_font_family(&refused, &absent, &GORP_SERIF)
             .await
             .unwrap_err();
         assert!(missing.to_string().contains("does not exist"));
-        let missing = upload_gorp_otf_zip(&UnreadableStorage, &absent)
-            .await
-            .unwrap_err();
+        let missing = upload_gorp_otf_zip(&refused, &absent).await.unwrap_err();
         assert!(missing.to_string().contains("does not exist"));
     }
 
@@ -4617,12 +4579,14 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
     fn a_stub_is_written_below_folders_that_do_not_exist_yet() {
         let root = TempDir::new().unwrap();
         let dest = root.path().join("a/b/stub.png");
-        super::write_stub(&dest, b"stub").unwrap();
+        super::write_file(&dest, b"stub").unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"stub");
-        let blocked = super::write_stub(&dest.join("below"), b"stub").unwrap_err();
+        let blocked = super::write_file(&dest.join("below"), b"stub").unwrap_err();
         assert!(blocked.to_string().starts_with("create `"));
-        let folder = super::write_stub(root.path(), b"stub").unwrap_err();
-        assert!(folder.to_string().starts_with("write `"));
+        for folder in [root.path(), std::path::Path::new("/")] {
+            let refused = super::write_file(folder, b"stub").unwrap_err();
+            assert!(refused.to_string().starts_with("write `"));
+        }
     }
 
     /// The origin comes from the flag, then the environment; a blank one is refused.
@@ -4690,5 +4654,136 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         assert_eq!(written.len(), 2 + family.files().count());
         assert!(written.iter().any(|sent| sent.contains("hero-480w.jpg")));
         assert_eq!(run("refused"), [ExitCode::from(2); 3]);
+    }
+
+    /// A bucket that refuses reads stops the commands that read it. A listed
+    /// object that cannot be fetched is named.
+    #[test]
+    fn a_bucket_that_refuses_reads_fails_pull_and_orphans() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (server, storage) = runtime.block_on(refusing_bucket());
+        let _restore = crate::test_env::RestoreEnv::of(["NAVIGATOR_STORAGE_ENDPOINT"]);
+        std::env::set_var("NAVIGATOR_STORAGE_ENDPOINT", server.uri());
+        let content = content_dir_referencing("img/demo/hero.png");
+        let out = TempDir::new().unwrap();
+        let bucket = || Some("example-assets".to_owned());
+        assert_eq!(run_orphans(content.path(), bucket()), ExitCode::from(2));
+        assert_eq!(run_pull(out.path(), bucket()), ExitCode::from(2));
+        let key = "img/demo/hero.png";
+        runtime.block_on(
+            Mock::given(method("GET"))
+                .and(path("/storage/v1/b/example-assets/o"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "kind": "storage#objects",
+                    "items": [{
+                        "kind": "storage#object", "name": key, "bucket": "example-assets",
+                        "selfLink": "http://example.com/o", "mediaLink": "http://example.com/m",
+                        "id": "example-assets/o/1", "generation": "1", "metageneration": "1",
+                        "size": "4"
+                    }]
+                })))
+                .with_priority(1)
+                .mount(&server),
+        );
+        let error = runtime
+            .block_on(download(&storage, out.path()))
+            .unwrap_err();
+        assert_eq!(error.to_string(), format!("download `{key}`"));
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+    }
+
+    /// With no usable Google identity the bucket never opens, and the command says so.
+    #[test]
+    fn a_bucket_that_cannot_be_opened_fails_before_any_work_runs() {
+        let _restore =
+            crate::test_env::RestoreEnv::of(["PATH", "GOOGLE_APPLICATION_CREDENTIALS_JSON"]);
+        let root = TempDir::new().unwrap();
+        std::env::set_var("PATH", root.path());
+        std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS_JSON", "not a credential");
+        fs::write(root.path().join("hero.png"), b"png").unwrap();
+        assert_eq!(
+            run_upload(root.path(), Some("example-assets".to_owned())),
+            ExitCode::from(2)
+        );
+        let error = verify_required_public_assets_bucket(root.path(), "example-assets")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "open public assets bucket `gs://example-assets`");
+    }
+
+    /// A folder the walk cannot open is an error, never a smaller upload.
+    #[tokio::test]
+    async fn an_unreadable_folder_stops_every_walk() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = TempDir::new().unwrap();
+        let storage = FsStorage::new(root.path().join("store")).await.unwrap();
+        let tree = root.path().join("tree");
+        let closed = tree.join("closed");
+        fs::create_dir_all(&closed).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let uploaded = upload(&storage, &tree).await.unwrap_err().to_string();
+        let scanned = content_image_refs(&tree).unwrap_err().to_string();
+        let packed = build_gorp_otf_zip(&closed).unwrap_err().to_string();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(uploaded, format!("walk `{}`", tree.display()));
+        assert_eq!(scanned, format!("walk `{}`", tree.display()));
+        assert_eq!(packed, format!("read `{}`", closed.display()));
+    }
+
+    /// A font whose name is not UTF-8 cannot be a ZIP entry. Only Linux file systems store one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_font_with_a_non_utf8_name_is_refused() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = TempDir::new().unwrap();
+        stage_full_gorp_family(dir.path());
+        fs::write(
+            dir.path().join(std::ffi::OsStr::from_bytes(b"\xff.otf")),
+            b"face",
+        )
+        .unwrap();
+        let error = build_gorp_otf_zip(dir.path()).unwrap_err().to_string();
+        assert!(error.starts_with("non-UTF-8 font name"), "{error}");
+    }
+
+    #[test]
+    fn only_embedded_markdown_contributes_image_references() {
+        use include_dir::{Dir, DirEntry, File};
+        static ENTRIES: [DirEntry<'static>; 3] = [
+            DirEntry::File(File::new("deck.md", b"![a](img/demo/a.png)")),
+            DirEntry::File(File::new("notes.txt", b"![b](img/demo/b.png)")),
+            DirEntry::File(File::new("broken.md", b"\xff![c](img/demo/c.png)")),
+        ];
+        let mut refs = BTreeSet::new();
+        super::embedded_content_image_refs(&Dir::new("", &ENTRIES), &mut refs);
+        assert_eq!(refs, BTreeSet::from(["img/demo/a.png".to_owned()]));
+    }
+
+    /// An origin that rejects `HEAD` and then goes away is unknown, not missing.
+    #[tokio::test]
+    async fn an_origin_lost_between_head_and_get_is_an_unknown_answer() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/img/a.png", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 1024];
+            let read = stream.read(&mut request).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 405 Method Not Allowed\r\nconnection: close\r\ncontent-length: 0\r\n\r\n",
+                )
+                .unwrap();
+            // The next connection is dropped unanswered.
+            drop(stream);
+            drop(listener.accept());
+            request[..read].starts_with(b"HEAD ")
+        });
+        let error = asset_exists(&reqwest::Client::new(), &url)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(served.join().unwrap());
+        assert_eq!(error, format!("GET {url}"));
     }
 }

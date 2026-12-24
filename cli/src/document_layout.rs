@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Context, Result};
 use model::document_pointers::{is_legacy_rooted_slug, DocumentPointer, Folder, MatterFolder};
 
-use crate::document_sync::{DOCUMENT_DIRECTORY, POINTER_DIRECTORY};
+use crate::document_sync::{
+    committed_pointers, CommittedPointer, DOCUMENT_DIRECTORY, POINTER_DIRECTORY,
+};
 
 pub use model::document_pointers::SIBLING_FOLDERS;
 
@@ -197,8 +199,7 @@ pub fn ensure_tree(root: &Path) -> Result<()> {
                 ));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir_all(&path)
-                    .with_context(|| format!("create {}", path.display()))?;
+                crate::files::create_dir_all(&path)?;
             }
             Err(error) => return Err(error).with_context(|| format!("inspect {}", path.display())),
         }
@@ -255,20 +256,17 @@ pub fn relocate_bytes(root: &Path, dry_run: bool) -> Result<Relocation> {
         return Ok(relocation);
     }
     crate::document_sync::ensure_documents_tree_is_safe(&documents)?;
-    for relative in crate::document_read::discover_pointers(root)? {
-        let Some(slug) = crate::document_sync::slug_for_pointer(&relative) else {
-            continue;
-        };
-        if is_sibling(&slug) || is_legacy_rooted_slug(&slug) || matter_folder_of(&slug).is_some() {
-            continue;
-        }
+    for CommittedPointer {
+        relative,
+        slug,
+        mut pointer,
+    } in committed_pointers(root, |slug| {
+        !is_sibling(slug)
+            && !is_legacy_rooted_slug(slug)
+            && matter_folder_of(slug).is_none()
+            && documents.join(slug).is_file()
+    })? {
         let legacy = documents.join(&slug);
-        if !legacy.is_file() {
-            continue;
-        }
-        let Some(mut pointer) = crate::document_sync::read_pointer(&root.join(&relative))? else {
-            continue;
-        };
         if pointer.checkout_path.is_none() {
             if let Some(own) = folder_of(&slug).filter(is_own_folder) {
                 if pointer.folder.is_none() {
@@ -329,21 +327,16 @@ fn relocate_mail(
             &root.join(MAIL_DIRECTORY).join(".navigator-ignore-probe"),
         )?;
     }
-    for entry in walkdir::WalkDir::new(&legacy_mail)
-        .follow_links(false)
-        .sort_by_file_name()
-    {
-        let entry = entry.with_context(|| format!("walk {}", legacy_mail.display()))?;
+    let mut entries = crate::files::walk(&legacy_mail)?;
+    entries.sort_by(|a, b| a.path().cmp(b.path()));
+    for entry in entries {
         if !entry.file_type().is_file() {
             continue;
         }
         let legacy = entry.path();
         let target = root.join(legacy.strip_prefix(documents)?);
         if target.exists() {
-            let read = |path: &Path| {
-                std::fs::read(path).with_context(|| format!("read {}", path.display()))
-            };
-            if read(&target)? != read(legacy)? {
+            if crate::files::read(&target)? != crate::files::read(legacy)? {
                 relocation.skipped.push(format!(
                     "{}: {} already exists with different bytes",
                     display(root, legacy),
@@ -352,8 +345,7 @@ fn relocate_mail(
                 continue;
             }
             if !dry_run {
-                std::fs::remove_file(legacy)
-                    .with_context(|| format!("remove {}", legacy.display()))?;
+                crate::files::remove_file(legacy)?;
             }
         } else {
             move_file(root, legacy, &target, dry_run)?;
@@ -439,17 +431,13 @@ pub fn migrate_folder_tree(root: &Path, dry_run: bool) -> Result<()> {
     let mut slugs = std::collections::BTreeSet::new();
     if documents.is_dir() {
         crate::document_sync::ensure_documents_tree_is_safe(&documents)?;
-        for relative in crate::document_read::discover_pointers(&root)? {
-            let Some(slug) = crate::document_sync::slug_for_pointer(&relative) else {
-                continue;
-            };
-            if is_sibling(&slug) {
-                continue;
-            }
+        for CommittedPointer {
+            relative,
+            slug,
+            pointer,
+        } in committed_pointers(&root, |slug| !is_sibling(slug))?
+        {
             let pointer_path = root.join(&relative);
-            let Some(pointer) = crate::document_sync::read_pointer(&pointer_path)? else {
-                continue;
-            };
             let _ = slugs.insert(slug.clone());
             // A pointer on the bare `Discovery` folder is refiled onto the
             // served twin the fresh tree creates; its YAML is rewritten —
@@ -463,12 +451,10 @@ pub fn migrate_folder_tree(root: &Path, dry_run: bool) -> Result<()> {
                 effective.folder = Some(MatterFolder::DiscoveryServed.into());
             }
             if legacy_discovery && !dry_run {
-                let raw = std::fs::read_to_string(&pointer_path)
-                    .with_context(|| format!("read {}", display(&root, &pointer_path)))?;
+                let raw = crate::files::read_to_string(&pointer_path)?;
                 let refiled_yaml =
                     raw.replace("folder: Discovery\n", "folder: Discovery (Served)\n");
-                std::fs::write(&pointer_path, refiled_yaml)
-                    .with_context(|| format!("rewrite {}", display(&root, &pointer_path)))?;
+                crate::files::write(&pointer_path, refiled_yaml)?;
             }
             if legacy_discovery {
                 refiled += 1;
@@ -493,9 +479,6 @@ pub fn migrate_folder_tree(root: &Path, dry_run: bool) -> Result<()> {
             let Some(legacy) = source else {
                 continue;
             };
-            if legacy == target {
-                continue;
-            }
             move_file(&root, &legacy, &target, dry_run)?;
             moved += 1;
             println!(
@@ -552,9 +535,7 @@ fn move_file(root: &Path, from: &Path, to: &Path, dry_run: bool) -> Result<()> {
         return Ok(());
     }
     crate::document_sync::ensure_document_path_is_safe(root, from, false, true)?;
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
+    crate::files::create_parent(to)?;
     crate::document_sync::ensure_document_path_is_safe(root, to, true, false)?;
     std::fs::rename(from, to)
         .with_context(|| format!("move {} to {}", from.display(), to.display()))
@@ -624,11 +605,7 @@ fn remove_emptied_directories(root: &Path, documents: &Path, moves: &[Move]) -> 
     // Deepest first, so a parent is empty once its children are gone.
     directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
     for directory in directories {
-        let empty = std::fs::read_dir(&directory)
-            .with_context(|| format!("read {}", directory.display()))?
-            .next()
-            .is_none();
-        if empty {
+        if crate::files::list(&directory)?.is_empty() {
             std::fs::remove_dir(&directory)
                 .with_context(|| format!("remove {}", directory.display()))?;
         }
@@ -1076,6 +1053,118 @@ mod tests {
         assert!(from.is_file(), "the bytes stay where they were");
         let outside = display(Path::new("elsewhere"), Path::new("a/source.pdf"));
         assert_eq!(outside, "a/source.pdf");
+    }
+
+    /// Every refused step names its path and leaves the bytes in place.
+    #[test]
+    fn a_relocation_the_filesystem_refuses_keeps_the_bytes() {
+        use crate::files::Locked;
+        let failure = |error: anyhow::Error| format!("{error:#}");
+        let filed = || {
+            let root = checkout_with_pointer("evidence.pdf", None);
+            let documents = root.path().join("documents");
+            for folder in ["mail/2026", "nested/deep", "Client Production"] {
+                std::fs::create_dir_all(documents.join(folder)).unwrap();
+            }
+            (root, documents)
+        };
+
+        let (root, documents) = filed();
+        let held = documents.join("mail/2026/same.eml");
+        std::fs::write(&held, b"same").unwrap();
+        std::fs::create_dir_all(root.path().join("mail/2026")).unwrap();
+        std::fs::write(root.path().join("mail/2026/same.eml"), b"same").unwrap();
+        {
+            let _sealed = Locked::with_mode(&held, 0o000);
+            let error = failure(relocate_bytes(root.path(), false).err().unwrap());
+            assert!(error.starts_with("read "), "{error}");
+        }
+        {
+            let _locked = Locked::new(held.parent().unwrap());
+            let error = failure(relocate_bytes(root.path(), false).err().unwrap());
+            assert!(error.starts_with("remove "), "{error}");
+        }
+        assert_eq!(std::fs::read(&held).unwrap(), b"same");
+
+        let (root, documents) = filed();
+        let flat = documents.join("evidence.pdf");
+        std::fs::write(&flat, b"flat").unwrap();
+        {
+            let _locked = Locked::new(&documents.join("Client Production"));
+            let error = failure(relocate_bytes(root.path(), false).err().unwrap());
+            assert!(error.starts_with("move "), "{error}");
+        }
+        assert_eq!(std::fs::read(&flat).unwrap(), b"flat");
+
+        let emptied = [Move {
+            from: "documents/nested/deep/a.pdf".into(),
+            to: String::new(),
+        }];
+        let remove = || {
+            let result = remove_emptied_directories(root.path(), &documents, &emptied);
+            failure(result.unwrap_err())
+        };
+        {
+            let _sealed = Locked::with_mode(&documents.join("nested/deep"), 0o000);
+            assert!(remove().starts_with("list "));
+        }
+        {
+            let _locked = Locked::new(&documents.join("nested"));
+            assert!(remove().starts_with("remove "));
+        }
+        assert!(documents.join("nested/deep").is_dir());
+    }
+
+    /// Legacy mail moves only where Git ignores it, and a pointer that cannot
+    /// be rewritten stops the migration that would refile it.
+    #[test]
+    fn a_checkout_that_cannot_hold_the_new_place_is_left_as_it_was() {
+        use crate::files::Locked;
+        let bare = tempfile::tempdir().unwrap();
+        let mail = bare.path().join("documents/mail/fresh.eml");
+        std::fs::create_dir_all(mail.parent().unwrap()).unwrap();
+        std::fs::write(&mail, b"fresh").unwrap();
+        assert!(relocate_bytes(bare.path(), false).is_err());
+        assert_eq!(std::fs::read(&mail).unwrap(), b"fresh");
+
+        let root = checkout_with_pointer("requests.pdf", Some("Discovery"));
+        let served = root.path().join("documents/Discovery/requests.pdf");
+        std::fs::create_dir_all(served.parent().unwrap()).unwrap();
+        std::fs::write(&served, b"served").unwrap();
+        let pointer = root.path().join("blobs/requests.pdf.yaml");
+        {
+            let _locked = Locked::with_mode(&pointer, 0o400);
+            let error = migrate_folder_tree(root.path(), false).unwrap_err();
+            assert!(error.to_string().starts_with("write "), "{error:#}");
+        }
+        assert!(served.is_file());
+
+        let own = checkout_with_pointer("evidence/photo.pdf", None);
+        let photo = own.path().join("documents/evidence/photo.pdf");
+        std::fs::create_dir_all(photo.parent().unwrap()).unwrap();
+        std::fs::write(&photo, b"bytes").unwrap();
+        {
+            let _locked = Locked::new(&own.path().join("blobs/evidence"));
+            assert!(relocate_bytes(own.path(), false).is_err());
+        }
+        assert!(
+            !std::fs::read_to_string(own.path().join("blobs/evidence/photo.pdf.yaml"))
+                .unwrap()
+                .contains("folder:")
+        );
+
+        // An occupied matter folder keeps both copies of an unpointed file.
+        let documents = own.path().join("documents");
+        std::fs::create_dir_all(documents.join("Client Production")).unwrap();
+        std::fs::write(documents.join("scan.pdf"), b"flat").unwrap();
+        std::fs::write(documents.join("Client Production/scan.pdf"), b"placed").unwrap();
+        let live = [("scan.pdf".into(), "exhibit".to_string())];
+        let moves = relocate_unpointed(own.path(), &live, |_| false).unwrap();
+        assert!(moves.is_empty());
+        assert_eq!(std::fs::read(documents.join("scan.pdf")).unwrap(), b"flat");
+        let unnamed = std::os::unix::ffi::OsStrExt::from_bytes(&b"a/\xff.pdf"[..]);
+        let unnamed: &std::ffi::OsStr = unnamed;
+        assert!(display(Path::new("elsewhere"), Path::new(unnamed)).starts_with("a/"));
     }
 
     /// A pointer filed beside the Project's own documents, and bytes that

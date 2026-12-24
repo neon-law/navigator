@@ -74,10 +74,7 @@ impl StorageService for FsStorage {
                 size_bytes: metadata.len(),
             })),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(StorageError::Io {
-                key: key.to_string(),
-                source: error,
-            }),
+            Err(error) => Err(io_error(key)(error)),
         }
     }
 
@@ -87,12 +84,7 @@ impl StorageService for FsStorage {
             match fs::remove_file(&p).await {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    return Err(StorageError::Io {
-                        key: key.to_string(),
-                        source: e,
-                    });
-                }
+                Err(e) => return Err(io_error(key)(e)),
             }
         }
         Ok(())
@@ -121,21 +113,17 @@ impl StorageService for FsStorage {
                 if !entry.file_type().is_file() {
                     continue;
                 }
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("bin") {
-                    continue;
-                }
-                let Ok(rel) = path.strip_prefix(root.as_path()) else {
-                    continue;
-                };
                 // `<key>.bin` -> `<key>`, with forward slashes for the key.
-                let rel_str = rel.to_string_lossy().replace('\\', "/");
-                let Some(key) = rel_str.strip_suffix(".bin") else {
+                let path = entry.path().strip_prefix(root.as_path());
+                let path = path.map(|rel| rel.to_string_lossy().replace('\\', "/"));
+                let Some(key) = path
+                    .as_deref()
+                    .ok()
+                    .and_then(|path| path.strip_suffix(".bin"))
+                    .filter(|key| key.starts_with(&prefix))
+                else {
                     continue;
                 };
-                if !key.starts_with(&prefix) {
-                    continue;
-                }
                 let size_bytes = entry.metadata().map_or(0, |m| m.len());
                 out.push(crate::ObjectListing {
                     key: key.to_string(),
@@ -145,10 +133,15 @@ impl StorageService for FsStorage {
             Ok(out)
         })
         .await
-        .map_err(|e| StorageError::Io {
-            key: err_key,
-            source: std::io::Error::other(e.to_string()),
-        })?
+        .map_err(std::io::Error::from)
+        .map_err(io_error(&err_key))?
+    }
+}
+
+fn io_error(key: &str) -> impl Fn(std::io::Error) -> StorageError + '_ {
+    |source| StorageError::Io {
+        key: key.to_string(),
+        source,
     }
 }
 
@@ -158,12 +151,7 @@ async fn write_bytes(path: &Path, key: &str, bytes: &[u8]) -> Result<(), Storage
     // Ensure the parent directory exists before creating the file —
     // GCS doesn't need it, but a posix filesystem does.
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .await
-            .map_err(|e| StorageError::Io {
-                key: key.to_string(),
-                source: e,
-            })?;
+        fs::create_dir_all(parent).await.map_err(io_error(key))?;
     }
     let tmp = path.with_extension(format!(
         "tmp-{}-{}-{}",
@@ -173,24 +161,11 @@ async fn write_bytes(path: &Path, key: &str, bytes: &[u8]) -> Result<(), Storage
             .map_or(0, |duration| duration.as_nanos()),
         TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut f = fs::File::create(&tmp).await.map_err(|e| StorageError::Io {
-        key: key.to_string(),
-        source: e,
-    })?;
-    f.write_all(bytes).await.map_err(|e| StorageError::Io {
-        key: key.to_string(),
-        source: e,
-    })?;
-    f.flush().await.map_err(|e| StorageError::Io {
-        key: key.to_string(),
-        source: e,
-    })?;
+    let mut f = fs::File::create(&tmp).await.map_err(io_error(key))?;
+    f.write_all(bytes).await.map_err(io_error(key))?;
+    f.flush().await.map_err(io_error(key))?;
     drop(f);
-    fs::rename(&tmp, path).await.map_err(|e| StorageError::Io {
-        key: key.to_string(),
-        source: e,
-    })?;
-    Ok(())
+    fs::rename(&tmp, path).await.map_err(io_error(key))
 }
 
 async fn read_bytes(path: &Path, key: &str) -> Result<Vec<u8>, StorageError> {
@@ -199,20 +174,10 @@ async fn read_bytes(path: &Path, key: &str) -> Result<Vec<u8>, StorageError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(StorageError::NotFound(key.to_string()));
         }
-        Err(e) => {
-            return Err(StorageError::Io {
-                key: key.to_string(),
-                source: e,
-            });
-        }
+        Err(e) => return Err(io_error(key)(e)),
     };
     let mut buf = Vec::new();
-    f.read_to_end(&mut buf)
-        .await
-        .map_err(|e| StorageError::Io {
-            key: key.to_string(),
-            source: e,
-        })?;
+    f.read_to_end(&mut buf).await.map_err(io_error(key))?;
     Ok(buf)
 }
 

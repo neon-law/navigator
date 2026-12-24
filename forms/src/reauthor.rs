@@ -1001,4 +1001,37 @@ mod tests {
         assert!(lines.iter().all(|(name, _, _)| name.starts_with("nlsig-")));
         assert!(super::first_page_signing_lines("nv__llc_formation").is_empty());
     }
+
+    #[test]
+    fn blank_answers_fill_nothing_and_a_blank_title_takes_only_its_own_default() {
+        let names = [
+            "entity__sample.name",
+            "people__absent.0.name",
+            "people__trustees.0.title",
+            "people__other.0.title",
+        ]
+        .map(String::from);
+        let answers = BTreeMap::from(
+            [
+                ("entity__sample.name", ""),
+                ("people__absent", ""),
+                ("people__trustees", r#"[{"name": "Sample Trustee"}]"#),
+                ("people__other", r#"[{"name": "Sample Person"}]"#),
+            ]
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+        );
+        let filled = super::resolve_reauthored_with_title_defaults(
+            &names,
+            &answers,
+            &[("people__trustees", "Trustee")],
+        )
+        .unwrap();
+        assert_eq!(
+            filled,
+            BTreeMap::from([(
+                "people__trustees.0.title".to_string(),
+                "Trustee".to_string()
+            )])
+        );
+    }
 }

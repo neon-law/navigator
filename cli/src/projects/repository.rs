@@ -571,9 +571,9 @@ fn git_tracked_and_stageable_files(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn layout_entries(root: &Path, errors: &mut Vec<Finding>) -> Option<Vec<(PathBuf, bool)>> {
+fn layout_entries(root: &Path, errors: &mut Vec<Finding>) -> Option<Vec<PathBuf>> {
     match git_tracked_and_stageable_files(root) {
-        Ok(files) => Some(files.into_iter().map(|path| (path, true)).collect()),
+        Ok(files) => Some(files),
         Err(error) => {
             errors.push(Finding::at(
                 root,
@@ -668,6 +668,11 @@ fn unlisted_root(
     }
 }
 
+/// `path` relative to `root`, with `/` separators.
+fn repository_relative(root: &Path, path: &Path) -> String {
+    slash_separated_path(path.strip_prefix(root).unwrap_or(path))
+}
+
 /// A repository-relative path with `/` separators on every platform.
 fn slash_separated_path(path: &Path) -> String {
     path.components()
@@ -739,26 +744,13 @@ fn validate_layout(root: &Path, errors: &mut Vec<Finding>, warnings: &mut Vec<Fi
     };
 
     let mut seen = LayoutWalk::default();
-    for (path, is_file) in entries {
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
-        };
-        if relative.as_os_str().is_empty() {
-            continue;
-        }
+    for path in entries {
+        let relative = path.strip_prefix(root).unwrap_or(&path);
         let components: Vec<String> = relative
             .components()
             .filter_map(|component| component.as_os_str().to_str().map(str::to_string))
             .collect();
-        validate_layout_entry(
-            root,
-            is_file,
-            relative,
-            &components,
-            &mut seen,
-            errors,
-            warnings,
-        );
+        validate_layout_entry(root, relative, &components, &mut seen, errors, warnings);
     }
     manifest_valid
 }
@@ -815,16 +807,15 @@ fn application_depth(components: &[String]) -> Option<usize> {
 /// `package.json`, lockfile, `.nvmrc`, `tsconfig*.json`, or Node, Python, or
 /// shell source file is a warning where it sits. `node_modules/` is a
 /// forbidden component and already an error, so it is not warned again.
+/// `components` name a file, so there is always at least one.
 fn repo_local_tooling(
     root: &Path,
-    is_file: bool,
     components: &[String],
     seen: &mut Vec<PathBuf>,
     warnings: &mut Vec<Finding>,
 ) -> bool {
-    let Some((name, parents)) = components.split_last() else {
-        return false;
-    };
+    let last = components.len() - 1;
+    let (name, parents) = (&components[last], &components[..last]);
     if TOOLING_EXEMPT_ROOTS.contains(&components[0].as_str())
         || components
             .iter()
@@ -860,10 +851,9 @@ fn repo_local_tooling(
         .unwrap_or_default()
         .to_ascii_lowercase();
     let tsconfig = name.starts_with("tsconfig") && extension == "json";
-    if is_file
-        && (NODE_TOOLING_FILES.contains(&name.as_str())
-            || tsconfig
-            || SCRIPT_EXTENSIONS.contains(&extension.as_str()))
+    if NODE_TOOLING_FILES.contains(&name.as_str())
+        || tsconfig
+        || SCRIPT_EXTENSIONS.contains(&extension.as_str())
     {
         warnings.push(Finding::at(
             root.join(components.iter().collect::<PathBuf>()),
@@ -894,25 +884,17 @@ fn repo_local_tooling(
 #[allow(clippy::too_many_lines)] // One rule per layout finding, read top to bottom.
 fn validate_layout_entry(
     root: &Path,
-    is_file: bool,
     relative: &Path,
     components: &[String],
     seen: &mut LayoutWalk,
     errors: &mut Vec<Finding>,
     warnings: &mut Vec<Finding>,
 ) {
-    let Some(first) = components.first() else {
-        return;
-    };
+    let first = &components[0];
     let path = &root.join(relative);
     let mirrored = retired_mirror(root, components, &mut seen.retired_mirrors, errors);
-    let tooling_root = repo_local_tooling(
-        root,
-        is_file,
-        components,
-        &mut seen.tooling_directories,
-        warnings,
-    );
+    let tooling_root =
+        repo_local_tooling(root, components, &mut seen.tooling_directories, warnings);
     // A root licence file is [`LICENCE_FILE_CODE`]'s finding, which names the
     // path and says to delete it. The generic unlisted-root wording would
     // report the same file a second time.
@@ -926,7 +908,7 @@ fn validate_layout_entry(
     {
         unlisted_root(root, path, components, &mut seen.unlisted_roots, errors);
     }
-    if first == ".forgejo" && is_file {
+    if first == ".forgejo" {
         validate_forgejo_path(path, relative, errors);
     }
     if first == NOTES_DIRECTORY {
@@ -944,7 +926,7 @@ fn validate_layout_entry(
     // A tracked path already gone from the working tree is a removal waiting
     // to be committed — what the legacy-layout move leaves — not a file to
     // delete.
-    if first == DOCUMENT_DIRECTORY && is_file && fs::symlink_metadata(path).is_ok() {
+    if first == DOCUMENT_DIRECTORY && fs::symlink_metadata(path).is_ok() {
         // A pointer or guard the layout before `blobs/` committed is a
         // warning for one release, so an upgraded Project does not go red
         // before its move is committed (LAW-189). Bytes, and a pointer in a
@@ -965,7 +947,7 @@ fn validate_layout_entry(
             ));
         }
     }
-    if first == POINTER_DIRECTORY && is_file && !crate::document_sync::is_pointer_path(path) {
+    if first == POINTER_DIRECTORY && !crate::document_sync::is_pointer_path(path) {
         errors.push(Finding::at(
             path,
             "`blobs/` holds only `*.yaml` document pointers; the bytes they name belong under the Git-ignored `documents/`",
@@ -973,7 +955,7 @@ fn validate_layout_entry(
     }
     // A pointer whose document is an editor's lock file or folder metadata
     // names something that was never a document (LAW-697).
-    if first == POINTER_DIRECTORY && is_file {
+    if first == POINTER_DIRECTORY {
         let named = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -997,32 +979,30 @@ fn validate_layout_entry(
             format!("forbidden `{component}` path; repositories hold source, never client material or build output"),
         ));
     }
-    if is_file {
-        let name = path
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default();
-        if name == ".env" || name.starts_with(".env.") || name.starts_with("answers.") {
-            errors.push(Finding::at(
-                path,
-                "client answers and environment secrets must not be committed",
-            ));
-        }
-        if FORBIDDEN_CREDENTIAL_EXTENSIONS.contains(&extension) {
-            errors.push(Finding::at(
-                path,
-                "credential material must not be committed",
-            ));
-        }
-        if FORBIDDEN_DOCUMENT_EXTENSIONS.contains(&extension) {
-            errors.push(Finding::at(
-                path,
-                "legal documents and rendered output must not be committed",
-            ));
-        }
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    if name == ".env" || name.starts_with(".env.") || name.starts_with("answers.") {
+        errors.push(Finding::at(
+            path,
+            "client answers and environment secrets must not be committed",
+        ));
+    }
+    if FORBIDDEN_CREDENTIAL_EXTENSIONS.contains(&extension) {
+        errors.push(Finding::at(
+            path,
+            "credential material must not be committed",
+        ));
+    }
+    if FORBIDDEN_DOCUMENT_EXTENSIONS.contains(&extension) {
+        errors.push(Finding::at(
+            path,
+            "legal documents and rendered output must not be committed",
+        ));
     }
 }
 
@@ -1164,7 +1144,8 @@ fn validate_templates(
     let name = blueprint_directory.as_str();
     let directory = root.join(name);
     let mut paths = Vec::new();
-    let entries = match fs::read_dir(&directory) {
+    let entries = fs::read_dir(&directory).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+    let entries = match entries {
         Ok(entries) => entries,
         Err(error) => {
             errors.push(Finding::at(directory, format!("read {name}: {error}")));
@@ -1172,16 +1153,6 @@ fn validate_templates(
         }
     };
     for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                errors.push(Finding::at(
-                    &directory,
-                    format!("read {name} entry: {error}"),
-                ));
-                continue;
-            }
-        };
         let path = entry.path();
         if path.is_dir() {
             errors.push(Finding::at(
@@ -1311,10 +1282,7 @@ pub(super) fn executed_onboarding(root: &Path) -> Option<PathBuf> {
                     pointer.kind == "onboarding" && pointer.docusign_envelope_id.is_some()
                 })
         })
-        .map(|path| {
-            path.strip_prefix(root)
-                .map_or_else(|_| path.clone(), Path::to_path_buf)
-        })
+        .map(|path| path.strip_prefix(root).unwrap_or(&path).to_path_buf())
 }
 
 /// Every file under `root`, recursively; a missing root is the empty list.
@@ -1563,18 +1531,7 @@ fn validate_tracked_files(
         ));
     }
     for path in files {
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
-        };
-        // Already deleted from the working tree: committing that removes it.
-        if fs::symlink_metadata(&path).is_err() {
-            continue;
-        }
-        let relative = relative
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
+        let relative = repository_relative(root, &path);
         if root_licence_file(&relative) {
             errors.push(Finding::at(
                 &path,
@@ -1790,14 +1747,7 @@ fn validate_client_visibility(root: &Path, base: Option<&str>, warnings: &mut Ve
         return;
     };
     for path in files {
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
-        };
-        let relative = relative
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
+        let relative = repository_relative(root, &path);
         if !is_pointer_path(&relative) {
             continue;
         }
@@ -2520,11 +2470,7 @@ pub fn emit_scaffold(
         .chain(files)
         .chain(project_scaffold::forgejo_workflow_files())
     {
-        let path = root.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, contents)?;
+        restore_canonical(root, &relative, &contents, &mut Vec::new())?;
     }
     emit_synced_skills(root)?;
     if !root.join(".git").exists() {
@@ -2553,12 +2499,7 @@ pub fn emit_scaffold(
 /// [`repair_skills`] restores a drifted copy and reports what changed.
 pub fn emit_synced_skills(root: &Path) -> anyhow::Result<()> {
     for (relative, contents) in project_scaffold::synced_skill_files() {
-        let path = root.join(relative);
-        let parent = path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("skill output path has no parent"))?;
-        fs::create_dir_all(parent)?;
-        fs::write(path, contents)?;
+        restore_canonical(root, &relative, &contents, &mut Vec::new())?;
     }
     Ok(())
 }
@@ -2683,24 +2624,13 @@ pub fn repair_skills(root: &Path) -> anyhow::Result<Vec<String>> {
     remove_generated_github_files(&root, &mut repaired)?;
     for (name, canonical) in project_scaffold::WORKSPACE_SKILLS {
         if project_scaffold::workspace_skills::MIGRATED_WORKSPACE_SKILLS.contains(name) {
-            remove_matching_skill(&root, name, &mut repaired, |bytes| {
-                bytes == canonical.as_bytes()
-            })?;
+            let published = model::documents::sha256_hex(canonical.as_bytes());
+            remove_published_skill(&root, name, &[&published], &mut repaired)?;
         }
     }
-    // Identify both published versions without bundling the Firm's procedure.
-    remove_matching_skill(&root, "analyze-memo", &mut repaired, |bytes| {
-        matches!(
-            model::documents::sha256_hex(bytes).as_str(),
-            "bde95dbe0b4c577865eadb987efcffb0cccad05a7c699774007f905dddc05db7"
-                | "ec5a1f9f894e060420ee1ad765c10be734b71229ea77d807855273d01e1074ed"
-        )
-    })?;
     // Firm-practice skills moved to each Firm's own rules; drop the copies Navigator synced.
     for (name, published) in MOVED_TO_FIRM_SKILLS {
-        remove_matching_skill(&root, name, &mut repaired, |bytes| {
-            published.contains(&model::documents::sha256_hex(bytes).as_str())
-        })?;
+        remove_published_skill(&root, name, published, &mut repaired)?;
     }
     for name in RETIRED_SYNCED_SKILLS {
         remove_retired_skill(&root, name, &mut repaired)?;
@@ -2708,19 +2638,21 @@ pub fn repair_skills(root: &Path) -> anyhow::Result<Vec<String>> {
     Ok(repaired)
 }
 
-/// Remove a known release copy while preserving local edits, links, and companion files.
-fn remove_matching_skill(
+/// Remove a release copy, named by the SHA-256 of each `published` version,
+/// while preserving local edits, links, and companion files.
+fn remove_published_skill(
     root: &Path,
     name: &str,
+    published: &[&str],
     repaired: &mut Vec<String>,
-    matches: impl FnOnce(&[u8]) -> bool,
 ) -> anyhow::Result<()> {
     let relative = format!(".agents/skills/{name}/SKILL.md");
     let file = root.join(&relative);
     if file.ancestors().take(4).all(|path| {
         path.symlink_metadata()
             .is_ok_and(|metadata| !metadata.is_symlink())
-    }) && fs::read(&file).is_ok_and(|bytes| matches(&bytes))
+    }) && fs::read(&file)
+        .is_ok_and(|bytes| published.contains(&model::documents::sha256_hex(&bytes).as_str()))
     {
         fs::remove_file(&file)?;
         if let Some(directory) = file.parent() {
@@ -2739,6 +2671,13 @@ fn remove_matching_skill(
 /// Firm's own rules, with the SHA-256 of every published version. A matching
 /// copy is a release copy and goes; an edited copy stays.
 const MOVED_TO_FIRM_SKILLS: &[(&str, &[&str])] = &[
+    (
+        "analyze-memo",
+        &[
+            "bde95dbe0b4c577865eadb987efcffb0cccad05a7c699774007f905dddc05db7",
+            "ec5a1f9f894e060420ee1ad765c10be734b71229ea77d807855273d01e1074ed",
+        ],
+    ),
     (
         "legal-council",
         &[
@@ -2855,13 +2794,11 @@ fn restore_canonical(
     repaired: &mut Vec<String>,
 ) -> anyhow::Result<()> {
     let path = root.join(relative);
-    if let Some(parent) = path.parent() {
-        anyhow::ensure!(
-            parent.starts_with(root),
-            "refusing to repair a path outside the Project repository"
-        );
-        fs::create_dir_all(parent)?;
-    }
+    let parent = path
+        .parent()
+        .filter(|parent| parent.starts_with(root))
+        .context("refusing to repair a path outside the Project repository")?;
+    fs::create_dir_all(parent)?;
     let bytes = contents.as_bytes();
     if fs::read(&path).ok().as_deref() == Some(bytes) {
         return Ok(());
@@ -2956,20 +2893,20 @@ mod tests {
 
     #[test]
     fn repository_name_uses_github_repository_before_the_manifest() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::repository_name_uses_github_repository_before_the_manifest"
+        )) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join(PROJECT_MANIFEST),
             "project: acme\nhost: www.neonlaw.com\n",
         )
         .unwrap();
-        let previous = std::env::var("GITHUB_REPOSITORY").ok();
         std::env::set_var("GITHUB_REPOSITORY", "org/from-ci");
-        let name = repository_name(dir.path(), None);
-        match previous {
-            Some(value) => std::env::set_var("GITHUB_REPOSITORY", value),
-            None => std::env::remove_var("GITHUB_REPOSITORY"),
-        }
-        assert_eq!(name, "from-ci");
+        assert_eq!(repository_name(dir.path(), None), "from-ci");
     }
 
     /// With no usable CI name and no declared Project, the folder names itself.
@@ -2994,19 +2931,20 @@ mod tests {
 
     #[test]
     fn repository_name_uses_the_manifest_when_github_is_unset() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::repository_name_uses_the_manifest_when_github_is_unset"
+        )) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join(PROJECT_MANIFEST),
             "project: acme\nhost: www.neonlaw.com\n",
         )
         .unwrap();
-        let previous = std::env::var("GITHUB_REPOSITORY").ok();
         std::env::remove_var("GITHUB_REPOSITORY");
-        let name = repository_name(dir.path(), None);
-        if let Some(value) = previous {
-            std::env::set_var("GITHUB_REPOSITORY", value);
-        }
-        assert_eq!(name, "acme");
+        assert_eq!(repository_name(dir.path(), None), "acme");
     }
 
     #[test]
@@ -3357,12 +3295,7 @@ mod tests {
         std::fs::write(path.join("SKILL.md"), "# council\n").unwrap();
 
         let found = layout_findings(root.path());
-        assert!(
-            !found
-                .iter()
-                .any(|message| message.contains("retired agent-instruction mirror")),
-            "{found:?}"
-        );
+        assert!(found.is_empty(), "{found:?}");
     }
 
     /// Synced skills are copied into Project repositories that do not carry
@@ -3763,6 +3696,8 @@ mod tests {
             }
             rest.ends_with(last)
         };
+        assert!(glob("mail", "mail") && !glob("mail", "mails"));
+        assert!(!glob("mcp__*", "gmail") && !glob("a*b*c", "a-c"));
         let matches = |tool: &str| denied.iter().any(|rule| glob(rule, tool));
         for blocked in [
             "mcp__claude_ai_Gmail__send_message",
@@ -3950,9 +3885,9 @@ mod tests {
         fs::create_dir_all(&custom).unwrap();
         fs::write(custom.join("SKILL.md"), "---\nname: server\n---\n# ours\n").unwrap();
         // A copy of a skill that left the release, edited since, is the Firm's own.
-        let edited: Vec<_> = std::iter::once("analyze-memo")
-            .chain(super::MOVED_TO_FIRM_SKILLS.iter().map(|(name, _)| *name))
-            .map(|name| skills.join(name).join("SKILL.md"))
+        let edited: Vec<_> = super::MOVED_TO_FIRM_SKILLS
+            .iter()
+            .map(|(name, _)| skills.join(name).join("SKILL.md"))
             .collect();
         for file in &edited {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -4430,7 +4365,10 @@ mod tests {
         parsed.current_version.sha256 = model::documents::sha256_hex(b"synthetic message");
         fs::write(&pointer, parsed.to_yaml().unwrap()).unwrap();
         errors.clear();
-        super::validate_saved_mail(root, std::slice::from_ref(&pointer), &mut errors).unwrap();
+        // A pointer to another kind of document says nothing about mail.
+        let letter = root.join("blobs/letter.pdf.yaml");
+        fs::write(&letter, pointer_yaml("internal")).unwrap();
+        super::validate_saved_mail(root, &[letter, pointer.clone()], &mut errors).unwrap();
         assert!(errors.is_empty());
         fs::write(eml, b"different message").unwrap();
         super::validate_saved_mail(root, &[pointer], &mut errors).unwrap();
@@ -4719,6 +4657,21 @@ mod tests {
             "{findings:#?}"
         );
 
+        // A checkout that cannot be written keeps the finding with the reason.
+        let attributes = root.path().join(".gitattributes");
+        let writable = fs::metadata(&attributes).unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        fs::set_permissions(&attributes, locked).unwrap();
+        let refused = tracked_file_findings(root.path(), true);
+        fs::set_permissions(&attributes, writable).unwrap();
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.contains("could not write canonical `.gitattributes`")),
+            "{refused:#?}"
+        );
+
         let local = tracked_file_findings(root.path(), true);
         assert_eq!(local.len(), 2, "{local:#?}");
         assert_eq!(
@@ -4752,6 +4705,7 @@ mod tests {
         validate_tracked_files(root.path(), true, &mut errors, &mut warnings);
         assert!(errors.is_empty(), "{errors:#?}");
         assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert_eq!(super::validate_tracked_files_only(root.path()), 0);
         assert!(
             warnings[0].message.contains("has drifted")
                 && warnings[0].message.contains("`.DS_Store`")
@@ -5440,9 +5394,7 @@ mod tests {
         let mut declared = std::collections::BTreeMap::new();
         lint_project_template(&path, &[], false, &mut declared, &mut errors, &mut warnings);
         assert!(
-            errors
-                .iter()
-                .all(|error| !error.message.starts_with("Y019: ")),
+            errors.is_empty(),
             "a draft pleading's caption warns, never fails the gate"
         );
         let message = warnings
@@ -5517,6 +5469,16 @@ mod tests {
         assert!(errors[0].starts_with("read templates:"), "{errors:?}");
         std::fs::create_dir_all(dir.path().join("templates/nested")).unwrap();
         std::fs::write(dir.path().join("templates/notes.txt"), "x").unwrap();
+        let unreadable = dir.path().join("templates/letter.md");
+        std::fs::write(&unreadable, b"\xff").unwrap();
+        let (errors, _) = template_gate_findings(dir.path());
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.starts_with("read template:")),
+            "{errors:?}"
+        );
+        std::fs::remove_file(&unreadable).unwrap();
         let (errors, _) = template_gate_findings(dir.path());
         for expected in [
             "must be direct `templates/<code>.md` files",
@@ -5578,10 +5540,7 @@ mod tests {
                     && finding.contains("engagement_arbitration@")),
                 "{errors:?}"
             );
-            assert!(
-                !warnings.iter().any(|finding| finding.starts_with("N132: ")),
-                "{warnings:?}"
-            );
+            assert!(warnings.is_empty(), "{warnings:?}");
         }
     }
 
@@ -5609,6 +5568,76 @@ mod tests {
             warning.contains("blobs/onboarding/retainer_signed.yaml") && warning.contains("retire"),
             "{warning}"
         );
+    }
+
+    /// Fee terms written beside a pinned retainer are named in a warning.
+    #[test]
+    fn an_unsigned_onboarding_that_repeats_its_retainers_fees_is_warned() {
+        let checkout = onboarding_checkout(&[]);
+        std::fs::write(
+            checkout.path().join("templates/onboarding__letter.md"),
+            "---\nkind: onboarding\nretainer: general@1\n---\nThe fee is $500.\n",
+        )
+        .unwrap();
+        let (_, warnings) = template_gate_findings(checkout.path());
+        assert!(
+            warnings.iter().any(|warning| warning.starts_with("N132: ")
+                && warning.contains("The fee is $500.")
+                && warning.contains("general@1")),
+            "{warnings:?}"
+        );
+    }
+
+    /// A draft bound to a synced Firm Library is judged with its Clauses in
+    /// place, and an advisory rule warns without failing the gate.
+    #[test]
+    fn a_draft_is_linted_with_its_firm_clauses_composed() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let project = root.join("matter");
+        let library = root.join(".firm/sample-firm");
+        std::fs::create_dir_all(library.join("clauses")).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        for checkout in [&project, &library] {
+            super::super::lifecycle::git(checkout, &["init", "--quiet"]).unwrap();
+        }
+        let origin = "https://forge.example.test/sample-firm/library.git";
+        super::super::lifecycle::git(&library, &["remote", "add", "origin", origin]).unwrap();
+        std::fs::write(
+            library.join("clauses/library.yaml"),
+            "firm_example@1:\n  kind: letter\n  body: The Firm clause.\n",
+        )
+        .unwrap();
+        std::fs::write(project.join("navigator.yaml"), "firm: sample-firm\n").unwrap();
+        let binding = "<!-- navigator: Firm sample-firm -->\n";
+        std::fs::write(project.join("AGENTS.override.md"), binding).unwrap();
+        let draft = project.join("sample.md");
+        std::fs::write(
+            &draft,
+            concat!(
+                "---\nkind: letter\nquestionnaire:\n  BEGIN: {_ : END}\n",
+                "workflow:\n  BEGIN:\n    created: onchain__sample\n",
+                "  onchain__sample:\n    recorded: END\n  END: {}\n",
+                "clauses:\n  example: {source: firm_example@1}\n---\n{{> example}}\n",
+            ),
+        )
+        .unwrap();
+        let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+        lint_project_template(
+            &draft,
+            &super::templates_rule_set(false),
+            false,
+            &mut std::collections::BTreeMap::new(),
+            &mut errors,
+            &mut warnings,
+        );
+        let named = |findings: &[Finding], code: &str| {
+            findings
+                .iter()
+                .any(|finding| finding.message.starts_with(code))
+        };
+        assert!(!named(&errors, "N132: "), "{errors:?}");
+        assert!(named(&warnings, "N112: "), "{warnings:?}");
     }
 
     #[test]
@@ -6151,6 +6180,7 @@ mod empty_source_tests {
         };
         put("AGENTS.md", b"\xff not UTF-8");
         put(".agents/skills/sample/SKILL.md", b"\xff not UTF-8");
+        put(".agents/skills/sample/reference.yaml", b"note: synthetic\n");
         put("blobs/unreadable.yaml", b"\xff not UTF-8");
         put("blobs/notes.md", b"# not a pointer\n");
         put(".agents/node_modules/sample.md", b"# vendored\n");
@@ -6286,6 +6316,24 @@ mod empty_source_tests {
         git(&root, &["add", "README.md"]);
         repair_skills(&root).unwrap();
         assert!(root.join(".agents/skills/analyze-memo/SKILL.md").is_file());
+
+        // A release copy in a folder that cannot be written is named, not skipped.
+        let name = project_scaffold::workspace_skills::MIGRATED_WORKSPACE_SKILLS[0];
+        let (_, canonical) = project_scaffold::WORKSPACE_SKILLS
+            .iter()
+            .find(|(skill, _)| *skill == name)
+            .unwrap();
+        let folder = root.join(format!(".agents/skills/{name}"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("SKILL.md"), canonical).unwrap();
+        let writable = std::fs::metadata(&folder).unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&folder, locked).unwrap();
+        let refused = repair_skills(&root);
+        std::fs::set_permissions(&folder, writable).unwrap();
+        assert!(refused.is_err());
+        assert!(folder.join("SKILL.md").is_file());
 
         let settings = root.join(CLAUDE_SETTINGS);
         std::fs::remove_file(&settings).unwrap();

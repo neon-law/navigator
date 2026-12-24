@@ -272,6 +272,19 @@ mod tests {
                 "/app/profile?calendar_invites=demo_shown#calendar-invites"
             );
 
+            // The choice stands even when the matters it changes cannot be read or refreshed.
+            let logs = crate::test_tracing::capture_text();
+            store::test_support::hide_table(&pg, "person_project_role").await;
+            assert_eq!(
+                location(save(&[("invites", "on")]).await),
+                "/app/profile?calendar_invites=on#calendar-invites"
+            );
+            super::refresh(state.clone(), vec![project.id]).await;
+            store::test_support::restore_table(&pg, "person_project_role").await;
+            let logged = logs.text();
+            assert!(logged.contains("listing matters to refresh"), "{logged}");
+            assert!(logged.contains("refreshing event guests"), "{logged}");
+
             std::env::remove_var("NAVIGATOR_POSTGRES_HOST");
             let unavailable = tokio::spawn(save(&[("invites", "on")])).await.unwrap();
             assert_eq!(

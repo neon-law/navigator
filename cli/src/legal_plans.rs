@@ -484,7 +484,7 @@ fn render_billable(report: &Value) -> String {
 }
 
 fn render_filing_review(report: &Value, counts_only: bool) -> Result<String> {
-    use std::fmt::Write;
+    use std::fmt::Write as _;
 
     let review = model::billing_report::FilingReview::deserialize(&report["filing_review"])
         .context("the site did not return complete filing-review totals")?;
@@ -502,17 +502,11 @@ fn render_filing_review(report: &Value, counts_only: bool) -> Result<String> {
                 .map(|(name, total)| (name.as_str(), *total)),
         )
     {
-        write!(
-            text,
-            "{carrier:<9} {:>28}",
-            total.eligible_unsubmitted_count
-        )?;
+        let count = total.eligible_unsubmitted_count;
+        let _ = write!(text, "{carrier:<9} {count:>28}");
         if !counts_only {
-            write!(
-                text,
-                "   {:>15}",
-                crate::billing::money(Some(total.eligible_unsubmitted_cents))
-            )?;
+            let amount = crate::billing::money(Some(total.eligible_unsubmitted_cents));
+            let _ = write!(text, "   {amount:>15}");
         }
         text.push('\n');
     }
@@ -947,8 +941,7 @@ impl ClaimReceipt {
                 ))
             }
         };
-        let bytes =
-            std::fs::read(&self.file).with_context(|| format!("read {}", self.file.display()))?;
+        let bytes = crate::files::read(&self.file)?;
         let filename = self
             .file
             .file_name()
@@ -1333,7 +1326,7 @@ async fn packet(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(pdf)
         .context("decode the packet PDF")?;
-    std::fs::write(out, &bytes).with_context(|| format!("write {}", out.display()))?;
+    crate::files::write(out, &bytes)?;
     filed["out"] = out.display().to_string().into();
     if filed["missing_proof"]
         .as_array()

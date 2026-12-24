@@ -1241,4 +1241,38 @@ mod tests {
         let error = scan("This names the synthetic marker.").await.unwrap_err();
         assert!(error.to_string().contains("refused by the PII check"));
     }
+
+    /// A repository with no `main` cannot be the base of a review, and a git
+    /// that cannot start is named by the step it was asked to do.
+    #[test]
+    fn a_review_needs_a_main_to_start_from_and_a_git_to_run() {
+        let empty = tempfile::tempdir().unwrap();
+        run_git(
+            {
+                let mut init = git(empty.path());
+                init.args(["init", "--bare", "--quiet"]);
+                init
+            },
+            "create the fixture",
+        )
+        .unwrap();
+        let remote = reqwest::Url::from_file_path(empty.path()).unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let error = push(
+            checkout.path(),
+            remote.as_str(),
+            "fixture",
+            "synthetic",
+            "navigator/skill-move-synthetic",
+            "synthetic-skill",
+            "skills",
+            &Snapshot::single(SKILL),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "could not clone skill review base");
+        let gone = git(&empty.path().join("gone"));
+        let error = run_git(gone, "stage the moved skill").unwrap_err();
+        assert_eq!(error.to_string(), "stage the moved skill");
+    }
 }

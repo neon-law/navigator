@@ -658,27 +658,21 @@ pub fn seed_schema_differences(
     Ok(missing.into_iter().collect())
 }
 
+/// Nested YAML references resolve through `<entity>_id` columns. Direct scalar
+/// columns already end in `_id` and pass through.
 fn lookup_column(field: &str) -> &str {
     match field {
-        "project" | "person" | "entity" | "firm" | "brand" | "jurisdiction" | "entity_type"
-        | "mailroom" | "address" | "asset" | "question" => {
-            // Nested YAML references resolve through `<entity>_id` columns.
-            // Direct scalar columns already end in `_id` and pass through.
-            match field {
-                "project" => "project_id",
-                "person" => "person_id",
-                "entity" => "entity_id",
-                "firm" => "firm_id",
-                "brand" => "brand_id",
-                "jurisdiction" => "jurisdiction_id",
-                "entity_type" => "entity_type_id",
-                "mailroom" => "mailroom_id",
-                "address" => "address_id",
-                "asset" => "asset_id",
-                "question" => "question_id",
-                _ => field,
-            }
-        }
+        "project" => "project_id",
+        "person" => "person_id",
+        "entity" => "entity_id",
+        "firm" => "firm_id",
+        "brand" => "brand_id",
+        "jurisdiction" => "jurisdiction_id",
+        "entity_type" => "entity_type_id",
+        "mailroom" => "mailroom_id",
+        "address" => "address_id",
+        "asset" => "asset_id",
+        "question" => "question_id",
         _ => field,
     }
 }
@@ -830,6 +824,17 @@ mod tests {
         assert!(table
             .foreign_keys
             .contains(&("person_id".into(), "person".into())));
+    }
+
+    #[test]
+    fn a_stray_separator_is_skipped_and_a_reference_without_a_table_is_refused() {
+        let schema = parse_schema("CREATE TABLE sample (\n,\n id UUID PRIMARY KEY\n);\n").unwrap();
+        assert_eq!(schema["sample"].columns.len(), 1);
+        let dangling = "CREATE TABLE sample (\n id UUID PRIMARY KEY\n);\nALTER TABLE sample ADD COLUMN owner UUID REFERENCES;\n";
+        assert!(matches!(
+            parse_schema(dangling),
+            Err(Error::UnsupportedSql(line)) if line.contains("owner")
+        ));
     }
 
     #[test]

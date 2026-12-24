@@ -454,6 +454,12 @@ sample_divorce_retainer@2:
             let mut session =
                 crate::session::SessionData::fresh("synthetic", store::persons::Role::Admin);
             session.person_id = Some(admin);
+            // A deployment without Forgejo has no Library to read, which is not a failure.
+            let logs = crate::test_tracing::capture_text();
+            let read = retainer_usage(State(state.clone()), LawyerSession(session.clone())).await;
+            assert_eq!(read.unwrap().status(), StatusCode::OK);
+            assert!(!logs.text().contains("Firm Library unreadable"));
+            drop(logs);
             // Nextest runs each test in its own process.
             let identity = tempfile::tempdir().unwrap();
             for (key, value) in [
@@ -468,9 +474,11 @@ sample_divorce_retainer@2:
             ] {
                 std::env::set_var(key, value);
             }
+            let logs = crate::test_tracing::capture_text();
             let read = retainer_usage(State(state.clone()), LawyerSession(session.clone()))
                 .await
                 .unwrap();
+            assert!(logs.text().contains("Firm Library unreadable"));
             assert_eq!(read.status(), StatusCode::OK);
             let body = axum::body::to_bytes(read.into_body(), 4096).await.unwrap();
             let usage: serde_json::Value = serde_json::from_slice(&body).unwrap();

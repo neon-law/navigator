@@ -416,6 +416,7 @@ mod tests {
             linked,
             "See [the map](https://www.neonlaw.com/public/map.svg)."
         );
+        assert_eq!(super::rewrite_links("stray](asset.md) text"), "stray text");
         assert_eq!(
             super::rewrite_links("Open [label](never"),
             "Open [label](never"

@@ -20,7 +20,7 @@ use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::workspace::{WorkspaceConfig, NAVIGATOR_GITHUB_ORG};
+use crate::workspace::WorkspaceConfig;
 pub use model::forge::ForgeError;
 
 /// Env var holding the GitHub token used to create Project repositories.
@@ -683,9 +683,6 @@ impl GitHubForge {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| DEFAULT_API_BASE.to_string());
-        if config.organization.is_empty() {
-            return Err(ForgeError::MissingConfig(NAVIGATOR_GITHUB_ORG));
-        }
         let app_values = [
             get(NAVIGATOR_GITHUB_APP_ID_ENV),
             get(NAVIGATOR_GITHUB_INSTALLATION_ID_ENV),
@@ -724,16 +721,13 @@ impl GitHubForge {
     }
 
     pub(crate) async fn authorization_token(&self) -> Result<String, ForgeError> {
-        let ForgeAuth::App {
-            app_id,
-            installation_id,
-            private_key,
-        } = &self.auth
-        else {
-            if let ForgeAuth::Token(token) = &self.auth {
-                return Ok(token.clone());
-            }
-            return Err(ForgeError::GitHubAppAuthentication);
+        let (app_id, installation_id, private_key) = match &self.auth {
+            ForgeAuth::Token(token) => return Ok(token.clone()),
+            ForgeAuth::App {
+                app_id,
+                installation_id,
+                private_key,
+            } => (app_id, installation_id, private_key),
         };
 
         let mut cached_token = self.app_token.lock().await;
@@ -948,7 +942,9 @@ impl GitHubForge {
         // similar org default flipping) can land a repository public even
         // though `private: true` was requested, and that is exactly the
         // failure worth catching before anything else configures it.
-        parse_repository(response, "creating repository", true, false).await
+        let (repository, _) =
+            parse_repository_with_archived(response, "creating repository", true).await?;
+        Ok(repository)
     }
 
     /// The canonical HTTPS Git URL for a repository in this deployment's organization.
@@ -1113,22 +1109,6 @@ struct CommitDetail {
 struct CommitPerson {
     #[serde(default)]
     date: Option<String>,
-}
-
-async fn parse_repository(
-    response: reqwest::Response,
-    action: &'static str,
-    verify_private: bool,
-    active_only: bool,
-) -> Result<ForgeRepository, ForgeError> {
-    let (repository, archived) =
-        parse_repository_with_archived(response, action, verify_private).await?;
-    if active_only && archived {
-        return Err(ForgeError::Unsupported(
-            "maintenance requires an active repository",
-        ));
-    }
-    Ok(repository)
 }
 
 /// Parse the forge's description of a repository, reporting its archived

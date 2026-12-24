@@ -109,9 +109,13 @@ mod tests {
 
     #[test]
     fn a_deployment_with_no_project_has_no_models_and_overrides_need_the_harness() {
-        assert!(DocumentModels::from_lookup(|_| None).unwrap().is_none());
+        for (value, configured) in [(None, false), (Some(" "), false), (Some("synthetic"), true)] {
+            let models = DocumentModels::from_lookup(|key| {
+                value.filter(|_| key == GCP_PROJECT_ENV).map(str::to_owned)
+            });
+            assert_eq!(models.unwrap().is_some(), configured, "{value:?}");
+        }
         let project = |key: &str| (key == GCP_PROJECT_ENV).then(|| "synthetic".to_owned());
-        assert!(DocumentModels::from_lookup(project).unwrap().is_some());
         let hosted = |key: &str| {
             project(key).or_else(|| (key == BASE_URL_ENV).then(|| "http://example.test".into()))
         };

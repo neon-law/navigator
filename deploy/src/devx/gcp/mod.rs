@@ -1231,10 +1231,10 @@ mod tests {
             .expect_err("a path-bearing NAV_BASE_URL must not provision anything");
 
         assert!(err.to_string().contains("NAV_BASE_URL"), "{err}");
+        let calls = client.recorded_calls();
         assert!(
-            client.recorded_calls().is_empty(),
-            "no GCP call may precede the NAV_BASE_URL check, got {:?}",
-            client.recorded_calls()
+            calls.is_empty(),
+            "no GCP call may precede the NAV_BASE_URL check, got {calls:?}"
         );
     }
 
@@ -1250,10 +1250,10 @@ mod tests {
             .expect_err("the hub must never receive buckets or GKE");
 
         assert!(err.to_string().contains("the image hub"), "{err}");
+        let calls = client.recorded_calls();
         assert!(
-            client.recorded_calls().is_empty(),
-            "the tenant guard must precede every GCP call, got {:?}",
-            client.recorded_calls()
+            calls.is_empty(),
+            "the tenant guard must precede every GCP call, got {calls:?}"
         );
     }
 
@@ -2065,6 +2065,17 @@ mod tests {
         for binding in &bindings {
             assert!(binding.contains("gs://example-offsite"));
             assert!(binding.contains("example-writer@example-deploy.iam.gserviceaccount.com"));
+        }
+    }
+
+    #[test]
+    fn the_archive_bucket_prefix_is_configured_or_the_default() {
+        assert_eq!(super::archives_bucket_prefix(Some(" example ")), "example");
+        for unset in [None, Some("  ")] {
+            assert_eq!(
+                super::archives_bucket_prefix(unset),
+                super::DEFAULT_ARCHIVES_BUCKET_PREFIX
+            );
         }
     }
 }

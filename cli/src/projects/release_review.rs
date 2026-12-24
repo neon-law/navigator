@@ -764,7 +764,7 @@ async fn landed_for(
     } else {
         match forge.arm_merge(review).await? {
             ArmOutcome::MergedNow { merge_commit } => merge_commit,
-            _ => read_with_backoff(|| push::watch_check(forge, review, tokio::time::sleep)).await?,
+            _ => read_with_backoff(|| push::watch_check(forge, review, push::wait)).await?,
         }
     };
     ensure!(
@@ -1371,7 +1371,8 @@ mod tests {
         std::fs::write(
             dir.join("navigator.yaml"),
             "version: '1.0.0'\nproject: sample\nhost: www.neonlaw.com\n",
-        )?;
+        )
+        .unwrap();
         let origin = origin.to_str().unwrap();
         let targets = Targets {
             primary: origin.into(),
@@ -2808,6 +2809,12 @@ mod tests {
         assert!(
             error.to_string().contains("is unverified (500"),
             "{error:#}"
+        );
+        let absent = "http://127.0.0.1:9";
+        let error = probe_forgejo_audience(absent).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("cannot verify the Forgejo Actions audience at {absent}")
         );
         Ok(())
     }

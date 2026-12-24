@@ -280,4 +280,12 @@ signed
         let refused = git_stdout(dir.path(), &["cat-file", "-p", "no-such-object"]).unwrap_err();
         assert_eq!(refused.to_string(), "git cat-file failed");
     }
+
+    #[test]
+    fn a_host_without_git_names_the_command_it_could_not_run() {
+        let _restore = crate::test_env::RestoreEnv::of(["PATH"]);
+        std::env::set_var("PATH", "/nonexistent");
+        let error = unsigned_commits(Path::new("/"), "main", "HEAD").unwrap_err();
+        assert!(error.to_string().starts_with("run git "), "{error:#}");
+    }
 }

@@ -430,49 +430,15 @@ mod tests {
             let application_store = crate::test_fixtures::handle();
             seed(&application_store).await;
             let runtime = InMemoryRuntime::new();
-            let (id, mut code) = start_retainer(&application_store, &runtime).await;
+            let (id, code) = start_retainer(&application_store, &runtime).await;
             // The retainer walk asks the entity and its principal office, the
             // client, the firm DRI, the engagement name, the engagement's start
             // date/scope (N120 grounded these against the questionnaire), and
             // which state's law governs (ENG-145 moved the governing-law
             // question onto the firm's one engagement agreement).
-            let values = [
-                ("entity", "Northstar Ventures LLC"),
-                (
-                    "address__principal_office",
-                    "100 Innovation Way, Reno, NV 89501",
-                ),
-                ("person__client", "Libra"),
-                ("project__engagement", "Apollo"),
-                ("custom_datetime__engagement_start_date", "2026-09-01"),
-                (
-                    "custom_text__engagement_scope",
-                    "Draft and file the Apollo formation documents.",
-                ),
-                ("custom_single_choice__governing_law", "nevada"),
-            ];
-            let mut last: Value = Value::Null;
-            for (expected_code, value) in values {
-                assert_eq!(code, expected_code);
-                let out = call(
-                    &application_store,
-                    &runtime,
-                    None,
-                    None,
-                    &json!({
-                        "notation_id": id,
-                        "question_code": code,
-                        "value": value,
-                    }),
-                )
+            let last = answer_all(&application_store, &runtime, None, id, code)
                 .await
                 .unwrap();
-                last = out.clone();
-                if let Some(next_code) = out["structuredContent"]["next_question"]["code"].as_str()
-                {
-                    code = next_code.to_string();
-                }
-            }
             assert_eq!(last["structuredContent"]["status"], "complete");
             // No drive is wired into this fixture, so the tool says plainly that
             // the workflow was not started rather than implying it was.
@@ -493,6 +459,7 @@ mod tests {
     #[derive(Default)]
     struct StubDrive {
         began: std::sync::Mutex<Vec<(Uuid, Option<Uuid>)>>,
+        refuses: bool,
     }
 
     #[async_trait::async_trait]
@@ -503,8 +470,78 @@ mod tests {
             acting: Option<Uuid>,
         ) -> Result<String, workflows::PostQuestionnaireError> {
             self.began.lock().unwrap().push((notation_id, acting));
+            if self.refuses {
+                return Err(workflows::PostQuestionnaireError("synthetic".into()));
+            }
             Ok("lawyer_review".to_string())
         }
+    }
+
+    /// Answer every question of the retainer in order, from its first `code`.
+    async fn answer_all(
+        application_store: &store::application_store::ApplicationStore,
+        runtime: &InMemoryRuntime,
+        drive: Option<&dyn workflows::PostQuestionnaireDrive>,
+        id: Uuid,
+        mut code: String,
+    ) -> Result<Value, ToolError> {
+        let values = [
+            ("entity", "Northstar Ventures LLC"),
+            (
+                "address__principal_office",
+                "100 Innovation Way, Reno, NV 89501",
+            ),
+            ("person__client", "Libra"),
+            ("project__engagement", "Apollo"),
+            ("custom_datetime__engagement_start_date", "2026-09-01"),
+            (
+                "custom_text__engagement_scope",
+                "Draft and file the Apollo formation documents.",
+            ),
+            ("custom_single_choice__governing_law", "nevada"),
+        ];
+        let mut last: Value = Value::Null;
+        for (expected_code, value) in values {
+            assert_eq!(code, expected_code);
+            let out = call(
+                application_store,
+                runtime,
+                None,
+                drive,
+                &json!({
+                    "notation_id": id,
+                    "question_code": code,
+                    "value": value,
+                }),
+            )
+            .await?;
+            last = out.clone();
+            if let Some(next_code) = out["structuredContent"]["next_question"]["code"].as_str() {
+                code = next_code.to_string();
+            }
+        }
+        Ok(last)
+    }
+
+    /// The last answer is saved, but the caller learns the workflow did not begin.
+    #[tokio::test]
+    async fn a_workflow_that_cannot_begin_is_reported() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            seed(&db).await;
+            let runtime = InMemoryRuntime::new();
+            let (id, code) = start_retainer(&db, &runtime).await;
+            let drive = StubDrive {
+                refuses: true,
+                ..StubDrive::default()
+            };
+            let error = answer_all(&db, &runtime, Some(&drive), id, code)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, ToolError::Internal(_)), "{error:?}");
+            assert_eq!(drive.began.lock().unwrap().len(), 1);
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -513,47 +550,12 @@ mod tests {
             let application_store = crate::test_fixtures::handle();
             seed(&application_store).await;
             let runtime = InMemoryRuntime::new();
-            let (id, mut code) = start_retainer(&application_store, &runtime).await;
+            let (id, code) = start_retainer(&application_store, &runtime).await;
             let drive = StubDrive::default();
 
-            let values = [
-                ("entity", "Northstar Ventures LLC"),
-                (
-                    "address__principal_office",
-                    "100 Innovation Way, Reno, NV 89501",
-                ),
-                ("person__client", "Libra"),
-                ("project__engagement", "Apollo"),
-                ("custom_datetime__engagement_start_date", "2026-09-01"),
-                (
-                    "custom_text__engagement_scope",
-                    "Draft and file the Apollo formation documents.",
-                ),
-                ("custom_single_choice__governing_law", "nevada"),
-            ];
-            let mut last: Value = Value::Null;
-            for (expected_code, value) in values {
-                assert_eq!(code, expected_code);
-                let out = call(
-                    &application_store,
-                    &runtime,
-                    None,
-                    Some(&drive),
-                    &json!({
-                        "notation_id": id,
-                        "question_code": code,
-                        "value": value,
-                    }),
-                )
+            let last = answer_all(&application_store, &runtime, Some(&drive), id, code)
                 .await
                 .unwrap();
-                last = out.clone();
-                if let Some(next_code) = out["structuredContent"]["next_question"]["code"].as_str()
-                {
-                    code = next_code.to_string();
-                }
-            }
-
             assert_eq!(last["structuredContent"]["status"], "complete");
             assert_eq!(
                 last["structuredContent"]["workflow_state"], "lawyer_review",
@@ -779,6 +781,29 @@ mod tests {
             .await
             .unwrap_err();
             assert!(matches!(err, ToolError::InvalidArguments(_)));
+        })
+        .await;
+    }
+
+    /// An unreadable Notation is a database error, never "no such Notation".
+    #[tokio::test]
+    async fn an_unreadable_notation_is_not_reported_as_missing() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            seed(&db).await;
+            let runtime = InMemoryRuntime::new();
+            let (id, code) = start_retainer(&db, &runtime).await;
+            let pg = db.postgres().await.unwrap();
+            store::test_support::hide_table(&pg, "notation").await;
+            let refused = call(
+                &db,
+                &runtime,
+                None,
+                None,
+                &json!({"notation_id": id, "question_code": code, "value": "Sample LLC"}),
+            )
+            .await;
+            assert!(matches!(refused, Err(ToolError::Database(_))));
         })
         .await;
     }

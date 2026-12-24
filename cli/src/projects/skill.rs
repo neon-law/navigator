@@ -218,17 +218,8 @@ pub async fn record_kit_version(dir: &Path, jurisdiction: &str, practice_area: &
     let Some(kit_version) = pinned else {
         return;
     };
-    let manifest_path = dir.join(manifest::FILE);
-    let (host, project) = match std::fs::read_to_string(&manifest_path)
-        .map_err(|error| format!("read {}: {error}", manifest_path.display()))
-        .and_then(|contents| manifest::parse(&contents))
-    {
-        Ok(parsed) => (parsed.host, parsed.project),
-        Err(error) => {
-            eprintln!("navigator: warning: kit version not recorded on the live matter: {error}");
-            return;
-        }
-    };
+    let (host, project) =
+        manifest::read(dir).map_or((None, None), |parsed| (parsed.host, parsed.project));
     let (Some(host), Some(project)) = (host.as_deref(), project.as_deref()) else {
         eprintln!(
             "navigator: warning: kit version not recorded on the live matter: navigator.yaml \
@@ -613,6 +604,14 @@ mod tests {
         scaffold(dir.path(), yaml);
         let code = run_use(dir.path(), "zz", "estates");
         assert_ne!(code, std::process::ExitCode::SUCCESS);
+        // A manifest that cannot be written keeps its bytes.
+        let path = dir.path().join("navigator.yaml");
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        let code = run_use(dir.path(), "nv", "estates");
+        assert_eq!(code, std::process::ExitCode::from(2));
+        assert!(!dir.path().join("drafts").exists());
         let after = std::fs::read_to_string(dir.path().join("navigator.yaml")).unwrap();
         assert_eq!(after, yaml, "a failed use must not modify navigator.yaml");
     }

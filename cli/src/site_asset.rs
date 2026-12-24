@@ -86,11 +86,10 @@ pub async fn run(action: AssetAction) -> ExitCode {
     }
 }
 
-fn client() -> reqwest::Client {
+fn client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 /// The first non-blank line of a response body — an HTML error page or a
@@ -179,7 +178,8 @@ async fn upload_to_host(
         "sha256": sha256,
     });
     let url = format!("{base}/app/api/assets");
-    let response = client()
+    let client = client()?;
+    let response = client
         .post(&url)
         .bearer_auth(&token)
         .json(&body)
@@ -201,7 +201,7 @@ async fn upload_to_host(
     // same route a browser uses — and compare it byte-for-byte, so success
     // here proves the write is live, not merely that the server accepted it.
     let asset_url = format!("{base}/assets/{key}");
-    let served = client()
+    let served = client
         .get(&asset_url)
         .send()
         .await
@@ -539,6 +539,41 @@ mod tests {
         let error = upload_to_host(base, "logo.svg", LOGO, "image/svg+xml", "digest").await;
         let error = format!("{:#}", error.unwrap_err());
         assert!(error.starts_with("POST http://127.0.0.1:1/"), "{error}");
+
+        // An accepted write whose read-back is lost or cut short is not a success.
+        let body = serde_json::json!({
+            "key": "logo.svg", "bytes": LOGO.len(), "content_type": "image/svg+xml",
+            "sha256": "digest", "unchanged": false,
+        })
+        .to_string();
+        let accepted = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let partial = "HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n<svg".to_owned();
+        for (read_back, step) in [(String::new(), "GET http"), (partial, "read http")] {
+            let answers = vec![accepted.clone(), read_back];
+            let base = crate::test_paths::answers_then_hangs_up(answers).await;
+            let _login = crate::test_paths::stored_login(&base);
+            let error = upload_to_host(&base, "logo.svg", LOGO, "image/svg+xml", "digest").await;
+            let error = format!("{:#}", error.unwrap_err());
+            assert!(error.starts_with(step), "{error}");
+        }
+    }
+
+    /// A working folder that was removed stops the upload before any host.
+    #[tokio::test]
+    async fn an_upload_needs_its_working_folder() {
+        let name = concat!(module_path!(), "::an_upload_needs_its_working_folder");
+        if crate::test_paths::run_in_subprocess(name) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        std::fs::remove_dir(dir.path()).unwrap();
+        let hosts = ["http://127.0.0.1:1".to_owned()];
+        let sent = upload(&hosts, Path::new("img/logo.svg"), None).await;
+        assert_eq!(sent, ExitCode::from(2));
     }
 
     #[tokio::test]

@@ -634,38 +634,29 @@ fn brand_change_form(view: &ProjectEditView) -> Element {
 /// `/app/projects/{project_code}/edit` — the descriptive matter edit.
 #[component]
 pub fn LawyerProjectEdit() -> Element {
-    let resource = use_server_future(get_project_edit_form)?;
+    crate::workspace_page(
+        get_project_edit_form,
+        "project-edit",
+        "Failed to load the form.",
+        |view| {
+            rsx! {
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
 
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "project-edit", p { "Failed to load the form." } }
+                crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+                div { id: "project-edit", class: "nav-theme",
+                    if view.found {
+                        {edit_body(&view)}
+                    } else {
+                        document::Title { "{view.firm_name} | Lawyer | Not found" }
+                        h1 { "Not found" }
+                        p { "No project is available at this address." }
+                    }
+                }
+                }
             }
-        }
-        None => {
-            return rsx! {
-                main { id: "project-edit", p { "Loading…" } }
-            }
-        }
-    };
-
-    rsx! {
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-
-        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
-        div { id: "project-edit", class: "nav-theme",
-            if view.found {
-                {edit_body(&view)}
-            } else {
-                document::Title { "{view.firm_name} | Lawyer | Not found" }
-                h1 { "Not found" }
-                p { "No project is available at this address." }
-            }
-        }
-        }
-    }
+        },
+    )
 }
 
 #[cfg(test)]

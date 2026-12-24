@@ -179,4 +179,14 @@ mod tests {
             assert!(check(&invalid).is_err(), "{claim}");
         }
     }
+
+    #[test]
+    fn a_token_without_a_grant_is_still_held_to_its_lifetime() {
+        let now = chrono::Utc::now().timestamp();
+        for (expires, accepted) in [(now + 590, true), (now + 3600, false)] {
+            let payload = URL_SAFE_NO_PAD.encode(json!({"iat":now, "exp":expires}).to_string());
+            let checked = validate(&format!("fixture.{payload}.fixture"), None);
+            assert_eq!(checked.is_ok(), accepted);
+        }
+    }
 }

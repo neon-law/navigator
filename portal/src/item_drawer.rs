@@ -1088,6 +1088,15 @@ mod tests {
             when.starts_with("Monday, November 2, 2026 · 5:00 PM "),
             "{when}"
         );
+
+        // Clocks go forward past this cutoff, so it names no zone.
+        let skipped = with_cutoff.due_on.as_mut().unwrap();
+        skipped.date = NaiveDate::from_ymd_opt(2027, 3, 14).unwrap();
+        skipped.cutoff = NaiveTime::from_hms_opt(2, 30, 0);
+        assert_eq!(
+            deadline_when(&with_cutoff, &clocks).3,
+            "Sunday, March 14, 2027 · 2:30 AM"
+        );
     }
 
     #[test]
@@ -1384,8 +1393,10 @@ pub(crate) mod drawer_tests {
                 store::reminders::for_deadline(row.id).await.unwrap(),
                 Some(vec![45])
             );
-            set(picked(Vec::new(), true)).await.unwrap();
-            assert_eq!(store::reminders::for_deadline(row.id).await.unwrap(), None);
+            for _ in 0..2 {
+                set(picked(Vec::new(), true)).await.unwrap();
+                assert_eq!(store::reminders::for_deadline(row.id).await.unwrap(), None);
+            }
 
             // Clocks go forward past 2:30 on this day.
             let refused = save(

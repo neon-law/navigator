@@ -699,6 +699,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_live_desk_hands_entry_to_the_lawyer_and_needs_the_tsdr_key() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_live_desk_hands_entry_to_the_lawyer_and_needs_the_tsdr_key"
+        )) {
+            return;
+        }
         let desk = super::Desk::new(None, Some("https://navigator.example.test".into()));
         assert!(matches!(desk, super::Desk::Live { .. }));
         desk.enter_trademark_center(
@@ -707,10 +713,10 @@ mod tests {
             &["documents/specimen.png".into()],
         )
         .unwrap();
-        if std::env::var_os(super::TSDR_KEY_ENV).is_none() {
-            let error = desk.tsdr("99000001").await.unwrap_err();
-            assert!(error.to_string().contains(super::TSDR_KEY_ENV));
-        }
+        // A blank key is no key.
+        std::env::set_var(super::TSDR_KEY_ENV, " ");
+        let error = desk.tsdr("99000001").await.unwrap_err();
+        assert!(error.to_string().contains(super::TSDR_KEY_ENV));
     }
 
     #[tokio::test]
@@ -719,6 +725,18 @@ mod tests {
         let desk = super::Desk::new(Some(dir.path().to_path_buf()), None);
         let error = desk.tsdr("99000001").await.unwrap_err();
         assert!(error.to_string().contains("read sandbox TSDR record"));
+        // With no first examination ahead, the status Task comes in three months.
+        let today = chrono::NaiveDate::from_ymd_opt(2030, 11, 30).unwrap();
+        super::open_status_task(
+            std::path::Path::new("trademarks/sample.yaml"),
+            &application(),
+            &desk,
+            today,
+        )
+        .await
+        .unwrap();
+        let tasks = std::fs::read_to_string(dir.path().join("tasks.jsonl")).unwrap();
+        assert!(tasks.contains("\"due_on\":\"2031-02-28\""), "{tasks}");
         let due = chrono::NaiveDate::from_ymd_opt(2031, 1, 2).unwrap();
         desk.open_task("Check status", due, "Read TSDR")
             .await
@@ -786,6 +804,14 @@ classes:
             serial: " 99000001 ".into(),
             receipt,
         };
+        // The receipt is staged before the application names the submission.
+        let blocked = tempfile::tempdir().unwrap();
+        std::fs::write(blocked.path().join("documents"), b"a file").unwrap();
+        assert!(
+            super::record_submission(blocked.path(), "sample", &mut application, &given, day)
+                .is_err()
+        );
+        assert!(application.filed.is_none());
         super::record_submission(root.path(), "sample", &mut application, &given, day).unwrap();
         let filed = application.filed.unwrap();
         assert_eq!(filed.serial_number.as_deref(), Some("99000001"));
@@ -810,6 +836,19 @@ classes:
             super::specimen_files(root.path(), &application).unwrap(),
             ["documents/specimens/app-listing.png"]
         );
+        application.classes[0].specimens[0].path = "blobs/specimens/app-listing.png.yml".into();
+        assert_eq!(
+            super::specimen_files(root.path(), &application).unwrap(),
+            ["documents/specimens/app-listing.png"]
+        );
+        // The sheet is staged beside its own record, so a blocked folder stops it.
+        let manual = model::trademark::id_manual::Manual {
+            version_date: chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap(),
+            entries: Vec::new(),
+        };
+        std::fs::write(root.path().join("documents/Work Product"), "x").unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2030, 3, 4).unwrap();
+        assert!(super::stage_sheet(root.path(), "sample", &application, &manual, day).is_err());
         application.classes[0].specimens[0].path = "documents/app-listing.png".into();
         let error = super::specimen_files(root.path(), &application).unwrap_err();
         assert!(error.to_string().contains("is not a Pointer under blobs/"));

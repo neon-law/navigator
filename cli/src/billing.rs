@@ -59,7 +59,7 @@ async fn read(route: &str, token: &str, json: bool) -> Result<String> {
     if json {
         Ok(serde_json::to_string_pretty(&report)?)
     } else {
-        Ok(render(&report)?)
+        Ok(render(&report))
     }
 }
 
@@ -87,70 +87,70 @@ pub(crate) fn money(cents: Option<i64>) -> String {
     )
 }
 
-fn render(report: &BillingReport) -> Result<String, std::fmt::Error> {
+fn render(report: &BillingReport) -> String {
     let mut text = String::new();
-    write_actions(&mut text, &report.needs_my_action)?;
-    write_claim_group(&mut text, "Accruing", &report.accruing_claims)?;
+    write_actions(&mut text, &report.needs_my_action);
+    write_claim_group(&mut text, "Accruing", &report.accruing_claims);
     let (heading, time) = report
         .project_time
         .as_ref()
         .map_or(("My time", &report.my_time), |time| ("Project time", time));
-    writeln!(text, "\n{heading}")?;
+    let _ = writeln!(text, "\n{heading}");
     if time.is_empty() {
-        writeln!(text, "  No Time Entries or pending Billing Annotations")?;
+        let _ = writeln!(text, "  No Time Entries or pending Billing Annotations");
     }
     for time in time {
-        write!(
+        let _ = write!(
             text,
             "  {} · {} · {} min · {} · {} · {}",
             time.project, time.performed_on, time.minutes, time.status, time.id, time.description
-        )?;
+        );
         if time.backfilled {
-            write!(text, " · backfilled")?;
+            let _ = write!(text, " · backfilled");
         }
         if let Some(timekeeper) = time.timekeeper {
-            write!(text, " · timekeeper {timekeeper}")?;
+            let _ = write!(text, " · timekeeper {timekeeper}");
         }
-        writeln!(text)?;
+        let _ = writeln!(text);
     }
-    writeln!(text, "\nVerified projected fees for completed work")?;
+    let _ = writeln!(text, "\nVerified projected fees for completed work");
     let projected = report
         .verified_projected_fees
         .iter()
         .map(|fee| fee.projected_fee_cents)
         .sum();
     if projected > 0 {
-        writeln!(text, "  Total remaining {}", money(Some(projected)))?;
+        let _ = writeln!(text, "  Total remaining {}", money(Some(projected)));
     }
     if report.verified_projected_fees.is_empty() {
-        writeln!(text, "  None")?;
+        let _ = writeln!(text, "  None");
     }
     for fee in &report.verified_projected_fees {
-        writeln!(
+        let _ = writeln!(
             text,
             "  {} · {} · {}",
             fee.project,
             money(Some(fee.projected_fee_cents)),
             fee.basis
-        )?;
+        );
     }
     if !report.unverified_fees.is_empty() {
-        writeln!(text, "\nFees awaiting verification")?;
+        let _ = writeln!(text, "\nFees awaiting verification");
         for fee in &report.unverified_fees {
-            writeln!(text, "  {} · {}", fee.project, fee.basis)?;
+            let _ = writeln!(text, "  {} · {}", fee.project, fee.basis);
         }
     }
     if let Some(coverage) = &report.plan_coverage {
-        writeln!(text, "\nLegal Plan coverage")?;
-        writeln!(
+        let _ = writeln!(text, "\nLegal Plan coverage");
+        let _ = writeln!(
             text,
             "  Verified hourly ceilings {} · Remaining {} · Unverified Projects {}",
             money(Some(coverage.verified_ceiling_cents)),
             money(Some(coverage.verified_remaining_cents)),
             coverage.unverified_projects,
-        )?;
+        );
         for project in &coverage.projects {
-            writeln!(
+            let _ = writeln!(
                 text,
                 "  {} · Ceiling {} · Recorded {} · Filed {} · Remaining {}",
                 project.project,
@@ -158,55 +158,50 @@ fn render(report: &BillingReport) -> Result<String, std::fmt::Error> {
                 money(Some(project.recorded_cents)),
                 money(Some(project.claimed_cents)),
                 money(project.remaining_cents),
-            )?;
+            );
         }
     }
     if !report.contingency.is_empty() {
-        writeln!(text, "\nContingency fees")?;
+        let _ = writeln!(text, "\nContingency fees");
         for matter in &report.contingency {
-            write_contingency(&mut text, matter)?;
+            write_contingency(&mut text, matter);
         }
     }
-    write_claim_group(&mut text, "Other Legal Plan Claims", &report.other_claims)?;
-    Ok(text)
+    write_claim_group(&mut text, "Other Legal Plan Claims", &report.other_claims);
+    text
 }
 
-fn write_claim_group(
-    text: &mut String,
-    heading: &str,
-    claims: &[ClaimBilling],
-) -> std::fmt::Result {
+fn write_claim_group(text: &mut String, heading: &str, claims: &[ClaimBilling]) {
     if claims.is_empty() {
-        return Ok(());
+        return;
     }
-    writeln!(text, "\n{heading}")?;
+    let _ = writeln!(text, "\n{heading}");
     for claim in claims {
-        writeln!(
+        let _ = writeln!(
             text,
             "  {} · {} · {}",
             claim.project, claim.benefit, claim.id
-        )?;
-        write_claim(text, claim)?;
+        );
+        write_claim(text, claim);
     }
-    Ok(())
 }
 
-fn write_actions(text: &mut String, actions: &[BillingAction]) -> std::fmt::Result {
-    writeln!(text, "Needs my action")?;
+fn write_actions(text: &mut String, actions: &[BillingAction]) {
+    let _ = writeln!(text, "Needs my action");
     if actions.is_empty() {
-        writeln!(text, "  None")?;
+        let _ = writeln!(text, "  None");
     }
     for action in actions {
         match action {
             BillingAction::Claim(claim) => {
                 if let Some(action) = &claim.next_action {
-                    writeln!(
+                    let _ = writeln!(
                         text,
                         "  {} · {} · {} · {action}",
                         claim.project, claim.benefit, claim.id
-                    )?;
+                    );
                 }
-                write_claim(text, claim)?;
+                write_claim(text, claim);
             }
             BillingAction::PendingAnnotation {
                 project,
@@ -215,10 +210,10 @@ fn write_actions(text: &mut String, actions: &[BillingAction]) -> std::fmt::Resu
                 next_action,
                 ..
             } => {
-                writeln!(
+                let _ = writeln!(
                     text,
                     "  {project} · {performed_on} · {change_id} · {next_action}"
-                )?;
+                );
             }
             BillingAction::PendingProposals {
                 project,
@@ -229,15 +224,14 @@ fn write_actions(text: &mut String, actions: &[BillingAction]) -> std::fmt::Resu
                 project,
                 next_action,
             } => {
-                writeln!(text, "  {project} · {next_action}")?;
+                let _ = writeln!(text, "  {project} · {next_action}");
             }
         }
     }
-    Ok(())
 }
 
-fn write_claim(text: &mut String, claim: &ClaimBilling) -> std::fmt::Result {
-    writeln!(
+fn write_claim(text: &mut String, claim: &ClaimBilling) {
+    let _ = writeln!(
         text,
         "    {} · {} · Projected fee {} · Filed {} · Approved outstanding {} · Net cash received {}",
         claim.performed_on,
@@ -246,44 +240,43 @@ fn write_claim(text: &mut String, claim: &ClaimBilling) -> std::fmt::Result {
         money(claim.filed_cents.map(i64::from)),
         money(claim.approved_outstanding_cents),
         money(Some(claim.net_cash_received_cents))
-    )?;
+    );
     if let Some(filing) = &claim.filing {
         if let (Some(used), Some(remaining)) = (
             filing.covered_minutes_used,
             filing.covered_minutes_remaining,
         ) {
-            writeln!(
+            let _ = writeln!(
                 text,
                 "    {used} covered min used · {remaining} covered min remaining"
-            )?;
+            );
         }
-        write!(text, "    ")?;
+        let _ = write!(text, "    ");
         if let Some(on) = filing.fileable_on {
-            write!(text, "Fileable from {on} · ")?;
+            let _ = write!(text, "Fileable from {on} · ");
         }
         if let Some(due_on) = filing.due_on {
-            write!(text, "File by {due_on} · ")?;
+            let _ = write!(text, "File by {due_on} · ");
         }
-        writeln!(
+        let _ = writeln!(
             text,
             "File with {} · Filer {}",
             filing.destination, filing.filer
-        )?;
+        );
     }
-    Ok(())
 }
 
 fn percent(basis_points: i32) -> String {
     format!("{}.{:02}%", basis_points / 100, basis_points % 100)
 }
 
-fn write_contingency(text: &mut String, matter: &ContingencyBilling) -> std::fmt::Result {
+fn write_contingency(text: &mut String, matter: &ContingencyBilling) {
     let cost_timing = match matter.costs_deducted.as_str() {
         "before_fee" => "before calculating the fee",
         "after_fee" => "after calculating the fee",
         other => other,
     };
-    writeln!(
+    let _ = writeln!(
         text,
         "  {} · agreement {} effective {} · costs deducted {} · recovery basis {}",
         matter.project,
@@ -291,21 +284,21 @@ fn write_contingency(text: &mut String, matter: &ContingencyBilling) -> std::fmt
         matter.effective_on,
         cost_timing,
         matter.recovery_basis,
-    )?;
+    );
     for tier in &matter.tiers {
-        writeln!(
+        let _ = writeln!(
             text,
             "    From {} · fee {}",
             tier.stage,
             percent(tier.fee_bps)
-        )?;
+        );
     }
     if let Some(rate) = matter.hybrid_rate_cents_per_hour {
-        writeln!(
+        let _ = writeln!(
             text,
             "    Hybrid hourly rate {}",
             money(Some(i64::from(rate)))
-        )?;
+        );
     }
     if let Some(on) = matter.estimate_recorded_on {
         let stale = if matter.stale_estimate {
@@ -313,10 +306,10 @@ fn write_contingency(text: &mut String, matter: &ContingencyBilling) -> std::fmt
         } else {
             ""
         };
-        writeln!(text, "    Outcome Estimate {on}{stale}")?;
+        let _ = writeln!(text, "    Outcome Estimate {on}{stale}");
     }
     if matter.outcomes.is_empty() {
-        writeln!(text, "    No recovery scenarios recorded")?;
+        let _ = writeln!(text, "    No recovery scenarios recorded");
     }
     for scenario in &matter.outcomes {
         let outcome = match scenario.outcome.as_str() {
@@ -327,39 +320,40 @@ fn write_contingency(text: &mut String, matter: &ContingencyBilling) -> std::fmt
         };
         if matter.fee_received_cents.is_some() {
             if scenario.probability_bps > 0 {
-                writeln!(
+                let _ = writeln!(
                     text,
                     "    Recorded outcome · {outcome} · gross recovery {}",
                     money(scenario.gross_recovery_cents)
-                )?;
+                );
             }
             continue;
         }
-        writeln!(
+        let _ = writeln!(
             text,
             "    {outcome} · {} likelihood · gross recovery {} · fee {} ({})",
             percent(scenario.probability_bps),
             money(scenario.gross_recovery_cents),
             percent(scenario.fee_bps),
             money(scenario.fee_cents)
-        )?;
+        );
     }
     if matter.fee_received_cents.is_some() {
-        writeln!(
+        let _ = writeln!(
             text,
             "    Fee received {} · Costs recovered {}",
             money(matter.fee_received_cents),
             money(matter.costs_recovered_cents)
-        )
+        );
     } else {
-        writeln!(
+        let _ = writeln!(
             text,
             "    Projected contingency fee {} · Expected cash including cost recovery {}",
             money(matter.projected_fee_cents),
             money(matter.expected_cash_cents)
-        )
+        );
     }
 }
+
 #[derive(clap::Subcommand)]
 pub enum StripeCustomers {
     /// Report unlinked Customers, drift, and duplicate email groups without writing.
@@ -522,7 +516,7 @@ mod tests {
             "other_claims": [claim(None, &serde_json::Value::Null)]
         }))
         .unwrap();
-        let text = render(&report).unwrap();
+        let text = render(&report);
         for expected in [
             "  sample-estate · Will preparation · 00000000-0000-0000-0000-000000000001 · File the claim",
             "Projected fee $125.50 · Filed unknown · Approved outstanding -$1.25 · Net cash received $0.00",
@@ -563,7 +557,7 @@ mod tests {
 
     #[test]
     fn an_empty_report_says_none_where_a_lawyer_would_look() {
-        let text = render(&BillingReport::default()).unwrap();
+        let text = render(&BillingReport::default());
         assert!(text.starts_with("Needs my action\n  None\n"));
         assert!(text.contains("My time\n  No Time Entries or pending Billing Annotations"));
         assert!(text.contains("Verified projected fees for completed work\n  None"));
@@ -645,7 +639,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let text = render(&report).unwrap();
+        let text = render(&report);
         assert!(text
             .contains("  sample-litigation · 2026-11-20 · synthetic-change · Review staged time"));
         assert!(text.contains("\nMy time\n  sample-litigation · 2026-11-21 · 6 min · staged"));

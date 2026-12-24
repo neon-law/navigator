@@ -177,22 +177,12 @@ pub async fn get_client_intake() -> Result<ClientIntakeView, ServerFnError> {
 /// The client intake page — one question, or the completion landing.
 #[component]
 pub fn ClientIntake() -> Element {
-    let resource = use_server_future(get_client_intake)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "intake", p { "Failed to load your intake." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "intake", p { "Loading…" } }
-            }
-        }
-    };
-    intake_body(&view)
+    crate::workspace_page(
+        get_client_intake,
+        "intake",
+        "Failed to load your intake.",
+        |view| intake_body(&view),
+    )
 }
 
 /// The loaded page. Split from the component so the tests render a fixed view
@@ -638,5 +628,22 @@ mod tests {
             ..step("string", "", &[])
         });
         assert!(!html.contains("<form"));
+    }
+
+    #[test]
+    fn a_finished_self_service_draft_offers_its_download_and_a_lawyer() {
+        fn app() -> Element {
+            intake_body(&ClientIntakeView {
+                state: IntakeState::SelfServeComplete {
+                    draft_url: "/draft.pdf".into(),
+                },
+                ..step("text", "", &[])
+            })
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(r#"href="/draft.pdf""#), "{html}");
+        assert!(html.contains("Ask Neon Law about lawyer review"), "{html}");
     }
 }

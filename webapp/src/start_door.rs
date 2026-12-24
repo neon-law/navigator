@@ -87,18 +87,15 @@ pub async fn start_door_view() -> Result<StartDoorView, ServerFnError> {
 /// The route entry used by the portal's Dioxus SSR router.
 #[component]
 pub fn StartDoorEntry() -> Element {
-    let resource = use_server_future(start_door_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        StartDoorPage {
-            chrome: view.chrome,
-            content: view.content,
-            csrf_token: view.csrf_token,
+    crate::loaded_page(start_door_view, |view| {
+        rsx! {
+            StartDoorPage {
+                chrome: view.chrome,
+                content: view.content,
+                csrf_token: view.csrf_token,
+            }
         }
-    }
+    })
 }
 
 /// The pure service start page.

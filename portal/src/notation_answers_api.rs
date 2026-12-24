@@ -138,3 +138,66 @@ async fn append_notation_answers(
     report.rows.extend(rows.into_values());
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An answer saved without its state is listed under its Question's own
+    /// code, and no failed read leaves an answer out of the report.
+    #[tokio::test]
+    async fn every_answer_is_listed_or_the_report_fails() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Answered matter",
+                "answers-lawyer@example.test",
+            )
+            .await;
+            let lawyer = session.person_id.unwrap();
+            let notation =
+                store::test_support::seed_project_notation(&db, project.id, lawyer, None).await;
+            let question = store::questions::find_or_create(
+                &db,
+                &store::questions::NewQuestion::new("custom_text", "What terms apply?", "string"),
+            )
+            .await
+            .unwrap();
+            let answer = store::answers::NewAnswer::new(
+                question.id,
+                lawyer,
+                store::answers::primitive("Synthetic terms"),
+            );
+            store::answers::record(&db, &answer.in_notation(notation, "custom_text__terms"))
+                .await
+                .unwrap();
+            sqlx::query("UPDATE answer SET state_name=NULL")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let read = |state: ApiState| {
+                list(
+                    State(state),
+                    LawyerSession(session.clone()),
+                    Path(project.id),
+                    Query(Selection { notation: None }),
+                )
+            };
+            let report = read(state.clone()).await.unwrap().0;
+            assert_eq!(report.rows.len(), 1);
+            assert_eq!(report.rows[0].question_code, "custom_text");
+            assert_eq!(report.rows[0].answer.as_deref(), Some("Synthetic terms"));
+
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let mut state = state.clone();
+                state.application_store = db;
+                let read = read(state);
+                Box::pin(async move { read.await.is_err() })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+        })
+        .await;
+    }
+}

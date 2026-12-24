@@ -28,6 +28,7 @@ use std::process::ExitCode;
 use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
 use comfy_table::{presets::UTF8_FULL, ContentArrangement, Table};
+use futures::future::{BoxFuture, FutureExt as _};
 use model::document_pointers::{DocumentPointer, Folder};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -189,13 +190,20 @@ pub async fn seed_directory(
     .await
 }
 
+/// The model a seed file's name selects.
+fn seed_model(path: &Path) -> Result<model::seed::SeedModel> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    model::seed::SeedModel::parse(&stem).with_context(|| {
+        format!(
+            "seed file {} is not a supported `navigator site import` model",
+            path.display()
+        )
+    })
+}
+
 fn seed_documents_in(dir: &Path) -> Result<Vec<(model::seed::SeedModel, std::path::PathBuf)>> {
     let mut documents = Vec::new();
-    let entries =
-        std::fs::read_dir(dir).with_context(|| format!("read seed directory {}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.with_context(|| format!("read seed directory {}", dir.display()))?;
-        let path = entry.path();
+    for path in crate::files::list(dir)? {
         if !path.is_file() {
             continue;
         }
@@ -205,17 +213,7 @@ fn seed_documents_in(dir: &Path) -> Result<Vec<(model::seed::SeedModel, std::pat
         if !matches!(ext, "yaml" | "yml") {
             continue;
         }
-        let stem = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .ok_or_else(|| anyhow!("seed file {} has no UTF-8 stem", path.display()))?;
-        let model = model::seed::SeedModel::parse(stem).with_context(|| {
-            format!(
-                "seed file {} is not a supported `navigator site import` model",
-                path.display()
-            )
-        })?;
-        documents.push((model, path));
+        documents.push((seed_model(&path)?, path));
     }
     documents.sort_by(|(left_model, left_path), (right_model, right_path)| {
         let left = model::seed::SeedModel::ALL
@@ -733,17 +731,18 @@ where
     F: FnMut(u32) -> Fut,
     Fut: std::future::Future<Output = AttemptOutcome<T>>,
 {
-    for attempt_number in 1..=attempts {
+    let mut attempt_number = 1;
+    loop {
         match attempt(attempt_number).await {
             AttemptOutcome::Done(value) => return Ok(value),
             AttemptOutcome::Terminal(error) => return Err(error),
-            AttemptOutcome::Transient(error) if attempt_number == attempts => {
+            AttemptOutcome::Transient(error) if attempt_number >= attempts => {
                 return Err(error);
             }
             AttemptOutcome::Transient(_) => tokio::time::sleep(delay * attempt_number).await,
         }
+        attempt_number += 1;
     }
-    unreachable!("the final attempt either returns or errors");
 }
 
 /// Waits one request makes on `429` answers before it gives up. The site
@@ -948,8 +947,8 @@ async fn mint_actions_ci_token(base: &str, mint_path: &str) -> Result<CiSeedToke
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    mint_ci_token(&client, base, mint_path, || {
-        actions_oidc_token(&client, base)
+    mint_ci_token(&client, base, mint_path, &mut || {
+        actions_oidc_token(&client, base).boxed()
     })
     .await
 }
@@ -957,16 +956,12 @@ async fn mint_actions_ci_token(base: &str, mint_path: &str) -> Result<CiSeedToke
 /// Exchange a job's token. A failed response can arrive after Navigator has
 /// spent the token, so each retry must start with a fresh issuance. Forgejo
 /// can return identical JWTs within a second, even for different jobs.
-async fn mint_ci_token<F, Fut>(
+async fn mint_ci_token<'a>(
     client: &reqwest::Client,
     base: &str,
     mint_path: &str,
-    mut issue: F,
-) -> Result<CiSeedTokenResponse>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<String>>,
-{
+    issue: &mut (dyn FnMut() -> BoxFuture<'a, Result<String>> + Send + 'a),
+) -> Result<CiSeedTokenResponse> {
     let mut submitted = Vec::new();
     let mut failure = None;
     for attempt in 1..=GATE_MINT_ATTEMPTS {
@@ -1856,7 +1851,8 @@ impl DocumentClient {
             self.base, self.project_id
         );
         let started = std::time::Instant::now();
-        for attempt in 1..=INTEGRITY_ATTEMPTS {
+        let mut attempt = 1;
+        loop {
             let failure;
             let mut request = self
                 .client
@@ -1900,8 +1896,8 @@ impl DocumentClient {
                 ));
             }
             tokio::time::sleep(INTEGRITY_RETRY_DELAY * attempt).await;
+            attempt += 1;
         }
-        unreachable!("the final attempt returns")
     }
 
     /// Send one JSON request to a door under `/app/api/projects/{id}/` and
@@ -3028,8 +3024,7 @@ async fn document_upload_from(
         };
         let host = host.or_else(|| landing.as_ref().and_then(|(_, host)| host.as_deref()));
         validate_streaming_upload_size(document_file_size(&target.file)?)?;
-        let bytes = std::fs::read(&target.file)
-            .with_context(|| format!("read {}", target.file.display()))?;
+        let bytes = crate::files::read(&target.file)?;
         let client = DocumentClient::connect(host, project_code).await?;
         file_upload_target(
             &client,
@@ -3095,9 +3090,7 @@ async fn file_upload_target(
     });
     let mut pointer = client
         .upload_bytes_with_details(
-            file.file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| anyhow!("file path has no UTF-8 filename"))?,
+            crate::files::name(file)?,
             bytes,
             kind,
             visibility,
@@ -3134,11 +3127,7 @@ async fn file_upload_target(
         .as_deref()
         == Some(project_code)
     {
-        let filename = file
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| anyhow!("file path has no filename"))?;
+        let filename = crate::files::name(file)?;
         let document_slug = slug.unwrap_or(filename);
         let pointer_path =
             crate::document_sync::write_uploaded_pointer(root, document_slug, &pointer)?;
@@ -3185,9 +3174,12 @@ pub async fn document_upload_directory(
         transcript_quality,
         execution,
         folder,
-        |base| async move {
-            eprintln!("Session expired; pausing the batch for sign-in once.");
-            resumes_after(crate::login::run_login(&base, false).await)
+        &|base| {
+            async move {
+                eprintln!("Session expired; pausing the batch for sign-in once.");
+                resumes_after(crate::login::run_login(&base, false).await)
+            }
+            .boxed()
         },
     )
     .await
@@ -3202,7 +3194,7 @@ fn resumes_after(sign_in: ExitCode) -> Result<()> {
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-async fn document_upload_directory_from<F, Fut>(
+async fn document_upload_directory_from(
     root: &Path,
     host: Option<&str>,
     project_code: &str,
@@ -3214,12 +3206,8 @@ async fn document_upload_directory_from<F, Fut>(
     transcript_quality: Option<&str>,
     execution: &DocumentExecution,
     folder: Option<model::document_pointers::Folder>,
-    mut login: F,
-) -> ExitCode
-where
-    F: FnMut(String) -> Fut,
-    Fut: std::future::Future<Output = Result<()>>,
-{
+    login: &(dyn Fn(String) -> BoxFuture<'static, Result<()>> + Sync),
+) -> ExitCode {
     run(async {
         let dir = if dir.is_absolute() {
             dir.to_path_buf()
@@ -3238,11 +3226,7 @@ where
         for file in files {
             let prepared = (|| -> Result<_> {
                 let mut target = crate::upload_slug::resolve(root, project_code, &file, None)?;
-                let filename = target
-                    .file
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or_else(|| anyhow!("file path has no UTF-8 filename"))?;
+                let filename = crate::files::name(&target.file)?;
                 let slug = target.slug.get_or_insert_with(|| filename.to_string());
                 // The upload door trims an explicit slug. Detect identities on that same spelling.
                 if target.notice.is_some() && slug.trim() != slug {
@@ -3253,8 +3237,7 @@ where
                 *slug = slug.trim().to_string();
                 model::documents::validate_document_slug(filename, slug)?;
                 validate_streaming_upload_size(document_file_size(&target.file)?)?;
-                let bytes = std::fs::read(&target.file)
-                    .with_context(|| format!("read {}", target.file.display()))?;
+                let bytes = crate::files::read(&target.file)?;
                 Ok((target, bytes))
             })();
             let (target, bytes) = match prepared {
@@ -3896,11 +3879,10 @@ fn retirement_pointer(
     let slug = selected.slug.as_deref().context("document has no slug")?;
     crate::document_sync::ensure_documents_tree_is_safe(&root.join("blobs"))?;
     let mut matched = None;
-    for path in crate::document_read::discover_pointers(root)? {
-        let path = root.join(path);
-        let Some(pointer) = crate::document_sync::read_pointer(&path)? else {
-            continue;
-        };
+    for crate::document_sync::CommittedPointer {
+        relative, pointer, ..
+    } in crate::document_sync::committed_pointers(root, |_| true)?
+    {
         if documents.iter().any(|row| {
             row.slug.as_deref() == Some(slug) && row.id == pointer.current_version.asset_id
         }) {
@@ -3908,7 +3890,7 @@ fn retirement_pointer(
                 matched.is_none(),
                 "more than one Pointer names the chain at {slug}"
             );
-            matched = Some(path);
+            matched = Some(root.join(relative));
         }
     }
     Ok(matched)
@@ -4213,19 +4195,25 @@ fn rename_local_file(source: &Path, target: &Path) -> Result<()> {
     }
     // POSIX rename can treat two spellings of the same directory entry as a no-op.
     let scratch = tempfile::tempdir_in(source.parent().context("source has no parent")?)?;
+    std::fs::rename(source, scratch.path().join("move"))?;
+    publish_staged(scratch, target, source)
+}
+
+/// Give the file staged in `scratch` its new spelling, or put it back as
+/// `source`. When neither works the file stays where the error says.
+fn publish_staged(scratch: tempfile::TempDir, target: &Path, source: &Path) -> Result<()> {
     let staged = scratch.path().join("move");
-    std::fs::rename(source, &staged)?;
-    if let Err(error) = std::fs::rename(&staged, target) {
-        if let Err(restore) = std::fs::rename(&staged, source) {
-            let retained = scratch.keep().join("move");
-            return Err(anyhow!(
-                "{error}; could not restore the source: {restore}; retained {}",
-                retained.display()
-            ));
-        }
-        return Err(error.into());
+    let Err(error) = std::fs::rename(&staged, target) else {
+        return Ok(());
+    };
+    if let Err(restore) = std::fs::rename(&staged, source) {
+        let retained = scratch.keep().join("move");
+        return Err(anyhow!(
+            "{error}; could not restore the source: {restore}; retained {}",
+            retained.display()
+        ));
     }
-    Ok(())
+    Err(error.into())
 }
 
 /// Refuse local destinations before the live Document Identity changes.
@@ -4313,7 +4301,7 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
         ));
     }
     let parent = target.parent().context("target pointer has no parent")?;
-    std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    crate::files::create_dir_all(parent)?;
     let rewritten = pointer_update
         .as_ref()
         .map(|pointer| -> Result<_> {
@@ -4326,10 +4314,7 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
         .transpose()?;
     let moved_bytes = source_bytes.is_file() && !same_placement;
     if moved_bytes {
-        if let Some(parent) = target_bytes.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("create {}", parent.display()))?;
-        }
+        crate::files::create_parent(&target_bytes)?;
         rename_local_file(&source_bytes, &target_bytes)
             .with_context(|| format!("move {source_bytes_relative} to {target_bytes_relative}"))?;
     }
@@ -4536,8 +4521,7 @@ pub async fn mail_file(
             .join(crate::document_sync::POINTER_DIRECTORY)
             .join("mail")
             .join(message.to_string());
-        std::fs::create_dir_all(&blobs_dir)
-            .with_context(|| format!("create {}", blobs_dir.display()))?;
+        crate::files::create_dir_all(&blobs_dir)?;
         for (index, pointer) in response.filed.iter().enumerate() {
             let path = blobs_dir.join(format!("{index}.yml"));
             crate::document_sync::write_pointer_atomically(&path, &pointer.to_yaml()?)?;
@@ -4554,7 +4538,7 @@ fn git_head_commit_sha(dir: &Path) -> Result<String> {
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["rev-parse", "HEAD"])
+        .args(["rev-parse", "--verify", "HEAD"])
         .output()
         .with_context(|| format!("run git rev-parse HEAD in {}", dir.display()))?;
     if !output.status.success() {
@@ -4564,15 +4548,7 @@ fn git_head_commit_sha(dir: &Path) -> Result<String> {
             first_line(&String::from_utf8_lossy(&output.stderr))
         ));
     }
-    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if sha.is_empty() {
-        return Err(anyhow!(
-            "git rev-parse HEAD in {} returned no commit — is this a git repository with a \
-             committed HEAD?",
-            dir.display()
-        ));
-    }
-    Ok(sha)
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 /// `git archive --format=zip` in `dir` — the tree at the verified commit, with
@@ -4691,10 +4667,7 @@ pub async fn matter_delete(host: Option<&str>, project_code: &str, dry_run: bool
             dry_run || stdin.is_terminal(),
             "Project deletion requires an interactive terminal. Use --dry-run to preview."
         );
-        delete_pitch(host, project_code, dry_run, || {
-            read_answer(&mut stdin.lock())
-        })
-        .await
+        delete_pitch(host, project_code, dry_run, &mut stdin.lock()).await
     })
     .await
 }
@@ -4717,7 +4690,7 @@ async fn delete_pitch(
     host: Option<&str>,
     project_code: &str,
     dry_run: bool,
-    confirm: impl FnOnce() -> Result<String>,
+    input: &mut dyn std::io::BufRead,
 ) -> Result<()> {
     let (base, token) = resolve(host)?;
     let id = visible_projects_on(&base, &token)
@@ -4748,7 +4721,7 @@ async fn delete_pitch(
         preview.code
     );
     std::io::stdout().flush()?;
-    let answer = confirm()?;
+    let answer = read_answer(input)?;
     anyhow::ensure!(
         answer.trim_end_matches(['\r', '\n']) == preview.code,
         "Project deletion cancelled."
@@ -6007,7 +5980,7 @@ pub async fn notation_list(host: Option<&str>, project_code: &str, json: bool) -
         if json {
             println!("{}", serde_json::to_string_pretty(&rows)?);
         } else {
-            print_notation_board(&rows);
+            println!("{}", notation_board(&rows));
         }
         Ok(())
     })
@@ -6063,7 +6036,7 @@ pub async fn project_notations(
         if json {
             println!("{}", serde_json::to_string_pretty(&rows)?);
         } else {
-            print_notation_board(&rows);
+            println!("{}", notation_board(&rows));
         }
         let now = chrono::Utc::now();
         let stale = rows.iter().any(|row| {
@@ -7070,7 +7043,7 @@ pub async fn notation_rows(
     fetch_notation_board(host, project_code).await
 }
 
-fn print_notation_board(rows: &[ProjectNotationRow]) {
+fn notation_board(rows: &[ProjectNotationRow]) -> Table {
     let mut states = Vec::new();
     for row in rows {
         for state in &row.workflow_states {
@@ -7140,7 +7113,7 @@ fn print_notation_board(rows: &[ProjectNotationRow]) {
         cells.push(row.end_state.clone().unwrap_or_else(|| "—".to_string()));
         table.add_row(cells);
     }
-    println!("{table}");
+    table
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -7498,7 +7471,7 @@ pub async fn notation_document(host: Option<&str>, notation_id: Uuid, out: &Path
             notation_id,
         )
         .await?;
-        std::fs::write(out, &bytes).with_context(|| format!("write {}", out.display()))?;
+        crate::files::write(out, &bytes)?;
         println!(
             "{} {} ({} bytes)",
             palette::dim("wrote the filled packet to"),
@@ -7917,7 +7890,8 @@ async fn fetch_project_list_with(
     attempts: u32,
     delay: std::time::Duration,
 ) -> Result<String> {
-    for attempt in 1..=attempts {
+    let mut attempt = 1;
+    loop {
         let failure;
         let mut transport_error = None;
         let request = client
@@ -7946,19 +7920,17 @@ async fn fetch_project_list_with(
                 retryable
             }
         };
-        if !retryable || attempt == attempts {
-            if let Some(error) = transport_error {
-                if error.is_connect() || error.is_timeout() {
-                    return Err(unreachable_host_error(base, "GET /app/api/projects", error));
-                }
+        if !retryable || attempt >= attempts {
+            if let Some(error) = transport_error.filter(|_| retryable) {
+                return Err(unreachable_host_error(base, "GET /app/api/projects", error));
             }
             return Err(anyhow!(
                 "list projects failed: {failure} (attempt {attempt} of {attempts})"
             ));
         }
         tokio::time::sleep(delay * attempt).await;
+        attempt += 1;
     }
-    unreachable!("the final attempt returns")
 }
 
 /// A host that answers `/app` with 404 serves only client pages. Name the
@@ -8022,6 +7994,7 @@ fn now_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt as _;
     /// A run pinned to a commit is marked stale only when the checkout can
     /// prove its Draft changed; outside a Project checkout nothing is marked,
     /// and a run already marked or with no pin is left as it is.
@@ -8890,7 +8863,7 @@ mod tests {
             &reqwest::Client::new(),
             &base,
             "/auth/ci/forgejo/document-token",
-            || std::future::ready(Ok(issued.next().unwrap().to_owned())),
+            &mut || std::future::ready(Ok(issued.next().unwrap().to_owned())).boxed(),
         )
         .await
         .unwrap();
@@ -8925,9 +8898,9 @@ mod tests {
             &reqwest::Client::new(),
             &navigator.uri(),
             "/auth/ci/forgejo/document-token",
-            || {
+            &mut || {
                 issued += 1;
-                std::future::ready(Ok(format!("synthetic-id-{issued}")))
+                std::future::ready(Ok(format!("synthetic-id-{issued}"))).boxed()
             },
         )
         .await
@@ -8955,7 +8928,7 @@ mod tests {
             &reqwest::Client::new(),
             &navigator.uri(),
             "/auth/ci/forgejo/document-token",
-            || std::future::ready(Ok("synthetic-id".to_owned())),
+            &mut || std::future::ready(Ok("synthetic-id".to_owned())).boxed(),
         )
         .await
         .expect_err("a 403 refusal is never retried");
@@ -8983,9 +8956,9 @@ mod tests {
             &reqwest::Client::new(),
             &navigator.uri(),
             "/auth/ci/forgejo/document-token",
-            || {
+            &mut || {
                 issued += 1;
-                std::future::ready(Ok(format!("synthetic-id-{issued}")))
+                std::future::ready(Ok(format!("synthetic-id-{issued}"))).boxed()
             },
         )
         .await
@@ -9015,7 +8988,7 @@ mod tests {
             &reqwest::Client::new(),
             &navigator.uri(),
             "/auth/ci/forgejo/document-token",
-            || std::future::ready(Ok("synthetic-id".to_owned())),
+            &mut || std::future::ready(Ok("synthetic-id".to_owned())).boxed(),
         )
         .await
         .expect_err("a hung endpoint cannot mint");
@@ -9119,8 +9092,8 @@ mod tests {
             let seed =
                 super::send_seed(&session, "person", "records: []", SeedOptions::default()).await;
             let projects = super::fetch_project_list(&client, &server.uri(), "ci-session").await;
-            let minted = super::mint_ci_token(&client, &server.uri(), "/mint", || {
-                std::future::ready(Ok("synthetic-id".to_owned()))
+            let minted = super::mint_ci_token(&client, &server.uri(), "/mint", &mut || {
+                std::future::ready(Ok("synthetic-id".to_owned())).boxed()
             })
             .await
             .map(|minted| minted.token);
@@ -9296,7 +9269,7 @@ mod tests {
             &client,
             "https://unpublished-brand-host.invalid",
             "/auth/ci/forgejo/document-token",
-            || std::future::ready(Ok("synthetic-id".to_owned())),
+            &mut || std::future::ready(Ok("synthetic-id".to_owned())).boxed(),
         )
         .await
         .expect_err("an .invalid host cannot resolve");
@@ -11242,23 +11215,14 @@ mod tests {
             .mount(&server)
             .await;
 
-        let asked = std::cell::Cell::new(false);
-        let confirm = || {
-            asked.set(true);
-            Ok("another-project\n".into())
-        };
-        let previewed = delete_pitch(Some(&uri), "test-pitch", true, confirm).await;
-        assert!(previewed.is_ok() && !asked.get(), "a dry run asks nothing");
-        let refused = delete_pitch(Some(&uri), "test-pitch", false, confirm).await;
-        assert!(refused.is_err() && asked.get());
-        assert!(delete_pitch(
-            Some(&uri),
-            "test-pitch",
-            false,
-            || Ok("test-pitch\n".into())
-        )
-        .await
-        .is_ok());
+        let mut answers = &b"another-project\ntest-pitch\n"[..];
+        let previewed = delete_pitch(Some(&uri), "test-pitch", true, &mut answers).await;
+        assert!(previewed.is_ok());
+        assert_eq!(answers.len(), 27, "a dry run asks nothing");
+        let refused = delete_pitch(Some(&uri), "test-pitch", false, &mut answers).await;
+        assert!(refused.is_err());
+        let deleted = delete_pitch(Some(&uri), "test-pitch", false, &mut answers).await;
+        assert!(deleted.is_ok() && answers.is_empty());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -14503,7 +14467,7 @@ mod tests {
             None,
             &DocumentExecution::default(),
             None,
-            move |base| {
+            &move |base| {
                 login_count.fetch_add(1, Ordering::SeqCst);
                 async move {
                     if !login_ok {
@@ -14516,6 +14480,7 @@ mod tests {
                     credential.expires_at = super::now_secs() + 3600;
                     credentials::save(&path, &creds)
                 }
+                .boxed()
             },
         )
         .await;
@@ -18243,7 +18208,7 @@ mod tests {
             None,
             &DocumentExecution::default(),
             None,
-            |_| async { Ok(()) },
+            &|_| async { Ok(()) }.boxed(),
         )
         .await;
         assert_ne!(exit, ExitCode::SUCCESS);
@@ -18638,7 +18603,7 @@ mod tests {
                 None,
                 &DocumentExecution::default(),
                 None,
-                |base| async move { Err(anyhow!("{base} needs sign-in")) },
+                &|base| async move { Err(anyhow!("{base} needs sign-in")) }.boxed(),
             )
             .await;
             assert_eq!(exit, ExitCode::from(2));
@@ -18737,7 +18702,7 @@ mod tests {
         async fn a_pitch_that_is_not_visible_is_not_previewed() {
             let (server, _login, _) = site().await;
             let host = server.uri();
-            let error = delete_pitch(Some(&host), "absent", true, || Ok(String::new()))
+            let error = delete_pitch(Some(&host), "absent", true, &mut std::io::empty())
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("no visible matter"), "{error}");
@@ -18850,7 +18815,7 @@ mod tests {
             }];
             mark_checkout_stale_runs(repo.path(), "acme", &mut rows);
             assert!(rows[0].template_stale);
-            print_notation_board(&rows);
+            println!("{}", notation_board(&rows));
 
             // The review verb reads the Project and host from the same checkout.
             let review = "/app/projects/acme/notations/draft";
@@ -19026,6 +18991,418 @@ mod tests {
             let resumed = prefill_from_saved_answers(&client, &base, "t", notation, &saved);
             let error = resumed.await.unwrap_err().to_string();
             assert!(error.contains("did not reach lawyer review"), "{error}");
+        }
+
+        /// A `409` that names no live head, and a completion the server
+        /// refuses for another reason, each report the server's words.
+        #[tokio::test]
+        async fn a_completion_conflict_without_a_head_reports_the_refusal() {
+            let server = MockServer::start().await;
+            let project = Uuid::now_v7();
+            let door = format!("/app/api/projects/{project}/documents/upload-session");
+            let whole = session_json(Uuid::now_v7(), 4, 4);
+            answer(&server, "POST", &door, 201, whole).await;
+            let refusal = json!({ "error": "incomplete" });
+            answer(&server, "POST", &format!("{door}/complete"), 409, refusal).await;
+            let client = DocumentClient::for_check_tests(server.uri(), project);
+            let error = stream_note(&client, Some(&expected_head())).await;
+            assert!(error.contains("completion failed: 409 Conflict"), "{error}");
+        }
+
+        /// A record the site refuses stops the import where it is.
+        #[tokio::test]
+        async fn a_refused_import_reports_what_was_committed() {
+            let (server, _login, _) = site().await;
+            let refusal = json!({ "error": "unknown field" });
+            answer(&server, "POST", "/app/api/seed", 422, refusal).await;
+            let host = server.uri();
+            let records = [json!({ "name": "Sample" })];
+            let error = import_records(Some(&host), "Person", &["name"], &records)
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("unknown field"), "{error:#}");
+            let session = (host, "t".to_owned());
+            let email = "client@example.test";
+            let error = import_person_phone(&session, email, "+17025550100", "mobile", false)
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("unknown field"), "{error:#}");
+        }
+
+        #[test]
+        fn a_refused_session_shows_the_detail_it_has() {
+            let refused = |detail: &str| {
+                SessionRefused {
+                    detail: detail.into(),
+                }
+                .to_string()
+            };
+            let bare = "the deployment refused the session (401 Unauthorized)";
+            assert_eq!(refused(""), bare);
+            assert_eq!(refused("expired"), format!("{bare}: expired"));
+        }
+
+        /// A file the batch cannot read, or a quality its kind does not take,
+        /// leaves the file unfiled and the batch unsuccessful.
+        #[tokio::test]
+        async fn a_directory_upload_files_nothing_it_cannot_prepare() {
+            let (server, _login, project) = site().await;
+            let host = server.uri();
+            let dir = checkout(&host);
+            std::fs::create_dir(dir.path().join("incoming")).unwrap();
+            let file = dir.path().join("incoming/a.txt");
+            std::fs::write(&file, "a").unwrap();
+            let quality = |quality| {
+                let (root, host) = (dir.path(), host.as_str());
+                async move {
+                    document_upload_directory_from(
+                        root,
+                        Some(host),
+                        "acme",
+                        Path::new("incoming"),
+                        "memo",
+                        None,
+                        None,
+                        None,
+                        quality,
+                        &DocumentExecution::default(),
+                        None,
+                        &|_| async { Ok(()) }.boxed(),
+                    )
+                    .await
+                }
+            };
+            assert_eq!(quality(Some("proofread")).await, ExitCode::from(2));
+            crate::files::chmod(&file, 0o000);
+            assert_eq!(quality(None).await, ExitCode::from(2));
+            let documents = format!("/app/api/projects/{project}/documents");
+            let requests = server.received_requests().await.unwrap();
+            assert!(requests
+                .iter()
+                .all(|request| request.url.path() != documents));
+        }
+
+        /// A document the site filed at another visibility than the one asked
+        /// for is still filed.
+        #[tokio::test]
+        async fn an_upload_filed_at_another_visibility_succeeds() {
+            let (server, _login, project) = site().await;
+            let documents = format!("/app/api/projects/{project}/documents");
+            answer(&server, "POST", &documents, 201, pointer_json(b"note")).await;
+            let host = server.uri();
+            let dir = checkout(&host);
+            let exit = document_upload_from(
+                dir.path(),
+                Some(&host),
+                "acme",
+                &dir.path().join("note.txt"),
+                "memo",
+                Some("client"),
+                None,
+                None,
+                None,
+                None,
+                &DocumentExecution::default(),
+                None,
+                false,
+            )
+            .await;
+            assert_eq!(exit, ExitCode::SUCCESS);
+            assert!(dir.path().join("blobs/note.txt.yaml").is_file());
+        }
+
+        /// A transcript needs the site its Project names, and a scan a reader
+        /// can open.
+        #[tokio::test]
+        async fn a_scan_that_cannot_be_read_files_no_transcript() {
+            let (server, _login, project) = site().await;
+            let dir = checkout(&server.uri());
+            let pointer = dir.path().join("blobs/order.pdf.yaml");
+            std::fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+            let mut body = pointer_json(b"not a PDF");
+            std::fs::write(&pointer, serde_yaml::to_string(&body).unwrap()).unwrap();
+            let version = &mut body["current_version"];
+            version["filename"] = "order.pdf".into();
+            version["operative"] = true.into();
+            let asset = version["asset_id"].as_str().unwrap().to_owned();
+            let documents = format!("/app/api/projects/{project}/documents");
+            let revisions = json!({ "kind": "filing", "revisions": [version] });
+            answer(
+                &server,
+                "GET",
+                &format!("{documents}/revisions"),
+                200,
+                revisions,
+            )
+            .await;
+            let download = format!("/app/projects/acme/documents/{asset}/download");
+            Mock::given(method("GET"))
+                .and(path(&download))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(b"not a PDF".to_vec()))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let transcribe = || document_transcribe_from(dir.path(), &pointer, None);
+            assert_eq!(transcribe().await, ExitCode::from(2));
+            let manifest = dir.path().join("navigator.yaml");
+            std::fs::write(manifest, "project:\n  name: acme\n").unwrap();
+            assert_eq!(transcribe().await, ExitCode::from(2));
+            let requests = server.received_requests().await.unwrap();
+            assert!(requests.iter().all(|request| request.method == "GET"));
+        }
+
+        /// A live reslug needs the Pointer it starts from.
+        #[tokio::test]
+        async fn a_reslug_without_its_source_pointer_is_refused_locally() {
+            let client = DocumentClient::for_check_tests(CLOSED, Uuid::now_v7());
+            let dir = tempfile::tempdir().unwrap();
+            let error = verify_reslug_source(dir.path(), &client, "a.pdf", "b.pdf")
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("land the source Pointer"),
+                "{error}"
+            );
+        }
+
+        /// The live chain is already retired, so the error names the Pointer
+        /// that still has to go.
+        #[tokio::test]
+        async fn a_retired_document_names_the_pointer_it_could_not_remove() {
+            let (server, _login, project) = site().await;
+            let dir = checkout(&server.uri());
+            let pointer = dir.path().join("blobs/a.pdf.yaml");
+            std::fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+            std::fs::write(&pointer, SIBLING_POINTER).unwrap();
+            let asset = "0190a0a0-0000-7000-8000-000000000001";
+            let documents = format!("/app/api/projects/{project}/documents");
+            let row = json!({
+                "id": asset, "slug": "a.pdf", "kind": "memo", "visibility": "internal",
+                "byte_size": 5, "sha256_hex": "", "inserted_at": "2026-01-01T00:00:00Z"
+            });
+            answer(&server, "GET", &documents, 200, json!([row])).await;
+            let retired = json!({ "changed": true });
+            answer(
+                &server,
+                "POST",
+                &format!("{documents}/{asset}/delete"),
+                200,
+                retired,
+            )
+            .await;
+            let client = DocumentClient::for_check_tests(server.uri(), project);
+            let blobs = dir.path().join("blobs");
+            crate::files::chmod(&blobs, 0o500);
+            let id = asset.parse().unwrap();
+            let error = retire_document(&client, id, false, true, Some(dir.path()))
+                .await
+                .unwrap_err();
+            crate::files::chmod(&blobs, 0o700);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "live chain retired; remove the Pointer at {}",
+                    pointer.display()
+                )
+            );
+        }
+
+        /// Either half of a local move that fails leaves both files where the
+        /// Pointer still finds them.
+        #[test]
+        fn a_local_move_into_a_locked_folder_restores_the_pair() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            for folder in ["blobs", "documents"] {
+                std::fs::create_dir(root.join(folder)).unwrap();
+            }
+            let pointer = root.join("blobs/a.pdf.yaml");
+            std::fs::write(&pointer, "not a pointer").unwrap();
+            let bytes = root.join("documents/a.pdf");
+            std::fs::write(&bytes, "a").unwrap();
+            for (locked, moving) in [
+                ("documents", "move documents/a.pdf to documents/b.pdf"),
+                ("blobs", "move blobs/a.pdf.yaml to blobs/b.pdf.yaml"),
+            ] {
+                crate::files::chmod(&root.join(locked), 0o500);
+                let error = move_local_pointer(root, "a.pdf", "b.pdf").unwrap_err();
+                crate::files::chmod(&root.join(locked), 0o700);
+                assert_eq!(error.to_string(), moving);
+                assert!(pointer.is_file() && bytes.is_file());
+            }
+        }
+
+        /// A respelled file that cannot take its new name goes back to its
+        /// old one, or is kept where the error says.
+        #[test]
+        fn a_respelled_file_is_never_lost() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("Note.pdf");
+            let absent = dir.path().join("absent/note.pdf");
+            let staged = || {
+                let scratch = tempfile::tempdir_in(dir.path()).unwrap();
+                std::fs::write(scratch.path().join("move"), "note").unwrap();
+                scratch
+            };
+            assert!(publish_staged(staged(), &absent, &source).is_err());
+            assert_eq!(std::fs::read(&source).unwrap(), b"note");
+            let scratch = staged();
+            let retained = scratch.path().join("move");
+            let error = publish_staged(scratch, &absent, &absent).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .ends_with(&format!("retained {}", retained.display())),
+                "{error}"
+            );
+            assert_eq!(std::fs::read(&retained).unwrap(), b"note");
+            let renamed = dir.path().join("note.txt");
+            publish_staged(staged(), &renamed, &absent).unwrap();
+            assert_eq!(std::fs::read(&renamed).unwrap(), b"note");
+        }
+
+        /// An envelope verb without `--host` needs the checkout to name both
+        /// its site and its Project.
+        #[tokio::test]
+        async fn an_envelope_verb_needs_a_site() {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(envelope_target(dir.path(), None).is_none());
+            let manifest = dir.path().join("navigator.yaml");
+            std::fs::write(&manifest, "project:\n  name: acme\n").unwrap();
+            assert!(envelope_target(dir.path(), None).is_none());
+            std::fs::write(&manifest, "project:\n  name: acme\n  host: a.example\n").unwrap();
+            assert_eq!(
+                envelope_target(dir.path(), None),
+                Some(("a.example".into(), Some("acme".into())))
+            );
+            assert_eq!(
+                notation_envelope_placements(None, Uuid::nil(), false).await,
+                ExitCode::from(2)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_draft_the_site_never_received_names_the_request() {
+            let _login = CredentialsEnv::new(CLOSED);
+            let error = create_notation_draft(Some(CLOSED), "acme", "letter", "letter", "Text.")
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("POST {CLOSED}/app/projects/acme/notations/draft")
+            );
+        }
+
+        /// A state the workflow never enters shows a dash, not an empty dot.
+        #[test]
+        fn a_board_marks_a_state_the_workflow_does_not_have() {
+            let row = |template: &str, state: &str| ProjectNotationRow {
+                template_code: template.into(),
+                notation_id: Some(Uuid::nil().to_string()),
+                workflow_states: vec![state.into()],
+                current_state: Some(state.into()),
+                ..ProjectNotationRow::default()
+            };
+            let board = notation_board(&[row("letter", "drafted"), row("deed", "recorded")]);
+            let cells: Vec<Vec<String>> = board
+                .row_iter()
+                .map(|row| {
+                    let cells = row.cell_iter().take(2);
+                    cells.map(|cell| cell.content().trim().to_owned()).collect()
+                })
+                .collect();
+            assert_eq!(cells, [["●", "—"], ["—", "●"]]);
+        }
+
+        /// An answer the workflow wrote itself has no author.
+        #[tokio::test]
+        async fn an_answer_without_an_author_prints() {
+            let (server, _login, _) = site().await;
+            let notation = Uuid::now_v7();
+            let answers = json!([{
+                "id": Uuid::now_v7(), "question_id": Uuid::now_v7(), "state_name": null,
+                "value": "Nevada", "source": "workflow", "authored_by_person_id": null
+            }]);
+            let at = format!("/app/api/notations/{notation}/answers");
+            answer(&server, "GET", &at, 200, answers).await;
+            let host = server.uri();
+            assert_eq!(
+                notation_answers(Some(&host), notation, false, None).await,
+                ExitCode::SUCCESS
+            );
+        }
+
+        /// A saved answer the question cannot take stops the prefill, and the
+        /// Notation it opened stays to be resumed.
+        #[tokio::test]
+        async fn a_saved_answer_of_the_wrong_shape_stops_the_prefill() {
+            let (server, _login, project) = site().await;
+            let notation = Uuid::now_v7();
+            let door = format!("/app/api/projects/{project}/notations");
+            answer(
+                &server,
+                "POST",
+                &door,
+                201,
+                json!({ "notation_id": notation }),
+            )
+            .await;
+            let step = format!("/app/lawyer/notations/{notation}/step");
+            let question = json!({ "state": "intake", "complete": false, "question": {
+                "code": "people__heirs", "prompt": "Who?", "answer_type": "people_list"
+            }});
+            answer(&server, "GET", &step, 200, question).await;
+            let dir = tempfile::tempdir().unwrap();
+            let answers = dir.path().join("answers.yaml");
+            std::fs::write(&answers, "people__heirs: 7\n").unwrap();
+            let host = server.uri();
+            let saved = crate::answers_file::load_answers_file(&answers).unwrap();
+            let client = reqwest::Client::new();
+            let error = prefill_from_saved_answers(&client, &host, "t", notation, &saved)
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "read saved answer for `people__heirs`");
+            let exit = notation_create_on_project(
+                Some(&host),
+                "catalog__letter",
+                "client@example.test",
+                "acme",
+                Some(&answers),
+            )
+            .await;
+            assert_eq!(exit, ExitCode::from(2));
+            let requests = server.received_requests().await.unwrap();
+            assert!(requests
+                .iter()
+                .all(|request| request.method == "GET" || request.url.path() == door));
+        }
+
+        /// Finishing the setup of a code that is taken points at the command
+        /// that finishes an existing Project.
+        #[tokio::test]
+        async fn opening_a_project_under_a_taken_code_creates_nothing() {
+            let (server, _login, _) = site().await;
+            let host = server.uri();
+            let dir = tempfile::tempdir().unwrap();
+            let exit = projects_create_with_checkout(
+                Some(&host),
+                "Acme",
+                "acme",
+                "Sample",
+                "client@example.test",
+                Some("Acme LLC"),
+                None,
+                None,
+                true,
+                None,
+                None,
+                None,
+                crate::projects::setup::WorkspaceMode::Finish(Some(dir.path())),
+            )
+            .await;
+            assert_eq!(exit, ExitCode::from(2));
+            let requests = server.received_requests().await.unwrap();
+            assert!(requests.iter().all(|request| request.method == "GET"));
         }
 
         #[tokio::test]

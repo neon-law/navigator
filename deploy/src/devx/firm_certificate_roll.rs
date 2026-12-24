@@ -122,12 +122,11 @@ impl Cluster for KubectlCluster<'_> {
             .stdin(std::process::Stdio::piped())
             .spawn()
             .context("run kubectl apply")?;
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| anyhow!("kubectl apply has no stdin"))?
-            .write_all(document.as_bytes())
-            .context("write the Firm certificate to kubectl apply")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(document.as_bytes())
+                .context("write the Firm certificate to kubectl apply")?;
+        }
         let status = child.wait().context("wait for kubectl apply")?;
         ensure!(
             status.success(),
@@ -545,10 +544,20 @@ mod tests {
         /// How long each TLS check takes, capped by the limit it is given.
         tls_cost: Duration,
         spent: Duration,
+        /// The call this cluster refuses.
+        refused: Option<&'static str>,
+    }
+
+    impl FakeCluster {
+        fn admit(&self, call: &str) -> Result<()> {
+            ensure!(self.refused != Some(call), "{call} refused");
+            Ok(())
+        }
     }
 
     impl Cluster for FakeCluster {
         fn get_json(&mut self, kind: &str, name: &str) -> Result<Option<serde_json::Value>> {
+            self.admit("get")?;
             let key = (kind.to_string(), name.to_string());
             let Some(object) = self.objects.get_mut(&key) else {
                 return Ok(None);
@@ -562,6 +571,7 @@ mod tests {
         }
 
         fn list_names(&mut self, kind: &str) -> Result<Vec<String>> {
+            self.admit("list")?;
             Ok(self
                 .objects
                 .keys()
@@ -587,6 +597,7 @@ mod tests {
         }
 
         fn annotate_ingress(&mut self, ingress: &str, key: &str, value: &str) -> Result<()> {
+            self.admit("annotate")?;
             self.log.push(format!("annotate {value}"));
             let object = self
                 .objects
@@ -1007,47 +1018,23 @@ mod tests {
         assert!(unread.to_string().contains("read"), "{unread}");
     }
 
-    struct FailingCluster {
-        fail_list: bool,
-    }
-
-    impl Cluster for FailingCluster {
-        fn get_json(&mut self, kind: &str, _name: &str) -> Result<Option<serde_json::Value>> {
-            if kind == "managedcertificate" && !self.fail_list {
-                anyhow::bail!("cluster unavailable");
-            }
-            Ok(None)
-        }
-        fn list_names(&mut self, _kind: &str) -> Result<Vec<String>> {
-            anyhow::bail!("list unavailable");
-        }
-        fn apply(&mut self, _document: &str) -> Result<()> {
-            Ok(())
-        }
-        fn delete(&mut self, _kind: &str, _name: &str) -> Result<()> {
-            Ok(())
-        }
-        fn annotate_ingress(&mut self, _ingress: &str, _key: &str, _value: &str) -> Result<()> {
-            Ok(())
-        }
-        fn tls_trusted(&mut self, _host: &str, _max: Duration) -> bool {
-            false
-        }
-        fn sleep(&mut self, _duration: Duration) {}
-        fn elapsed(&self) -> Duration {
-            Duration::ZERO
-        }
-    }
-
     #[test]
     fn a_cluster_read_failure_stops_the_roll_before_it_writes() {
-        let mut failing = FailingCluster { fail_list: false };
+        let mut failing = FakeCluster {
+            refused: Some("get"),
+            ..FakeCluster::default()
+        };
         let error = begin_with(&mut failing, NAMESPACE, &hosts(&["a.test"]), false)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("cluster unavailable"), "{error}");
+        assert!(error.contains("get refused"), "{error}");
 
-        let mut failing = FailingCluster { fail_list: true };
+        assert!(failing.log.is_empty());
+
+        let mut failing = FakeCluster {
+            refused: Some("list"),
+            ..FakeCluster::default()
+        };
         let error = finish_with(
             &mut failing,
             &hosts(&["a.test"]),
@@ -1057,7 +1044,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("list unavailable"), "{error}");
+        assert!(error.contains("list refused"), "{error}");
     }
 
     #[test]
@@ -1182,7 +1169,7 @@ mod tests {
     /// call, and fails while a `fail` marker exists.
     struct FakeKubectl {
         dir: tempfile::TempDir,
-        previous_path: Option<std::ffi::OsString>,
+        _restore: crate::test_env::RestoreEnv,
         _lock: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -1210,15 +1197,16 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
             std::fs::write(dir.path().join("names"), "").unwrap();
-            let previous_path = std::env::var_os("PATH");
-            let inherited = previous_path
+            let restore = crate::test_env::RestoreEnv::of(["PATH"]);
+            let path = std::env::var_os("PATH");
+            let inherited = path
                 .as_deref()
                 .map(std::ffi::OsStr::to_string_lossy)
                 .unwrap_or_default();
             std::env::set_var("PATH", format!("{}:{inherited}", dir.path().display()));
             Self {
                 dir,
-                previous_path,
+                _restore: restore,
                 _lock: lock,
             }
         }
@@ -1246,15 +1234,6 @@ mod tests {
 
         fn read(&self, file: &str) -> String {
             std::fs::read_to_string(self.dir.path().join(file)).unwrap_or_default()
-        }
-    }
-
-    impl Drop for FakeKubectl {
-        fn drop(&mut self) {
-            match &self.previous_path {
-                Some(path) => std::env::set_var("PATH", path),
-                None => std::env::remove_var("PATH"),
-            }
         }
     }
 
@@ -1437,7 +1416,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&gcloud, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let previous = std::env::var_os("KUBECONFIG");
+        let previous = crate::test_env::RestoreEnv::of(["KUBECONFIG"]);
         let tree =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deployment-tree");
         let loaded =
@@ -1468,10 +1447,7 @@ mod tests {
         kubectl.object("managedcertificate", &target, &certificate(&target, &hosts));
         pre_roll().expect("already serving");
 
-        match previous {
-            Some(value) => std::env::set_var("KUBECONFIG", value),
-            None => std::env::remove_var("KUBECONFIG"),
-        }
+        drop(previous);
         let log = kubectl.read("log");
         assert_eq!(log.matches("get-credentials").count(), 3, "{log}");
         assert!(!log.contains(" apply "), "{log}");
@@ -1491,5 +1467,87 @@ mod tests {
         let domains = |names: &[&str]| names.iter().map(ToString::to_string).collect();
         assert!(issued_for(&active, &domains(&["www.example.test"])).unwrap());
         assert!(!issued_for(&active, &domains(&["www.example.test", "new.example.test"])).unwrap());
+    }
+
+    /// The replaced certificate survives an Ingress that would not detach it.
+    #[test]
+    fn a_refused_detach_deletes_nothing() {
+        let desired = hosts(&["a.test"]);
+        let target = name(&["a.test"]);
+        let mut fake = cluster("navigator-firm", &["old.test"]);
+        fake.statuses
+            .insert(target, VecDeque::from([active(&["a.test"])]));
+        let roll = begin_with(&mut fake, NAMESPACE, &desired, false).unwrap();
+        fake.refused = Some("annotate");
+        fake.log.clear();
+        let error = finish_with(&mut fake, &desired, &roll, HOUR, false).unwrap_err();
+        assert_eq!(error.to_string(), "annotate refused");
+        assert!(fake.log.is_empty(), "{:?}", fake.log);
+    }
+
+    #[test]
+    fn a_rendered_ingress_that_cannot_be_rewritten_stops_the_roll() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(INGRESS_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!("    {MANAGED_CERTIFICATES_ANNOTATION}: navigator-firm-new\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let roll = Roll::Issuing {
+            keep: hosts(&["navigator-firm"]),
+        };
+        let error = keep_attached(root.path(), "navigator-firm-new", &roll).unwrap_err();
+        assert_eq!(error.to_string(), format!("write {}", path.display()));
+    }
+
+    /// A host without `kubectl` names the call it could not make.
+    #[test]
+    fn a_missing_kubectl_names_the_call() {
+        let _kubectl = FakeKubectl::install();
+        std::env::set_var("PATH", "/nonexistent");
+        let cfg = ship_config();
+        let mut cluster = live_cluster(&cfg);
+        assert_eq!(
+            cluster
+                .delete("managedcertificate", "example")
+                .unwrap_err()
+                .to_string(),
+            "run kubectl delete managedcertificate example"
+        );
+        assert_eq!(
+            cluster
+                .list_names("managedcertificate")
+                .unwrap_err()
+                .to_string(),
+            "run kubectl get managedcertificate"
+        );
+    }
+
+    #[test]
+    fn a_pre_roll_stops_on_a_row_it_cannot_ship_or_a_cluster_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tree = crate::test_env::unshippable_tree();
+        let pre_roll = |tree: &Path| {
+            pre_roll_for_deployment("example-deployment", Some(tree), None, 1, false)
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            pre_roll(tree.path()),
+            "resolve ShipConfig for deployment example-deployment"
+        );
+        let kubectl = FakeKubectl::install();
+        let gcloud = kubectl.dir.path().join("gcloud");
+        std::fs::write(&gcloud, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&gcloud, std::fs::Permissions::from_mode(0o755)).unwrap();
+        kubectl.fail();
+        let shippable =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deployment-tree");
+        assert!(pre_roll(&shippable).contains("example failure"));
+        assert_eq!(kubectl.read("applied"), "");
     }
 }

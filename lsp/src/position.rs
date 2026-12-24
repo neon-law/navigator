@@ -103,6 +103,11 @@ mod tests {
     }
 
     #[test]
+    fn an_offset_past_the_text_is_its_end() {
+        assert_eq!(byte_to_position("one\ntwo", 99), Position::new(1, 3));
+    }
+
+    #[test]
     fn range_to_lsp_range_converts_both_ends() {
         let text = "first\nsecond\n";
         let r = range_to_lsp_range(text, &(6..12));

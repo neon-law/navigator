@@ -184,6 +184,10 @@ mod tests {
                 None,
             )
             .await;
+            let unread = store::templates::list_for_project(&db, matter.id)
+                .await
+                .unwrap()
+                .remove(0);
             let storage: Arc<dyn cloud::StorageService> =
                 Arc::new(store::test_support::MemoryStorage::default());
             let usage = || {
@@ -198,6 +202,54 @@ mod tests {
             let read = usage().await.unwrap();
             assert_eq!(read.unreadable_templates, 1);
             assert!(read.versions.is_empty());
+
+            // A run counts only when its Template reads, belongs to the matter's own Firm, and still has the text the
+            // run opened from.
+            let (other, _) = seed_firm_with_new_brand(&db, "clause-usage-other").await;
+            let text = "---\ntitle: Letter\nclause_sources:\n  scope:\n    source: governing_law@2\n---\n\nText.\n";
+            let asset_id =
+                store::assets::ingest_content(&db, &storage, text.as_bytes(), "text/markdown")
+                    .await
+                    .unwrap();
+            let mut runs = vec![unread.id];
+            for (code, firm_id) in [
+                ("synthetic-shared", None),
+                ("synthetic-firm", Some(firm)),
+                ("synthetic-other", Some(other)),
+                ("synthetic-changed", Some(firm)),
+            ] {
+                let row = seed_unpinned_project_template(&db, matter.id, code, code, "person", None);
+                let id = row.await.id;
+                sqlx::query(
+                    "UPDATE template SET project_id = NULL, firm_id = $2, asset_id = $3 WHERE id = $1",
+                )
+                .bind(id)
+                .bind(firm_id)
+                .bind(asset_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                runs.push(id);
+            }
+            for template in &runs {
+                let run =
+                    store::notations::NewNotation::new(*template, lawyer, matter.id, "BEGIN");
+                store::notations::create(&db, &run).await.unwrap();
+            }
+            sqlx::query("UPDATE notation SET template_body_sha256 = $2 WHERE template_id = $1")
+                .bind(runs[4])
+                .bind("0".repeat(64))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let read = usage().await.unwrap();
+            let pins: Vec<_> = read.versions[&2]
+                .notations
+                .iter()
+                .map(|pin| pin.template.as_str())
+                .collect();
+            assert_eq!(pins, ["synthetic-firm", "synthetic-shared"]);
+            assert!(read.versions[&2].templates.is_empty());
             for table in ["notation", "template"] {
                 hide_table(&pg, table).await;
                 assert!(usage().await.is_err());

@@ -1433,4 +1433,28 @@ mod tests {
         assert!(super::parse_inline(&[("kind".to_string(), "sparkle".to_string())]).is_none());
         assert_eq!(super::quoted("first  \n\nsecond"), "> first  \n>\n> second");
     }
+
+    #[test]
+    fn an_unknown_navigator_comment_or_inline_leaves_the_prose_alone() {
+        let source = super::TrustedNotationMarkdown::from_governed_store(
+            "<!-- navigator-story kind=\"main_document\" part=\"sample\" -->\n\n\
+             <!-- navigator-mystery kind=\"x\" -->\n\n\
+             <!-- navigator-block kind=\"paragraph\" anchor=\"p1\" -->\n\n\
+             <!-- navigator-inline kind=\"mystery\" -->\n\nSample prose.\n"
+                .to_string(),
+        );
+        let document = from_markdown(&source);
+        let blocks: Vec<_> = document
+            .stories
+            .iter()
+            .flat_map(|story| &story.blocks)
+            .collect();
+        assert!(
+            blocks.iter().any(|block| block.text == "Sample prose."),
+            "{document:?}"
+        );
+        assert!(blocks.iter().flat_map(|block| &block.inlines).all(
+            |inline| matches!(inline, CanonicalInline::Text { text, .. } if text == "Sample prose.")
+        ));
+    }
 }

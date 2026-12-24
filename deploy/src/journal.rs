@@ -93,7 +93,8 @@ async fn call(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .build()?;
-    for attempt in 0..3u32 {
+    let mut attempt = 0u32;
+    loop {
         let mut request = client
             .request(method.clone(), format!("{base}{route}"))
             .bearer_auth(token);
@@ -122,8 +123,8 @@ async fn call(
             Err(_) => {}
         }
         tokio::time::sleep(std::time::Duration::from_secs(1u64 << attempt)).await;
+        attempt += 1;
     }
-    bail!("journal retry limit reached")
 }
 fn file(path: &PathBuf) -> Result<serde_json::Value> {
     if std::fs::metadata(path)?.len() > 10 * 1024 * 1024 {
@@ -174,55 +175,47 @@ async fn execute_at(firm: Uuid, base: &str, token: &str, action: JournalCmd) -> 
         JournalCmd::Audits { job } => {
             let suffix = job.map(|id| format!("?job_id={id}")).unwrap_or_default();
             println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &call(
-                        base,
-                        token,
-                        reqwest::Method::GET,
-                        &format!("{route}/audits{suffix}"),
-                        None
-                    )
-                    .await?
-                )?
-            );
-        }
-        JournalCmd::MigrationTriage => println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &call(
+                "{:#}",
+                call(
                     base,
                     token,
                     reqwest::Method::GET,
-                    &format!("{route}/migration-triage"),
+                    &format!("{route}/audits{suffix}"),
                     None
                 )
                 .await?
-            )?
+            );
+        }
+        JournalCmd::MigrationTriage => println!(
+            "{:#}",
+            call(
+                base,
+                token,
+                reqwest::Method::GET,
+                &format!("{route}/migration-triage"),
+                None
+            )
+            .await?
         ),
         JournalCmd::Statement { project } => {
             let suffix = project
                 .map(|id| format!("?project_id={id}"))
                 .unwrap_or_default();
             println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &call(
-                        base,
-                        token,
-                        reqwest::Method::GET,
-                        &format!("{route}/statement{suffix}"),
-                        None
-                    )
-                    .await?
-                )?
+                "{:#}",
+                call(
+                    base,
+                    token,
+                    reqwest::Method::GET,
+                    &format!("{route}/statement{suffix}"),
+                    None
+                )
+                .await?
             );
         }
         JournalCmd::List => println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &call(base, token, reqwest::Method::GET, &route, None).await?
-            )?
+            "{:#}",
+            call(base, token, reqwest::Method::GET, &route, None).await?
         ),
         JournalCmd::Preview { file: path } => {
             let body = file(&path)?;
@@ -254,17 +247,15 @@ async fn execute_at(firm: Uuid, base: &str, token: &str, action: JournalCmd) -> 
         } => {
             let body = serde_json::json!({"project_id":project,"account_id":account,"transaction_id":transaction});
             println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &call(
-                        base,
-                        token,
-                        reqwest::Method::POST,
-                        &format!("{route}/mercury"),
-                        Some(&body)
-                    )
-                    .await?
-                )?
+                "{:#}",
+                call(
+                    base,
+                    token,
+                    reqwest::Method::POST,
+                    &format!("{route}/mercury"),
+                    Some(&body)
+                )
+                .await?
             );
         }
         JournalCmd::Import {
@@ -286,17 +277,15 @@ async fn execute_at(firm: Uuid, base: &str, token: &str, action: JournalCmd) -> 
                 "account_id": account, "start": start, "end": end, "dry_run": dry_run
             });
             println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &call(
-                        base,
-                        token,
-                        reqwest::Method::POST,
-                        &format!("{route}/mercury/import"),
-                        Some(&body)
-                    )
-                    .await?
-                )?
+                "{:#}",
+                call(
+                    base,
+                    token,
+                    reqwest::Method::POST,
+                    &format!("{route}/mercury/import"),
+                    Some(&body)
+                )
+                .await?
             );
         }
         JournalCmd::Reconcile {
@@ -391,10 +380,8 @@ async fn execute_at(firm: Uuid, base: &str, token: &str, action: JournalCmd) -> 
                     );
                 } else {
                     println!(
-                        "{}",
-                        serde_json::to_string_pretty(
-                            &serde_json::json!({"audit":value,"revalidation":revalidation})
-                        )?
+                        "{:#}",
+                        serde_json::json!({"audit":value,"revalidation":revalidation})
                     );
                 }
                 let Some(interval) = interval_seconds else {

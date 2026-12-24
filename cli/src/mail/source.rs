@@ -340,6 +340,27 @@ mod tests {
             visibility: "internal",
             thread_id: None,
         };
+        // A checkout whose documents folder is a link stops before the rename.
+        let checkout = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("elsewhere", checkout.path().join("blobs")).unwrap();
+        let checked_out = SourceFile {
+            path: source.path,
+            saved: true,
+            checkout: Some(checkout.path()),
+            visibility: source.visibility,
+            thread_id: None,
+        };
+        assert!(checked_out
+            .source_slug(
+                &client,
+                "ref",
+                "ref",
+                "2025.10.09_saved.eml",
+                "ref.eml",
+                "digest"
+            )
+            .await
+            .is_err());
         for filename in ["2025.10.09_saved.eml", "2025.10.09_renamed.eml"] {
             assert_eq!(
                 source

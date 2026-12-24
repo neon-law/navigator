@@ -489,68 +489,7 @@ fn service(
     }
 }
 
-/// The individual-services band: page copy from the catalog file's sibling
-/// `services.yaml`, and the services themselves from the catalog.
-///
-/// Panics on any other band, which the one call site's `copy @` pattern makes
-/// unreachable.
-fn services_band(copy: BandCopy, catalog: &views::locales::services::ServicesCatalog) -> Band {
-    let BandCopy::Services {
-        anchor,
-        overline,
-        heading,
-        description,
-        search_label,
-        search_placeholder,
-        submit_label,
-        examples,
-        fee_label,
-        includes_label,
-        package_badge,
-        package_members_label,
-        members_badge,
-        state_fee_badge,
-        empty,
-        empty_help,
-        clear_label,
-    } = copy
-    else {
-        unreachable!("services_band is called with a services band")
-    };
-    Band::Services(Box::new(webapp::services_search::ServicesBand {
-        anchor,
-        overline,
-        heading,
-        description,
-        search_label,
-        search_placeholder,
-        submit_label,
-        examples: examples
-            .into_iter()
-            .map(|example| webapp::services_search::SearchExample {
-                label: example.label,
-                query: example.query,
-            })
-            .collect(),
-        fee_label,
-        includes_label,
-        package_badge,
-        package_members_label,
-        members_badge,
-        state_fee_badge,
-        empty,
-        empty_help,
-        clear_label,
-        start_label: catalog.start.label.clone(),
-        start_microcopy: catalog.start.microcopy.clone(),
-        services: catalog
-            .services
-            .iter()
-            .map(|record| service(catalog, record))
-            .collect(),
-    }))
-}
-
+#[allow(clippy::too_many_lines)] // One arm for each band the catalogs declare.
 fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatalog>) -> Band {
     match copy {
         BandCopy::Photos { items } => {
@@ -604,9 +543,81 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
             on_ramp,
             tabs,
         } => steps_band(anchor, overline, heading, description, items, on_ramp, tabs),
-        copy @ BandCopy::Stats { .. } => stats_band(copy),
-        copy @ BandCopy::Testimonials { .. } => testimonials_band(copy),
-        copy @ BandCopy::ProjectNetwork { .. } => project_network_band(copy),
+        BandCopy::Stats {
+            anchor,
+            overline,
+            heading,
+            description,
+            items,
+        } => Band::Stats {
+            anchor,
+            overline,
+            heading,
+            description,
+            items: items
+                .into_iter()
+                .map(|views::locales::StatEntryCopy { value, label, note }| {
+                    webapp::components::StatEntry { value, label, note }
+                })
+                .collect(),
+        },
+        BandCopy::Testimonials {
+            anchor,
+            overline,
+            heading,
+            description,
+            items,
+        } => Band::Testimonials {
+            anchor,
+            overline,
+            heading,
+            description,
+            items: items
+                .into_iter()
+                .map(
+                    |views::locales::TestimonialEntryCopy { author, when, body }| {
+                        TestimonialEntry { author, when, body }
+                    },
+                )
+                .collect(),
+        },
+        BandCopy::ProjectNetwork {
+            anchor,
+            overline,
+            heading,
+            description,
+            center_eyebrow,
+            center_heading,
+            center_detail,
+            left_lane_label,
+            right_lane_label,
+            left,
+            right,
+            mcp_tools,
+            agentic_coding_tools,
+            saas_tools,
+        } => Band::ProjectNetwork {
+            anchor,
+            overline,
+            heading,
+            description,
+            center_eyebrow: network_label(center_eyebrow, "The Project center"),
+            center_heading: network_label(center_heading, "Navigator"),
+            center_detail,
+            left_lane_label: network_label(
+                left_lane_label,
+                "Project resources to the left of Navigator",
+            ),
+            right_lane_label: network_label(
+                right_lane_label,
+                "Project resources to the right of Navigator",
+            ),
+            left: left.into_iter().map(network_node).collect(),
+            right: right.into_iter().map(network_node).collect(),
+            mcp_tools,
+            agentic_coding_tools,
+            saas_tools,
+        },
         BandCopy::Downloads {
             anchor,
             overline,
@@ -622,13 +633,62 @@ fn band(copy: BandCopy, catalog: Option<&views::locales::services::ServicesCatal
             archive_label,
             package,
         ),
-        copy @ BandCopy::Services { .. } => services_band(
-            copy,
-            catalog.expect(
+        BandCopy::Services {
+            anchor,
+            overline,
+            heading,
+            description,
+            search_label,
+            search_placeholder,
+            submit_label,
+            examples,
+            fee_label,
+            includes_label,
+            package_badge,
+            package_members_label,
+            members_badge,
+            state_fee_badge,
+            empty,
+            empty_help,
+            clear_label,
+        } => {
+            let catalog = catalog.expect(
                 "invariant: a page carrying a `services` band publishes a services catalog; \
                  `the_services_band_only_ships_where_a_catalog_does` is the gate",
-            ),
-        ),
+            );
+            Band::Services(Box::new(webapp::services_search::ServicesBand {
+                anchor,
+                overline,
+                heading,
+                description,
+                search_label,
+                search_placeholder,
+                submit_label,
+                examples: examples
+                    .into_iter()
+                    .map(|example| webapp::services_search::SearchExample {
+                        label: example.label,
+                        query: example.query,
+                    })
+                    .collect(),
+                fee_label,
+                includes_label,
+                package_badge,
+                package_members_label,
+                members_badge,
+                state_fee_badge,
+                empty,
+                empty_help,
+                clear_label,
+                start_label: catalog.start.label.clone(),
+                start_microcopy: catalog.start.microcopy.clone(),
+                services: catalog
+                    .services
+                    .iter()
+                    .map(|record| service(catalog, record))
+                    .collect(),
+            }))
+        }
         BandCopy::Cta {
             heading,
             body,
@@ -680,109 +740,6 @@ fn steps_band(
                 .collect(),
             safety: ramp.safety,
         }),
-    }
-}
-
-/// Converts a `Stats` copy band into its component band. Destructuring
-/// the variant (rather than matching) keeps the `band` dispatch exhaustive:
-/// a new variant fails compile until it has an arm.
-fn stats_band(copy: BandCopy) -> Band {
-    let BandCopy::Stats {
-        anchor,
-        overline,
-        heading,
-        description,
-        items,
-    } = copy
-    else {
-        unreachable!("stats_band is only called with BandCopy::Stats")
-    };
-    Band::Stats {
-        anchor,
-        overline,
-        heading,
-        description,
-        items: items
-            .into_iter()
-            .map(|views::locales::StatEntryCopy { value, label, note }| {
-                webapp::components::StatEntry { value, label, note }
-            })
-            .collect(),
-    }
-}
-
-/// Converts a `Testimonials` copy band into its component band.
-fn testimonials_band(copy: BandCopy) -> Band {
-    let BandCopy::Testimonials {
-        anchor,
-        overline,
-        heading,
-        description,
-        items,
-    } = copy
-    else {
-        unreachable!("testimonials_band is only called with BandCopy::Testimonials")
-    };
-    Band::Testimonials {
-        anchor,
-        overline,
-        heading,
-        description,
-        items: items
-            .into_iter()
-            .map(
-                |views::locales::TestimonialEntryCopy { author, when, body }| TestimonialEntry {
-                    author,
-                    when,
-                    body,
-                },
-            )
-            .collect(),
-    }
-}
-
-fn project_network_band(copy: BandCopy) -> Band {
-    let BandCopy::ProjectNetwork {
-        anchor,
-        overline,
-        heading,
-        description,
-        center_eyebrow,
-        center_heading,
-        center_detail,
-        left_lane_label,
-        right_lane_label,
-        left,
-        right,
-        mcp_tools,
-        agentic_coding_tools,
-        saas_tools,
-    } = copy
-    else {
-        unreachable!("project network helper receives only project network copy")
-    };
-
-    Band::ProjectNetwork {
-        anchor,
-        overline,
-        heading,
-        description,
-        center_eyebrow: network_label(center_eyebrow, "The Project center"),
-        center_heading: network_label(center_heading, "Navigator"),
-        center_detail,
-        left_lane_label: network_label(
-            left_lane_label,
-            "Project resources to the left of Navigator",
-        ),
-        right_lane_label: network_label(
-            right_lane_label,
-            "Project resources to the right of Navigator",
-        ),
-        left: left.into_iter().map(network_node).collect(),
-        right: right.into_iter().map(network_node).collect(),
-        mcp_tools,
-        agentic_coding_tools,
-        saas_tools,
     }
 }
 
@@ -1328,19 +1285,25 @@ pub(crate) fn apple_estate_plan(fee_dollars: Option<u32>) -> PageContent {
     marketing_page(copy, None, branding)
 }
 
+/// A Neon gateway page, whose call to action opens the practice's own site
+/// when the practice registry names one.
+fn practice_gateway(
+    branding: &views::brand::Branding,
+    page: &str,
+    practice: views::brand::BrandKey,
+) -> PageContent {
+    let mut content = marketing_page(load_page(branding, page), None, branding);
+    content.hero_cta = content.hero_cta.map(|HeroCta { href, label }| HeroCta {
+        href: sibling_practice_href(practice).unwrap_or(href),
+        label,
+    });
+    content
+}
+
 /// Neon's privacy gateway resolves its destination through the practice registry.
 pub fn delete_your_data_gateway(branding: &views::brand::Branding) -> PageContent {
-    let mut content = marketing_page(
-        load_page(branding, "gateway-delete-your-data"),
-        None,
-        branding,
-    );
-    if let Some(href) = sibling_practice_href(views::brand::BrandKey::DeleteYourData) {
-        if let Some(cta) = content.hero_cta.as_mut() {
-            cta.href = href;
-        }
-    }
-    content
+    let practice = views::brand::BrandKey::DeleteYourData;
+    practice_gateway(branding, "gateway-delete-your-data", practice)
 }
 
 /// Neon's home is the consumer Navigator page, from `home-marketing.yaml`.
@@ -1349,33 +1312,23 @@ pub fn neon_home(branding: &views::brand::Branding) -> PageContent {
 }
 
 /// `/estate-planning` — Neon's own gateway page naming Vesta Estate Planning
-/// as the destination for estate-planning work. See
-/// [`delete_your_data_gateway`], whose CTA-resolution shape this mirrors.
+/// as the destination for estate-planning work.
 pub fn estate_planning_gateway(branding: &views::brand::Branding) -> PageContent {
-    let mut content = marketing_page(
-        load_page(branding, "gateway-estate-planning"),
-        None,
+    practice_gateway(
         branding,
-    );
-    if let Some(href) = sibling_practice_href(views::brand::BrandKey::Vesta) {
-        if let Some(cta) = content.hero_cta.as_mut() {
-            cta.href = href;
-        }
-    }
-    content
+        "gateway-estate-planning",
+        views::brand::BrandKey::Vesta,
+    )
 }
 
 /// `/divorce` — Neon's own gateway page naming Daybridge Divorce as the
-/// destination for divorce representation. See [`delete_your_data_gateway`],
-/// whose CTA-resolution shape this mirrors.
+/// destination for divorce representation.
 pub fn divorce_gateway(branding: &views::brand::Branding) -> PageContent {
-    let mut content = marketing_page(load_page(branding, "gateway-divorce"), None, branding);
-    if let Some(href) = sibling_practice_href(views::brand::BrandKey::Daybridge) {
-        if let Some(cta) = content.hero_cta.as_mut() {
-            cta.href = href;
-        }
-    }
-    content
+    practice_gateway(
+        branding,
+        "gateway-divorce",
+        views::brand::BrandKey::Daybridge,
+    )
 }
 
 /// The public notation format explanation, loaded from the English catalog.
@@ -1390,6 +1343,12 @@ mod tests {
     use views::brand::BrandKey;
     use views::locales::parse_locale_file;
     use webapp::marketing_page::Band as RenderedBand;
+
+    #[test]
+    #[should_panic(expected = "invariant: vesta publishes `gateway-divorce`")]
+    fn a_page_a_brand_does_not_publish_names_the_brand_and_the_page() {
+        super::divorce_gateway(&views::brand::VESTA_BRANDING);
+    }
 
     #[test]
     fn authored_marks_and_skins_render_as_themselves() {
@@ -2634,7 +2593,7 @@ mod tests {
         assert_eq!(section.pillars[0].heading, "Privacy");
         assert_eq!(section.notes[0][0].text, "A lawyer reviews the record.");
 
-        let Band::Testimonials { items, .. } = testimonials_band(BandCopy::Testimonials {
+        let testimonials = BandCopy::Testimonials {
             anchor: "reviews".into(),
             overline: "Clients".into(),
             heading: "What they said".into(),
@@ -2644,7 +2603,8 @@ mod tests {
                 when: "2026".into(),
                 body: "The firm wrote back.".into(),
             }],
-        }) else {
+        };
+        let Band::Testimonials { items, .. } = band(testimonials, None) else {
             panic!("testimonials band");
         };
         assert_eq!(items[0].author, "A. Client");

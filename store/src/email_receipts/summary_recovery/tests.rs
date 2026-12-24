@@ -114,3 +114,40 @@ async fn recovery_admission_quarantines_uncertain_delivery_and_atomically_audits
         assert!(matches!(claim(&pg,Uuid::now_v7(),Uuid::now_v7(),None,None).await,Err(RecoveryError::NotFound)));
     }).await;
 }
+
+#[tokio::test]
+async fn preflight_reads_the_receipt_the_caller_named_and_its_delivery() {
+    crate::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let receipt = receipt(&pg).await;
+        let digest: String = sqlx::query_scalar("SELECT raw_digest FROM email_receipt WHERE id=$1")
+            .bind(receipt)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        let retry = DeliveryRule::RetryFailureNotice(Some(" "));
+        assert!(preflight(&pg, receipt, &digest, retry).await.is_ok());
+        assert!(matches!(
+            preflight(&pg, receipt, "other", DeliveryRule::PreserveConfirmed).await,
+            Err(RecoveryError::Conflict)
+        ));
+        sqlx::query("UPDATE email_delivery SET state='confirmed', slack_timestamp='synthetic'")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let retry = DeliveryRule::RetryFailureNotice(Some(" "));
+        assert!(matches!(
+            preflight(&pg, receipt, &digest, retry).await,
+            Err(RecoveryError::Actor)
+        ));
+        sqlx::query("DELETE FROM email_delivery")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            preflight(&pg, receipt, &digest, DeliveryRule::Reconciled).await,
+            Err(RecoveryError::Quarantined)
+        ));
+    })
+    .await;
+}

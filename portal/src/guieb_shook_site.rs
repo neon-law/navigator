@@ -481,6 +481,11 @@ mod tests {
         let cookie = format!("{SESSION_COOKIE_NAME}={}", sessions().encode(&session));
         let (_, _, body) = get_text(&app, "/", Some(&cookie)).await;
         assert_eq!(body, HOME.replace(SIGN_IN, PROJECTS));
+        let client =
+            crate::session::SessionData::fresh("client@example.com", store::persons::Role::Client);
+        let cookie = format!("{SESSION_COOKIE_NAME}={}", sessions().encode(&client));
+        let (_, _, body) = get_text(&app, "/", Some(&cookie)).await;
+        assert_eq!(body, HOME.replace(SIGN_IN, CLIENT_PROJECTS));
         let (_, _, body) =
             get_text(&app, "/", Some(&format!("{SESSION_COOKIE_NAME}=forged"))).await;
         assert_eq!(body, HOME);
@@ -554,7 +559,12 @@ mod tests {
     /// not close is given no hash, and each handler is listed once.
     #[test]
     fn the_page_policy_hashes_only_complete_inline_code() {
-        for broken in ["<p><script", "<script>open()", "<a onclick=\"go()"] {
+        for broken in [
+            "<p><script",
+            "<script>open()",
+            "<a onclick=\"go()",
+            "<a one onclick>",
+        ] {
             assert!(!page_policy(broken).contains("sha256-"));
         }
         let twice = page_policy("<a onclick=\"go()\"></a><b onclick=\"go()\"></b>");

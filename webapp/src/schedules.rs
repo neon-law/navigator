@@ -247,23 +247,12 @@ pub async fn get_schedules() -> Result<SchedulesView, ServerFnError> {
 /// native `POST` carrying the CSRF token, so it works without JavaScript.
 #[component]
 pub fn LawyerSchedules() -> Element {
-    let resource = use_server_future(get_schedules)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "schedules", p { "Failed to load schedules." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "schedules", p { "Loading…" } }
-            }
-        }
-    };
-
-    schedules_body(&view)
+    crate::workspace_page(
+        get_schedules,
+        "schedules",
+        "Failed to load schedules.",
+        |view| schedules_body(&view),
+    )
 }
 
 /// The loaded page. Split from the component so the tests render a fixed view
@@ -418,19 +407,16 @@ mod tests {
     /// names, and which therefore renders nowhere.
     fn unrendered_cron_job_names() -> BTreeSet<String> {
         let rendered = rendered_cron_job_names();
-        let mut unrendered = BTreeSet::new();
-        for entry in std::fs::read_dir(exports_dir()).expect("the exports directory reads") {
-            let path = entry.expect("the directory entry reads").path();
-            if path.extension().is_none_or(|extension| extension != "yaml") {
-                continue;
-            }
-            if let Some(name) = cron_job_name(&path) {
-                if !rendered.contains(&name) {
-                    unrendered.insert(name);
-                }
-            }
-        }
-        unrendered
+        std::fs::read_dir(exports_dir())
+            .expect("the exports directory reads")
+            .map(|entry| entry.expect("the directory entry reads").path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "yaml")
+            })
+            .filter_map(|path| cron_job_name(&path))
+            .filter(|name| !rendered.contains(name))
+            .collect()
     }
 
     #[test]
@@ -481,12 +467,11 @@ mod tests {
             .iter()
             .map(|job| job.name.to_string())
             .collect();
-        for name in &unrendered {
-            assert!(
-                !listed.contains(name),
-                "{name} is in no `resources:` list yet reaches the console"
-            );
-        }
+        let advertised: Vec<_> = unrendered.intersection(&listed).collect();
+        assert!(
+            advertised.is_empty(),
+            "{advertised:?} are in no `resources:` list yet reach the console"
+        );
     }
 
     #[test]

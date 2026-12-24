@@ -148,6 +148,27 @@ pub(crate) fn register(
     store: ApplicationStore,
     bots: Arc<dyn ProjectSlackBots>,
 ) -> dbos::Result<ScheduleStarter> {
+    let (_, sweep) = register_workflows(dbos, store, bots)?;
+    Ok(Box::new(move |stop| {
+        tokio::spawn(crate::sweep_schedule::run(
+            sweep,
+            Duration::from_mins(1),
+            stop,
+        ))
+    }))
+}
+
+/// The per-item workflow and the sweep that starts it.
+type Workflows = (
+    WorkflowRef<Notice, Outcome, NoticeError>,
+    WorkflowRef<DateTime<Utc>, (), NoticeError>,
+);
+
+fn register_workflows(
+    dbos: &DBOS,
+    store: ApplicationStore,
+    bots: Arc<dyn ProjectSlackBots>,
+) -> dbos::Result<Workflows> {
     let delivery = Delivery { store, bots };
     let notice = dbos.register_workflow("ClientProjectOpenNotice", move |request: Notice| {
         let delivery = delivery.clone();
@@ -175,8 +196,9 @@ pub(crate) fn register(
             .await
         }
     })?;
+    let each = notice.clone();
     let sweep = dbos.register_workflow("ClientProjectOpenSweep", move |slot: DateTime<Utc>| {
-        let notice = notice.clone();
+        let notice = each.clone();
         async move {
             let notices = dbos::step("select-client-project-opens", move || async move {
                 let pg = PostgresDb::application()
@@ -206,38 +228,7 @@ pub(crate) fn register(
             dbos::Result::<_, NoticeError>::Ok(())
         }
     })?;
-    Ok(Box::new(move |stop| tokio::spawn(schedule(sweep, stop))))
-}
-
-async fn schedule(
-    sweep: WorkflowRef<DateTime<Utc>, (), NoticeError>,
-    stop: dbos::CancellationToken,
-) {
-    let mut ticks = tokio::time::interval(Duration::from_mins(1));
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            () = stop.cancelled() => return,
-            _ = ticks.tick() => {}
-        }
-        let minute = Utc::now().timestamp().div_euclid(60) * 60;
-        let Some(slot) = DateTime::from_timestamp(minute, 0) else {
-            continue;
-        };
-        let id = format!("ClientProjectOpenSweep:{minute}");
-        if let Err(error) = sweep
-            .start_with(
-                slot,
-                dbos::StartOptions {
-                    workflow_id: Some(&id),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            tracing::warn!(workflow_id = %id, %error, "client open sweep could not start");
-        }
-    }
+    Ok((notice, sweep))
 }
 
 #[cfg(test)]
@@ -491,6 +482,58 @@ mod tests {
             let posted = capturing.posted_messages();
             assert_eq!(posted.len(), 1, "{posted:#?}");
             assert_eq!(posted[0].0, "CSWEEP");
+        })
+        .await;
+    }
+
+    /// A run that cannot reach the database fails and names why; a notice
+    /// that cannot be posted leaves the sweep to try the others.
+    #[tokio::test]
+    async fn a_lost_database_fails_the_run_and_a_failed_notice_does_not() {
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let db = ApplicationStore::from(pg.clone());
+            let (firm_id, _) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Synthetic outage").await;
+            projects::set_internal_slack_channel_id(&db, project.id, "CPRIVATE")
+                .await
+                .unwrap();
+            let client = persons::create(
+                &db,
+                &persons::NewPerson::with_role(
+                    "Synthetic Client",
+                    format!("client-outage-{}@example.test", Uuid::now_v7().simple()),
+                    persons::Role::Client,
+                ),
+            )
+            .await
+            .unwrap();
+            let open = client_project_opens::record(&pg, project.id, client.id, Utc::now())
+                .await
+                .unwrap()
+                .unwrap();
+            let first = Notice { open_id: open.id };
+            let bots = Arc::new(RefusingBots(|| LaneError::Store("unavailable".into())));
+            let dbos = crate::launched_dbos::launch(&pg, "client-open-outage-test");
+            let (notice, sweep) = register_workflows(&dbos, db, bots).unwrap();
+            dbos.launch().await.unwrap();
+
+            crate::launched_dbos::lose_database();
+            let slot = Utc::now();
+            let lost = sweep.run(slot).await.unwrap_err();
+            assert!(format!("{lost:?}").contains("Read"), "{lost:?}");
+            let lost = notice.run(first.clone()).await.unwrap_err();
+            assert!(format!("{lost:?}").contains("Delivery"), "{lost:?}");
+
+            crate::launched_dbos::name_database(&pg);
+            let logs = crate::test_logs::capture();
+            sweep.run(slot).await.unwrap();
+            let logs = logs.text();
+            assert!(logs.contains("client open notice failed"), "{logs}");
+            assert!(logs.contains(&first.key()), "{logs}");
+            crate::launched_dbos::release(dbos).await;
         })
         .await;
     }

@@ -58,14 +58,11 @@ pub async fn certificate_sent_view() -> Result<CertificateSentView, ServerFnErro
 /// The page's route entry.
 #[component]
 pub fn CertificateSentEntry() -> Element {
-    let resource = use_server_future(certificate_sent_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        CertificateSentPage { chrome: view.chrome, content: view.content }
-    }
+    crate::loaded_page(certificate_sent_view, |view| {
+        rsx! {
+            CertificateSentPage { chrome: view.chrome, content: view.content }
+        }
+    })
 }
 
 /// The pure confirmation.

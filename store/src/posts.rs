@@ -1997,6 +1997,14 @@ mod tests {
             assert_eq!(after.source_digest, before.source_digest);
             assert_eq!(after.body_markdown, before.body_markdown);
             assert_eq!(public_social_links(&after, &[]).len(), 1);
+            // A link with no public address yet, or an unusable one, stays private.
+            let mut unlinked = after.clone();
+            unlinked.social_links[0].permalink = None;
+            unlinked.social_links.push(SocialLink {
+                account: "not a handle".into(),
+                ..after.social_links[0].clone()
+            });
+            assert!(public_social_links(&unlinked, &[]).is_empty());
             assert!(crate::social_publications::for_posts(&db, &[to])
                 .await
                 .unwrap()

@@ -172,4 +172,20 @@ mod tests {
         assert_eq!(code, std::process::ExitCode::from(2));
         assert!(refused.lock().unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn an_unreadable_binary_stops_the_publish_and_is_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = TempDir::new().expect("tempdir");
+        let binary = tmp
+            .path()
+            .join(LSP_TARGETS[0].triple)
+            .join(LSP_TARGETS[0].binary_name);
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, b"binary").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o000)).unwrap();
+        let storage = FsStorage::new(tmp.path().join("store")).await.unwrap();
+        let error = publish(&storage, tmp.path()).await.unwrap_err();
+        assert_eq!(error.to_string(), format!("read `{}`", binary.display()));
+    }
 }

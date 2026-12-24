@@ -53,6 +53,8 @@ pub mod f134;
 pub mod f136;
 pub mod final_document;
 pub mod frontmatter;
+#[cfg(test)]
+mod incomplete_documents;
 pub mod kind;
 pub mod links;
 pub mod m001;
@@ -536,26 +538,12 @@ pub fn severity_for_code(code: &str) -> Severity {
         // web-portability of docs links — the docs tree carries many
         // code-file links today, so it surfaces them for cleanup rather
         // than blocking. (M057, the disk-resolution check, stays an
-        // error — a broken path is a bug.) N108 blocks once this package
-        // is newer than `F108TemplateCodeRequired::FINAL_COMPATIBILITY_RELEASE`.
+        // error — a broken path is a bug.)
         // The court-paper advisories C005, C010, and C012 (a stray
         // subfolder, and a draft still in progress) report without blocking.
         "N112" | "N133" | "N134" | "N135" | "M061" | "C005" | "C010" | "C012" => Severity::Warning,
-        "N108" if !n108_compatibility_expired() => Severity::Warning,
         _ => Severity::Error,
     }
-}
-
-fn n108_compatibility_expired() -> bool {
-    let Ok(current) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
-        return false;
-    };
-    let Ok(final_release) =
-        semver::Version::parse(f108::F108TemplateCodeRequired::FINAL_COMPATIBILITY_RELEASE)
-    else {
-        return false;
-    };
-    current > final_release
 }
 
 /// `S101` — line length must not exceed `max` characters.

@@ -510,46 +510,38 @@ fn on_off(label: &str, name: &str, on: bool) -> Field {
 /// `/app/admin/firms/{id}/edit`.
 #[component]
 pub fn FirmEdit() -> Element {
-    let resource = use_server_future(get_firm_edit_form)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "firm-edit", p { "Failed to load the firm." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "firm-edit", p { "Loading…" } }
-            }
-        }
-    };
+    crate::workspace_page(
+        get_firm_edit_form,
+        "firm-edit",
+        "Failed to load the firm.",
+        |view| {
+            let back_href = format!("{}/{}", crate::firm_show::FIRM_SHOW_PATH, view.id);
 
-    let back_href = format!("{}/{}", crate::firm_show::FIRM_SHOW_PATH, view.id);
-
-    rsx! {
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Firm", path: crate::app_chrome::APP_OWNER_HREF,
-        div { id: "firm-edit", class: "nav-theme",
-            if view.found {
-                document::Title { "{view.firm_name} | Edit firm" }
-                header { class: "page-header",
-                    h1 { "Edit firm" }
-                    p { a { href: "{back_href}", "← Back" } }
-                    if view.role.is_owner() {
-                        p { a { class: "nav-link", href: "/app/admin/brands", "Manage Brand website URLs" } }
+            rsx! {
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                crate::redesign::AppShell { active: "Firm", path: crate::app_chrome::APP_OWNER_HREF,
+                div { id: "firm-edit", class: "nav-theme",
+                    if view.found {
+                        document::Title { "{view.firm_name} | Edit firm" }
+                        header { class: "page-header",
+                            h1 { "Edit firm" }
+                            p { a { href: "{back_href}", "← Back" } }
+                            if view.role.is_owner() {
+                                p { a { class: "nav-link", href: "/app/admin/brands", "Manage Brand website URLs" } }
+                            }
+                        }
+                        {edit_form(&view)}
+                    } else {
+                        document::Title { "{view.firm_name} | Not found" }
+                        h1 { "Firm not found" }
+                        p { a { href: "/app/admin", "← Back" } }
                     }
                 }
-                {edit_form(&view)}
-            } else {
-                document::Title { "{view.firm_name} | Not found" }
-                h1 { "Firm not found" }
-                p { a { href: "/app/admin", "← Back" } }
+                }
             }
-        }
-        }
-    }
+        },
+    )
 }
 
 #[cfg(test)]

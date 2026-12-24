@@ -260,6 +260,10 @@ impl Schedules {
     }
 }
 
+/// Workflows a dependent crate registers before launch.
+type RegisterExternal<'a> =
+    Box<dyn FnOnce(&dbos::DBOS) -> dbos::Result<Vec<ScheduleStarter>> + Send + 'a>;
+
 /// Register an optional schedule's workflows when its context is present.
 fn register_optional<C, W>(
     dbos: &dbos::DBOS,
@@ -548,7 +552,6 @@ impl Executor {
     /// Launch this crate's workflows plus workflows registered by a dependent
     /// service crate. The callback runs before `DBOS::launch`; its schedule
     /// starters run after launch, alongside the built-in schedule loops.
-    #[allow(clippy::too_many_lines)] // Register all app-owned schedules before launching the executor.
     pub async fn launch_hosting_with<F>(
         settings: &Settings,
         notifier: Arc<dyn Notifier>,
@@ -556,9 +559,19 @@ impl Executor {
         register_external: F,
     ) -> dbos::Result<Self>
     where
-        F: FnOnce(&dbos::DBOS) -> dbos::Result<Vec<ScheduleStarter>>,
+        F: FnOnce(&dbos::DBOS) -> dbos::Result<Vec<ScheduleStarter>> + Send,
     {
         let dbos = dbos::DBOS::new(settings.config());
+        Self::launch_on(dbos, notifier, schedules, Box::new(register_external)).await
+    }
+
+    #[allow(clippy::too_many_lines)] // Register all app-owned schedules before launching the executor.
+    async fn launch_on(
+        dbos: dbos::DBOS,
+        notifier: Arc<dyn Notifier>,
+        schedules: Schedules,
+        register_external: RegisterExternal<'_>,
+    ) -> dbos::Result<Self> {
         let clock = heartbeat::system_clock();
         let beat = heartbeat::register(&dbos, notifier, Arc::clone(&clock))?;
         let nag = register_optional(&dbos, schedules.general_nag, general_nag::register)?;
@@ -927,10 +940,19 @@ pub(crate) async fn post_once_keyed(
 #[cfg(test)]
 mod tests {
     use super::{
-        config, effect_key, Settings, SettingsError, APP_NAME, DATABASE_ENV, EXECUTOR_ID_ENV,
-        HOST_ENV, PASSWORD_ENV, PORT_ENV, RELEASE_ENV, ROOT_CERT_ENV, SSLMODE_ENV, SYSTEM_SCHEMA,
-        USER_ENV,
+        config, effect_key, schedule_loop_tests::stub, Settings, SettingsError, APP_NAME,
+        DATABASE_ENV, EXECUTOR_ID_ENV, HOST_ENV, PASSWORD_ENV, PORT_ENV, RELEASE_ENV,
+        ROOT_CERT_ENV, SSLMODE_ENV, SYSTEM_SCHEMA, USER_ENV,
     };
+
+    /// Name a Google identity no token source accepts, so a reader fails
+    /// without reaching the network or this machine's own credentials.
+    pub(super) fn refuse_google_credentials() {
+        std::env::set_var(
+            "GOOGLE_APPLICATION_CREDENTIALS_JSON",
+            r#"{"type":"synthetic"}"#,
+        );
+    }
 
     /// A bot whose Slack origin refuses every connection.
     pub(super) fn unreachable_slack() -> crate::SlackBotClient {
@@ -1248,28 +1270,14 @@ mod tests {
         }
     }
 
-    /// A placeholder registration with the family's exact typed handle. The
-    /// body never runs: the executor is never launched.
-    fn idle<P, R, E>(dbos: &dbos::DBOS, name: &'static str) -> dbos::WorkflowRef<P, R, E>
-    where
-        P: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
-        R: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
-        E: dbos::DurableError,
-    {
-        dbos.register_workflow(name, |_: P| {
-            std::future::pending::<Result<R, dbos::Error<E>>>()
-        })
-        .unwrap()
-    }
-
     #[tokio::test]
     async fn a_manual_start_on_an_unlaunched_executor_is_refused_for_every_registered_schedule() {
         let dbos = dbos::DBOS::new(config("postgres://example.invalid/navigator", "test"));
         let manual = super::ManualSchedules {
-            billing_canary: Some(idle(&dbos, "BillingCanary")),
-            billing_digest: Some(idle(&dbos, "BillingDigest")),
-            notation_reset: Some(idle(&dbos, "NotationReset")),
-            assistant_chat_purge: Some(idle(&dbos, super::assistant_chat_purge::WORKFLOW)),
+            billing_canary: Some(stub(&dbos, "BillingCanary")),
+            billing_digest: Some(stub(&dbos, "BillingDigest")),
+            notation_reset: Some(stub(&dbos, "NotationReset")),
+            assistant_chat_purge: Some(stub(&dbos, super::assistant_chat_purge::WORKFLOW)),
         };
         for service in [
             "BillingCanary",
@@ -1289,19 +1297,19 @@ mod tests {
     async fn every_registered_family_spawns_one_loop_that_ends_with_the_stop_token() {
         let dbos = dbos::DBOS::new(config("postgres://example.invalid/navigator", "test"));
         let starters = super::FamilyStarters {
-            nag: Some(idle(&dbos, "GeneralNag")),
-            digest: Some(idle(&dbos, "DriDigest")),
-            recovery: Some(idle(&dbos, "ProjectRecovery")),
-            purge: Some(idle(&dbos, "RetentionPurge")),
-            mirror: Some(idle(&dbos, "DeadlineMirror")),
-            activation: Some(idle(&dbos, "PurchaseActivation")),
-            imports: Some(idle(&dbos, "SourceImports")),
+            nag: Some(stub(&dbos, "GeneralNag")),
+            digest: Some(stub(&dbos, "DriDigest")),
+            recovery: Some(stub(&dbos, "ProjectRecovery")),
+            purge: Some(stub(&dbos, "RetentionPurge")),
+            mirror: Some(stub(&dbos, "DeadlineMirror")),
+            activation: Some(stub(&dbos, "PurchaseActivation")),
+            imports: Some(stub(&dbos, "SourceImports")),
             relationship_graph: None,
         };
         let timed = super::TimedJobs {
-            billing_canary: Some(idle(&dbos, "BillingCanary")),
+            billing_canary: Some(stub(&dbos, "BillingCanary")),
             schedule_billing_canary: true,
-            notation_reset: Some(idle(&dbos, "NotationReset")),
+            notation_reset: Some(stub(&dbos, "NotationReset")),
         };
         let stop = dbos::CancellationToken::new();
         stop.cancel();
@@ -1317,6 +1325,9 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod start_tests;
 
 #[cfg(test)]
 mod schedule_ownership_tests {
@@ -1405,7 +1416,7 @@ mod schedule_loop_tests {
     }
 
     /// A registration with the family's typed handle whose run ends at once.
-    fn stub<P, R, E>(dbos: &DBOS, name: &'static str) -> WorkflowRef<P, R, E>
+    pub(super) fn stub<P, R, E>(dbos: &DBOS, name: &'static str) -> WorkflowRef<P, R, E>
     where
         P: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
         R: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
@@ -1449,11 +1460,16 @@ mod schedule_loop_tests {
             }
         }
 
-        fn spawn(self, turns: &Arc<AtomicUsize>, stop: &CancellationToken) -> Vec<JoinHandle<()>> {
+        fn spawn(
+            self,
+            now: DateTime<Utc>,
+            turns: &Arc<AtomicUsize>,
+            stop: &CancellationToken,
+        ) -> Vec<JoinHandle<()>> {
             let turns = Arc::clone(turns);
             let clock: heartbeat::Clock = Arc::new(move || {
                 turns.fetch_add(1, Ordering::SeqCst);
-                at()
+                now
             });
             vec![
                 tokio::spawn(heartbeat::schedule(self.beat, clock.clone(), stop.clone())),
@@ -1534,10 +1550,12 @@ mod schedule_loop_tests {
     async fn a_refused_start_keeps_every_loop_waiting_for_its_retry() {
         let dbos = DBOS::new(config("postgres://example.invalid/navigator", "refused"));
         let (turns, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let logs = crate::test_logs::capture();
         let clocked = slot_ids().len();
-        let mut loops = Clocked::register(&dbos).spawn(&turns, &stop);
-        loops.push(tokio::spawn(linear_backlog::schedule(
+        let mut loops = Clocked::register(&dbos).spawn(at(), &turns, &stop);
+        loops.push(tokio::spawn(linear_backlog::schedule_by(
             stub(&dbos, "LinearBacklog"),
+            || at() + chrono::Duration::hours(1),
             stop.clone(),
         )));
         loops.push(tokio::spawn(workspace_credit_reconciliation::schedule(
@@ -1568,9 +1586,43 @@ mod schedule_loop_tests {
                 .unwrap()
                 .unwrap();
         }
+        let logs = logs.text();
+        for refused in [
+            heartbeat::workflow_id(heartbeat::slot(at())),
+            "Linear backlog start failed".into(),
+        ] {
+            assert!(logs.contains(&refused), "{refused}: {logs}");
+        }
     }
 
-    async fn started(dbos: &DBOS, id: &str) {
+    #[tokio::test]
+    async fn a_daily_loop_waits_for_a_slot_that_is_still_ahead() {
+        let dbos = DBOS::new(config("postgres://example.invalid/navigator", "early"));
+        let (turns, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let logs = crate::test_logs::capture();
+        // Sunday, minutes after midnight UTC: every daily and weekly slot is ahead.
+        let early = Utc.with_ymd_and_hms(2026, 12, 20, 0, 5, 0).unwrap();
+        let loops = Clocked::register(&dbos).spawn(early, &turns, &stop);
+        yields().await;
+        assert_eq!(turns.load(Ordering::SeqCst), slot_ids().len());
+        assert!(loops.iter().all(|task| !task.is_finished()));
+        stop.cancel();
+        for task in loops {
+            task.await.unwrap();
+        }
+        let logs = logs.text();
+        assert!(logs.contains("heartbeat start failed"), "{logs}");
+        for waiting in [
+            "DRI digest",
+            "general nag",
+            "retention purge",
+            "billing canary",
+        ] {
+            assert!(!logs.contains(&format!("{waiting} start failed")), "{logs}");
+        }
+    }
+
+    pub(super) async fn started(dbos: &DBOS, id: &str) {
         let probe = dbos.retrieve_workflow::<(), dbos::EngineOnly>(id).unwrap();
         while probe.status().await.is_err() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1587,7 +1639,7 @@ mod schedule_loop_tests {
             let clocked = Clocked::register(&dbos);
             let backlog = stub(&dbos, "LinearBacklog");
             dbos.launch().await.unwrap();
-            let mut loops = clocked.spawn(&turns, &stop);
+            let mut loops = clocked.spawn(at(), &turns, &stop);
             loops.push(tokio::spawn(linear_backlog::schedule(
                 backlog,
                 stop.clone(),
@@ -1636,19 +1688,6 @@ mod schedule_loop_tests {
             _: &billing::ContactRequest,
         ) -> Result<billing::ContactId, crate::billing_canary::CanaryProviderError> {
             Err(crate::billing_canary::CanaryProviderError)
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl forgejo_membership::Source for Down {
-        async fn firms(&self) -> anyhow::Result<Vec<Uuid>> {
-            anyhow::bail!("synthetic")
-        }
-        async fn sync(
-            &self,
-            _: Uuid,
-        ) -> anyhow::Result<store::firms::forgejo_membership::FirmSync> {
-            anyhow::bail!("synthetic")
         }
     }
 
@@ -1771,7 +1810,7 @@ mod schedule_loop_tests {
         .await;
     }
 
-    struct Quiet;
+    pub(super) struct Quiet;
 
     #[async_trait::async_trait]
     impl profit_digest::ProfitSource for Quiet {

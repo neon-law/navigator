@@ -973,20 +973,9 @@ pub fn parse_dollars(raw: &str) -> Result<u64, String> {
     if !digits(whole) || !digits(fraction) {
         return Err(invalid());
     }
-    let whole: u64 = if whole.is_empty() {
-        0
-    } else {
-        whole.parse().map_err(|_| invalid())?
-    };
-    let fraction: u64 = match fraction.len() {
-        0 => 0,
-        1 => fraction.parse::<u64>().map_err(|_| invalid())? * 10,
-        _ => fraction.parse().map_err(|_| invalid())?,
-    };
-    whole
-        .checked_mul(100)
-        .and_then(|cents| cents.checked_add(fraction))
-        .ok_or_else(invalid)
+    format!("{whole}{fraction:0<2}")
+        .parse()
+        .map_err(|_| invalid())
 }
 
 #[cfg(test)]

@@ -129,3 +129,30 @@ fn answers_file_fills_schedule_rows_into_the_pdf() {
     assert!(text.contains("Alpha"), "PDF missed Alpha: {text}");
     assert!(text.contains("Beta"), "PDF missed Beta: {text}");
 }
+
+/// A pleading frame no court uses and an output that is a folder each refuse
+/// the render by name.
+#[test]
+fn an_unknown_pleading_frame_and_an_occupied_output_refuse_the_render() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path());
+    let framed = DRAFT.replace(
+        "kind: will\n",
+        "kind: filing\noutput: pleading\npleading_frame: absent\n",
+    );
+    std::fs::write(dir.path().join("framed.md"), framed).unwrap();
+    std::fs::create_dir(dir.path().join("occupied.pdf")).unwrap();
+    for (file, out, reason) in [
+        ("framed.md", "framed.pdf", "pleading_frame"),
+        ("draft.md", "occupied.pdf", "occupied.pdf"),
+    ] {
+        let output = navigator()
+            .current_dir(dir.path())
+            .args(["notation", "pdf", file, "--preview", "--out", out])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{file}: {stderr}");
+        assert!(stderr.contains(reason), "{file}: {stderr}");
+    }
+}

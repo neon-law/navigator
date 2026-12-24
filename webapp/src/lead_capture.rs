@@ -272,20 +272,16 @@ mod tests {
         }
 
         let html = render(app);
-        let widget = html
-            .find(r#"class="h-captcha" data-sitekey="site-key""#)
-            .unwrap_or_else(|| panic!("widget: {html}"));
-        let form_end = html
-            .find("</form>")
-            .unwrap_or_else(|| panic!("form: {html}"));
+        let widget =
+            crate::test_text::position(&html, r#"class="h-captcha" data-sitekey="site-key""#);
+        let form_end = crate::test_text::position(&html, "</form>");
         assert!(
             widget < form_end,
             "the token must post with the form: {html}"
         );
         assert!(html.contains(HCAPTCHA_SCRIPT_SRC), "{html}");
-        let started = html
-            .find(r#"name="form_started" value="signed-start""#)
-            .unwrap_or_else(|| panic!("scriptless start time: {html}"));
+        let started =
+            crate::test_text::position(&html, r#"name="form_started" value="signed-start""#);
         assert!(started < form_end, "it posts with the form: {html}");
     }
 
@@ -296,12 +292,9 @@ mod tests {
     fn the_notice_drops_below_the_texting_consent_in_one_column() {
         let theme =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/public/css/theme.css");
-        let css = std::fs::read_to_string(&theme)
-            .unwrap_or_else(|e| panic!("the theme stylesheet must be readable: {e}"));
+        let css = crate::test_text::read(&theme);
         let rule = |selector: &str| -> String {
-            let at = css
-                .find(&format!("{selector} {{"))
-                .unwrap_or_else(|| panic!("theme.css must style `{selector}`"));
+            let at = crate::test_text::position(&css, &format!("{selector} {{"));
             let body = &css[at..];
             body[..body.find('}').unwrap_or(body.len())].to_string()
         };

@@ -223,6 +223,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_mailbox_shows_whichever_part_the_message_carries() {
+        for (raw, shown) in [
+            ("Aries <aries@example.com>", "Aries <aries@example.com>"),
+            ("aries@example.com", "aries@example.com"),
+            ("Aries <>", "Aries"),
+            ("<>", ""),
+        ] {
+            let raw = format!("From: aries@example.com\r\nTo: {raw}\r\n\r\nHi\r\n");
+            let message = mail_parser::MessageParser::default()
+                .parse(raw.as_bytes())
+                .unwrap();
+            assert_eq!(super::address_text(message.to()), shown);
+        }
+    }
+
+    #[test]
     fn header_addresses_keep_a_comma_inside_a_display_name() {
         assert_eq!(
             header_addresses("Example, Pat <pat@example.test>, desk@example.test"),

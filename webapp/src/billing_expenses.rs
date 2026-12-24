@@ -340,9 +340,7 @@ mod tests {
             "description",
             "receipt",
         ] {
-            let at = html
-                .find(&format!("name=\"{field}\""))
-                .unwrap_or_else(|| panic!("{field}"));
+            let at = crate::test_text::position(&html, &format!("name=\"{field}\""));
             assert!(csrf < at, "{field} comes after _csrf");
         }
         assert!(html.contains("type=\"file\""));

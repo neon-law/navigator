@@ -522,9 +522,7 @@ mod tests {
 
     #[tokio::test]
     async fn candidates_need_dollars_a_firm_and_its_mercury_token() {
-        store::test_support::with_postgres(async {
-            let db = store::application_store::ApplicationStore::uninitialized();
-            store::test_support::seed_compiled_brands_postgres(&db).await;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
             let state = crate::expense_forms::tests::api_state(db.clone()).await;
             let receipt = |currency: &str| ReceiptMetadata {
                 amount_cents: 1_000,
@@ -546,7 +544,7 @@ mod tests {
                 Ok(None)
             ));
             let tag = Uuid::new_v4().simple().to_string();
-            let (firm, _) = store::test_support::seed_firm_with_new_brand(
+            let (firm, admin) = store::test_support::seed_firm_with_new_brand(
                 &db,
                 &format!("mercury{}", &tag[..10]),
             )
@@ -557,6 +555,26 @@ mod tests {
                 candidates(&state, on_firm.id, &receipt("USD"), day).await,
                 Ok(None)
             ));
+
+            // A credential this process cannot open is a failure rather than
+            // an empty feed.
+            let kms = cloud::FakeKms::new("mercury-test");
+            let put = firm_secrets::SecretPutRequest {
+                actor_role: store::persons::Role::Admin,
+                actor_person_id: Some(admin),
+                firm_id: firm,
+                provider: firm_secrets::IntegrationProvider::Mercury,
+                kind: firm_secrets::IntegrationSecretKind::MercuryReadToken,
+                value: "fixture-token",
+            };
+            firm_secrets::put(&db, put, &kms).await.unwrap();
+            let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM firm_integration_secret")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(stored, 1);
+            let sealed = candidates(&state, on_firm.id, &receipt("USD"), day).await;
+            assert!(sealed.is_err());
         })
         .await;
     }

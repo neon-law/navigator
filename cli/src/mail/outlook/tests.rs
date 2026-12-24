@@ -1117,9 +1117,14 @@ async fn parse_and_file_commands_file_into_a_project_of_the_outlook_firm() {
         );
         assert!(error.contains(expected), "{args:?}: {error}");
     }
-    dispatched_on_site(&server, &["parse", "message-one", "--project", "example"])
-        .await
-        .unwrap();
+    let parse = [
+        "parse",
+        "message-one",
+        "--project",
+        "example",
+        "--no-attachments",
+    ];
+    dispatched_on_site(&server, &parse).await.unwrap();
     dispatched_on_site(&server, &["file", "message-one", "--project", "example"])
         .await
         .unwrap();
@@ -1147,7 +1152,7 @@ async fn a_project_draft_receipt_filters_drafts_and_guards_later_edits() {
     Mock::given(method("POST"))
         .and(path("/v1.0/me/messages/source-message/createReply"))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"reply-draft"})))
-        .expect(1)
+        .expect(2)
         .mount(&graph)
         .await;
     let mut draft = record("reply-draft");
@@ -1167,21 +1172,17 @@ async fn a_project_draft_receipt_filters_drafts_and_guards_later_edits() {
     let body = dir.path().join("reply.txt");
     std::fs::write(&body, "Synthetic reply").unwrap();
     let body = body.to_str().unwrap();
-    dispatched(
-        &graph,
-        &[
-            "draft",
-            "--thread",
-            "source-message",
-            "--body-file",
-            body,
-            "--no-signature",
-            "--project",
-            "example",
-        ],
-    )
-    .await
-    .unwrap();
+    let reply = [
+        "draft",
+        "--thread",
+        "source-message",
+        "--body-file",
+        body,
+        "--no-signature",
+        "--project",
+        "example",
+    ];
+    dispatched(&graph, &reply).await.unwrap();
     let mailbox = client(&graph).draft_receipt_mailbox();
     assert_eq!(
         super::super::drafts::receipt(&mailbox, "reply-draft")
@@ -1209,6 +1210,14 @@ async fn a_project_draft_receipt_filters_drafts_and_guards_later_edits() {
     .await
     .unwrap_err();
     assert!(error.to_string().contains("different Project"), "{error:#}");
+    // A receipt that cannot be kept still names the draft Outlook saved.
+    let receipts = super::super::setup_path().with_extension("mail-drafts");
+    std::fs::remove_dir_all(&receipts).unwrap();
+    std::fs::write(&receipts, "").unwrap();
+    let error = dispatched(&graph, &reply).await.unwrap_err();
+    assert!(error
+        .to_string()
+        .starts_with("Outlook saved draft reply-draft"));
     graph.verify().await;
 }
 

@@ -460,4 +460,20 @@ mod tests {
         assert_eq!(IconName::Folder.glyph(), "folder");
         assert_eq!(IconName::JournalText.glyph(), "journal-text");
     }
+
+    #[test]
+    fn a_family_draws_only_its_own_glyphs() {
+        for (mark, own, foreign) in [
+            (
+                status_mark as fn(IconName) -> Element,
+                IconName::Circle,
+                IconName::X,
+            ),
+            (contact_mark, IconName::EnvelopeFill, IconName::X),
+            (social_mark, IconName::X, IconName::Circle),
+        ] {
+            assert!(dioxus_ssr::render_element(mark(own)).contains("<path"));
+            assert!(!dioxus_ssr::render_element(mark(foreign)).contains("<path"));
+        }
+    }
 }

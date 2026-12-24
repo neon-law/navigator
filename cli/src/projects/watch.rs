@@ -1848,7 +1848,8 @@ exec '{}' "$@"
                      asset_id: {asset}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {sha}\n  size_bytes: {}\n",
                     bytes.len()
                 ),
-            )?;
+            )
+.unwrap();
             previous = format!("previous_version: {asset}\n");
             Mock::given(method("GET"))
                 .and(path(format!(
@@ -1889,7 +1890,8 @@ exec '{}' "$@"
             &missing.as_path().into(),
             "https://site.example.test",
             projects,
-        )?;
+        )
+        .unwrap();
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].checkout, CheckoutState::NeedsAttention);
         assert!(!report[0].source_repository_configured);
@@ -2015,6 +2017,11 @@ exec '{}' "$@"
         let error =
             check_push_destinations(root.path(), "https://github.com/example/matter").unwrap_err();
         assert!(format!("{error:#}").contains("could not inspect origin push URLs"));
+        let _broken = crate::projects::test_git::break_command(&["config", "--local", "--get-all"]);
+        assert!(
+            check_push_destinations(root.path(), "https://forge.example.test/example/matter")
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -2317,6 +2324,20 @@ exec '{}' "$@"
             .await
             .unwrap_err();
         assert!(error.to_string().contains("not a directory"), "{error:#}");
+        // A workspace whose entries cannot be inspected is not an empty one.
+        let sealed = temp.path().join("sealed");
+        std::fs::create_dir(&sealed).unwrap();
+        let mode = |bits| {
+            let bits = std::os::unix::fs::PermissionsExt::from_mode(bits);
+            std::fs::set_permissions(&sealed, bits).unwrap();
+        };
+        mode(0o000);
+        let refused = sync_navigator_source(&sealed, NAVIGATOR_SOURCE).await;
+        mode(0o755);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "inspect Navigator source path"
+        );
     }
 
     #[tokio::test]
@@ -2426,7 +2447,8 @@ exec '{}' "$@"
                 "kind: unclassified\nvisibility: client\ncurrent_version:\n  version: 1\n  asset_id: {}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {digest}\n  size_bytes: 10\n",
                 Uuid::new_v4()
             ),
-        )?;
+        )
+.unwrap();
         let mut copies = HashMap::new();
         hydrate(&dir, Path::new("blobs/note.pdf.yaml"), &client, &mut copies).await?;
         assert_eq!(copies.values().collect::<Vec<_>>(), [&digest]);

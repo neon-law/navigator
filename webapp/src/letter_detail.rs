@@ -114,57 +114,48 @@ pub async fn get_letter() -> Result<LetterDetailView, ServerFnError> {
 /// letter's fields, or a not-found state, with a back link to the listing.
 #[component]
 pub fn LawyerLetterDetail() -> Element {
-    let resource = use_server_future(get_letter)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "letter-detail", p { "Failed to load letter." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "letter-detail", p { "Loading…" } }
-            }
-        }
-    };
-
-    rsx! {
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
-        div { id: "letter-detail", tabindex: "-1", class: "nav-theme",
-            match view.fields {
-                Some(fields) => rsx! {
-                    document::Title { "{view.firm_name} | Lawyer | Letters | Letter #{view.id}" }
-                    header { class: "page-header",
-                        h1 { "Letter #{view.id}" }
-                        p { a { href: "/app/admin/letters", "← Back to letters" } }
+    crate::workspace_page(
+        get_letter,
+        "letter-detail",
+        "Failed to load letter.",
+        |view| {
+            rsx! {
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                div { id: "letter-detail", tabindex: "-1", class: "nav-theme",
+                    match view.fields {
+                        Some(fields) => rsx! {
+                            document::Title { "{view.firm_name} | Lawyer | Letters | Letter #{view.id}" }
+                            header { class: "page-header",
+                                h1 { "Letter #{view.id}" }
+                                p { a { href: "/app/admin/letters", "← Back to letters" } }
+                            }
+                            dl { class: "admin-detail",
+                                dt { "Direction" }
+                                dd { "{fields.direction}" }
+                                dt { "Sender" }
+                                dd { "{fields.sender}" }
+                                dt { "Recipient" }
+                                dd { "{fields.recipient}" }
+                                dt { "Summary" }
+                                dd { "{fields.summary}" }
+                                dt { "Mailroom" }
+                                dd { "{fields.mailroom_name}" }
+                                dt { "Mailroom address" }
+                                dd { crate::address_map::AddressDisplay { address: fields.mailroom_address.clone() } }
+                            }
+                        },
+                        None => rsx! {
+                            document::Title { "{view.firm_name} | Lawyer | Letters | Not found" }
+                            h1 { "Letter not found" }
+                            p { "No letter exists with id " code { "{view.id}" } "." }
+                            p { a { href: "/app/admin/letters", "← Back to letters" } }
+                        },
                     }
-                    dl { class: "admin-detail",
-                        dt { "Direction" }
-                        dd { "{fields.direction}" }
-                        dt { "Sender" }
-                        dd { "{fields.sender}" }
-                        dt { "Recipient" }
-                        dd { "{fields.recipient}" }
-                        dt { "Summary" }
-                        dd { "{fields.summary}" }
-                        dt { "Mailroom" }
-                        dd { "{fields.mailroom_name}" }
-                        dt { "Mailroom address" }
-                        dd { crate::address_map::AddressDisplay { address: fields.mailroom_address.clone() } }
-                    }
-                },
-                None => rsx! {
-                    document::Title { "{view.firm_name} | Lawyer | Letters | Not found" }
-                    h1 { "Letter not found" }
-                    p { "No letter exists with id " code { "{view.id}" } "." }
-                    p { a { href: "/app/admin/letters", "← Back to letters" } }
-                },
+                }
+                }
             }
-        }
-        }
-    }
+        },
+    )
 }

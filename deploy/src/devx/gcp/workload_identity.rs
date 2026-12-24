@@ -691,4 +691,40 @@ mod tests {
         assert!(command.contains(super::ARCHIVE_PROBE_ROLE), "{command}");
         assert!(!command.contains("objectAdmin"), "{command}");
     }
+
+    /// The first refused grant stops the setup and is named, with the
+    /// provider's own reason.
+    #[tokio::test]
+    async fn a_refused_grant_stops_the_setup_and_is_named() {
+        let client = GcpClient::new(Arc::new(StaticToken("t".into())));
+        let config = SetupConfig::default();
+        let project = "example-project";
+        for (refused, operation) in [
+            (PROJECT_ROLES[0], "bind deployment project role"),
+            ("gs://example-assets", "bind deployment bucket role"),
+        ] {
+            let _tools = crate::test_env::cloud_tools_refusing(refused);
+            let error = ensure_runtime_identity(&client, project, &config, &["example-assets"])
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(operation), "{error}");
+            assert!(error.contains("PERMISSION_DENIED"), "{error}");
+        }
+        let _tools = crate::test_env::cloud_tools_refusing("add-iam-policy-binding");
+        let backup = ensure_postgres_backup_access(&client, project, &config, "example-backups")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            backup.contains("bind PostgreSQL backup bucket role"),
+            "{backup}"
+        );
+        let error = bind_kubernetes_accounts(&client, project, &config)
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("bind deployment Kubernetes service account"));
+    }
 }

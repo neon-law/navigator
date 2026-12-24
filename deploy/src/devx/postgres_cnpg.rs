@@ -101,11 +101,8 @@ impl KubectlCluster<'_> {
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("run kubectl {what}"))?;
-        if let Some(input) = input {
-            child
-                .stdin
-                .take()
-                .ok_or_else(|| anyhow!("kubectl {what} has no stdin"))?
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            stdin
                 .write_all(input.as_bytes())
                 .with_context(|| format!("write to kubectl {what}"))?;
         }
@@ -963,9 +960,23 @@ mod tests {
         fault: Option<FixtureFault>,
         reject_after_reload: bool,
         source_generation: u32,
+        /// How many effects run before the one that is refused.
+        refuse_after: Option<usize>,
     }
 
     impl FakeCluster {
+        fn effect(&mut self) -> Result<()> {
+            match &mut self.refuse_after {
+                Some(0) => {
+                    self.refuse_after = None;
+                    bail!("injected refusal")
+                }
+                Some(left) => *left -= 1,
+                None => {}
+            }
+            Ok(())
+        }
+
         fn with(mut self, namespace: &str, kind: &str, name: &str, value: Value) -> Self {
             self.objects
                 .insert((namespace.into(), kind.into(), name.into()), value);
@@ -1045,6 +1056,7 @@ mod tests {
         }
 
         fn get_json(&mut self, namespace: &str, kind: &str, name: &str) -> Result<Option<Value>> {
+            self.effect()?;
             Ok(self
                 .objects
                 .get(&(namespace.into(), kind.into(), name.into()))
@@ -1052,6 +1064,7 @@ mod tests {
         }
 
         fn apply(&mut self, document: &str) -> Result<()> {
+            self.effect()?;
             self.calls.push(format!("apply {document}"));
             if self.fault == Some(FixtureFault::FirstApply) {
                 self.fault = None;
@@ -1061,6 +1074,7 @@ mod tests {
         }
 
         fn patch(&mut self, kind: &str, name: &str, patch_type: &str, patch: &str) -> Result<()> {
+            self.effect()?;
             self.calls
                 .push(format!("patch {kind} {name} {patch_type} {patch}"));
             if kind == "service" && self.fault == Some(FixtureFault::ServiceMove) {
@@ -1092,11 +1106,13 @@ mod tests {
         }
 
         fn scale_statefulset(&mut self, name: &str, replicas: u32) -> Result<()> {
+            self.effect()?;
             self.calls.push(format!("scale {name} {replicas}"));
             Ok(())
         }
 
         fn psql(&mut self, pod: &str, sql: &str) -> Result<String> {
+            self.effect()?;
             self.calls.push(format!("psql {pod} {sql}"));
             let answers = self
                 .psql
@@ -1137,6 +1153,7 @@ mod tests {
         }
 
         fn source_rejects_tcp(&mut self) -> Result<bool> {
+            self.effect()?;
             self.calls.push(format!(
                 "probe source rejects SSL: {}",
                 self.reject_after_reload
@@ -1145,6 +1162,7 @@ mod tests {
         }
 
         fn restart_source(&mut self) -> Result<()> {
+            self.effect()?;
             self.calls.push("restart source".into());
             if self.fault != Some(FixtureFault::Restart) {
                 self.source_generation += 1;
@@ -1153,6 +1171,74 @@ mod tests {
         }
 
         fn sleep(&mut self, _duration: Duration) {}
+    }
+
+    /// Run `step` once for every effect it makes, refusing that one effect.
+    /// Returns the clusters whose step stopped; a tolerated refusal finishes.
+    fn refuse_each_effect(
+        fixture: impl Fn() -> FakeCluster,
+        step: impl Fn(&mut FakeCluster) -> Result<()>,
+    ) -> Vec<FakeCluster> {
+        let mut stopped = Vec::new();
+        for effects in 0.. {
+            let mut cluster = fixture();
+            cluster.refuse_after = Some(effects);
+            let result = step(&mut cluster);
+            if cluster.refuse_after.is_some() {
+                result.unwrap();
+                break;
+            }
+            if let Err(error) = result {
+                assert_eq!(error.root_cause().to_string(), "injected refusal");
+                stopped.push(cluster);
+            }
+        }
+        stopped
+    }
+
+    #[test]
+    fn a_refused_effect_stops_every_step_and_never_moves_the_service_unpromoted() {
+        let switch =
+            |cluster: &mut FakeCluster| switchover(cluster, Duration::from_secs(60), false);
+        let stopped = refuse_each_effect(FakeCluster::ready_replica, switch);
+        assert!(stopped.len() > 20, "{}", stopped.len());
+        for cluster in &stopped {
+            let made = |prefix: &str| cluster.calls.iter().any(|call| call.starts_with(prefix));
+            assert!(
+                !made("patch service") || made("patch cluster navigator-pg json"),
+                "{:?}",
+                cluster.calls
+            );
+            assert!(!made("scale navigator-postgres 0"), "{:?}", cluster.calls);
+        }
+
+        let fenced = || {
+            let mut cluster = FakeCluster::ready_replica();
+            let config = source_config(&mut cluster).unwrap();
+            fence_source(&mut cluster, &config, CLUSTER_UID).unwrap();
+            cluster
+        };
+        let stopped = refuse_each_effect(fenced, |cluster| abort(cluster, false));
+        assert!(stopped.len() > 6, "{}", stopped.len());
+        for mut cluster in stopped {
+            let config = source_config(&mut cluster).unwrap();
+            assert_eq!(
+                config["metadata"]["annotations"][HBA_ORIGINAL], ORIGINAL_HBA,
+                "an unfinished abort keeps the recorded admission file"
+            );
+        }
+
+        let template = render("cluster").unwrap();
+        let ready = || {
+            replica_prerequisites().with(
+                NAMESPACE,
+                "cluster",
+                CLUSTER,
+                json!({"spec": {"replica": {"enabled": true}}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}),
+            )
+        };
+        let stopped = refuse_each_effect(ready, |cluster| replica(cluster, &template, false));
+        assert!(stopped.len() > 10, "{}", stopped.len());
     }
 
     #[test]
@@ -1939,6 +2025,26 @@ esac
             error.to_string().contains("no deployment `example-absent`"),
             "{error:#}"
         );
+        let tree = crate::test_env::unshippable_tree();
+        for (deployments, project, message) in [
+            (None, Some("Bad"), "--project-id must be a GCP project ID"),
+            (
+                Some(tree.path()),
+                None,
+                "resolve ShipConfig for deployment example-deployment",
+            ),
+        ] {
+            let error = run_for_deployment(
+                Step::Switchover,
+                "example-deployment",
+                deployments,
+                project,
+                1,
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
     }
 
     fn replica_prerequisites() -> FakeCluster {
@@ -2201,8 +2307,13 @@ esac
     #[test]
     #[ignore = "uses a disposable KIND replica and synthetic writer from spike.sh"]
     fn kind_admission_fence_rehearsal() -> Result<()> {
-        let cfg = kind_rehearsal_config(std::env::var("CNPG_SPIKE_CONTEXT").ok())?;
-        let mut cluster = KubectlCluster { cfg: &cfg };
+        rehearse_admission_fence(&kind_rehearsal_config(
+            std::env::var("CNPG_SPIKE_CONTEXT").ok(),
+        )?)
+    }
+
+    fn rehearse_admission_fence(cfg: &ShipConfig) -> Result<()> {
+        let mut cluster = KubectlCluster { cfg };
         require_not_moved(&mut cluster)?;
         let source = source_config(&mut cluster)?;
         let original = required_string(&source["data"]["pg_hba.conf"], "source admission file")?;
@@ -2216,11 +2327,11 @@ esac
             &mut cluster,
             Duration::from_secs(60),
             "writer never committed before the fence",
-            |_| Ok(writer_counts(&cfg)?.0 > 0),
+            |_| Ok(writer_counts(cfg)?.0 > 0),
         )?;
-        let before = writer_counts(&cfg)?;
-        with_postgres_operation(&cfg, false, "postgres-cnpg", || {
-            let competing = with_postgres_operation::<()>(&cfg, false, "ship", || {
+        let before = writer_counts(cfg)?;
+        with_postgres_operation(cfg, false, "postgres-cnpg", || {
+            let competing = with_postgres_operation::<()>(cfg, false, "ship", || {
                 panic!("concurrent ship entered the PostgreSQL mutation section")
             });
             ensure!(
@@ -2234,20 +2345,20 @@ esac
             &mut cluster,
             Duration::from_secs(60),
             "writer did not reach the source fence",
-            |_| Ok(writer_counts(&cfg)?.1 > before.1),
+            |_| Ok(writer_counts(cfg)?.1 > before.1),
         )?;
-        let fenced = writer_counts(&cfg)?;
+        let fenced = writer_counts(cfg)?;
         cluster.sleep(POLL);
-        let rejected = writer_counts(&cfg)?;
+        let rejected = writer_counts(cfg)?;
         ensure!(
             rejected.0 == fenced.0 && rejected.1 > fenced.1,
             "source accepted a write after the active fence"
         );
         ensure!(
-            ensure_no_pending_fence(&cfg).is_err(),
+            ensure_no_pending_fence(cfg).is_err(),
             "ship would overwrite an unfinished fence"
         );
-        with_postgres_operation(&cfg, false, "postgres-cnpg", || abort(&mut cluster, false))?;
+        with_postgres_operation(cfg, false, "postgres-cnpg", || abort(&mut cluster, false))?;
         ensure!(
             !cluster.source_rejects_tcp()?,
             "abort did not reopen the source"
@@ -2256,25 +2367,25 @@ esac
             source_config(&mut cluster)?["data"]["pg_hba.conf"] == original,
             "abort did not restore the exact source admission file"
         );
-        ensure_no_pending_fence(&cfg)?;
+        ensure_no_pending_fence(cfg)?;
         wait_until(
             &mut cluster,
             Duration::from_secs(60),
             "writer never committed after abort",
-            |_| Ok(writer_counts(&cfg)?.0 > rejected.0),
+            |_| Ok(writer_counts(cfg)?.0 > rejected.0),
         )?;
-        let aborted = writer_counts(&cfg)?;
-        with_postgres_operation(&cfg, false, "postgres-cnpg", || {
+        let aborted = writer_counts(cfg)?;
+        with_postgres_operation(cfg, false, "postgres-cnpg", || {
             switchover(&mut cluster, Duration::from_secs(120), false)
         })?;
-        ensure!(service_moved(&cfg)?, "Service did not move after promotion");
+        ensure!(service_moved(cfg)?, "Service did not move after promotion");
         wait_until(
             &mut cluster,
             Duration::from_secs(60),
             "writer never committed after promotion",
-            |_| Ok(writer_counts(&cfg)?.0 > aborted.0),
+            |_| Ok(writer_counts(cfg)?.0 > aborted.0),
         )?;
-        let promoted = writer_counts(&cfg)?;
+        let promoted = writer_counts(cfg)?;
         ensure!(
             promoted.1 > aborted.1,
             "writer did not reach the switchover fence"
@@ -2294,6 +2405,137 @@ esac
             "synthetic writer commits and admission failures: before {before:?}, fenced {rejected:?}, resumed {aborted:?}, promoted {promoted:?}"
         );
         Ok(())
+    }
+
+    /// Each state of the source's admission, as the stateful `kubectl` reads it.
+    fn seed_source_admission(directory: &std::path::Path) {
+        let annotations = json!({(HBA_ORIGINAL): ORIGINAL_HBA, (FENCE_CLUSTER): CLUSTER_UID});
+        let mut replayed = annotations.clone();
+        replayed[FENCE_REPLAYED] = json!("0/60087E8");
+        for (state, hba, annotations) in [
+            ("open", ORIGINAL_HBA, json!({})),
+            ("fenced", SOURCE_HBA_FENCE, annotations.clone()),
+            ("replayed", SOURCE_HBA_FENCE, replayed),
+            ("restoring", ORIGINAL_HBA, annotations),
+        ] {
+            std::fs::write(
+                directory.join(format!("{state}.json")),
+                json!({
+                    "metadata": {"resourceVersion": "1", "annotations": annotations},
+                    "data": {"pg_hba.conf": hba},
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                directory.join(format!("{state}.hba")),
+                format!("hba:{hba}:end"),
+            )
+            .unwrap();
+        }
+        for (file, content) in [
+            ("state", "open"),
+            ("admission", "open"),
+            ("generation", "1"),
+        ] {
+            std::fs::write(directory.join(file), content).unwrap();
+        }
+    }
+
+    /// The rehearsal's own steps against a `kubectl` that keeps the source's
+    /// admission, the synthetic writer's log, and the promotion in files.
+    #[test]
+    fn the_admission_fence_rehearsal_passes_against_a_stateful_kubectl() {
+        if let Some(directory) = std::env::var_os(KUBECTL_FIXTURE) {
+            let directory = std::path::Path::new(&directory);
+            seed_source_admission(directory);
+            rehearse_admission_fence(&kind_rehearsal_config(Some("kind-fixture".into())).unwrap())
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(directory.join("state")).unwrap(),
+                "replayed"
+            );
+            assert!(directory.join("promoted").exists());
+            assert!(!directory.join("lock").exists());
+            return;
+        }
+        rerun_with_kubectl(
+            "the_admission_fence_rehearsal_passes_against_a_stateful_kubectl",
+            r#"#!/bin/sh
+set -eu
+cd "$NAVIGATOR_CNPG_KUBECTL_FIXTURE"
+state=$(cat state)
+case "$*" in
+  *" create configmap navigator-postgres-operation "*)
+    mkdir lock
+    printf '%s' '{"metadata":{"uid":"fixture-lock-uid"}}' ;;
+  *" delete --raw "*) cat > /dev/null; rmdir lock ;;
+  *" logs deployment/navigator-pg-cutover-writer")
+    if [ -f moved ]; then echo ok; else cat admission; echo; fi | sed 's/^open$/ok/; s/$/ write/' >> writes
+    cat writes ;;
+  *" get service navigator-postgres "*)
+    if [ -f moved ]; then echo '{"spec":{"selector":{"cnpg.io/cluster":"navigator-pg"}}}'
+    else echo '{"spec":{"selector":{"app":"navigator-postgres"}}}'; fi ;;
+  *" get configmap navigator-postgres-config "*) cat "$state.json" ;;
+  *" get cluster navigator-pg "*)
+    if [ -f promoted ]; then enabled=false; else enabled=true; fi
+    printf '{"metadata":{"uid":"replica-fixture"},"spec":{"replica":{"enabled":%s}},"status":{"currentPrimary":"navigator-pg-1","conditions":[{"type":"Ready","status":"True"},{"type":"ContinuousArchiving","status":"True"}]}}' "$enabled" ;;
+  *" get statefulset navigator-postgres "*)
+    if [ -f stopped ]; then echo '{"spec":{"replicas":0}}'; else echo '{"spec":{"replicas":1}}'; fi ;;
+  *" get statefulset navigator-postgres-wal-archive "*|*" get cronjob "*) echo '{}' ;;
+  *" patch configmap navigator-postgres-config "*)
+    patch=$(cat)
+    case "$patch" in
+      *'cnpg-replayed":"'*) printf replayed > state ;;
+      *'cnpg-original-hba":null'*) printf open > state ;;
+      *'cnpg-original-hba":"'*) printf fenced > state ;;
+      *) printf restoring > state ;;
+    esac ;;
+  *" patch cluster navigator-pg "*) cat > /dev/null; : > promoted ;;
+  *" patch service navigator-postgres "*) cat > /dev/null; : > moved ;;
+  *" patch cronjob "*) cat > /dev/null ;;
+  *" scale statefulset/navigator-postgres --replicas=0") : > stopped ;;
+  *" scale statefulset/navigator-postgres-wal-archive --replicas=0") ;;
+  *" exec navigator-postgres-0 "*" sh -ec "*)
+    echo 2 > generation
+    echo 'fenced write' >> writes ;;
+  *" exec navigator-postgres-0 "*)
+    if [ "$(cat admission)" = fenced ]; then echo 'pg_hba.conf rejects connection' >&2
+    else echo 'no password supplied' >&2; fi
+    exit 1 ;;
+  *" exec -i "*)
+    sql=$(cat)
+    case "$sql" in
+      *pg_read_file*) cat "$state.hba" ;;
+      *pg_reload_conf*)
+        case "$state" in fenced|replayed) printf fenced > admission ;; *) printf open > admission ;; esac
+        echo t ;;
+      *pg_stat_replication*) echo streaming ;;
+      *pg_postmaster_start_time*) cat generation ;;
+      *pg_current_wal_insert_lsn*) echo 0/60087E8 ;;
+      *) echo t ;;
+    esac ;;
+  *) echo "unexpected fixture command: $*" >&2; exit 1 ;;
+esac
+"#,
+        );
+    }
+
+    /// A `kubectl` that exits before it reads its input is a named failure.
+    #[test]
+    fn a_kubectl_that_stops_reading_is_a_failed_write() {
+        if std::env::var_os(KUBECTL_FIXTURE).is_some() {
+            let cfg = fixture_config();
+            let error = KubectlCluster { cfg: &cfg }
+                .apply(&"kind: Cluster\n".repeat(100_000))
+                .unwrap_err();
+            assert_eq!(error.to_string(), "write to kubectl apply");
+            return;
+        }
+        rerun_with_kubectl(
+            "a_kubectl_that_stops_reading_is_a_failed_write",
+            "#!/bin/sh\nexit 0\n",
+        );
     }
 
     /// Each step's dry run reads the named deployment's own cluster through `kubectl` and changes nothing in it.

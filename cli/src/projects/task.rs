@@ -467,7 +467,7 @@ async fn send(
     route: &str,
     token: &str,
     action: TaskCmd,
-    warnings: &mut impl std::io::Write,
+    warnings: &mut (dyn std::io::Write + Send),
 ) -> Result<Value> {
     if let TaskCmd::Create { title, .. } = &action {
         let title = title.trim().to_lowercase();
@@ -954,6 +954,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(created, json!({"id": "new"}));
+        // A warning that cannot be written stops the create.
+        let mut closed: &mut [u8] = &mut [];
+        let twice = create("Serve the summons");
+        let stopped = super::send(&client, &route, "token", twice, &mut closed).await;
+        assert!(stopped.is_err());
         let warning = String::from_utf8(warnings).unwrap();
         assert!(warning.contains(&open.to_string()), "{warning}");
         let mut warnings = Vec::new();

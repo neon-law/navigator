@@ -335,24 +335,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl crate::integrations::IntegrationProviders for BookedCalendar {
-        async fn notion(
-            &self,
-            _: &store::application_store::ApplicationStore,
-            _: Uuid,
-        ) -> Result<std::sync::Arc<dyn cloud::NotionService>, crate::integrations::IntegrationError>
-        {
-            Err(crate::integrations::IntegrationError::CredentialUnusable)
-        }
-
-        async fn slack(
-            &self,
-            _: &store::application_store::ApplicationStore,
-            _: Uuid,
-        ) -> Result<std::sync::Arc<dyn cloud::SlackService>, crate::integrations::IntegrationError>
-        {
-            Err(crate::integrations::IntegrationError::CredentialUnusable)
-        }
-
         async fn attorney_calendars(
             &self,
         ) -> Result<

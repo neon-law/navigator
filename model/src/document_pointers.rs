@@ -1498,6 +1498,12 @@ mod tests {
             (MatterFolder::StipulationsWorkProduct, "stipulation"),
             (MatterFolder::ResearchWorkProduct, "memo"),
             (MatterFolder::Engagement, "onboarding"),
+            (MatterFolder::ClientProduction, "exhibit"),
+            (MatterFolder::Emails, "letter"),
+            (MatterFolder::Costs, "receipt"),
+            (MatterFolder::DocketFilings, "pleading"),
+            (MatterFolder::ClientCallsWorkProduct, "transcript"),
+            (MatterFolder::ClientProductionAgreements, "unclassified"),
         ] {
             assert_eq!(folder.default_kind(), kind);
         }

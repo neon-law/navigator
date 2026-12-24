@@ -266,7 +266,7 @@ pub(crate) mod tests {
     use wiremock::matchers::{body_string_contains, header, method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-    use super::{DelegatedTokenSource, DelegationError, WorkspaceDelegation};
+    use super::{DelegatedTokenSource, WorkspaceDelegation};
 
     const ACCOUNT: &str = "example-drive@example-project.iam.gserviceaccount.com";
 
@@ -319,11 +319,13 @@ pub(crate) mod tests {
             "calendar@example.com",
         )]);
         assert!(WorkspaceDelegation::declared(&half));
-        let Err(DelegationError::MissingConfig(missing)) = WorkspaceDelegation::from_lookup(&half)
-        else {
-            panic!("a half configuration is refused");
-        };
-        assert_eq!(missing, "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT");
+        let missing = WorkspaceDelegation::from_lookup(&half)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "missing Workspace configuration: NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT"
+        );
     }
 
     #[test]
@@ -338,14 +340,12 @@ pub(crate) mod tests {
         let delegation = WorkspaceDelegation::from_lookup(&full).unwrap();
         assert_eq!(delegation.delegated_user, "calendar@example.com");
         assert_eq!(delegation.service_account, ACCOUNT);
-        let Err(DelegationError::MissingConfig(missing)) =
-            WorkspaceDelegation::from_lookup(lookup(&[]))
-        else {
-            panic!("an empty configuration is refused");
-        };
+        let missing = WorkspaceDelegation::from_lookup(lookup(&[]))
+            .map(drop)
+            .unwrap_err();
         assert_eq!(
-            missing,
-            "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER, NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT"
+            missing.to_string(),
+            "missing Workspace configuration: NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER, NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT"
         );
         let server_uri = "http://127.0.0.1:9";
         let debug = format!(

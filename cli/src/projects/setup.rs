@@ -791,6 +791,11 @@ mod tests {
             super::run(Some(&host), Some("sample-matter"), false, false).await,
             ExitCode::from(1)
         );
+        // Every visible Project at once defers its checkout to the workspace sync.
+        assert_eq!(
+            super::run(Some(&host), None, true, false).await,
+            ExitCode::from(1)
+        );
         for (mode, code) in [
             (super::WorkspaceMode::Pending, "closed-matter"),
             (super::WorkspaceMode::Deferred, "closed-matter"),
@@ -798,6 +803,80 @@ mod tests {
             let complete = super::after_create(&host, "test-token", closed, code, mode).await;
             assert_eq!(complete, matches!(mode, super::WorkspaceMode::Deferred));
         }
+    }
+
+    fn sample_project(id: uuid::Uuid) -> super::VisibleProject {
+        super::VisibleProject {
+            id,
+            code: "sample-matter".to_string(),
+            firm_id: None,
+            brand: None,
+            status: None,
+        }
+    }
+
+    /// Without a linked repository there is nothing to check out.
+    #[tokio::test]
+    async fn setup_without_a_repository_blocks_its_checkout() {
+        let id = uuid::Uuid::now_v7();
+        let server = wiremock::MockServer::start().await;
+        crate::projects::test_login::answer(
+            &server,
+            "POST",
+            &format!("/app/api/project-surfaces/{id}"),
+            200,
+            serde_json::json!({
+                "code": "sample-matter", "documents_prefix": "projects/sample/documents",
+                "drive_folder_id": "drive-1", "drive_status": "created",
+                "repository_url": null, "repository_status": "skipped",
+            }),
+        )
+        .await;
+        let project = sample_project(id);
+        let mode = super::WorkspaceMode::Finish(None);
+        let outcome = super::setup_one(&server.uri(), "fixture-token", &project, mode).await;
+        let workspace = &outcome.resources["workspace"];
+        assert_eq!(workspace.outcome, "blocked");
+        assert_eq!(
+            workspace.detail.as_deref(),
+            Some("link the source repository and rerun setup")
+        );
+    }
+
+    /// Setup reports each proof it reached before the checkout stopped it.
+    #[tokio::test]
+    async fn setup_reports_the_source_it_verified_before_the_checkout_stops() {
+        use crate::projects::{test_forge, test_login};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::setup_reports_the_source_it_verified_before_the_checkout_stops"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::now_v7();
+        let (server, _login) = test_login::site(serde_json::json!([
+            {"id": id, "code": "sample-matter", "status": "open"}
+        ]))
+        .await;
+        ready_doors(&server, id, "sample-matter").await;
+        let forge = test_forge::TestForge::start("firm/sample-matter").await;
+        forge.cache_credential();
+        test_forge::bind(&server, id, "sample-matter", &forge.remote()).await;
+        let manifest = format!(
+            "version: {}\nproject:\n  host: {}\n  name: sample-matter\n",
+            crate::cli_version(),
+            server.uri()
+        );
+        let checkout = forge.checkout("sample-matter", &[("navigator.yaml", &manifest)]);
+        let _jj = test_login::jj_stand_in();
+        let project = sample_project(id);
+        let mode = super::WorkspaceMode::Finish(checkout.parent());
+        let outcome = super::setup_one(&server.uri(), "test-token", &project, mode).await;
+        assert_eq!(outcome.resources["source"].outcome, "verified");
+        let workspace = &outcome.resources["workspace"];
+        assert_eq!(workspace.outcome, "incomplete");
+        let detail = workspace.detail.as_deref().unwrap();
+        assert!(detail.contains("no repository URL is visible"), "{detail}");
     }
 
     #[tokio::test]

@@ -965,27 +965,9 @@ source = "git+https://example.test/repo"
 
     #[test]
     fn registry_roots_are_the_directories_under_the_cargo_home_index() {
-        struct CargoHome {
-            previous: Option<std::ffi::OsString>,
-        }
-        impl CargoHome {
-            fn set(path: &std::path::Path) -> Self {
-                let previous = std::env::var_os("CARGO_HOME");
-                std::env::set_var("CARGO_HOME", path);
-                Self { previous }
-            }
-        }
-        impl Drop for CargoHome {
-            fn drop(&mut self) {
-                match &self.previous {
-                    Some(value) => std::env::set_var("CARGO_HOME", value),
-                    None => std::env::remove_var("CARGO_HOME"),
-                }
-            }
-        }
-
         let home = tempfile::tempdir().expect("cargo home");
-        let _guard = CargoHome::set(home.path());
+        let _guard = crate::test_env::RestoreEnv::of(["CARGO_HOME"]);
+        std::env::set_var("CARGO_HOME", home.path());
         assert!(registry_src_roots().is_empty());
         std::fs::create_dir_all(home.path().join("registry")).expect("registry");
         std::fs::write(home.path().join("registry/src"), b"not a directory").expect("file src");

@@ -802,27 +802,25 @@ pub fn parse_locale_file(stem: &str, yaml: &str) -> Result<(), String> {
             services::SERVICES_CATALOG_STEM
         )
     })?;
-    if kind == LocalePageKind::Shared {
-        return shared::SharedCatalog::parse(yaml).map(|_| ());
-    }
-    if kind == LocalePageKind::ServicesCatalog {
-        return services::ServicesCatalog::parse(yaml).map(|_| ());
-    }
     // A page catalog is checked as authored: `{site_name}`, `{firm_email}`,
     // and `{shared:<key>}` all stay in the strings, so validate needs neither
     // a mounted brand nor the shared catalog beside it. What it can still
     // prove is that no *other* brace reaches a reader as a literal.
-    shared::check_page_placeholders(stem, yaml)?;
+    if !matches!(
+        kind,
+        LocalePageKind::Shared | LocalePageKind::ServicesCatalog
+    ) {
+        shared::check_page_placeholders(stem, yaml)?;
+    }
     match kind {
+        LocalePageKind::Shared => shared::SharedCatalog::parse(yaml).map(|_| ()),
+        LocalePageKind::ServicesCatalog => services::ServicesCatalog::parse(yaml).map(|_| ()),
         LocalePageKind::Home => deserialize::<HomeCopy>(stem, yaml),
         LocalePageKind::Litigation => deserialize::<LitigationCopy>(stem, yaml),
         LocalePageKind::Transactional => deserialize::<TransactionalCopy>(stem, yaml),
         LocalePageKind::Marketing => deserialize::<MarketingPageCopy>(stem, yaml),
         LocalePageKind::Team => deserialize::<TeamCopy>(stem, yaml),
         LocalePageKind::FreeResources => deserialize::<FreeResourcesCopy>(stem, yaml),
-        LocalePageKind::Shared | LocalePageKind::ServicesCatalog => {
-            unreachable!("handled above")
-        }
     }
 }
 

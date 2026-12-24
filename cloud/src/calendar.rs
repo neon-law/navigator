@@ -630,6 +630,16 @@ pub enum CalendarError {
     AmbiguousSummary { count: usize },
 }
 
+impl CalendarError {
+    fn request(action: &'static str) -> impl FnOnce(reqwest::Error) -> Self {
+        move |source| Self::Request { action, source }
+    }
+
+    fn response(action: &'static str) -> impl FnOnce(reqwest::Error) -> Self {
+        move |source| Self::Response { action, source }
+    }
+}
+
 /// Create, find, and share a Project calendar.
 #[async_trait]
 pub trait CalendarService: Send + Sync {
@@ -903,7 +913,7 @@ impl GoogleCalendar {
         )?
         .json::<CalendarResource>()
         .await
-        .map_err(|source| CalendarError::Response { action, source })?;
+        .map_err(CalendarError::response(action))?;
         if body.id.as_deref() != Some(id)
             || body.description.as_deref() != Some(marker.as_str())
             || !body
@@ -962,14 +972,14 @@ impl GoogleCalendar {
             .query(&[("fields", "id")])
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(false);
         }
         let entry = Self::checked(Ok(response), action)?
             .json::<serde_json::Value>()
             .await
-            .map_err(|source| CalendarError::Response { action, source })?;
+            .map_err(CalendarError::response(action))?;
         if entry["id"].as_str() != Some(id) {
             return Err(CalendarError::UnverifiedCalendarListEntry);
         }
@@ -989,7 +999,7 @@ impl GoogleCalendar {
             .json(&serde_json::json!({"id": id, "selected": true}))
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         if response.status() != reqwest::StatusCode::CONFLICT {
             Self::checked(Ok(response), action)?;
         }
@@ -1026,7 +1036,7 @@ impl GoogleCalendar {
             )?
             .json::<CalendarListPage>()
             .await
-            .map_err(|source| CalendarError::Response { action, source })?;
+            .map_err(CalendarError::response(action))?;
             found.extend(page.items);
             page_token = page.next_page_token;
             if page_token.is_none() {
@@ -1094,7 +1104,7 @@ impl GoogleCalendar {
         response: Result<reqwest::Response, reqwest::Error>,
         action: &'static str,
     ) -> Result<reqwest::Response, CalendarError> {
-        let response = response.map_err(|source| CalendarError::Request { action, source })?;
+        let response = response.map_err(CalendarError::request(action))?;
         if response.status().is_success() {
             Ok(response)
         } else {
@@ -1143,7 +1153,7 @@ impl GoogleCalendar {
         )?
         .json::<serde_json::Value>()
         .await
-        .map_err(|source| CalendarError::Response { action, source })?;
+        .map_err(CalendarError::response(action))?;
         if confirmed["id"] != resource["id"]
             || confirmed["extendedProperties"]["private"][BASELINE] != sha
         {
@@ -1193,7 +1203,7 @@ impl GoogleCalendar {
             )?
             .json::<EventPage<T>>()
             .await
-            .map_err(|source| CalendarError::Response { action, source })?;
+            .map_err(CalendarError::response(action))?;
             events.extend(page.items);
             page_token = page.next_page_token;
             if page_token.is_none() {
@@ -1223,7 +1233,7 @@ impl GoogleCalendar {
             )?
             .json::<AclPage>()
             .await
-            .map_err(|source| CalendarError::Response { action, source })?;
+            .map_err(CalendarError::response(action))?;
             rules.extend(page.items);
             page_token = page.next_page_token;
             if page_token.is_none() {
@@ -1412,7 +1422,7 @@ impl CalendarService for GoogleCalendar {
         )?
         .json::<CalendarResource>()
         .await
-        .map_err(|source| CalendarError::Response { action, source })?;
+        .map_err(CalendarError::response(action))?;
         let id = created
             .id
             .filter(|id| !id.is_empty())
@@ -1451,7 +1461,7 @@ impl CalendarService for GoogleCalendar {
         )?
         .json::<CalendarResource>()
         .await
-        .map_err(|source| CalendarError::Response { action, source })?;
+        .map_err(CalendarError::response(action))?;
         if resource.id.as_deref() != Some(id)
             || resource.summary.as_deref() != Some(self.project_summary(code).as_ref())
         {
@@ -1497,7 +1507,7 @@ impl CalendarService for GoogleCalendar {
             .bearer_auth(token)
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         match response.status().as_u16() {
             status if (200..300).contains(&status) => {
                 let Some(marker) = self.ownership_marker() else {
@@ -1506,7 +1516,7 @@ impl CalendarService for GoogleCalendar {
                 let calendar: CalendarListEntry = response
                     .json()
                     .await
-                    .map_err(|source| CalendarError::Response { action, source })?;
+                    .map_err(CalendarError::response(action))?;
                 Ok(calendar.description.as_deref() == Some(marker.as_str()))
             }
             404 | 410 => Ok(false),
@@ -1526,7 +1536,7 @@ impl CalendarService for GoogleCalendar {
             .bearer_auth(self.token().await?)
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         if matches!(response.status().as_u16(), 404 | 410) {
             let resource = self
                 .http
@@ -1534,7 +1544,7 @@ impl CalendarService for GoogleCalendar {
                 .bearer_auth(self.token().await?)
                 .send()
                 .await
-                .map_err(|source| CalendarError::Request { action, source })?;
+                .map_err(CalendarError::request(action))?;
             return Ok(Some(match resource.status().as_u16() {
                 200..=299 => "The calendar exists but is absent from the delegated owner's calendar list.",
                 403 => "The delegated account cannot access the recorded calendar.",
@@ -1546,7 +1556,7 @@ impl CalendarService for GoogleCalendar {
         let entry = Self::checked(Ok(response), action)?
             .json::<CalendarListEntry>()
             .await
-            .map_err(|source| CalendarError::Response { action, source })?;
+            .map_err(CalendarError::response(action))?;
         // A manually linked calendar can lack a Navigator marker. An explicit
         // marker for another deployment can never be adopted.
         Ok(if entry.id != id {
@@ -1573,14 +1583,14 @@ impl CalendarService for GoogleCalendar {
             .query(&[("fields", "id,etag")])
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         if matches!(response.status().as_u16(), 404 | 410) {
             return Ok(None);
         }
         let resource = Self::checked(Ok(response), action)?
             .json::<CalendarResource>()
             .await
-            .map_err(|source| CalendarError::Response { action, source })?;
+            .map_err(CalendarError::response(action))?;
         if resource.id.as_deref() != Some(id) {
             return Err(CalendarError::InvalidEventBackup);
         }
@@ -1685,7 +1695,7 @@ impl CalendarService for GoogleCalendar {
             }))
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         if response.status().as_u16() == 409 {
             return Ok(false);
         }
@@ -1724,7 +1734,7 @@ impl CalendarService for GoogleCalendar {
         let response = request
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         if !matches!(response.status().as_u16(), 404 | 410) {
             Self::checked(Ok(response), action)?;
         }
@@ -1769,14 +1779,14 @@ impl CalendarService for GoogleCalendar {
             .query(&[("maxResults", "1"), ("fields", "accessRole")])
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         if matches!(response.status().as_u16(), 403 | 404) {
             return Ok(false);
         }
         let list = Self::checked(Ok(response), action)?
             .json::<serde_json::Value>()
             .await
-            .map_err(|source| CalendarError::Response { action, source })?;
+            .map_err(CalendarError::response(action))?;
         let readable = matches!(
             CalendarRole::from_api(list["accessRole"].as_str().unwrap_or_default()),
             Some(CalendarRole::Reader | CalendarRole::Writer | CalendarRole::Owner)
@@ -1806,7 +1816,7 @@ impl CalendarService for GoogleCalendar {
             }))
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         if response.status() == reqwest::StatusCode::CONFLICT {
             let existing = self
                 .user_acl_rules(calendar_id)
@@ -1897,7 +1907,7 @@ impl CalendarService for GoogleCalendar {
         )?
         .json::<serde_json::Value>()
         .await
-        .map_err(|source| CalendarError::Response { action, source })?;
+        .map_err(CalendarError::response(action))?;
         verify_guest_write(&stored, &event.private_properties)?;
         self.baseline_event(calendar_id, stored).await
     }
@@ -1974,7 +1984,7 @@ impl CalendarService for GoogleCalendar {
         )?
         .json::<serde_json::Value>()
         .await
-        .map_err(|source| CalendarError::Response { action, source })?;
+        .map_err(CalendarError::response(action))?;
         if stored["id"].as_str() != Some(&previous.id) {
             return Err(CalendarError::UnverifiedEvent);
         }
@@ -2004,7 +2014,7 @@ impl CalendarService for GoogleCalendar {
             )])
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         match response.status().as_u16() {
             status if (200..300).contains(&status) => Ok(()),
             // The event a reconcile was about to delete someone else already
@@ -2045,14 +2055,14 @@ impl CalendarService for GoogleCalendar {
             .bearer_auth(token)
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         match response.status().as_u16() {
             404 | 410 => Ok(None),
             status if (200..300).contains(&status) => {
                 let resource = response
                     .json::<serde_json::Value>()
                     .await
-                    .map_err(|source| CalendarError::Response { action, source })?;
+                    .map_err(CalendarError::response(action))?;
                 stored_event(&resource).map(Some)
             }
             status => Err(CalendarError::Api { action, status }),
@@ -2085,7 +2095,7 @@ impl CalendarService for GoogleCalendar {
         )?
         .json::<WatchResponse>()
         .await
-        .map_err(|source| CalendarError::Response { action, source })?;
+        .map_err(CalendarError::response(action))?;
         let ttl = WATCH_TTL_SECONDS.parse::<i64>().unwrap_or(604_800);
         let expires_at = response
             .expiration
@@ -2108,7 +2118,7 @@ impl CalendarService for GoogleCalendar {
             .json(&serde_json::json!({ "id": channel_id, "resourceId": resource_id }))
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         match response.status().as_u16() {
             status if (200..300).contains(&status) => Ok(()),
             404 | 410 => Ok(()),
@@ -3756,7 +3766,7 @@ impl AttorneyCalendars for GoogleAttorneyCalendars {
             }))
             .send()
             .await
-            .map_err(|source| CalendarError::Request { action, source })?;
+            .map_err(CalendarError::request(action))?;
         let status = response.status().as_u16();
         if matches!(status, 401 | 403) {
             return Ok(scope_gaps(calendar_ids));
@@ -3767,7 +3777,7 @@ impl AttorneyCalendars for GoogleAttorneyCalendars {
         let body = response
             .text()
             .await
-            .map_err(|source| CalendarError::Response { action, source })?;
+            .map_err(CalendarError::response(action))?;
         parse_free_busy(&body, calendar_ids)
     }
 
@@ -3810,7 +3820,7 @@ impl AttorneyCalendars for GoogleAttorneyCalendars {
                 .query(&query)
                 .send()
                 .await
-                .map_err(|source| CalendarError::Request { action, source })?;
+                .map_err(CalendarError::request(action))?;
             let status = response.status().as_u16();
             if matches!(status, 401 | 403) {
                 return Ok(EventRead::Gap(CalendarGap::Scope));
@@ -3824,7 +3834,7 @@ impl AttorneyCalendars for GoogleAttorneyCalendars {
             let mut page = response
                 .json::<EventPage<ProjectCalendarEvent>>()
                 .await
-                .map_err(|source| CalendarError::Response { action, source })?;
+                .map_err(CalendarError::response(action))?;
             if let Some(defaults) = page.default_reminders {
                 for event in &mut page.items {
                     if let Some(reminders) = event

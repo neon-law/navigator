@@ -108,8 +108,7 @@ pub fn run(manifest_path: &Path, repo: &Path, fetch: bool, github_output: bool) 
 }
 
 fn check(manifest_path: &Path, repo: &Path, fetch: bool) -> Result<Outcome> {
-    let manifest = std::fs::read_to_string(manifest_path)
-        .with_context(|| format!("read {}", manifest_path.display()))?;
+    let manifest = crate::files::read_to_string(manifest_path)?;
     let declared = release::workspace_version(&manifest)
         .with_context(|| format!("read the release version from {}", manifest_path.display()))?;
     let version = release::parse(&declared).with_context(|| {

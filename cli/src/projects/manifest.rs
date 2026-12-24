@@ -2419,18 +2419,13 @@ mod tests {
                 "{needle}: {findings:?}"
             );
         }
-        assert!(lint_contents(
+        let recorded = lint_contents(
             Path::new(FILE),
             &handles(
-                "  jurisdiction: NV\n  drive_folder_id: folder_1\n  legal_plan: Sample Panel\n"
+                "  jurisdiction: NV\n  drive_folder_id: folder_1\n  legal_plan: Sample Panel\n",
             ),
-        )
-        .iter()
-        .all(
-            |finding| !finding.message.contains("`project.jurisdiction`")
-                && !finding.message.contains("`project.drive_folder_id`")
-                && !finding.message.contains("`project.legal_plan`")
-        ));
+        );
+        assert!(recorded.is_empty(), "{recorded:?}");
         let long = "n".repeat(201);
         assert!(lint_contents(
             Path::new(FILE),

@@ -404,6 +404,27 @@ mod tests {
             let lost = post().await;
             store::test_support::restore_table(&pg, "asset").await;
             assert!(matches!(lost, Err(ApiError::Db(_))));
+
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let (mut state, session) = (state.clone(), session.clone());
+                state.application_store = db;
+                let report = Write::Report {
+                    report: ReportInput {
+                        mode: model::project_deadlines::HearingMode::Remote,
+                        appearances: "Counsel appeared".into(),
+                        results: Vec::new(),
+                        order: "Taken under submission".into(),
+                        next_at: None,
+                    },
+                    dry_run: true,
+                };
+                Box::pin(async move {
+                    let reported = apply(&state, &session, project.id, hearing, report).await;
+                    matches!(reported, Err(ApiError::Db(_)))
+                })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
         })
         .await;
     }

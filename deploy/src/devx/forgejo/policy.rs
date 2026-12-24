@@ -135,7 +135,7 @@ mod tests {
         let git = bin.path().join("git");
         std::fs::write(&git, "#!/bin/sh\ncat\necho password=example-value\n").unwrap();
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let previous = std::env::var_os("PATH");
+        let previous = crate::test_env::RestoreEnv::of(["PATH"]);
         std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
         let root = format!("{}/", server.uri());
 
@@ -143,10 +143,7 @@ mod tests {
         let schedule = super::run(&root, "example/sample", "ci", true, Some(7));
         let open = super::scheduler::run(&root, "example/sample", "ci");
         let unknown = super::scheduler::run(&root, "example/absent", "ci");
-        match previous {
-            Some(value) => std::env::set_var("PATH", value),
-            None => std::env::remove_var("PATH"),
-        }
+        drop(previous);
 
         drift.expect("a dry run only reads");
         assert!(schedule.is_err(), "the merge request was never accepted");

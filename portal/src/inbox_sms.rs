@@ -197,14 +197,19 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
+        // Nextest runs each test in its own process.
+        std::env::set_var("TWILIO_ACCOUNT_SID", "synthetic-account");
+        std::env::set_var(
+            NAVIGATOR_SMS_TEST_RECIPIENTS,
+            " synthetic-recipient , ,+15550100999",
+        );
         let mut transport = TwilioSmsTransport::new(Some(SmsIntakeConfig {
             number: "receiving-account".into(),
             auth_token: "synthetic-token".into(),
             webhook_url: "https://www.neonlaw.com/webhook/twilio/sms".into(),
         }));
-        transport.account_sid = Some("synthetic-account".into());
         transport.api_base = server.uri();
-        transport.test_recipients = parse_recipients(" synthetic-recipient , ,+15550100999");
+        assert_eq!(transport.account_sid.as_deref(), Some("synthetic-account"));
         assert_eq!(
             transport.test_recipients,
             vec![

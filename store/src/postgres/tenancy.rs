@@ -1050,13 +1050,7 @@ pub(crate) async fn create_brand_on(
     let row = sqlx::query("INSERT INTO brand (id,name,brand_key,firm_id,primary_color,accent_color,typeface,is_law_firm,legal_entity) VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8) RETURNING id,name,brand_key,firm_id,primary_color,accent_color,typeface,is_law_firm,legal_entity,logo_object_key,logo_content_type,font_family,font_object_key,font_licence,website_url,inserted_at,updated_at")
         .bind(Uuid::new_v4()).bind(&input.name).bind(&input.key).bind(firm_id)
         .bind(&input.primary_color).bind(&input.accent_color).bind(&input.typeface).bind(legal_entity)
-        .fetch_one(pg.pool()).await.map_err(|error| {
-            match error.as_database_error().and_then(sqlx::error::DatabaseError::constraint) {
-                Some("brand_name") => brands::BrandError::DuplicateName,
-                Some("brand_brand_key_key") => brands::BrandError::DuplicateKey,
-                _ => brands::BrandError::Postgres(TenancyError::Query(error)),
-            }
-        })?;
+        .fetch_one(pg.pool()).await.map_err(map_brand_write)?;
     brand(&row).map_err(brands::BrandError::Postgres)
 }
 

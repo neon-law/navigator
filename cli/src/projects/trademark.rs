@@ -299,7 +299,7 @@ fn run_wording(dir: &Path, words: &[String], class: Option<u8>, json: bool) -> E
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&found).unwrap_or_else(|_| "[]".into())
+            serde_json::to_string_pretty(&found).expect("invariant: a report serializes")
         );
     } else if found.is_empty() {
         println!("No registered wording matches.");
@@ -409,10 +409,7 @@ fn run_check(path: &Path, firm_fee: Option<u64>, today: NaiveDate, json: bool) -
             "invoice_lines": quote.invoice_lines(),
             "id_manual": manual.version_date.to_string(),
         });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string())
-        );
+        println!("{body:#}");
     } else {
         print!(
             "{}",
@@ -553,7 +550,7 @@ fn run_sheet(path: &Path, today: NaiveDate, json: bool) -> ExitCode {
         let fields = sheet::fields(&application, &report, &quote);
         println!(
             "{}",
-            serde_json::to_string_pretty(&fields).unwrap_or_else(|_| "[]".into())
+            serde_json::to_string_pretty(&fields).expect("invariant: a report serializes")
         );
     } else {
         println!("ID Manual {}", manual.version_date);
@@ -598,7 +595,7 @@ fn run_id_search(query: &str, class: Option<u8>, json: bool) -> ExitCode {
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&found).unwrap_or_else(|_| "[]".into())
+            serde_json::to_string_pretty(&found).expect("invariant: a report serializes")
         );
     } else {
         println!("ID Manual {}", manual.version_date);

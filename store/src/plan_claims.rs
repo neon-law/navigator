@@ -410,6 +410,19 @@ pub enum Stage {
     Grouped,
 }
 
+impl Stage {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Prepared => "prepared",
+            Self::Submitted => "submitted",
+            Self::Approved => "approved",
+            Self::Denied => "denied",
+            Self::Grouped => "grouped",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct ClaimState {
     work: Work,
@@ -893,38 +906,22 @@ impl ClaimState {
             .or(self.claimed_cents)
             .map(i64::from)
             .or(estimate);
-        let follow_up = if self.stage == Stage::Grouped {
-            None
-        } else if self.stage == Stage::Denied {
-            Some("Review denial")
-        } else if expected.is_some_and(|cents| self.net_cents >= cents) {
-            None
-        } else if estimate.is_none() && !matches!(self.stage, Stage::Approved) {
-            Some("Verify fee terms and completed work")
-        } else {
-            Some(match self.stage {
-                Stage::Completed => "Prepare claim",
-                Stage::Prepared => "File claim and record submission",
-                Stage::Submitted => "Check provider decision or payment",
-                Stage::Approved => "Check payment",
-                Stage::Denied => "Review denial",
-                Stage::Grouped => "Included in a filed claim",
-            })
-        };
-        let status = match self.stage {
-            Stage::Completed => "completed",
-            Stage::Prepared => "prepared",
-            Stage::Submitted => "submitted",
-            Stage::Approved => "approved",
-            Stage::Denied => "denied",
-            Stage::Grouped => "grouped",
+        let follow_up = match self.stage {
+            Stage::Grouped => None,
+            Stage::Denied => Some("Review denial"),
+            _ if expected.is_some_and(|cents| self.net_cents >= cents) => None,
+            Stage::Approved => Some("Check payment"),
+            _ if estimate.is_none() => Some("Verify fee terms and completed work"),
+            Stage::Completed => Some("Prepare claim"),
+            Stage::Prepared => Some("File claim and record submission"),
+            Stage::Submitted => Some("Check provider decision or payment"),
         };
         Ok(model::billing_report::ClaimBilling {
             project: project.to_owned(),
             id,
             benefit: self.work.benefit.clone(),
             performed_on: self.work.performed_on,
-            status: status.to_owned(),
+            status: self.stage.as_str().to_owned(),
             next_action: follow_up.map(str::to_owned),
             projected_fee_cents: estimate,
             filed_cents: self.claimed_cents,
@@ -1424,6 +1421,9 @@ pub async fn for_packet(
             .find(|((id, ..), _)| *id == claim)
             .ok_or(ClaimError::NotFound)?;
     let state = state.0;
+    if state.stage == Stage::Grouped {
+        return Err(ClaimError::Invalid("use the claim that includes this work"));
+    }
     if !state.grouped_allocations.is_empty() {
         return Err(ClaimError::Invalid(
             "use the original provider evidence for a grouped filing",
@@ -1437,16 +1437,7 @@ pub async fn for_packet(
         covered_cents: state.work.estimate()?,
         claimed_cents: state.claimed_cents,
         filing_rule: state.resolve_filing_rule(&mut connection, plan_id).await?,
-        stage: match state.stage {
-            Stage::Completed => "completed",
-            Stage::Prepared => "prepared",
-            Stage::Submitted => "submitted",
-            Stage::Approved => "approved",
-            Stage::Denied => "denied",
-            Stage::Grouped => {
-                return Err(ClaimError::Invalid("use the claim that includes this work"));
-            }
-        },
+        stage: state.stage.as_str(),
         work: state.work,
     })
 }

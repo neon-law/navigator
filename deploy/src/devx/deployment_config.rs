@@ -379,7 +379,10 @@ fn block_on<T>(work: impl std::future::Future<Output = Result<T>>) -> Result<T> 
 }
 
 async fn adc_client() -> Result<GcpClient> {
-    Ok(GcpClient::new(auth::adc_token_provider().await?))
+    let client = GcpClient::new(auth::adc_token_provider().await?);
+    #[cfg(test)]
+    let client = tests::with_local_secret_manager(client);
+    Ok(client)
 }
 
 /// Read configuration from an explicitly selected project without a checkout.
@@ -449,6 +452,16 @@ mod tests {
 
     use super::*;
     use crate::devx::gcp::client::{GcpService, StaticToken};
+
+    const FAKE_SECRET_MANAGER_ENV: &str = "DEVX_GCP_FAKE_SECRET_MANAGER";
+
+    /// Point `client` at the Secret Manager a test names in its environment.
+    pub(super) fn with_local_secret_manager(client: GcpClient) -> GcpClient {
+        match std::env::var(FAKE_SECRET_MANAGER_ENV) {
+            Ok(url) => client.with_base_url(GcpService::SecretManager, url),
+            Err(_) => client,
+        }
+    }
 
     fn fixture_root() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deployment-tree")
@@ -919,6 +932,73 @@ mod tests {
         assert!(added_versions(&server.received_requests().await.unwrap()).is_empty());
     }
 
+    /// Every operator verb finishes against a Secret Manager that answers, and
+    /// each one writes the record its message reports.
+    #[test]
+    fn the_operator_verbs_each_write_one_record_version() {
+        let _restore =
+            crate::test_env::RestoreEnv::of(["DEVX_GCP_FAKE_TOKEN", FAKE_SECRET_MANAGER_ENV]);
+        std::env::set_var("DEVX_GCP_FAKE_TOKEN", "1");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let serve = |name: &str, stored: Option<&Record>| {
+            let server = runtime.block_on(record_server(name, stored));
+            std::env::set_var(FAKE_SECRET_MANAGER_ENV, server.uri());
+            server
+        };
+        let written = |server: &MockServer, name: &str| {
+            written_record(&runtime.block_on(server.received_requests()).unwrap(), name)
+        };
+        let (project, name) = ("example-project", "example-row");
+
+        let server = serve(name, None);
+        init(synthetic_init(name)).unwrap();
+        let mut deployment = written(&server, name);
+        assert!(deployment.encrypted_keys.is_empty());
+        deployment.encrypted_keys.insert("HCAPTCHA_SECRET".into());
+        let stored = Record {
+            version: 1,
+            deployment,
+        };
+
+        let server = serve(name, Some(&stored));
+        assert_eq!(load(project, name).unwrap().name, name);
+        edit(
+            project,
+            name,
+            Edit {
+                set: BTreeMap::from([(
+                    "NAVIGATOR_PRIMARY_DOMAIN".into(),
+                    "changed.example.invalid".into(),
+                )]),
+                ..Edit::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            written(&server, name).coordinates["NAVIGATOR_PRIMARY_DOMAIN"],
+            "changed.example.invalid"
+        );
+
+        let server = serve(name, Some(&stored));
+        secret_unset(project, name, "HCAPTCHA_SECRET").unwrap();
+        assert!(written(&server, name).encrypted_keys.is_empty());
+
+        // A key the record already names gets a new version and no record write.
+        let server = serve(name, Some(&stored));
+        secret_set(project, name, KeySet::Web, "HCAPTCHA_SECRET", b"synthetic").unwrap();
+        let versions = added_versions(&runtime.block_on(server.received_requests()).unwrap());
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].1, b"synthetic");
+
+        let server = serve("example-deployment", None);
+        let root = tree(true);
+        import(root.path(), "example-deployment").unwrap();
+        assert_eq!(
+            written(&server, "example-deployment"),
+            Deployment::load(root.path(), "example-deployment").unwrap()
+        );
+    }
+
     #[tokio::test]
     async fn secret_unset_drops_the_name_and_keeps_secret_manager_versions() {
         let mut deployment = initial_row(synthetic_init("example-row")).unwrap();
@@ -1023,7 +1103,7 @@ mod tests {
     /// off this machine.
     #[test]
     fn the_operator_verbs_refuse_a_malformed_request_before_any_google_call() {
-        let previous = std::env::var_os("DEVX_GCP_FAKE_TOKEN");
+        let previous = crate::test_env::RestoreEnv::of(["DEVX_GCP_FAKE_TOKEN"]);
         std::env::set_var("DEVX_GCP_FAKE_TOKEN", "1");
         let mut request = synthetic_init("example");
         request.location = "Example Region".into();
@@ -1042,10 +1122,7 @@ mod tests {
             "EXAMPLE_KEY",
             b"",
         );
-        match previous {
-            Some(value) => std::env::set_var("DEVX_GCP_FAKE_TOKEN", value),
-            None => std::env::remove_var("DEVX_GCP_FAKE_TOKEN"),
-        }
+        drop(previous);
         assert_eq!(
             location.unwrap_err().to_string(),
             "--location must be a GCP location"

@@ -104,12 +104,12 @@ async fn load(
     resolve(state, &invoice, true).await
 }
 
-struct Pdf {
+pub(crate) struct Pdf {
     number: String,
     bytes: Option<Vec<u8>>,
 }
 
-async fn resolve(
+pub(crate) async fn resolve(
     state: &AdminState,
     invoice: &MatterInvoice,
     read: bool,

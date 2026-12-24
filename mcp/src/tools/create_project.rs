@@ -1078,4 +1078,41 @@ mod tests {
         })
         .await;
     }
+
+    /// Whichever statement fails, the connector is told the matter did not open.
+    #[tokio::test]
+    async fn every_failed_statement_is_reported_to_the_connector() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let client = store::people_commands::create_firm_contact(
+                &m.db,
+                "Sample Client",
+                &crate::test_fixtures::email(),
+                m.firm,
+                m.lawyer,
+            )
+            .await
+            .unwrap()
+            .id;
+            let entity = store::firms::find_by_id(&m.db, m.firm)
+                .await
+                .unwrap()
+                .unwrap()
+                .entity_id
+                .unwrap();
+            let mut principal = Principal::new(m.email.clone());
+            principal.firm_id = Some(m.firm);
+            let silent = store::faulty_postgres::unreported_failures(&m.pg, &mut |db, _| {
+                let principal = principal.clone();
+                let arguments = json!({"name": "Synthetic Matter", "entity_id": entity,
+                    "code": format!("sample-{}", Uuid::new_v4().simple()),
+                    "client_dri_person_id": client, "attestation": true});
+                Box::pin(async move { call(&db, Some(&principal), &arguments).await.is_err() })
+            })
+            .await;
+            // Preparing the open matter's surfaces is best-effort.
+            assert_eq!(silent, ["SELECT * FROM project WHERE id=$1"]);
+        })
+        .await;
+    }
 }

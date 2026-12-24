@@ -98,7 +98,10 @@ pub(crate) async fn sync_project_route(
     token: &str,
     project: Uuid,
 ) -> Result<()> {
-    let setting = read_for(base, token, Some(project)).await?;
+    write_route(checkout, &read_for(base, token, Some(project)).await?)
+}
+
+fn write_route(checkout: &Path, setting: &SiteMail) -> Result<()> {
     let route = setting.route_summary();
     let snapshot = serde_json::json!({
         "provider": route["provider"],
@@ -276,7 +279,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "firm_id": firm, "project": project, "mail": setting, "mailbox": mailbox,
                 })))
-                .expect(1)
+                .expect(2)
                 .mount(&server)
                 .await;
             sync_project_route(checkout.path(), &server.uri(), "synthetic-session", project)
@@ -288,6 +291,12 @@ mod tests {
             assert_eq!(snapshot["reply_from_domain"], domain);
             assert_eq!(snapshot["draft_only"], true);
             assert!(snapshot.get("mailbox").is_none());
+            // The same setting read again leaves the snapshot in place.
+            let written = std::fs::metadata(&route).unwrap();
+            let again = read_for(&server.uri(), "synthetic-session", Some(project)).await;
+            write_route(checkout.path(), &again.unwrap()).unwrap();
+            let kept = std::fs::metadata(&route).unwrap();
+            assert_eq!(kept.modified().unwrap(), written.modified().unwrap());
         }
     }
 
@@ -427,7 +436,7 @@ mod tests {
         assert!(selected(None).await.unwrap().is_none());
         std::fs::write(
             dir.path().join("navigator.yaml"),
-            "project:\n  code: matter\n",
+            "project:\n  name: matter\n",
         )
         .unwrap();
         sync_project_route_from_manifest(dir.path()).await.unwrap();

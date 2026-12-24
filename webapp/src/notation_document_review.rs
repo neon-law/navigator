@@ -675,46 +675,38 @@ fn review_body(view: &NotationDocumentReviewView) -> Element {
 /// a native `POST` form carrying the session CSRF token.
 #[component]
 pub fn LawyerNotationDocumentReview() -> Element {
-    let resource = use_server_future(get_notation_document_review)?;
+    crate::workspace_page(
+        get_notation_document_review,
+        "notation-document-review",
+        "Failed to load the document review.",
+        |view| {
+            let role = view.role;
 
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "notation-document-review", p { "Failed to load the document review." } }
+            rsx! {
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                nav { class: "lawyer-nav",
+                    a { class: "nav-link", href: "/app/projects", "Portal" }
+                    if role.is_lawyer_tier() {
+                        a { class: "nav-link", href: "/app/lawyer", "Lawyer" }
+                    }
+                    if role.is_admin_tier() {
+                        a { class: "nav-link", href: "/app/admin", "Admin" }
+                    }
+                    a { class: "nav-link", href: "/auth/logout", "Sign out" }
+                }
+                main { id: "notation-document-review", class: "nav-theme",
+                    if view.found {
+                        {review_body(&view)}
+                    } else {
+                        document::Title { "{view.firm_name} | Lawyer | Not found" }
+                        h1 { "Not found" }
+                        p { "No document review is available at this address." }
+                    }
+                }
             }
-        }
-        None => {
-            return rsx! {
-                main { id: "notation-document-review", p { "Loading…" } }
-            }
-        }
-    };
-    let role = view.role;
-
-    rsx! {
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        nav { class: "lawyer-nav",
-            a { class: "nav-link", href: "/app/projects", "Portal" }
-            if role.is_lawyer_tier() {
-                a { class: "nav-link", href: "/app/lawyer", "Lawyer" }
-            }
-            if role.is_admin_tier() {
-                a { class: "nav-link", href: "/app/admin", "Admin" }
-            }
-            a { class: "nav-link", href: "/auth/logout", "Sign out" }
-        }
-        main { id: "notation-document-review", class: "nav-theme",
-            if view.found {
-                {review_body(&view)}
-            } else {
-                document::Title { "{view.firm_name} | Lawyer | Not found" }
-                h1 { "Not found" }
-                p { "No document review is available at this address." }
-            }
-        }
-    }
+        },
+    )
 }
 
 #[cfg(test)]

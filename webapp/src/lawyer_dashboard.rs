@@ -709,23 +709,12 @@ fn kpi_lifecycle_counts(
 /// so the page works without JavaScript.
 #[component]
 pub fn LawyerDashboard() -> Element {
-    let resource = use_server_future(get_lawyer_dashboard)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "lawyer-dashboard", p { "Failed to load the workbench." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "lawyer-dashboard", p { "Loading…" } }
-            }
-        }
-    };
-
-    lawyer_dashboard_body(&view)
+    crate::workspace_page(
+        get_lawyer_dashboard,
+        "lawyer-dashboard",
+        "Failed to load the workbench.",
+        |view| lawyer_dashboard_body(&view),
+    )
 }
 
 /// The loaded workbench. Split from the component so the tests render a fixed

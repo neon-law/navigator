@@ -65,6 +65,14 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    let origins: Vec<_> = hosts
+        .into_iter()
+        .map(|host| credentials::origin(host.as_ref()))
+        .collect();
+    learn_origins(origins).await;
+}
+
+async fn learn_origins(origins: Vec<String>) {
     let Some(path) = credentials::served_by_path() else {
         return;
     };
@@ -73,8 +81,7 @@ where
     };
     let now = chrono::Utc::now().timestamp();
     let mut changed = false;
-    for host in hosts {
-        let origin = credentials::origin(host.as_ref());
+    for origin in origins {
         // A unit test asks only its own loopback doubles.
         if cfg!(test) && !origin.starts_with("http://") {
             continue;
@@ -242,6 +249,19 @@ mod tests {
         let brand = deployment(Some(&authority(&firm)), false).await;
         let error = serving_base(&brand.uri()).await.unwrap_err();
         assert!(error.to_string().contains("canonical host"), "{error:#}");
+    }
+
+    /// A credentials file nothing can parse is left alone and asks nothing.
+    #[tokio::test]
+    async fn an_unreadable_credentials_file_asks_no_host() {
+        let brand = deployment(None, false).await;
+        let login = crate::projects::test_login::signed_in(&brand.uri()).await;
+        let path = credentials::served_by_path().unwrap();
+        std::fs::write(&path, "not json").unwrap();
+        learn([brand.uri()]).await;
+        assert!(brand.received_requests().await.unwrap().is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"not json");
+        drop(login);
     }
 
     /// A recorded answer stands for a day without asking again.

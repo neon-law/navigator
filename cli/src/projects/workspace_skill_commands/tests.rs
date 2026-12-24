@@ -267,6 +267,13 @@ async fn the_list_command_prints_a_filtered_workspace_inventory() {
         KERN,
     );
     write(root.path(), ".agents/skills/demo/SKILL.md", SKILL);
+    // Neither a hidden folder nor a folder of courts is a skill.
+    write(root.path(), ".agents/skills/.draft/SKILL.md", SKILL);
+    write(root.path(), ".agents/skills/demo/courts/more/a.md", KERN);
+    let rows = inventory(root.path(), &root.path().join("home")).unwrap();
+    let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert!(names.contains(&"demo"));
+    assert!(!names.contains(&".draft") && !names.contains(&"more"));
     let list = |json, filters: Vec<(String, String)>, vendor: Option<&str>| SkillCommand::List {
         dir: Some(root.path().to_path_buf()),
         json,
@@ -472,6 +479,21 @@ fn a_firm_move_waits_out_a_release_name_and_a_local_edit() {
             .moves
             .join("\n")
     };
+
+    // Nothing finishes until the workspace holds the Firm's installed link.
+    let mut ledger = Ledger::load(root).unwrap();
+    let owned = BTreeSet::from(["firm:sample".to_owned()]);
+    let mut report = Report::default();
+    for place in [root, home.path()] {
+        ledger
+            .finish(place, &owned, &[], true, &mut report)
+            .unwrap();
+        assert!(root.join(".agents/skills/demo").is_dir());
+        assert!(!report
+            .moves
+            .iter()
+            .any(|line| line.contains("remove workspace-local")));
+    }
 
     let moves = sync(&[("demo", "# Release demo\n")]);
     assert!(moves.contains("keep user-level copy of demo"), "{moves}");

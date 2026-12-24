@@ -127,23 +127,12 @@ pub async fn brands_home_view() -> Result<BrandsHomeView, ServerFnError> {
 /// The route entry for `/app/admin/brands`.
 #[component]
 pub fn BrandsHome() -> Element {
-    let resource = use_server_future(brands_home_view)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "brands-home", p { "Failed to load the brands home." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "brands-home", p { "Loading…" } }
-            }
-        }
-    };
-
-    brands_home_body(&view)
+    crate::workspace_page(
+        brands_home_view,
+        "brands-home",
+        "Failed to load the brands home.",
+        |view| brands_home_body(&view),
+    )
 }
 
 /// The loaded page. Split from the component so tests render a fixed view

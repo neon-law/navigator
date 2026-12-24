@@ -620,6 +620,22 @@ mod tests {
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    /// A lost request and a reply cut short both name the verb that failed.
+    #[tokio::test]
+    async fn a_lost_or_partial_answer_names_the_verb() {
+        let gone = "http://127.0.0.1:1".to_string();
+        for base in [gone, crate::test_paths::hangs_up_mid_body().await] {
+            let site = super::Site {
+                http: reqwest::Client::new(),
+                base,
+                token: "t".into(),
+            };
+            let body = json!({});
+            let sent = site.send(reqwest::Method::DELETE, "/firm", &body, "delete Firm");
+            assert_eq!(sent.await.unwrap_err().to_string(), "delete Firm");
+        }
+    }
+
     #[tokio::test]
     async fn quarantine_posts_one_project_and_reads_the_outcome() {
         let server = MockServer::start().await;

@@ -65,12 +65,10 @@ pub async fn team_index_view() -> Result<TeamIndexView, ServerFnError> {
 /// The `/team` route entry.
 #[component]
 pub fn TeamIndexEntry() -> Element {
-    let resource = use_server_future(team_index_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! { TeamIndexPage { chrome: view.chrome, content: view.content } }
+    crate::loaded_page(
+        team_index_view,
+        |view| rsx! { TeamIndexPage { chrome: view.chrome, content: view.content } },
+    )
 }
 
 /// The compact team directory. Each person's details live on their profile.
@@ -122,12 +120,10 @@ pub async fn team_profile_view() -> Result<TeamProfileView, ServerFnError> {
 /// The individual team profile route entry.
 #[component]
 pub fn TeamProfileEntry() -> Element {
-    let resource = use_server_future(team_profile_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! { TeamProfilePage { chrome: view.chrome, content: view.content } }
+    crate::loaded_page(
+        team_profile_view,
+        |view| rsx! { TeamProfilePage { chrome: view.chrome, content: view.content } },
+    )
 }
 
 /// Nick's concise profile, with a single link to his `LinkedIn` profile.

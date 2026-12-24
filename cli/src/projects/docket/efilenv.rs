@@ -83,6 +83,9 @@ pub(super) mod tests {
         assert_eq!(notice.case_number, "D-26-000001-D");
         assert_eq!(notice.title, "Notice of Hearing");
         assert_eq!(notice.attachments[0].as_ref(), b"%PDF-1.4\n");
+        let untitled = NOTICE.replace("Filing Description: Notice of Hearing\r\n", "");
+        let notice = parse(untitled.as_bytes()).unwrap();
+        assert_eq!(notice.title, "Notification of Service");
         let unrelated = NOTICE.replace(" - eFileNV", "");
         assert!(parse(unrelated.as_bytes()).is_none());
     }

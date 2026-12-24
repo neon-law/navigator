@@ -355,4 +355,22 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn an_import_with_nothing_to_report_says_only_its_tally() {
+        store::test_support::with_postgres(async {
+            let db = db_with_refs().await;
+            seed_lawyer(&db, "lawyer@example.com").await;
+            let mut clean = payload();
+            clean["organizations"][0]["url"] = json!("https://justice.example");
+            let out = call(&db, Some(&Principal::new("lawyer@example.com")), &clean)
+                .await
+                .unwrap();
+            assert_eq!(
+                out["content"][0]["text"],
+                "Bulk import: 2 created, 0 updated, 0 unchanged, 0 failed."
+            );
+        })
+        .await;
+    }
 }

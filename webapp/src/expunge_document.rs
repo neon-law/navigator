@@ -322,40 +322,31 @@ fn done_body(outcome: &ExpungeOutcome, firm_name: &str) -> Element {
 /// JavaScript.
 #[component]
 pub fn AdminExpungeDocument() -> Element {
-    let resource = use_server_future(get_expunge_document)?;
+    crate::workspace_page(
+        get_expunge_document,
+        "expunge-document",
+        "Failed to load the document.",
+        |view| {
+            rsx! {
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
 
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "expunge-document", p { "Failed to load the document." } }
+                crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                div { id: "expunge-document", class: "nav-theme",
+                    match &view.state {
+                        ExpungeState::Confirm(target) => confirm_body(&view, target),
+                        ExpungeState::Done(outcome) => done_body(outcome, &view.firm_name),
+                        ExpungeState::NotFound => rsx! {
+                            document::Title { "{view.firm_name} | Lawyer | Not found" }
+                            h1 { "Not found" }
+                            p { "No expungeable document is available at this address." }
+                        },
+                    }
+                }
+                }
             }
-        }
-        None => {
-            return rsx! {
-                main { id: "expunge-document", p { "Loading…" } }
-            }
-        }
-    };
-
-    rsx! {
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-
-        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
-        div { id: "expunge-document", class: "nav-theme",
-            match &view.state {
-                ExpungeState::Confirm(target) => confirm_body(&view, target),
-                ExpungeState::Done(outcome) => done_body(outcome, &view.firm_name),
-                ExpungeState::NotFound => rsx! {
-                    document::Title { "{view.firm_name} | Lawyer | Not found" }
-                    h1 { "Not found" }
-                    p { "No expungeable document is available at this address." }
-                },
-            }
-        }
-        }
-    }
+        },
+    )
 }
 
 #[cfg(test)]

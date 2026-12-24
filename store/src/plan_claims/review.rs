@@ -592,6 +592,21 @@ mod tests {
         assert!(!review.ready);
         assert!(review.prior_claims[0].duplicate);
         assert!(review.needs_evidence[0].contains("duplicate"));
+
+        // The same Time Entry on another day's claim is the same work too.
+        let entry = Uuid::max();
+        let mut current = current;
+        current.work.time_entry_ids = vec![entry];
+        let mut shared = current.clone();
+        shared.work.performed_on = shared.work.performed_on.succ_opt().unwrap();
+        let review = run(
+            &current,
+            &[(Uuid::max(), shared)],
+            (30, 1),
+            CourtRecord::default(),
+            CaseStart::default(),
+        );
+        assert!(review.prior_claims[0].duplicate);
     }
 
     #[test]

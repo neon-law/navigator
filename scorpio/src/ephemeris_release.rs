@@ -462,4 +462,45 @@ mod tests {
         assert!(!root.join(LATEST).exists());
         assert_eq!(std::fs::read_dir(root).unwrap().count(), 3);
     }
+
+    /// Promoting the current release again changes nothing, and a root that
+    /// refuses a new file, or a pointer that is a link, is an error.
+    #[test]
+    fn a_repeated_promotion_is_a_no_op_and_an_unwritable_root_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let begin = |name: &str| Promotion::begin(root, name.into(), "absent".into());
+        let candidate = reference(root, "candidate");
+        let again = VerifiedBundle {
+            snapshot_id: candidate.snapshot_id.clone(),
+            from: candidate.from,
+            to_exclusive: candidate.to_exclusive,
+            derived_sha256: candidate.derived_sha256.clone(),
+            source_sha256: candidate.source_sha256.clone(),
+            iceberg_sha256: None,
+            duckdb_sha256: None,
+        };
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = begin("candidate").unwrap().commit(again);
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.is_err());
+        assert!(!root.join(LATEST).exists());
+
+        let promotion = begin("candidate").unwrap();
+        assert_eq!(
+            promotion.bundle_path(),
+            root.canonicalize().unwrap().join("candidate")
+        );
+        promotion.commit(candidate).unwrap();
+        let bytes = std::fs::read(root.join(LATEST)).unwrap();
+        let current = ReleaseManifest::parse(&bytes).unwrap().reference;
+        begin("candidate").unwrap().commit(current).unwrap();
+        assert_eq!(std::fs::read(root.join(LATEST)).unwrap(), bytes);
+
+        assert!(begin("missing").is_err());
+        std::fs::remove_file(root.join(LATEST)).unwrap();
+        std::os::unix::fs::symlink("candidate", root.join(LATEST)).unwrap();
+        assert!(begin("candidate").is_err());
+    }
 }

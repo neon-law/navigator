@@ -522,13 +522,9 @@ impl WorkspaceConfig {
             .filter(|key| !present(key))
             .copied()
             .collect();
-        if !missing.is_empty() {
-            return DriveSetup::Incomplete(missing);
-        }
         match self.drive_coordinates(&get) {
-            Ok(coordinates) => DriveSetup::Configured(coordinates),
-            Err(WorkspaceConfigError::MissingCoordinate(key)) => DriveSetup::Incomplete(vec![key]),
-            Err(_) => DriveSetup::Incomplete(settings.to_vec()),
+            Ok(coordinates) if missing.is_empty() => DriveSetup::Configured(coordinates),
+            _ => DriveSetup::Incomplete(missing),
         }
     }
 

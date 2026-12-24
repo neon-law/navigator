@@ -768,8 +768,36 @@ mod tests {
         assert!(registry.ensure(VERSION).await.is_err());
     }
 
+    /// The digest is served, and the connection drops at the step under test.
+    #[tokio::test]
+    async fn a_dropped_connection_names_the_file_it_was_moving() {
+        async fn dropping() -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    drop(stream);
+                }
+            });
+            origin
+        }
+        let gone = dropping().await;
+        let registry = Registry::new(&gone, "operator".into())
+            .unwrap()
+            .with_source(&gone);
+        let error = registry.download(VERSION, "sample.txt").await.unwrap_err();
+        assert_eq!(error.to_string(), "download sample.txt");
+        let error = registry
+            .upload(VERSION, "sample.txt", b"bytes".to_vec())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "upload sample.txt");
+    }
+
     #[test]
     fn credentials_and_cleartext_origins_are_refused() {
+        assert!(validate_origin("http://[::1]:3000").is_ok());
+        assert!(validate_origin("http://[2001:db8::1]:3000").is_err());
         for origin in [
             "http://forge.example.test",
             "https://user:secret@forge.example.test",

@@ -27,9 +27,6 @@ pub enum ProjectScopeRef {
 #[must_use]
 pub fn project_scope_from_reference(reference: &str) -> Option<ProjectScopeRef> {
     let token = reference.trim().strip_prefix("Matter ")?.trim();
-    if token.is_empty() {
-        return None;
-    }
     if let Ok(id) = Uuid::parse_str(token) {
         return Some(ProjectScopeRef::Id(id));
     }

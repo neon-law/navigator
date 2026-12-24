@@ -384,6 +384,37 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     parse().map_err(|_| anyhow::anyhow!("invalid bounded DuckDB response"))
 }
 
+/// The portable snapshot a table bundle carries: written, checked, and measured.
+pub(super) trait SnapshotTool: Sync {
+    fn author<'a>(&'a self, dir: &'a Path, reference: &'a Reference<'a>) -> Step<'a, ()>;
+    fn verify<'a>(&'a self, dir: &'a Path, reference: &'a Reference<'a>) -> Step<'a, String>;
+    fn measure<'a>(
+        &'a self,
+        dir: &'a Path,
+        reference: &'a Reference<'a>,
+    ) -> Step<'a, QueryObservations>;
+}
+
+pub(super) type Step<'a, T> = futures::future::BoxFuture<'a, Result<T>>;
+
+impl SnapshotTool for Tool {
+    fn author<'a>(&'a self, dir: &'a Path, reference: &'a Reference<'a>) -> Step<'a, ()> {
+        Box::pin(Tool::author(self, dir, reference))
+    }
+
+    fn verify<'a>(&'a self, dir: &'a Path, reference: &'a Reference<'a>) -> Step<'a, String> {
+        Box::pin(Tool::verify(self, dir, reference))
+    }
+
+    fn measure<'a>(
+        &'a self,
+        dir: &'a Path,
+        reference: &'a Reference<'a>,
+    ) -> Step<'a, QueryObservations> {
+        Box::pin(Tool::measure(self, dir, reference))
+    }
+}
+
 impl Tool {
     pub(super) fn verified(path: &Path) -> Result<Self> {
         let pins: Pins = serde_json::from_str(include_str!("ephemeris_duckdb_pins.json"))?;

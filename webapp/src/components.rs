@@ -198,8 +198,7 @@ mod leaf_contract {
     /// preserved (a stripped line becomes an empty one) so a failure points at
     /// the real line.
     fn code_of(path: &Path) -> String {
-        let raw = std::fs::read_to_string(path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let raw = crate::test_text::read(path);
         let raw = raw.split("mod leaf_contract").next().unwrap_or_default();
         raw.lines()
             .map(|line| {
@@ -402,10 +401,7 @@ mod leaf_contract {
     #[test]
     fn every_nav_token_a_component_reads_is_defined() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let read = |path: PathBuf| {
-            std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
-        };
+        let read = |path: PathBuf| crate::test_text::read(&path);
         let tokens = read(root.join("../server/public/css/tokens.css"));
         let theme = read(root.join("../server/public/css/theme.css"));
 
@@ -547,8 +543,7 @@ mod control_contract {
     /// numbers remain intact, so prose cannot look like an RSX opener and a
     /// failure still points at the real source line.
     fn code_of(path: &Path) -> String {
-        let raw = std::fs::read_to_string(path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let raw = crate::test_text::read(path);
         raw.lines()
             .map(|line| {
                 if line.trim_start().starts_with("//") {

@@ -873,4 +873,23 @@ mod tests {
             assert!(super::report_from(&client, &tables, 7).await.is_err());
         }
     }
+
+    /// The production reader takes its token from the runtime identity.
+    #[tokio::test]
+    async fn the_report_needs_a_google_identity_before_it_reads_a_table() {
+        let query = super::QueryConfig {
+            tables: Vec::new(),
+            project: "example-project".into(),
+        };
+        std::env::set_var(
+            "GOOGLE_APPLICATION_CREDENTIALS_JSON",
+            r#"{"type":"synthetic"}"#,
+        );
+        let refused = super::query_report(&query, 7).await.unwrap_err();
+        assert!(refused.contains("Application Default Credentials"));
+        std::env::set_var("BILLING_FAKE_TOKEN", "1");
+        let report = super::query_report(&query, 7).await.unwrap();
+        assert_eq!(report.window_days, 7);
+        assert!(report.accounts.is_empty());
+    }
 }

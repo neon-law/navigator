@@ -827,21 +827,12 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
 /// The route entry for `{FIRM_SHOW_PATH}/{id}`.
 #[component]
 pub fn FirmShow() -> Element {
-    let resource = use_server_future(get_firm_show)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "firm-show", p { "Failed to load the firm." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "firm-show", p { "Loading…" } }
-            }
-        }
-    };
-    firm_show_body(&view)
+    crate::workspace_page(
+        get_firm_show,
+        "firm-show",
+        "Failed to load the firm.",
+        |view| firm_show_body(&view),
+    )
 }
 
 /// The loaded page. Split from the component so tests render a fixed view.

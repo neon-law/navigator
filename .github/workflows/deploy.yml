@@ -3427,7 +3427,9 @@ jobs:
       !cancelled()
       && needs.release-version.outputs.publishable == 'true'
       && needs.release-homebrew-tap.result == 'success'
-    runs-on: macos-latest
+    # Blacksmith for the reason `release-cli-build-macos` gives: a hosted macOS
+    # job GitHub cannot place within 15 minutes fails the release run.
+    runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 15
     permissions: {}
     steps:

@@ -103,18 +103,15 @@ pub async fn blog_post_view() -> Result<BlogPostView, ServerFnError> {
 /// The page's route entry.
 #[component]
 pub fn BlogPostEntry() -> Element {
-    let resource = use_server_future(blog_post_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        BlogPostPage {
-            chrome: view.chrome,
-            content: view.content,
-            head_title: view.head_title,
+    crate::loaded_page(blog_post_view, |view| {
+        rsx! {
+            BlogPostPage {
+                chrome: view.chrome,
+                content: view.content,
+                head_title: view.head_title,
+            }
         }
-    }
+    })
 }
 
 /// The pure post page: the post as a centered letter inside the public shell.

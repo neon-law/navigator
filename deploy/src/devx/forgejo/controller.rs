@@ -1341,49 +1341,6 @@ mod tests {
         }
     }
 
-    struct FakeCluster {
-        jobs: Vec<Value>,
-        deleted: Mutex<Vec<String>>,
-    }
-
-    impl Cluster for FakeCluster {
-        fn namespace(&self) -> &'static str {
-            "runners"
-        }
-        fn create(&self, _: &Value) -> Result<()> {
-            Ok(())
-        }
-        fn job(&self, _: &str) -> Result<Option<Value>> {
-            Ok(None)
-        }
-        fn unsuspend(&self, _: &str) -> Result<()> {
-            Ok(())
-        }
-        fn delete_job(&self, name: &str) -> Result<()> {
-            self.deleted.lock().unwrap().push(name.to_owned());
-            Ok(())
-        }
-        fn runner_namespace(&self) -> Result<Value> {
-            Ok(Value::Null)
-        }
-        fn network_policies(&self) -> Result<Value> {
-            Ok(json!({"items": []}))
-        }
-        fn runner_jobs(&self) -> Result<Vec<Value>> {
-            let deleted = self.deleted.lock().unwrap();
-            Ok(self
-                .jobs
-                .iter()
-                .filter(|job| {
-                    !deleted
-                        .iter()
-                        .any(|name| job["metadata"]["name"] == name.as_str())
-                })
-                .cloned()
-                .collect())
-        }
-    }
-
     /// Killing the controller mid-job leaves a finished Job and a live
     /// registration; the next process's first tick removes both.
     #[test]
@@ -1418,7 +1375,7 @@ mod tests {
                 .await;
             server
         });
-        let cluster = Arc::new(FakeCluster {
+        let cluster = Arc::new(LaunchCluster {
             jobs: vec![json!({
                 "metadata": {"name": orphan, "annotations": {
                     REGISTRATION_ANNOTATION: "6", REPOSITORY_ANNOTATION: "o/a"
@@ -1426,7 +1383,7 @@ mod tests {
                 "status": {"conditions": [{"type": "Complete", "status": "True",
                     "lastTransitionTime": "2026-11-05T10:00:00Z"}]}
             })],
-            deleted: Mutex::new(Vec::new()),
+            ..LaunchCluster::default()
         });
         let mut controller = Controller {
             cluster: cluster.clone(),
@@ -1508,9 +1465,9 @@ mod tests {
                 .await;
             server
         });
-        let cluster = Arc::new(FakeCluster {
+        let cluster = Arc::new(LaunchCluster {
             jobs: jobs.clone(),
-            deleted: Mutex::new(Vec::new()),
+            ..LaunchCluster::default()
         });
         let mut controller = idle_controller(&server.uri());
         controller.cluster = cluster.clone();
@@ -1524,7 +1481,7 @@ mod tests {
         assert_eq!(controller.tick().unwrap(), TickReport::default());
 
         // An organization scope leaves a Job it cannot place in that organization.
-        let scoped_cluster = Arc::new(FakeCluster {
+        let scoped_cluster = Arc::new(LaunchCluster {
             jobs: vec![
                 finished(unidentified, old, json!({})),
                 finished(
@@ -1533,7 +1490,7 @@ mod tests {
                     json!({REGISTRATION_ANNOTATION: "6", REPOSITORY_ANNOTATION: "other/a"}),
                 ),
             ],
-            deleted: Mutex::new(Vec::new()),
+            ..LaunchCluster::default()
         });
         let mut scoped = idle_controller(&server.uri());
         scoped.cluster = scoped_cluster.clone();
@@ -1547,6 +1504,8 @@ mod tests {
     /// An isolated cluster that loses the first status read of a running Job.
     #[derive(Default)]
     struct LaunchCluster {
+        /// What an earlier controller left behind.
+        jobs: Vec<Value>,
         created: Mutex<Vec<String>>,
         deleted: Mutex<Vec<String>>,
         job_reads: AtomicUsize,
@@ -1587,7 +1546,17 @@ mod tests {
             Ok(json!({"items": []}))
         }
         fn runner_jobs(&self) -> Result<Vec<Value>> {
-            Ok(Vec::new())
+            let deleted = self.deleted.lock().unwrap();
+            Ok(self
+                .jobs
+                .iter()
+                .filter(|job| {
+                    !deleted
+                        .iter()
+                        .any(|name| job["metadata"]["name"] == name.as_str())
+                })
+                .cloned()
+                .collect())
         }
     }
 
@@ -2438,5 +2407,11 @@ mod tests {
         drop(controller);
         server_runtime.block_on(server.verify());
         drop(server_runtime);
+    }
+
+    /// Outside a pod the command has no identity to act with.
+    #[test]
+    fn the_standing_command_needs_its_pod_identity() {
+        assert!(run(&options("http://127.0.0.1:9")).is_err());
     }
 }

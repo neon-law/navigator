@@ -1497,12 +1497,15 @@ mod tests {
             let saved = create(&pg, seed.project_id, seed.attorney, &input)
                 .await
                 .unwrap();
+            let later = create(&pg, seed.project_id, seed.attorney, &input)
+                .await
+                .unwrap();
             let projects = [seed.project_id];
             assert_eq!(
                 for_project_day(&pg, &projects, input.performed_on)
                     .await
                     .unwrap(),
-                [saved]
+                [saved, later]
             );
             assert!(for_project_day(&pg, &[], input.performed_on)
                 .await

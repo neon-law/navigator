@@ -303,6 +303,10 @@ mod tests {
 
     #[test]
     fn a_line_names_the_document_and_a_message_is_named_by_its_id() {
+        let long = row(1);
+        let summary = long["summary"].as_str().unwrap();
+        assert!(line(&long, true).contains(summary));
+        assert!(!line(&long, false).contains(summary));
         let mut message = row(1);
         message["slug"] = Value::Null;
         message["communication_id"] = json!("m-1");

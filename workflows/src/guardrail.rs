@@ -392,4 +392,14 @@ END: {}
         .unwrap();
         assert!(lawyer_review_gates_filing(&spec).is_ok());
     }
+
+    #[test]
+    fn a_route_into_an_undefined_state_files_nothing() {
+        let mut spec = WorkflowSpec::from_yaml(
+            "BEGIN:\n  start: generate_pdf__example\ngenerate_pdf__example:\n  filled: END\nEND: {}\n",
+        )
+        .unwrap();
+        spec.states.remove(&crate::spec::StateName::end());
+        assert!(lawyer_review_gates_filing(&spec).is_ok());
+    }
 }

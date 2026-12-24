@@ -345,7 +345,12 @@ mod tests {
             let mut session = crate::SessionData::fresh("synthetic", store::persons::Role::Admin);
             session.person_id = Some(admin);
             let plan = Uuid::now_v7();
-            for (version, pdf) in [(" ", "JVBERg=="), ("2026", ""), ("2026", "not base64")] {
+            for (version, pdf) in [
+                (" ", "JVBERg=="),
+                ("2026", ""),
+                ("2026", "not base64"),
+                ("2026", "JVBERg=="),
+            ] {
                 let input = serde_json::from_value(serde_json::json!({
                     "provider_version": version, "pdf_base64": pdf, "fields": [],
                 }))
@@ -374,6 +379,24 @@ mod tests {
             )
             .await;
             assert!(matches!(hidden, Err(ApiError::NotFound)));
+            // The caller is authorized, but the process has no plan store to open.
+            let away = Box::pin(async {
+                let listed = list(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    Path((firm, plan)),
+                );
+                let downloaded = download(
+                    State(state.clone()),
+                    LawyerSession(session.clone()),
+                    Path((firm, plan, Uuid::now_v7())),
+                );
+                let answers = [listed.await, downloaded.await];
+                answers
+                    .into_iter()
+                    .all(|answer| answer.map_or(true, |answer| answer.status().is_server_error()))
+            });
+            assert!(store::faulty_postgres::refused_while_unavailable(&pg, away).await);
             store::test_support::hide_table(&pg, "legal_plan").await;
             let listed = list(
                 State(state.clone()),

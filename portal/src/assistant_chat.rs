@@ -487,7 +487,7 @@ mod tests {
     }
 
     /// Answers every step with one fixed outcome.
-    struct Fixed(Option<&'static str>);
+    struct Fixed(fn() -> Result<crate::agent_router::Step, RouterError>);
 
     #[async_trait::async_trait]
     impl AgentRouter for Fixed {
@@ -505,9 +505,7 @@ mod tests {
             _: &[Turn],
             _: &[Value],
         ) -> Result<crate::agent_router::Step, RouterError> {
-            self.0
-                .map(|text| crate::agent_router::Step::Done(text.into()))
-                .ok_or_else(|| RouterError::Transport("synthetic outage".into()))
+            self.0()
         }
     }
 
@@ -528,7 +526,13 @@ mod tests {
                 firm_id: None,
                 assistant_chat: None,
             };
-            for outcome in [None, Some("  ")] {
+            let outage = || Err(RouterError::Transport("synthetic outage".into()));
+            let blank = || Ok(crate::agent_router::Step::Done("  ".into()));
+            for (outcome, expected) in [
+                (outage as fn() -> _, COMPLETION_FAILED),
+                (blank, COMPLETION_FAILED),
+                (|| Err(RouterError::NotConfigured), UNCONFIGURED),
+            ] {
                 let router: Arc<dyn AgentRouter> = Arc::new(Fixed(outcome));
                 let state = ChatState {
                     router: router.clone(),
@@ -547,8 +551,11 @@ mod tests {
                 .await;
                 assert_eq!(turns.len(), 1);
                 assert!(matches!(turns[0].kind, TurnKind::Reply));
-                assert_eq!(turns[0].content, COMPLETION_FAILED);
+                assert_eq!(turns[0].content, expected);
             }
+            let known = json!({"term": "Matter"});
+            let shown = dispatch_tool(&mcp, &principal, "glossary_show".into(), known, true).await;
+            assert!(shown["isError"] != true && shown["content"][0]["text"].is_string());
 
             for (tool, arguments, offered, expected) in [
                 (

@@ -219,7 +219,7 @@ impl CanonicalTree {
                 return Err(SourceArchiveError::Collision(canonical));
             }
             check_layout(path)?;
-            check_text(path, text.as_bytes())?;
+            check_text(path, text)?;
         }
         check_prefix_collisions(files.keys())?;
         if files.is_empty() {
@@ -307,9 +307,7 @@ fn check_layout(path: &str) -> Result<(), SourceArchiveError> {
     Ok(())
 }
 
-fn check_text(path: &str, bytes: &[u8]) -> Result<(), SourceArchiveError> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| SourceArchiveError::NotText(path.to_string()))?;
+fn check_text(path: &str, text: &str) -> Result<(), SourceArchiveError> {
     if text.contains('\0') {
         return Err(SourceArchiveError::NotText(path.to_string()));
     }
@@ -449,9 +447,9 @@ pub fn canonicalize(bytes: &[u8]) -> Result<CanonicalTree, SourceArchiveError> {
             return Err(SourceArchiveError::Collision(entry.path));
         }
         check_layout(&entry.path)?;
-        check_text(&entry.path, &entry.bytes)?;
         let text = String::from_utf8(entry.bytes)
             .map_err(|_| SourceArchiveError::NotText(entry.path.clone()))?;
+        check_text(&entry.path, &text)?;
         files.insert(entry.path, text);
     }
     check_prefix_collisions(files.keys())?;
@@ -886,6 +884,60 @@ mod tests {
         let archive = zip(&[("drafts/", b"")]);
         assert!(matches!(
             canonicalize(&archive),
+            Err(SourceArchiveError::Empty)
+        ));
+    }
+
+    /// Overwrite the uncompressed size declared for the archive's only entry.
+    fn declare_size(mut bytes: Vec<u8>, size: u32) -> Vec<u8> {
+        let entry = bytes
+            .windows(4)
+            .rposition(|window| window == b"PK\x01\x02")
+            .unwrap();
+        bytes[entry + 24..entry + 28].copy_from_slice(&size.to_le_bytes());
+        // The local header opens the archive and must agree.
+        bytes[22..26].copy_from_slice(&size.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn an_entry_that_understates_its_size_is_refused() {
+        for length in [1024 * 1024, 3 * 1024 * 1024] {
+            let archive = zip(&[("drafts/x.md", &vec![b'a'; length])]);
+            let error = canonicalize(&declare_size(archive, 10)).unwrap_err();
+            assert_eq!(error, SourceArchiveError::Unreadable);
+        }
+    }
+
+    #[test]
+    fn files_that_together_inflate_past_the_total_are_refused() {
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        for line in 0.. {
+            writeln!(text, "synthetic line {line}").unwrap();
+            if text.len() > 2 * 1024 * 1024 - 64 {
+                break;
+            }
+        }
+        let names: Vec<String> = (0..17).map(|n| format!("drafts/part{n}.md")).collect();
+        let entries: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), text.as_bytes()))
+            .collect();
+        assert!(matches!(
+            canonicalize(&zip(&entries)),
+            Err(SourceArchiveError::TotalTooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_hostile_directory_and_an_archive_of_directories_are_refused() {
+        assert!(matches!(
+            canonicalize(&zip(&[("../outside/", b"")])),
+            Err(SourceArchiveError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            canonicalize(&zip(&[("drafts/", b"")])),
             Err(SourceArchiveError::Empty)
         ));
     }

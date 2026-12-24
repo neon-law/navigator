@@ -1611,4 +1611,10 @@ mod tests {
         let packed = fixed("Run the\n`first\nsecond` command.\n");
         assert_eq!(packed, "Run the `first second` command.\n");
     }
+
+    #[test]
+    fn blank_text_is_not_a_horizontal_rule() {
+        assert!(!super::is_horizontal_rule("  "));
+        assert!(super::is_horizontal_rule("---  "));
+    }
 }

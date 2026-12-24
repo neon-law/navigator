@@ -1111,6 +1111,16 @@ mod tests {
             table.contains("Readable") && table.contains("scope"),
             "{table}"
         );
+        for (readable, label) in [
+            (true, "Personal calendar readable"),
+            (false, "Personal calendar access missing"),
+        ] {
+            let unowned = json!({"code": "sample-unowned",
+                "calendar": {"personal_calendar": {"readable": readable}}});
+            let rows = project_table([&unowned], &mut Vec::new()).to_string();
+            let words = rows.replace(['│', '┆'], " ");
+            assert!(label.split(' ').all(|word| words.contains(word)), "{rows}");
+        }
         assert!(table.contains("Dispatch unverified"), "{table}");
         assert!(table.contains("sent"), "{table}");
         assert!(exceptions

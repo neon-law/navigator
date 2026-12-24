@@ -237,10 +237,18 @@ impl AuthConfig {
         !self.0.disabled && self.0.verifier.is_some()
     }
 
+    /// The published keys and the claims they must sign, when this deployment verifies with them.
+    fn jwks(&self) -> Option<(&[JwksEntry], &Validation)> {
+        match self.0.verifier.as_ref()? {
+            Verifier::Jwks { keys, validation } => Some((keys, validation)),
+            _ => None,
+        }
+    }
+
     /// Enable a separately registered OAuth client against this deployment's JWKS.
     #[must_use]
     pub fn with_firm_client(mut self, client: Option<&str>) -> Self {
-        let Some(Verifier::Jwks { validation, .. }) = self.0.verifier.as_ref() else {
+        let Some((_, validation)) = self.jwks() else {
             return self;
         };
         self.1 = client
@@ -255,10 +263,8 @@ impl AuthConfig {
     }
 
     pub(crate) fn mcp_issuer(&self) -> Option<&str> {
+        let (_, validation) = self.jwks()?;
         self.1.as_ref()?;
-        let Verifier::Jwks { validation, .. } = self.0.verifier.as_ref()? else {
-            return None;
-        };
         validation
             .iss
             .as_ref()?
@@ -274,9 +280,7 @@ impl AuthConfig {
         if !self.is_enforced() {
             return None;
         }
-        let Verifier::Jwks { keys, validation } = self.0.verifier.as_ref()? else {
-            return None;
-        };
+        let (keys, validation) = self.jwks()?;
         let kid = decode_header(token).ok()?.kid?;
         let key = &keys.iter().find(|entry| entry.kid == kid)?.key;
         let mut validation = validation.clone();

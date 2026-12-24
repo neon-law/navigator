@@ -146,48 +146,6 @@ pub fn from_markdown(slug: &str, source_href: &str, src: &str) -> PreviewDoc {
 mod tests {
     use super::from_markdown;
 
-    /// A cloneable in-memory writer that captures the structured warnings
-    /// `from_markdown` emits, so a test can assert the trace a
-    /// stalled-preview investigation starts from.
-    #[derive(Clone, Default)]
-    struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogBuf {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("log buffer lock").extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
-        type Writer = LogBuf;
-        fn make_writer(&'a self) -> LogBuf {
-            self.clone()
-        }
-    }
-
-    /// Install a JSON subscriber writing into `buf` as this thread's
-    /// default. Same pattern as `a2a`'s audit-capture tests.
-    fn capture_into(
-        buf: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-    ) -> tracing::subscriber::DefaultGuard {
-        crate::test_tracing::ensure_callsite_interest();
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(LogBuf(buf.clone()))
-            .finish();
-        tracing::subscriber::set_default(subscriber)
-    }
-
-    fn logged(buf: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> String {
-        String::from_utf8(buf.lock().expect("log buffer lock").clone())
-            .expect("captured log is UTF-8")
-    }
-
     #[test]
     fn clause_references_reach_the_preview_as_prose_and_questions() {
         let source = "---\nkind: agreement\ntitle: Sample\nquestionnaire: [entity__company]\nclauses:\n  law:\n    source: dispute_resolution@1\n    inputs:\n      law: jurisdiction__law\n      seat: jurisdiction__seat\n---\n## I. Administration\n\n{{> law}}";
@@ -236,13 +194,12 @@ mod tests {
     /// demo.
     #[test]
     fn a_malformed_questionnaire_warns_with_the_slug_and_the_error() {
-        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _guard = capture_into(&buf);
+        let logs = crate::test_tracing::capture_json();
         let source =
             "---\ntitle: Broken\nquestionnaire:\n  BEGIN:\n    _: END\n  END: {}\n---\n\nBody.\n";
         let doc = from_markdown("sample-will", "", source);
 
-        let log = logged(&buf);
+        let log = logs.text();
         assert!(
             log.contains("questionnaire preview degraded"),
             "warning event: {log}"
@@ -266,12 +223,11 @@ mod tests {
     /// The clause-compile path warns with the same shape: slug + error.
     #[test]
     fn a_degraded_clause_composition_warns_with_the_slug_and_the_error() {
-        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _guard = capture_into(&buf);
+        let logs = crate::test_tracing::capture_json();
         let source = "---\nkind: agreement\nclauses:\n  law:\n    source: absent@1\n---\n{{> law}}";
         let doc = from_markdown("sample-form", "", source);
 
-        let log = logged(&buf);
+        let log = logs.text();
         assert!(
             log.contains("clause compilation degraded"),
             "warning event: {log}"

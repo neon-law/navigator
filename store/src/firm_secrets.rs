@@ -336,17 +336,10 @@ pub enum SecretStoreError {
 /// its form share this one allowlist rather than each re-deriving it.
 #[must_use]
 pub fn parse_provider(value: &str) -> Option<IntegrationProvider> {
-    match value {
-        "slack" => Some(IntegrationProvider::Slack),
-        "notion" => Some(IntegrationProvider::Notion),
-        "github" => Some(IntegrationProvider::GitHub),
-        "forgejo" => Some(IntegrationProvider::Forgejo),
-        "court_portal" => Some(IntegrationProvider::CourtPortal),
-        "twilio" => Some(IntegrationProvider::Twilio),
-        "docusign" => Some(IntegrationProvider::DocuSign),
-        "stripe" => Some(IntegrationProvider::Stripe),
-        _ => None,
-    }
+    ALL_KINDS
+        .into_iter()
+        .map(IntegrationSecretKind::provider)
+        .find(|provider| provider.as_str() == value)
 }
 
 /// Parse the wire/form spelling of a secret kind. `pub` for the same reason
@@ -1286,6 +1279,17 @@ mod tests {
             super::parse_kind("portal_login"),
             Some(IntegrationSecretKind::PortalLogin)
         );
+    }
+
+    /// A stored row names its provider, so one that does not parse back is a
+    /// credential the Firm can save and never read.
+    #[test]
+    fn every_kinds_provider_parses_from_its_stored_spelling() {
+        for kind in super::ALL_KINDS {
+            let provider = kind.provider();
+            assert_eq!(super::parse_provider(provider.as_str()), Some(provider));
+        }
+        assert_eq!(super::parse_provider("unknown"), None);
     }
 
     #[test]

@@ -353,6 +353,14 @@ sample_divorce_retainer@2:
             "---\nkind: onboarding\nretainer: sample_divorce_retainer@1\n---\nBody.\n",
         )
         .unwrap();
+        // A Draft that cannot be written keeps its pin.
+        let before = std::fs::read(&draft).unwrap();
+        std::fs::set_permissions(&draft, std::os::unix::fs::PermissionsExt::from_mode(0o444))
+            .unwrap();
+        assert_eq!(repin(&draft), ExitCode::FAILURE);
+        assert_eq!(std::fs::read(&draft).unwrap(), before);
+        std::fs::set_permissions(&draft, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .unwrap();
         assert_eq!(repin(&draft), ExitCode::SUCCESS);
         let repinned = std::fs::read_to_string(&draft).unwrap();
         assert!(

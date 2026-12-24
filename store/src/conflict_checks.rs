@@ -401,6 +401,21 @@ mod tests {
                 .collect();
             assert_eq!(names, ["Amber Astronomer", "Indigo Astronomer"]);
             assert!(tied.matches.iter().all(|found| found.score == 70));
+
+            sqlx::query(
+                "INSERT INTO person (name, email, originating_firm_id)
+                 VALUES ('Amber Astronomer', 'amber-two@example.test', $1)",
+            )
+            .bind(firms[0])
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let same_name = record(&db, Role::Lawyer, actor, firms[0], by_name(Vec::new()))
+                .await
+                .unwrap();
+            assert_eq!(same_name.matches.len(), 3);
+            assert_eq!(same_name.matches[0].name, same_name.matches[1].name);
+            assert!(same_name.matches[0].record_id < same_name.matches[1].record_id);
         })
         .await
         .unwrap();

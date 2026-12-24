@@ -532,12 +532,10 @@ mod tests {
 
         let outcome = session.complete(request()).await.unwrap();
 
-        match outcome {
-            MeteredOutcome::Unbilled { result } => {
-                assert_eq!(result.messages.len(), 1);
-            }
-            other => panic!("expected an unbilled reply, got {other:?}"),
-        }
+        assert!(
+            matches!(&outcome, MeteredOutcome::Unbilled { result } if result.messages.len() == 1),
+            "expected an unbilled reply, got {outcome:?}"
+        );
         assert_eq!(
             ledger.state().debits,
             vec![125],

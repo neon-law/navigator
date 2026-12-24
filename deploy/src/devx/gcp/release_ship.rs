@@ -1607,4 +1607,26 @@ mod tests {
             ));
         }
     }
+
+    #[tokio::test]
+    async fn a_backup_target_needs_cluster_credentials_before_it_is_applied() {
+        let client = GcpClient::new(Arc::new(StaticToken("t".into())));
+        let config = SetupConfig::default();
+        for (refused, operation) in [
+            ("get-credentials", "fetch cluster credentials"),
+            ("--server-side", "apply PostgreSQL backup target ConfigMap"),
+        ] {
+            let _tools = crate::test_env::cloud_tools_refusing(refused);
+            let error = ensure_postgres_backup_target(
+                &client,
+                "example-project",
+                &config,
+                "example-backups",
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains(operation), "{error}");
+        }
+    }
 }

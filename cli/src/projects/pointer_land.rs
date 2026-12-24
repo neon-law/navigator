@@ -768,6 +768,34 @@ mod tests {
         );
     }
 
+    /// Git that cannot run ends the landing at the step that needed it, with
+    /// the generated Pointer still in the checkout.
+    #[tokio::test]
+    async fn a_landing_stops_where_git_cannot_run() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_landing_stops_where_git_cannot_run"
+        )) {
+            return;
+        }
+        let bound = bound().await;
+        let root = &bound.root;
+        generate(root).await;
+        let pointer = [PathBuf::from("blobs/memo.pdf.yaml")];
+        let break_command = crate::projects::test_git::break_command;
+        {
+            let _broken = break_command(&["worktree", "add"]);
+            assert!(land(root, &pointer).await.is_err());
+            let _broken = break_command(&["status", "--porcelain=v1"]);
+            assert!(dirty_paths(root).is_err());
+        }
+        assert!(root.join(&pointer[0]).is_file());
+        assert!(bound.forge.titles().is_empty());
+        // The review merges, and the read that would confirm it cannot run.
+        let _broken = break_command(&["fetch", "--no-tags", "origin"]);
+        assert!(land(root, &pointer).await.is_err());
+    }
+
     #[tokio::test]
     async fn an_origin_main_bound_elsewhere_keeps_the_pointer_local() {
         let remote = tempfile::tempdir().unwrap();

@@ -351,4 +351,79 @@ mod tests {
         })
         .await;
     }
+
+    /// A client reads the personal catalog on the client connector only, a
+    /// lawyer never reaches it there, and a failed read admits nobody.
+    #[tokio::test]
+    async fn each_connector_path_admits_only_its_own_people() {
+        use crate::mcp_oauth::{CLIENT_PATH, FIRM_PATH, LEGACY_PATH};
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            for (email, role) in [
+                ("client@example.test", Role::Client),
+                ("lawyer@example.test", Role::Lawyer),
+            ] {
+                let person = store::persons::NewPerson::with_role("Synthetic", email, role);
+                let person = store::persons::create(&db, &person).await.unwrap();
+                store::mcp_authorization_codes::set_access(person.id, true)
+                    .await
+                    .unwrap();
+            }
+            // No router stands in front, so the door reads the request's own path.
+            let send = |db: store::application_store::ApplicationStore, email: &str, path: &str| {
+                let door: axum::routing::MethodRouter = get(
+                    |catalog: Option<Extension<mcp::server::PersonalCatalog>>| async move {
+                        if catalog.is_some() {
+                            "personal"
+                        } else {
+                            "firm"
+                        }
+                    },
+                )
+                .layer(axum::middleware::from_fn_with_state(
+                    db,
+                    super::require_admitted_person,
+                ));
+                let mut request = Request::get(path).body(Body::empty()).unwrap();
+                request
+                    .extensions_mut()
+                    .insert(mcp::Principal::new(email.to_owned()));
+                async move {
+                    let answer = door.oneshot(request).await.unwrap();
+                    let status = answer.status();
+                    let body = axum::body::to_bytes(answer.into_body(), 1024).await;
+                    (status, String::from_utf8(body.unwrap().to_vec()).unwrap())
+                }
+            };
+            for (email, path, expected) in [
+                ("client@example.test", CLIENT_PATH, Ok("personal")),
+                ("client@example.test", FIRM_PATH, Err(StatusCode::FORBIDDEN)),
+                (
+                    "client@example.test",
+                    LEGACY_PATH,
+                    Err(StatusCode::FORBIDDEN),
+                ),
+                ("lawyer@example.test", FIRM_PATH, Ok("firm")),
+                (
+                    "lawyer@example.test",
+                    CLIENT_PATH,
+                    Err(StatusCode::FORBIDDEN),
+                ),
+            ] {
+                let (status, body) = send(db.clone(), email, path).await;
+                match expected {
+                    Ok(catalog) => {
+                        assert_eq!((status, body.as_str()), (StatusCode::OK, catalog));
+                    }
+                    Err(refusal) => assert_eq!(status, refusal, "{email} {path}"),
+                }
+            }
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let answer = send(db, "client@example.test", CLIENT_PATH);
+                Box::pin(async move { answer.await.0 == StatusCode::SERVICE_UNAVAILABLE })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+        })
+        .await;
+    }
 }

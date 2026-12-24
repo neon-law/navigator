@@ -384,11 +384,7 @@ fn scan_dir(dir: &Path, since: Option<chrono::NaiveDate>) -> Result<Vec<Candidat
                 continue;
             }
         }
-        let filename = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| anyhow!("{} has no UTF-8 filename", path.display()))?
-            .to_owned();
+        let filename = crate::files::name(&path)?.to_owned();
         let now = chrono::Utc::now();
         candidates.push(Candidate {
             path: path.display().to_string(),
@@ -681,20 +677,24 @@ fn print_candidates(candidates: &[Candidate]) {
         return;
     }
     for candidate in candidates {
-        println!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            candidate.filename,
-            candidate.sha256,
-            candidate.content_type,
-            candidate.size_bytes,
-            candidate.age_days,
-            candidate.class,
-            candidate
-                .where_froms
-                .as_ref()
-                .map_or_else(|| "-".to_owned(), |urls| urls.join(" "))
-        );
+        println!("{}", candidate_row(candidate));
     }
+}
+
+fn candidate_row(candidate: &Candidate) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        candidate.filename,
+        candidate.sha256,
+        candidate.content_type,
+        candidate.size_bytes,
+        candidate.age_days,
+        candidate.class,
+        candidate
+            .where_froms
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |urls| urls.join(" "))
+    )
 }
 
 fn print_proposal(proposal: &Proposal) {
@@ -738,11 +738,7 @@ fn file_preamble(
         "cannot file {}: not a regular file",
         file.display()
     );
-    let filename = file
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| anyhow!("cannot file {}: the path has no filename", file.display()))?;
+    let filename = crate::files::name(file)?;
     let verdict = classify(filename);
     anyhow::ensure!(verdict != Verdict::OfficeLock, "{}", verdict.reason());
     if let Verdict::Credential { reason } = &verdict {
@@ -812,12 +808,10 @@ async fn file_file(
     keep_original: bool,
 ) -> Result<()> {
     let (upload_name, kind, slug) = file_preamble(path, kind, slug)?;
-    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let bytes = crate::files::read(path)?;
     let local_sha256 = model::documents::sha256_hex(&bytes);
     let client = crate::remote::DocumentClient::connect(host, project).await?;
-    let description = where_froms(path)
-        .and_then(|urls| urls.last().cloned())
-        .map(|url| format!("filed from Downloads; downloaded from {url}"));
+    let description = provenance_note(where_froms(path).as_deref());
     let content_type = content_type_of(&upload_name);
     let pointer = client
         .upload_bytes(
@@ -853,6 +847,12 @@ async fn file_file(
     Ok(())
 }
 
+/// What the filed row says of where the browser fetched the bytes.
+fn provenance_note(where_froms: Option<&[String]>) -> Option<String> {
+    let url = where_froms?.last()?;
+    Some(format!("filed from Downloads; downloaded from {url}"))
+}
+
 /// One matter-side document record, as `clean` sees it: the digest is the
 /// join key between a local candidate and the filed bytes.
 #[derive(Debug, Clone)]
@@ -886,30 +886,30 @@ fn cleanup_proof<'a>(candidate: &Candidate, filed: &'a [FiledDocument]) -> Clean
     }
 }
 
-fn print_clean_row(candidate: &Candidate, proof: &CleanupProof<'_>, inventory_complete: bool) {
+fn clean_row(candidate: &Candidate, proof: &CleanupProof<'_>, inventory_complete: bool) -> String {
     let path = &candidate.path;
     match proof {
         CleanupProof::Filed(document) => match (&document.filename, &document.kind) {
-            (Some(filename), Some(kind)) => println!(
+            (Some(filename), Some(kind)) => format!(
                 "  `{path}` — already filed on {} as `{filename}` (kind `{kind}`)",
                 document.project_code
             ),
-            (Some(filename), None) => println!(
+            (Some(filename), None) => format!(
                 "  `{path}` — already filed on {} as `{filename}`",
                 document.project_code
             ),
-            (None, kind) => println!(
+            (None, kind) => format!(
                 "  `{path}` — already filed on {} (digest matches, kind {})",
                 document.project_code,
                 kind.as_deref().unwrap_or("unknown")
             ),
         },
-        CleanupProof::Ambiguous => println!("  `{path}` — multiple filed matches"),
-        CleanupProof::Excluded => println!("  `{path}` — skipped {}", candidate.class),
+        CleanupProof::Ambiguous => format!("  `{path}` — multiple filed matches"),
+        CleanupProof::Excluded => format!("  `{path}` — skipped {}", candidate.class),
         CleanupProof::Unfiled if inventory_complete => {
-            println!("  `{path}` — not filed on any visible matter");
+            format!("  `{path}` — not filed on any visible matter")
         }
-        CleanupProof::Unfiled => println!("  `{path}` — no visible filed match"),
+        CleanupProof::Unfiled => format!("  `{path}` — no visible filed match"),
     }
 }
 
@@ -968,7 +968,7 @@ async fn clean_already_filed(
         .iter()
         .filter(|candidate| {
             let proof = cleanup_proof(candidate, &filed);
-            print_clean_row(candidate, &proof, failures == 0);
+            println!("{}", clean_row(candidate, &proof, failures == 0));
             matches!(proof, CleanupProof::Filed(_))
         })
         .collect();
@@ -1083,14 +1083,14 @@ fn unchanged_during_verification(before: &Metadata, after: &Metadata) -> bool {
 fn move_to_trash(path: &Path, trash_root: Option<&Path>) -> Result<PathBuf> {
     let root = match trash_root {
         Some(root) => root.to_path_buf(),
-        None => trash_root_for(std::env::var("HOME").ok().as_deref())?,
+        None => trash_root_for(
+            std::env::var("HOME").ok().as_deref(),
+            cfg!(target_os = "macos"),
+        )?,
     };
     std::fs::create_dir_all(&root)
         .with_context(|| format!("prepare the Trash at {}", root.display()))?;
-    let filename = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| anyhow!("{} has no UTF-8 filename", path.display()))?;
+    let filename = crate::files::name(path)?;
     let mut destination = root.join(filename);
     let mut attempt = 1u64;
     loop {
@@ -1121,19 +1121,16 @@ fn rename_no_replace(source: &Path, destination: &Path) -> rustix::io::Result<()
 /// `FreeDesktop` trash `files` directory everywhere else the CLI ships. Pure,
 /// so the tests never mutate process-global env (which races under parallel
 /// tests).
-fn trash_root_for(home: Option<&str>) -> Result<PathBuf> {
+fn trash_root_for(home: Option<&str>, macos: bool) -> Result<PathBuf> {
     let Some(home) = home.filter(|value| !value.is_empty()) else {
         bail!("cannot resolve a home directory ($HOME is unset) to move the original to the Trash");
     };
-    if cfg!(target_os = "macos") {
-        Ok(PathBuf::from(home).join(".Trash"))
+    let below = if macos {
+        ".Trash"
     } else {
-        Ok(PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("Trash")
-            .join("files"))
-    }
+        ".local/share/Trash/files"
+    };
+    Ok(Path::new(home).join(below))
 }
 
 #[cfg(test)]
@@ -1319,14 +1316,17 @@ mod tests {
 
     #[test]
     fn the_default_trash_root_sits_under_home() {
-        let root = trash_root_for(Some("/home/nick")).unwrap();
-        let display = root.display().to_string();
-        if cfg!(target_os = "macos") {
-            assert_eq!(display, "/home/nick/.Trash");
-        } else {
-            assert!(display.starts_with("/home/nick/.local/share/Trash/files"));
+        for (macos, expected) in [
+            (true, "/home/sample/.Trash"),
+            (false, "/home/sample/.local/share/Trash/files"),
+        ] {
+            let root = trash_root_for(Some("/home/sample"), macos).unwrap();
+            assert_eq!(root, Path::new(expected));
         }
-        assert!(trash_root_for(None).is_err(), "no $HOME, no Trash move");
+        assert!(
+            trash_root_for(None, true).is_err(),
+            "no $HOME, no Trash move"
+        );
     }
 
     #[test]
@@ -1632,6 +1632,84 @@ mod tests {
             .into_iter()
             .find(|candidate| candidate.filename == name)
             .unwrap()
+    }
+
+    /// One line per file, whatever the sweep knows of it.
+    #[test]
+    fn each_row_says_what_the_sweep_knows() {
+        use super::{candidate_row, clean_row, provenance_note, CleanupProof, FiledDocument};
+        let dir = tempfile::tempdir().unwrap();
+        let mut candidate = scanned(dir.path(), "statement.pdf");
+        candidate.where_froms = None;
+        assert!(candidate_row(&candidate).ends_with("\t-"));
+        let urls = ["https://a.example.test/1", "https://a.example.test/2"].map(String::from);
+        candidate.where_froms = Some(urls.to_vec());
+        assert!(candidate_row(&candidate).ends_with("/1 https://a.example.test/2"));
+        assert_eq!(
+            provenance_note(Some(&urls)).as_deref(),
+            Some("filed from Downloads; downloaded from https://a.example.test/2")
+        );
+        assert_eq!(provenance_note(None), None);
+
+        let filed = |filename: Option<&str>, kind: Option<&str>| FiledDocument {
+            project_code: "sample-matter".into(),
+            sha256: "a".repeat(64),
+            filename: filename.map(Into::into),
+            kind: kind.map(Into::into),
+        };
+        let both = filed(Some("s.pdf"), Some("exhibit"));
+        let named = filed(Some("s.pdf"), None);
+        let unnamed = filed(None, None);
+        for (proof, complete, expected) in [
+            (
+                CleanupProof::Filed(&both),
+                true,
+                "as `s.pdf` (kind `exhibit`)",
+            ),
+            (
+                CleanupProof::Filed(&named),
+                true,
+                "on sample-matter as `s.pdf`",
+            ),
+            (CleanupProof::Filed(&unnamed), true, "kind unknown)"),
+            (CleanupProof::Ambiguous, true, "multiple filed matches"),
+            (CleanupProof::Excluded, true, "skipped "),
+            (
+                CleanupProof::Unfiled,
+                true,
+                "not filed on any visible matter",
+            ),
+            (CleanupProof::Unfiled, false, "no visible filed match"),
+        ] {
+            let row = clean_row(&candidate, &proof, complete);
+            assert!(row.contains(expected), "{expected}: {row}");
+        }
+    }
+
+    /// Without a Trash named by the caller, a file goes to the one below
+    /// `$HOME`, and a folder that is not there cannot be swept.
+    #[tokio::test]
+    async fn the_default_trash_and_a_missing_folder() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_default_trash_and_a_missing_folder"
+        )) {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", home.path());
+        let original = home.path().join("statement.pdf");
+        std::fs::write(&original, b"synthetic").unwrap();
+        let moved = move_to_trash(&original, None).unwrap();
+        assert!(moved.starts_with(home.path()) && moved.ends_with("statement.pdf"));
+        assert_eq!(std::fs::read(moved).unwrap(), b"synthetic");
+        let code = super::run(super::DownloadsCmd::Scan {
+            dir: Some(home.path().join("absent")),
+            since: None,
+            json: false,
+        })
+        .await;
+        assert_eq!(code, std::process::ExitCode::FAILURE);
     }
 
     #[test]

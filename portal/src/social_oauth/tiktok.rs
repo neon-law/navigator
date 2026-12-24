@@ -218,6 +218,7 @@ mod tests {
             "https://evil.example/v2/auth/authorize",
             "https://www.tiktok.com/v2/auth/authorize?client_secret=secret",
             "https://user:secret@www.tiktok.com/v2/auth/authorize",
+            "https://www.tiktok.com/v2/auth/authorize?redirect_uri=https%3A%2F%2Fexample.test%2Fsocial%2Foauth%2Fcallback%2F&code=synthetic",
         ] {
             assert!(authorization_url(
                 invalid,

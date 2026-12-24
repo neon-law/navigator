@@ -281,7 +281,7 @@ async fn schedule<R>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{BACKUP_CADENCE, MEMBERSHIP_CADENCE};
     use chrono::{DateTime, TimeDelta};
 
@@ -381,7 +381,7 @@ mod tests {
     }
 
     /// `None` cannot list candidates; `Some` names one target of each kind.
-    struct Candidates(Option<uuid::Uuid>);
+    pub(in crate::dbos_engine) struct Candidates(pub(in crate::dbos_engine) Option<uuid::Uuid>);
 
     #[async_trait::async_trait]
     impl super::Source for Candidates {
@@ -430,5 +430,52 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
+    }
+
+    /// Each candidate gets one membership, backup, and booking run for the
+    /// current slot, and the loops then sleep until the next one.
+    #[tokio::test]
+    async fn every_candidate_is_submitted_once_for_the_current_slot() {
+        use sqlx::ConnectOptions;
+
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "calendar-slots"));
+            let target = uuid::Uuid::now_v7();
+            let start =
+                super::register_schedule(&dbos, std::sync::Arc::new(Candidates(Some(target))))
+                    .unwrap();
+            dbos.launch().await.unwrap();
+            let now = chrono::Utc::now();
+            let stop = dbos::CancellationToken::new();
+            let task = start(stop.clone());
+            let (six_hours, _) = MEMBERSHIP_CADENCE.slot(now);
+            let (hour, _) = BACKUP_CADENCE.slot(now);
+            let run = |workflow, slot| format!("{workflow}:{target}:{slot}");
+            let membership = run(super::WORKFLOW, six_hours);
+            let saved = [super::BACKUP, super::BOOKING].map(|workflow| run(workflow, hour));
+            for id in saved.iter().chain([&membership]) {
+                super::super::schedule_loop_tests::started(&dbos, id).await;
+            }
+            let report: super::SyncReport = dbos
+                .retrieve_workflow::<_, super::SyncError>(&membership)
+                .unwrap()
+                .result()
+                .await
+                .unwrap();
+            assert!(report.participants.is_empty());
+            for id in saved {
+                let count = dbos
+                    .retrieve_workflow::<u64, super::SyncError>(&id)
+                    .unwrap();
+                assert_eq!(count.result().await.unwrap(), 0, "{id}");
+            }
+            assert!(!task.is_finished());
+            stop.cancel();
+            task.await.unwrap();
+            dbos.shutdown().await;
+        })
+        .await;
     }
 }

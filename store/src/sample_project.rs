@@ -275,6 +275,23 @@ mod tests {
         assert!(source.drafts.is_empty());
         assert_eq!(source.commit, None);
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let drafts = root.join(DRAFTS_DIR);
+            std::fs::create_dir(&drafts).unwrap();
+            let mode = |mode| std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&drafts, mode(0o000)).unwrap();
+            // The superuser reads any directory.
+            if std::fs::read_dir(&drafts).is_err() {
+                assert!(matches!(
+                    read_staged_source(&root, "sample-estate"),
+                    Err(StagedSourceError::Io { path, .. }) if path == drafts
+                ));
+            }
+            std::fs::set_permissions(&drafts, mode(0o755)).unwrap();
+        }
+
         write(&root, MANIFEST_FILE, b"project: sample-estate\npages: 7\n");
         assert!(matches!(
             read_staged_source(&root, "sample-estate"),

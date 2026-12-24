@@ -18,10 +18,7 @@ pub(crate) async fn with_request_store<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    };
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test]
     async fn request_pool_crosses_spawn_and_damaged_history_refuses_the_callback() {
@@ -38,9 +35,7 @@ mod tests {
             let actual = tokio::spawn(async move {
                 request
                     .scope(with_request_store(async {
-                        let admitted = PostgresDb::application()
-                            .await
-                            .map_err(|error| ServerFnError::new(error.to_string()))?;
+                        let admitted = PostgresDb::application().await.unwrap();
                         Ok(sqlx::query_scalar::<_, String>("SELECT current_database()")
                             .fetch_one(admitted.pool())
                             .await
@@ -53,21 +48,23 @@ mod tests {
             .unwrap();
             assert_eq!(actual, expected);
 
+            let called = AtomicBool::new(false);
+            let mark = || {
+                context.clone().scope(with_request_store(async {
+                    called.store(true, Ordering::SeqCst);
+                    Ok(())
+                }))
+            };
+            mark().await.unwrap();
+            assert!(called.swap(false, Ordering::SeqCst));
+
             let damaged_schema = sqlx::query("UPDATE public._sqlx_migrations SET success=false WHERE version=(SELECT max(version) FROM public._sqlx_migrations)")
                 .execute(pg.pool())
                 .await
                 .unwrap();
             assert_eq!(damaged_schema.rows_affected(), 1, "the owned native schema attestation must actually be damaged");
             store::test_support::expire_application_admission(&pg).await;
-            let called = Arc::new(AtomicBool::new(false));
-            let marker = called.clone();
-            let result = context
-                .scope(with_request_store(async move {
-                    marker.store(true, Ordering::SeqCst);
-                    Ok(())
-                }))
-                .await;
-            assert!(result.is_err());
+            assert!(mark().await.is_err());
             assert!(!called.load(Ordering::SeqCst));
         })
         .await;

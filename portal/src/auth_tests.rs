@@ -518,3 +518,85 @@ async fn the_bearer_gate_admits_only_a_token_its_verifier_signed() {
         assert_eq!((status, body.as_str()), (StatusCode::OK, "nobody"));
     }
 }
+
+/// The bare portal address names no matter, so it opens the client's list. A
+/// preview address signs in on the firm's host, and any other query is no page.
+#[tokio::test]
+async fn the_bare_portal_address_opens_the_matter_list() {
+    let door = || session_boundary(open());
+    let (status, headers, _) = get(door(), "/portal", &[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        headers[header::LOCATION],
+        crate::dioxus_app::CLIENT_PROJECTS_PATH
+    );
+    let (status, _, _) = get(door(), "/portal?of=acme&as=stranger", &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, headers, _) = get(door(), "/portal?of=acme&as=client", &[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let login = headers[header::LOCATION].to_str().unwrap();
+    assert!(
+        login.starts_with(crate::host_handoff::PORTAL_SESSION_PATH),
+        "{login}"
+    );
+    // A request that names no path at all still gets a well-formed sign-in address.
+    let (status, headers, _) = get(door(), "www.example.test:443", &[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], "/auth/login?return_to=");
+}
+
+/// The bearer boundary admits a linked, admitted Person under the stored role,
+/// and asks for a retry whenever the record cannot be read.
+#[tokio::test]
+async fn a_bearer_boundary_admits_a_linked_person_or_reports_the_store() {
+    store::test_support::with_native_application_fixture(|db, pg| async move {
+        let person = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Synthetic Lawyer",
+                "synthetic-bearer@example.test",
+                Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap();
+        store::persons::link_oidc_subject(&db, person.id, "synthetic-subject")
+            .await
+            .unwrap();
+        let claims = serde_json::json!({
+            "sub": "synthetic-subject", "role": "owner",
+            "iat": jsonwebtoken::get_current_timestamp(),
+            "exp": jsonwebtoken::get_current_timestamp() + 300,
+        });
+        let key = EncodingKey::from_secret(SECRET.as_bytes()).unwrap();
+        let token = format!(
+            "Bearer {}",
+            encode(&Header::default(), &claims, &key).unwrap()
+        );
+        let door = |db: store::application_store::ApplicationStore| {
+            Router::new()
+                .fallback(|Extension(s): Extension<SessionData>| async move {
+                    format!("{}:{}", s.person_id.unwrap(), s.role.as_str())
+                })
+                .layer(from_fn_with_state(
+                    AuthConfig::new(false, Some(SECRET)),
+                    require_auth,
+                ))
+                .layer(Extension(db))
+        };
+        let (status, _, body) = get(door(db), "/mcp", &[(header::AUTHORIZATION, &token)]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, format!("{}:lawyer", person.id));
+        let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+            let request = Request::get("/mcp")
+                .header(header::AUTHORIZATION, &token)
+                .body(Body::empty())
+                .unwrap();
+            let answer = send(door(db), request);
+            Box::pin(async move { answer.await.0 == StatusCode::SERVICE_UNAVAILABLE })
+        })
+        .await;
+        assert_eq!(unreported, [""; 0]);
+    })
+    .await;
+}

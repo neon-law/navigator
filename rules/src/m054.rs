@@ -144,4 +144,14 @@ mod tests {
             .lint(&f("[https://x](https://x\n"))
             .is_empty());
     }
+
+    #[test]
+    fn an_unclosed_link_is_not_a_repeated_destination() {
+        for line in ["[a.md](a.md", "[a.md", "[a.md] a.md"] {
+            assert!(
+                super::inline_links_with_text_eq_dest(line).is_empty(),
+                "{line}"
+            );
+        }
+    }
 }

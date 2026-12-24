@@ -164,23 +164,12 @@ pub async fn get_retainer_start_form() -> Result<RetainerStartView, ServerFnErro
 /// without JavaScript.
 #[component]
 pub fn LawyerRetainerStart() -> Element {
-    let resource = use_server_future(get_retainer_start_form)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "retainer-new", p { "Failed to load the form." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "retainer-new", p { "Loading…" } }
-            }
-        }
-    };
-
-    start_body(&view)
+    crate::workspace_page(
+        get_retainer_start_form,
+        "retainer-new",
+        "Failed to load the form.",
+        |view| start_body(&view),
+    )
 }
 
 /// The loaded form: the nav chrome, the refusal flash, the intro, and the native

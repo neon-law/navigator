@@ -328,21 +328,12 @@ fn outline_body(view: &NotationOutlineView) -> Element {
 /// `/app/projects/{project_code}/{notation_id}/outline`.
 #[component]
 pub fn NotationOutline() -> Element {
-    let resource = use_server_future(get_notation_outline)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "harvard-outline", p { "Failed to load the outline." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "harvard-outline", p { "Loading…" } }
-            }
-        }
-    };
-    outline_body(&view)
+    crate::workspace_page(
+        get_notation_outline,
+        "harvard-outline",
+        "Failed to load the outline.",
+        |view| outline_body(&view),
+    )
 }
 
 #[cfg(test)]

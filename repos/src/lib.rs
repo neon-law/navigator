@@ -1290,4 +1290,60 @@ mod tests {
         ));
         assert!(tolerate_unowned_mount(Ok(()), path).is_ok());
     }
+
+    #[test]
+    fn each_later_step_of_a_commit_reports_its_own_failure() {
+        let root = TempDir::new().unwrap();
+        let store = RepoStore::new(root.path());
+        let project = Uuid::now_v7();
+        let repo = store.ensure(project).unwrap();
+        let failed = |error: RepoError, step: &str| {
+            assert!(
+                matches!(&error, RepoError::Git { command, .. } if command.contains(step)),
+                "{step}: {error}"
+            );
+        };
+        failed(
+            store
+                .commit_as(project, LIBRA, "file", &[("../outside.txt", b"a")])
+                .unwrap_err(),
+            "update-index",
+        );
+        // Another writer holds the branch.
+        let lock = repo.join("refs/heads/main.lock");
+        std::fs::write(&lock, "").unwrap();
+        failed(
+            store
+                .commit_as(project, LIBRA, "file", &[("a.txt", b"a")])
+                .unwrap_err(),
+            "update-ref",
+        );
+        std::fs::remove_file(&lock).unwrap();
+        store
+            .commit_as(project, LIBRA, "file", &[("a.txt", b"synthetic bytes")])
+            .unwrap();
+        let blob = capture(
+            &[
+                "-C",
+                repo.to_str().unwrap(),
+                "rev-parse",
+                "refs/heads/main:a.txt",
+            ],
+            &[],
+            None,
+        )
+        .unwrap();
+        let blob = String::from_utf8(blob).unwrap();
+        let (fan, rest) = blob.trim().split_at(2);
+        std::fs::remove_file(repo.join("objects").join(fan).join(rest)).unwrap();
+        failed(store.read_head_tree(project).unwrap_err(), "cat-file");
+        failed(
+            RepoStore::read_head_tree_at(&root.path().join("absent.git")).unwrap_err(),
+            "ls-tree",
+        );
+        failed(
+            RepoStore::expunge_path_at(&root.path().join("absent.git"), "a.txt", None).unwrap_err(),
+            "filter-branch",
+        );
+    }
 }

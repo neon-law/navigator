@@ -6283,3 +6283,436 @@ async fn a_lost_ingress_or_link_race_is_reported_and_stores_nothing() {
     })
     .await;
 }
+
+/// An unread mailbox, grant, queue, or receipt is a failure. Reading one as
+/// "none" would hide a client's mail or file it as already handled.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn every_refused_inbox_statement_reaches_the_caller() {
+    use crate::fault_sweep_tests::sweep;
+    use crate::inbox::{filing, mailboxes, work};
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let world = seed_mailbox_world(&f).await;
+        let (firm, owner, lawyer, project) = (f.firm, f.owner, f.lawyer, f.project);
+        let (mailbox, teammate) = (world.mailbox, world.teammate);
+        let queued = inbound(
+            firm,
+            channel::EMAIL,
+            "firm@example.com",
+            "queued",
+            "caller@example.com",
+        );
+        let queued = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &queued)
+            .await
+            .unwrap();
+        let (thread, message) = (queued.conversation_id, queued.message_id);
+
+        for enabled in [true, false] {
+            sweep(&f.pg, "mailbox grant", move |_, _| async move {
+                mailboxes::set_mailbox_grant(lawyer, mailbox, teammate, None, enabled)
+                    .await
+                    .is_err()
+            })
+            .await;
+        }
+        assert!(mailboxes::mailbox_grants(lawyer, mailbox)
+            .await
+            .unwrap()
+            .is_empty());
+        sweep(&f.pg, "mailbox grants", move |_, _| async move {
+            mailboxes::mailbox_grants(lawyer, mailbox).await.is_err()
+        })
+        .await;
+        let own = mailboxes::visible_mailboxes(lawyer)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(own.id, mailbox);
+        assert_eq!(
+            mailboxes::firm_author(&f.db, &own, "stranger@example.com")
+                .await
+                .unwrap(),
+            None
+        );
+        sweep(&f.pg, "visible mailboxes", move |_, _| async move {
+            mailboxes::visible_mailboxes(lawyer).await.is_err()
+        })
+        .await;
+        sweep(&f.pg, "Firm author", move |db, _| {
+            let own = own.clone();
+            async move {
+                mailboxes::firm_author(&db, &own, "lawyer@example.com")
+                    .await
+                    .is_err()
+            }
+        })
+        .await;
+        for trashed in [true, false] {
+            sweep(&f.pg, "trash", move |db, _| async move {
+                crate::inbox::set_trashed(&db, lawyer, thread, trashed)
+                    .await
+                    .is_err()
+            })
+            .await;
+        }
+        sweep(&f.pg, "process context", move |db, _| async move {
+            crate::inbox::process_context(&db, lawyer, message)
+                .await
+                .is_err()
+        })
+        .await;
+        sweep(&f.pg, "queued thread", move |db, pg| async move {
+            pg_inbox::intake_detail_on(&pg, &db, lawyer, thread)
+                .await
+                .is_err()
+        })
+        .await;
+        sweep(&f.pg, "own thread", move |db, pg| {
+            let shared = world.shared.conversation_id;
+            async move {
+                pg_inbox::intake_detail_on(&pg, &db, lawyer, shared)
+                    .await
+                    .is_err()
+            }
+        })
+        .await;
+        sweep(&f.pg, "mark unread", move |_, _| async move {
+            work::update_work(lawyer, thread, work::WorkChange::MarkUnread)
+                .await
+                .is_err()
+        })
+        .await;
+        sweep(&f.pg, "Gmail archive", move |_, _| {
+            let (thread, message) = (world.shared.conversation_id, world.shared.message_id);
+            async move {
+                filing::record_gmail_archive(lawyer, thread, &[message])
+                    .await
+                    .is_err()
+            }
+        })
+        .await;
+        let archived =
+            filing::record_gmail_archive(lawyer, world.shared.conversation_id, &[message]).await;
+        assert!(matches!(archived, Err(InboxError::NotFound)));
+
+        sweep(&f.pg, "assignment", move |db, _| async move {
+            crate::inbox::assign(&db, owner, thread, project)
+                .await
+                .is_err()
+        })
+        .await;
+        let filed = move |db: ApplicationStore| async move {
+            let conversation = crate::inbox::conversation_by_id(&db, thread)
+                .await?
+                .unwrap();
+            let saved = crate::inbox::message_by_id(&db, message).await?.unwrap();
+            filing::message_filing(&db, lawyer, Role::Lawyer, &conversation, &saved).await
+        };
+        assert_eq!(
+            filed(f.db.clone()).await.unwrap().status,
+            filing::FilingStatus::OnFile
+        );
+        sweep(&f.pg, "filing", move |db, _| async move {
+            filed(db).await.is_err()
+        })
+        .await;
+    })
+    .await;
+}
+
+/// A new correspondent is a Person or an error, and the mail that names them
+/// is stored with that Person or not at all.
+#[tokio::test]
+async fn a_sender_the_database_will_not_save_is_an_error_and_not_an_unknown_sender() {
+    use crate::fault_sweep_tests::sweep;
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let mut run = 0;
+        let firm = f.firm;
+        sweep(&f.pg, "new sender", |db, pg| {
+            run += 1;
+            let address = format!("sender-{run}@example.com");
+            async move {
+                pg_inbox::resolve_or_create_sender_on(&pg, &db, &address, Some("Sample Sender"))
+                    .await
+                    .is_err()
+            }
+        })
+        .await;
+        let mail = inbound(
+            firm,
+            channel::EMAIL,
+            "firm@example.com",
+            "unlinked",
+            "late@example.com",
+        );
+        pg_inbox::ingest_inbound_on(&f.pg, &f.db, &mail)
+            .await
+            .unwrap();
+        sqlx::raw_sql("UPDATE inbox_conversation SET person_id=NULL")
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        crate::test_support::hide_table(&f.pg, "relationship_log").await;
+        // The link is kept when only its log entry stalls.
+        assert_eq!(
+            pg_inbox::backfill_person_links_on(&f.pg, &f.db)
+                .await
+                .unwrap(),
+            1
+        );
+        crate::test_support::restore_table(&f.pg, "relationship_log").await;
+        sqlx::raw_sql("UPDATE inbox_conversation SET person_id=NULL")
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        let logged = relationship_log_count(&f.pg).await;
+        crate::test_support::refuse_writes(&f.pg, "relationship_log").await;
+        assert_eq!(
+            pg_inbox::backfill_person_links_on(&f.pg, &f.db)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            pg_inbox::backfill_person_links_on(&f.pg, &f.db)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(relationship_log_count(&f.pg).await, logged);
+    })
+    .await;
+}
+
+async fn relationship_log_count(pg: &PostgresDb) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM relationship_log")
+        .fetch_one(pg.pool())
+        .await
+        .unwrap()
+}
+
+/// Mail deleted while it is acknowledged, sent, or confirmed is settled
+/// without a second send and without an error.
+#[tokio::test]
+async fn mail_deleted_or_answered_during_delivery_is_settled_once() {
+    use crate::faulty_postgres::refused_after_interleaving;
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let transport = std::sync::Arc::new(CapturingTransport(std::sync::Mutex::default()));
+        let sms = inbound(f.firm, channel::EMAIL, "firm@example.com", "first", "caller@example.com");
+        let first = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &sms).await.unwrap();
+        let taken = format!(
+            "INSERT INTO message (id,conversation_id,direction,body,delivery_state,purpose,occurred_at,\
+             inserted_at,updated_at) VALUES ('{}','{}','outbound','Received','unknown','matter',now(),now(),now())",
+            crate::inbox::acknowledgment_id(first.message_id),
+            first.conversation_id
+        );
+        let acknowledged = refused_after_interleaving(
+            &f.pg,
+            "INSERT INTO message (id",
+            &taken,
+            &mut |_, pg| {
+                Box::pin(async move {
+                    let reserved = pg_inbox::reserve_acknowledgment_on(&pg, &first, "Received");
+                    reserved.await.unwrap().is_none()
+                })
+            },
+        )
+        .await;
+        assert!(acknowledged);
+
+        pg_inbox::assign_on(&f.pg, &f.db, f.owner, first.conversation_id, f.project).await.unwrap();
+        let lawyer = f.lawyer;
+        let thread = first.conversation_id;
+        let queue = async || {
+            pg_inbox::queue_reply_on(&f.pg, &f.db, lawyer, thread, "Reply", purpose::MATTER)
+                .await
+                .unwrap()
+        };
+        // The reply vanishes after the provider takes it: the send still counts.
+        queue().await;
+        let (sender, gone) = (transport.clone(), "SET LOCAL session_replication_role=replica; DELETE FROM message WHERE direction='outbound'");
+        let submitted = refused_after_interleaving(&f.pg, " FROM message WHERE id = $1", gone, &mut |db, pg| {
+            let sender = sender.clone();
+            Box::pin(async move {
+                let sent = pg_inbox::dispatch_queued_on(&pg, &db, sender.as_ref(), None).await;
+                sent.unwrap().submitted == 1
+            })
+        })
+        .await;
+        assert!(submitted);
+        assert_eq!(transport.0.lock().unwrap().len(), 1);
+
+        // Another worker reserves the reply, or its thread is deleted, first.
+        for (before, sql) in [
+            ("SET delivery_state = 'unknown'", "UPDATE message SET delivery_state='failed' WHERE delivery_state='queued'"),
+            ("FROM inbox_conversation WHERE id = $1", "DELETE FROM message WHERE delivery_state='queued'; ALTER TABLE inbox_conversation RENAME TO kept_conversation; CREATE VIEW inbox_conversation AS SELECT * FROM kept_conversation WHERE false"),
+        ] {
+            queue().await;
+            let sender = transport.clone();
+            let idle = refused_after_interleaving(&f.pg, before, sql, &mut |db, pg| {
+                let sender = sender.clone();
+                Box::pin(async move {
+                    let sent = pg_inbox::dispatch_queued_on(&pg, &db, sender.as_ref(), None).await;
+                    sent.unwrap() == crate::inbox::DispatchReport::default()
+                })
+            })
+            .await;
+            assert!(idle, "{before}");
+        }
+        assert_eq!(transport.0.lock().unwrap().len(), 1);
+    })
+    .await;
+}
+
+/// Reporting reads a Firm's calls through the same message door as the queue.
+#[tokio::test]
+async fn an_unassigned_call_is_reported_with_its_messages() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let call = inbound(
+            f.firm,
+            channel::VOICE,
+            "+15550100000",
+            "call-1",
+            "+15555550134",
+        );
+        let call = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &call)
+            .await
+            .unwrap();
+        let parked = crate::billed_calls::parked_calls(&f.pg, &f.db, f.owner)
+            .await
+            .unwrap();
+        assert_eq!(parked.len(), 1);
+        assert_eq!(parked[0].conversation_id, call.conversation_id);
+        assert_eq!(parked[0].provider_message_id, "call-1");
+        let owner = f.owner;
+        crate::fault_sweep_tests::sweep(&f.pg, "parked calls", move |db, pg| async move {
+            crate::billed_calls::parked_calls(&pg, &db, owner)
+                .await
+                .is_err()
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_fi_identifier_on_two_channels_or_with_loose_metadata_is_never_imported() {
+    use crate::fi_import::{ingest_on, preview_on, Existing, FiImportError, IngestRow};
+    with_native_fi_fixture(|f| async move {
+        let scope = fi_scope(&f).await;
+        // One export never repeats an identifier; two imports can.
+        let rows = [
+            "S,O,+15555550456,2026-10-30T18:00:00Z,,same-id",
+            "C,I,+15555550456,2026-10-30T18:00:00Z,61,same-id",
+        ]
+        .map(|row| fi_rows(row).remove(0));
+        for row in &rows {
+            let inbound = row.ingest(scope.firm, &scope.brand, &scope.account);
+            pg_inbox::ingest_inbound_on(&f.pg, &f.db, &inbound)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            preview_on(&f.pg, &scope, &rows[0]).await.unwrap(),
+            Existing::Conflict
+        );
+        let mut loose = rows[0].clone();
+        loose.body = "Synthetic body the metadata does not produce".into();
+        assert!(matches!(
+            ingest_on(&f.pg, &scope, &loose).await,
+            Err(FiImportError::Mapping(reason)) if reason.contains("canonical")
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_refused_mailbox_statement_reaches_the_caller() {
+    use crate::inbox::mailboxes;
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let world = seed_mailbox_world(&f).await;
+        let mailbox = mailboxes::visible_mailboxes(f.lawyer)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|mailbox| mailbox.id == world.mailbox)
+            .unwrap();
+        // Only a lawyer or clerk of the mailbox's Firm writes as the Firm.
+        let stranger = mailboxes::firm_author(&f.db, &mailbox, "stranger@example.test").await;
+        assert!(stranger.unwrap().is_none());
+        let address: String = sqlx::query_scalar("SELECT email FROM person WHERE id=$1")
+            .bind(f.lawyer)
+            .fetch_one(f.pg.pool())
+            .await
+            .unwrap();
+        let (lawyer, teammate) = (f.lawyer, world.teammate);
+        crate::fault_sweep_tests::sweep(&f.pg, "mailbox", move |db, _| {
+            let (mailbox, address) = (mailbox.clone(), address.clone());
+            async move {
+                for enabled in [true, false] {
+                    let granted =
+                        mailboxes::set_mailbox_grant(lawyer, mailbox.id, teammate, None, enabled);
+                    if granted.await.is_err() {
+                        return true;
+                    }
+                }
+                match mailboxes::firm_author(&db, &mailbox, &address).await {
+                    Ok(author) => {
+                        assert_eq!(author, Some(lawyer));
+                        false
+                    }
+                    Err(_) => true,
+                }
+            }
+        })
+        .await;
+    })
+    .await;
+}
+
+/// The association log is best effort: a refused write leaves no entry and stops nothing.
+#[tokio::test]
+async fn an_association_log_the_database_refuses_leaves_no_entry() {
+    use crate::faulty_postgres::unreported_failures;
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let conversation = Uuid::now_v7();
+        let record = move |db: ApplicationStore, person| async move {
+            let address = "sample.sender@example.test";
+            crate::inbox::record_association_log(
+                &db,
+                conversation,
+                person,
+                channel::EMAIL,
+                address,
+            )
+            .await;
+            false
+        };
+        let before = relationship_log_count(&f.pg).await;
+        record(f.db.clone(), None).await;
+        assert_eq!(relationship_log_count(&f.pg).await, before);
+        let lawyer = f.lawyer;
+        let refused =
+            unreported_failures(&f.pg, &mut |db, _| Box::pin(record(db, Some(lawyer)))).await;
+        assert!(refused.iter().any(|sql| sql.contains("relationship_log")));
+        assert_eq!(relationship_log_count(&f.pg).await, before + 1);
+    })
+    .await;
+}
+
+#[test]
+fn a_sender_nobody_resolved_leaves_the_message_in_the_inbox() {
+    use crate::inbox::assign_match::{decide, LeftReason, MatchOutcome};
+    assert_eq!(
+        decide("sample.sender@example.test", &[]),
+        MatchOutcome::LeftInInbox {
+            reason: LeftReason::NoSenderPerson
+        }
+    );
+}

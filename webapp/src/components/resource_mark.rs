@@ -258,11 +258,10 @@ mod tests {
             ResourceMark::Notion,
             ResourceMark::Calendar,
         ] {
-            let html = render(mark);
+            let (html, name) = (render(mark), mark.name());
             assert!(
                 html.contains("currentColor"),
-                "{} should inherit the text colour: {html}",
-                mark.name()
+                "{name} should inherit the text colour: {html}"
             );
         }
     }

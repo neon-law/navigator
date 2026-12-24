@@ -195,6 +195,7 @@ pub(super) async fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use store::firm_assumptions as keys;
 
     /// A client reads the index but never asks for a refresh, and a store that
     /// cannot answer is an error for every door.
@@ -244,6 +245,52 @@ mod tests {
             store::test_support::restore_table(&pg, "document_index").await;
             assert!(matches!(unasked, Err(ApiError::Db(_))));
             assert!(matches!(unread, Err(ApiError::Db(_))));
+
+            // A Firm that chose a model still needs a deployment that can reach it.
+            let firm: Uuid = sqlx::query_scalar(
+                "UPDATE project SET firm_id=(SELECT firm_id FROM firm_brand WHERE brand_key=brand)
+                 WHERE id=$1 RETURNING firm_id",
+            )
+            .bind(project.id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            for (key, value) in [
+                (keys::DOCUMENT_MODEL_LOCATION, serde_json::json!("us")),
+                (keys::DOCUMENT_EMBEDDING_MODEL, serde_json::json!("embed-test")),
+                (keys::DOCUMENT_EMBEDDING_DIMENSIONS, serde_json::json!(2)),
+            ] {
+                sqlx::query(
+                    "INSERT INTO firm_assumption(id,firm_id,key,value,version,set_by) VALUES ($1,$2,$3,$4,1,$5)",
+                )
+                .bind(Uuid::now_v7())
+                .bind(firm)
+                .bind(key)
+                .bind(value)
+                .bind(session.person_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            // Nextest runs each test in its own process.
+            std::env::remove_var(workflows::email_summary_config::GCP_PROJECT_ENV);
+            let question = Search {
+                question: "When is the hearing?".into(),
+                words: None,
+                limit: None,
+            };
+            let answer = search(
+                State(state.clone()),
+                AuthedSession(session.clone()),
+                Path(project.id),
+                None,
+                Json(question),
+            )
+            .await
+            .unwrap();
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body = axum::body::to_bytes(answer.into_body(), 4096).await.unwrap();
+            assert!(String::from_utf8_lossy(&body).contains("models_unavailable"));
         })
         .await;
     }

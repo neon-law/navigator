@@ -178,5 +178,7 @@ mod tests {
             refused.to_string().ends_with("JSON objects, got 7"),
             "{refused}"
         );
+        let refused = super::first_object_keys(&[]).unwrap_err();
+        assert_eq!(refused.to_string(), "rows must be non-empty");
     }
 }

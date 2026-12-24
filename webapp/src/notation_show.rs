@@ -283,11 +283,35 @@ mod tests {
             let unread = show(unread).await.unwrap();
             assert!(unread.found && unread.stage_html.is_empty());
             assert!(!show("synthetic-absent").await.unwrap().found);
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            // The Firm Library's copy shows too, and a run keeps a withdrawn one on the page without its text.
+            sqlx::query("UPDATE template SET project_id = NULL, firm_id = $1 WHERE code = 'synthetic-letter'")
+                .bind(firm)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let library = show("synthetic-letter").await.unwrap();
+            assert_eq!(library.source, "Firm Library");
+            assert!(library.stage_html.contains("Scope"));
+            let template: uuid::Uuid = sqlx::query_scalar(
+                "UPDATE template SET is_current = false WHERE code = 'synthetic-letter' RETURNING id",
+            )
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            store::notations::create(
+                &db,
+                &store::notations::NewNotation::new(template, lawyer, matter.id, "BEGIN"),
+            )
+            .await
+            .unwrap();
+            let withdrawn = show("synthetic-letter").await.unwrap();
+            assert_eq!(withdrawn.source, "Earlier version");
+            assert!(withdrawn.found && withdrawn.stage_html.is_empty());
             let client = Box::pin(serve(ViewerRole::Client, Some(lawyer), "", db.clone(), notation_show_view()))
                 .await
                 .unwrap();
             assert!(!client.found && client.role == ViewerRole::Client);
-            let pg = store::postgres::PostgresDb::application().await.unwrap();
             store::test_support::hide_table(&pg, "template").await;
             assert!(show("synthetic-letter").await.is_err());
             store::test_support::restore_table(&pg, "template").await;

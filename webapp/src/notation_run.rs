@@ -161,15 +161,12 @@ pub async fn get_notation_run() -> Result<NotationRunView, ServerFnError> {
 /// The Notation Run page.
 #[component]
 pub fn NotationRun() -> Element {
-    let resource = use_server_future(get_notation_run)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! { main { id: "notation-run", p { "Failed to load this run." } } }
-        }
-        None => return rsx! { main { id: "notation-run", p { "Loading…" } } },
-    };
-    run_body(&view)
+    crate::workspace_page(
+        get_notation_run,
+        "notation-run",
+        "Failed to load this run.",
+        |view| run_body(&view),
+    )
 }
 
 fn run_body(view: &NotationRunView) -> Element {

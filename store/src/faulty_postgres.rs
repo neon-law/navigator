@@ -253,6 +253,10 @@ async fn accept(
 ) {
     while let Ok((client, _)) = listener.accept().await {
         let server = TcpStream::connect(&upstream).await.unwrap();
+        // Each message is forwarded alone. Without this, Linux holds the second
+        // one back until the first is acknowledged, about 40 ms later.
+        client.set_nodelay(true).unwrap();
+        server.set_nodelay(true).unwrap();
         let (mut from_server, to_server) = server.into_split();
         let (from_client, mut to_client) = client.into_split();
         tokio::spawn(async move {

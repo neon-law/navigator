@@ -418,9 +418,8 @@ mod tests {
             "postgres://example.invalid/navigator",
             "workspace-credit-test",
         ));
-        let workflow: Reconciliation = dbos
-            .register_workflow(WORKFLOW, |_: NaiveDate| std::future::pending())
-            .unwrap();
+        let workflow: Reconciliation =
+            crate::dbos_engine::schedule_loop_tests::stub(&dbos, WORKFLOW);
         let stop = CancellationToken::new();
         stop.cancel();
         tokio::time::timeout(Duration::from_secs(5), schedule(workflow, stop))
@@ -469,5 +468,31 @@ mod tests {
             variance_from(&client(&refused), &tables, month(), &book).await,
             Err(ReconcileError::Read)
         ));
+    }
+
+    /// The export is read as the runtime identity; without one the month is a
+    /// failed read, never a quiet month.
+    #[tokio::test]
+    async fn a_configured_export_needs_a_google_identity() {
+        store::test_support::with_native_application_fixture(|store, pg| async move {
+            let source = StoreSource {
+                store,
+                pg,
+                query: Some(QueryConfig {
+                    tables: Vec::new(),
+                    project: "example-project".into(),
+                }),
+            };
+            crate::dbos_engine::tests::refuse_google_credentials();
+            let logs = crate::test_logs::capture();
+            assert!(matches!(
+                source.alerts(month()).await,
+                Err(ReconcileError::Read)
+            ));
+            assert!(logs.text().contains("reconciliation token failed"));
+            std::env::set_var("BILLING_FAKE_TOKEN", "1");
+            assert!(source.alerts(month()).await.unwrap().is_empty());
+        })
+        .await;
     }
 }

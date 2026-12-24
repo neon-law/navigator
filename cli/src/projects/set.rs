@@ -1824,12 +1824,7 @@ mod tests {
         .await
         .unwrap_err();
         assert!(combined.contains("on its own"), "{combined}");
-        assert!(server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .all(|request| !request.url.path().starts_with("/app/api/projects")));
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2165,5 +2160,16 @@ mod tests {
         let handles = serde_json::from_value(live(supplied)).unwrap();
         super::check_notion_coordinate(CODE, supplied, &handles).unwrap();
         assert!(super::check_notion_coordinate("other", supplied, &handles).is_err());
+    }
+
+    #[test]
+    fn declaring_the_recorded_legal_plan_leaves_the_manifest_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("navigator.yaml");
+        let yaml = "project:\n  name: sample\n  host: site.example.test\n";
+        std::fs::write(&path, yaml).unwrap();
+        super::declare_legal_plan(dir.path(), "sample", None).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), yaml);
+        assert!(super::declare_legal_plan(dir.path(), "another", None).is_err());
     }
 }

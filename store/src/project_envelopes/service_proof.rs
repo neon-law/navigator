@@ -148,3 +148,42 @@ pub async fn claim(
     .rows_affected()
         == 1)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_provider_status_names_the_lawyers_next_step() {
+        let review = || Review {
+            pdf_sha256: "ab".repeat(32),
+            document_name: "Proof of Service".into(),
+            recipients: serde_json::json!([]),
+        };
+        let approval = || Approval {
+            lawyer_id: Uuid::nil(),
+            approved_at: Utc::now(),
+        };
+        for (provider, approved, status, next) in [
+            ("created", false, "created", "approve dispatch"),
+            (
+                "created",
+                true,
+                "dispatch_uncertain",
+                "Reconcile the original",
+            ),
+            ("sent", true, "sent", "signature progress"),
+            ("completed", true, "completed", "court acceptance"),
+            ("declined", true, "declined", "replacement is needed"),
+            ("voided", true, "voided", "replacement is needed"),
+        ] {
+            let approval = approved.then(|| Json(approval()));
+            let proof =
+                ServiceProof::from((Uuid::nil(), provider.into(), Json(review()), approval));
+            assert_eq!(proof.status, status);
+            assert!(proof.next_action.contains(next), "{}", proof.next_action);
+            assert_eq!(proof.review_digest, review().digest());
+            assert_eq!(proof.approval.is_some(), approved);
+        }
+    }
+}

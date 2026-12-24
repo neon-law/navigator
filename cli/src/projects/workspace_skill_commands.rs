@@ -175,8 +175,9 @@ fn rows_from(
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
         };
+        let layer = layer(&name);
         rows.push(Row {
-            layer: layer(&name),
+            layer,
             name,
             source_path: path,
             description: description(&contents),
@@ -190,9 +191,6 @@ fn rows_from(
                 .ok(),
         });
         // A court file is listed by its own name so `--vendor` and friends find it.
-        let Some(layer_name) = rows.last().map(|row| row.layer) else {
-            continue;
-        };
         for entry in fs::read_dir(dir.join("courts")).into_iter().flatten() {
             let path = entry?.path();
             let (Some(stem), Ok(contents)) = (
@@ -203,7 +201,7 @@ fn rows_from(
             };
             rows.push(Row {
                 name: stem.into(),
-                layer: layer_name,
+                layer,
                 description: description(&contents),
                 metadata: metadata(&contents),
                 flags: BTreeSet::new(),

@@ -752,4 +752,17 @@ mod tests {
         })
         .await;
     }
+
+    #[test]
+    fn a_stored_field_this_build_cannot_read_reads_as_absent() {
+        use serde_json::json;
+        let mut row = json!({"at": "not a time", "kept": "2026-01-02T00:00:00Z", "none": null});
+        let before = row.clone();
+        for name in ["at", "kept", "none", "missing"] {
+            super::readable_optional::<chrono::DateTime<chrono::Utc>>(&mut row, name);
+        }
+        assert!(row["at"].is_null());
+        assert_eq!(row["kept"], before["kept"]);
+        assert!(row.get("missing").is_none());
+    }
 }

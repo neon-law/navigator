@@ -760,8 +760,54 @@ mod tests {
 
             state.summary_intake = Some(summary(firm));
             let (headers, body) = signed("synthetic-own-firm");
-            let unstarted = webhook(State(state), headers, body).await;
+            let unstarted = webhook(State(state.clone()), headers, body).await;
             assert_eq!(unstarted.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+            state.summary_intake = Some(crate::inbound_email::SummaryIntakeConfig {
+                workflow_ingress: "https://ingress.example.test".into(),
+                project_id: "synthetic-project".into(),
+                channel_id: "synthetic-channel".into(),
+                gemini_model: "synthetic-model".into(),
+                gemini_location: "global".into(),
+                max_input_chars: 1_000,
+                max_output_tokens: 100,
+                ..summary(firm)
+            });
+            let address = store::addresses::create(
+                &db,
+                &store::addresses::NewAddress {
+                    line1: "1 Example St".into(),
+                    city: "Reno".into(),
+                    region: "NV".into(),
+                    postal_code: "89501".into(),
+                    country: "US".into(),
+                    ..store::addresses::NewAddress::default()
+                },
+            )
+            .await
+            .unwrap();
+            store::mailrooms::create(&db, "Synthetic mailroom", address.id)
+                .await
+                .unwrap();
+            // The worker takes each of a text's three runs, or Twilio redelivers it.
+            for (refused, expected) in [
+                (
+                    Some("inbound-message-alert"),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                ),
+                (Some("inbound-triage"), StatusCode::SERVICE_UNAVAILABLE),
+                (Some("email-summary"), StatusCode::SERVICE_UNAVAILABLE),
+                (None, StatusCode::OK),
+            ] {
+                let ingress = crate::test_support::workflow_ingress(refused).await;
+                let (headers, body) = signed("synthetic-own-firm");
+                let answer = webhook(State(state.clone()), headers, body).await;
+                assert_eq!(answer.status(), expected, "{refused:?}");
+                let started = ingress.received_requests().await.unwrap();
+                let last = started.last().unwrap().url.path().to_owned();
+                let expected = refused.unwrap_or("email-summary");
+                assert_eq!(last, format!("/internal/dbos/{expected}"));
+            }
         })
         .await;
     }

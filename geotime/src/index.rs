@@ -194,11 +194,16 @@ pub(crate) fn global() -> &'static Index {
 }
 
 fn parse_bundled() -> Index {
-    const CITIES: &str = include_str!("../data/cities.tsv");
-    const COUNTRIES: &str = include_str!("../data/countries.tsv");
+    parse(
+        include_str!("../data/cities.tsv"),
+        include_str!("../data/countries.tsv"),
+    )
+}
 
+/// Reads the two tables, dropping any row that is malformed.
+fn parse(city_rows: &'static str, country_rows: &'static str) -> Index {
     let mut cities = Vec::new();
-    for row in CITIES.lines().filter(|line| !line.is_empty()) {
+    for row in city_rows.lines().filter(|line| !line.is_empty()) {
         let fields: Vec<&str> = row.split('\t').collect();
         if fields.len() != 7 {
             continue;
@@ -239,7 +244,7 @@ fn parse_bundled() -> Index {
     by_key.dedup();
 
     let mut countries = Vec::new();
-    for row in COUNTRIES.lines().filter(|line| !line.is_empty()) {
+    for row in country_rows.lines().filter(|line| !line.is_empty()) {
         let fields: Vec<&str> = row.split('\t').collect();
         if fields.len() != 3 {
             continue;
@@ -331,5 +336,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn malformed_rows_are_dropped_and_a_blank_country_matches_nothing() {
+        let index = parse(
+            "Short\trow\n\
+             Unplaced\tUnplaced\tXX\tnorth\t1.0\tUTC\t5\n\
+             Unzoned\tUnzoned\tXX\t1.0\t1.0\tNowhere/Nowhere\t5\n\
+             Sampleton\tSampleton\tXX\t1.0\t2.0\tUTC\t5\n",
+            "XX\tXXX\nXX\tXXX\tSampleland\n",
+        );
+        let names: Vec<_> = index.cities.iter().map(|city| city.name).collect();
+        assert_eq!(names, ["Sampleton"]);
+        let countries: Vec<_> = index.countries.iter().map(|country| country.name).collect();
+        assert_eq!(countries, ["Sampleland"]);
+        assert!(index.country("  ").is_none());
+        assert!(index.country("xxx").is_some());
     }
 }

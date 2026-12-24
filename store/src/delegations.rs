@@ -848,6 +848,13 @@ mod tests {
 
             let reloaded = find_by_id(&db, granted.id).await.unwrap().unwrap();
             assert_eq!(reloaded, granted);
+
+            let orphaned = Delegation {
+                delegate_person_id: Uuid::now_v7(),
+                ..granted.clone()
+            };
+            let live = retain_live(&db, vec![orphaned, granted.clone()]).await;
+            assert_eq!(live.unwrap(), [granted]);
         })
         .await;
     }

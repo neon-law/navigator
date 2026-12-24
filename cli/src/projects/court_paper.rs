@@ -699,4 +699,27 @@ mod tests {
         write(&blocked, "Drafts", b"a file");
         assert!(check_filing(&blocked).is_err());
     }
+
+    /// An exhibit set with no readable pages is known by the letters in its
+    /// name, and a pinned range past a set's last page names the range.
+    #[test]
+    fn an_unread_exhibit_set_uses_its_name_and_a_pin_range_must_fit() {
+        let unread = PathBuf::from("Exhibits/2026.12.01_exhibits-a-b-to-declaration-of-sample.pdf");
+        let (sets, findings) = exhibit_sets(&[unread]);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(sets[0].pages.values().collect::<Vec<_>>(), [&None, &None]);
+        let counted = ExhibitSet {
+            name: "set.pdf".into(),
+            pages: BTreeMap::from([("A".to_owned(), Some(2))]),
+        };
+        let paper = Path::new("File-Ready/2026.12.01_sample-motion.pdf");
+        let text = "See Ex. A at 2-3.";
+        let findings = paper_findings(paper, text, false, &[counted], Stage::FileReady);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.message.contains("pin page 2-3 is outside its 2 page(s)")),
+            "{findings:?}"
+        );
+    }
 }

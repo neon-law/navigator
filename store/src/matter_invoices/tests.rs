@@ -55,6 +55,7 @@ fn only_an_open_invoice_has_a_balance_due() {
         (Status::Paid, "paid"),
         (Status::Void, "void"),
         (Status::Uncollectible, "uncollectible"),
+        (Status::Disputed, "disputed"),
     ] {
         assert_eq!(status.as_str(), label);
     }
@@ -1517,6 +1518,7 @@ async fn a_draft_is_not_deleted_off_its_project_unattributed_or_once_paid() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn refunds_take_their_own_negative_row_within_net_paid() {
     use crate::postgres::fixtures::{connect, fresh_schema};
     let (options, database) = fresh_schema().await;
@@ -1571,6 +1573,17 @@ async fn refunds_take_their_own_negative_row_within_net_paid() {
         .unwrap();
         assert_eq!(replay.1.id, refund.1.id);
         assert_eq!(payments(invoice.id).await.unwrap().len(), 2);
+        // One refund id cannot name two amounts.
+        assert!(matches!(
+            record_refund(
+                project,
+                invoice.id,
+                None,
+                &stripe_refund(2_000, Source::Stripe, "re_sample", None)
+            )
+            .await,
+            Err(MatterInvoiceError::Conflict("refund"))
+        ));
 
         // A refund cannot exceed the invoice's net paid.
         assert!(matches!(
@@ -1782,6 +1795,12 @@ async fn an_invoice_pdf_attaches_once_to_a_shared_invoice_whose_total_it_confirm
             invoice_pdf_storage_key(&attached).await.unwrap().as_deref(),
             Some("invoice-1001.pdf")
         );
+        // A Stripe invoice is served from Stripe, whatever else is recorded.
+        let hosted = MatterInvoice {
+            source: Source::Stripe,
+            ..attached
+        };
+        assert_eq!(invoice_pdf_storage_key(&hosted).await.unwrap(), None);
         // One PDF answers for one invoice, and an attached invoice keeps its PDF.
         assert!(matches!(
             attach(twin.id, confirmed(pdf, "INV-1001", 8_000)).await,
@@ -1791,6 +1810,85 @@ async fn an_invoice_pdf_attaches_once_to_a_shared_invoice_whose_total_it_confirm
             refused(attach(invoice.id, confirmed(second_pdf, "INV-1002", 8_000)).await),
             "select an unlinked, shared invoice PDF on this Project"
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_refused_invoice_statement_reaches_the_caller() {
+    use crate::fault_sweep_tests::sweep;
+    crate::test_support::with_postgres(async {
+        let pg = crate::postgres::PostgresDb::application().await.unwrap();
+        let matter = crate::firm_side::tests::matter(&pg).await;
+        let (project, client, lawyer) = (matter.project_id, matter.client, matter.lawyer);
+        sweep(&pg, "pending draft", move |_, _| async move {
+            let composition = serde_json::json!({"lines": ["Synthetic"]});
+            let plan = draft_plan(project, client, Uuid::new_v4(), 3_500, composition);
+            insert_pending(&plan).await.is_err()
+        })
+        .await;
+
+        let direct = pg.clone();
+        sweep(&pg, "deleted draft", move |_, _| {
+            let direct = direct.clone();
+            async move {
+                let draft = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO matter_invoice (id, project_id, source, external_id, reference, \
+                     status, amount_cents, currency, created_by) \
+                     VALUES ($1, $2, 'stripe', $3, 'Synthetic draft', 'draft', 2700, 'USD', $4)",
+                )
+                .bind(draft)
+                .bind(project)
+                .bind(format!("in_{}", draft.simple()))
+                .bind(lawyer)
+                .execute(direct.pool())
+                .await
+                .unwrap();
+                let released = release_deleted_draft(project, draft, Some(lawyer), "Never sent");
+                released.await.is_err()
+            }
+        })
+        .await;
+
+        let invoice = record(
+            project,
+            None,
+            &NewRecord {
+                client_visible: true,
+                ..manual(Source::Check, "1001", Status::Sent, 8_000)
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+        let pdf: Uuid = sqlx::query_scalar(
+            "INSERT INTO asset (storage_key, content_type, byte_size, sha256_hex, project_id, \
+             filename, kind, visibility) VALUES ('invoice.pdf', 'application/pdf', 1, 'digest', \
+             $1, 'invoice.pdf', 'invoice', 'client') RETURNING id",
+        )
+        .bind(project)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        sweep(&pg, "invoice PDF", move |_, _| async move {
+            let input = AttachInvoicePdf {
+                document_id: pdf,
+                invoice_number: "INV-1001".into(),
+                amount_cents: 8_000,
+                currency: "USD".into(),
+            };
+            attach_invoice_pdf(project, invoice, &input).await.is_err()
+        })
+        .await;
+
+        // An invoice recorded without a reference is named after its issuer.
+        let unnamed = NewRecord {
+            reference: None,
+            ..manual(Source::Stripe, "in_unnamed", Status::Sent, 1_000)
+        };
+        let unnamed = record(project, None, &unnamed).await.unwrap();
+        assert_eq!(unnamed.reference, "Stripe invoice in_unnamed");
     })
     .await;
 }

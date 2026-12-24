@@ -128,6 +128,38 @@ pub(crate) fn project_target(
 #[cfg(test)]
 pub(crate) mod test_forge;
 
+/// One Git command this test thread makes unavailable.
+#[cfg(test)]
+pub(crate) mod test_git {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BROKEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) struct Broken;
+
+    impl Drop for Broken {
+        fn drop(&mut self) {
+            BROKEN.with_borrow_mut(Vec::clear);
+        }
+    }
+
+    /// Until the guard drops, a Git command that starts with `args` cannot run.
+    pub(crate) fn break_command(args: &[&str]) -> Broken {
+        BROKEN.with_borrow_mut(|broken| *broken = args.iter().map(ToString::to_string).collect());
+        Broken
+    }
+
+    pub(super) fn broken(args: &[&str]) -> bool {
+        BROKEN.with_borrow(|broken| {
+            !broken.is_empty()
+                && args.len() >= broken.len()
+                && broken.iter().zip(args).all(|(broken, arg)| broken == arg)
+        })
+    }
+}
+
 /// A stored login for one deployment, shared by the tests that drive a
 /// command against a mock site.
 #[cfg(test)]

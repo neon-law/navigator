@@ -406,7 +406,7 @@ pub async fn expire_stripe_checkout(
 
 #[cfg(test)]
 mod tests {
-    use super::{Cadence, PurchaseState};
+    use super::{Cadence, Purchase, PurchaseState, StripePurchase};
 
     #[test]
     fn a_stored_state_or_cadence_reads_back_and_an_unknown_state_is_refused() {
@@ -423,5 +423,54 @@ mod tests {
             assert_eq!(Cadence::parse(cadence.as_str()), cadence);
         }
         assert!(PurchaseState::parse("refunded").is_err());
+    }
+
+    #[test]
+    fn access_ends_at_the_earlier_of_its_own_end_and_the_paid_through_boundary() {
+        let now = chrono::DateTime::UNIX_EPOCH;
+        let (before, after) = (
+            Some(now - chrono::Duration::days(1)),
+            Some(now + chrono::Duration::days(1)),
+        );
+        let purchase = |state, access_ends_at, period_end| Purchase {
+            id: uuid::Uuid::nil(),
+            person_id: uuid::Uuid::nil(),
+            email: "client@example.test".into(),
+            offering: "sample".into(),
+            offering_name: "Sample".into(),
+            cadence: Cadence::Month,
+            amount_cents: 100,
+            currency: "USD".into(),
+            account_code: "4000".into(),
+            state,
+            invoice_url: None,
+            inserted_at: now,
+            updated_at: now,
+            activated_at: None,
+            stripe: Some(StripePurchase {
+                firm_id: uuid::Uuid::nil(),
+                account_id: "acct_sample".into(),
+                checkout_session_id: None,
+                customer_id: None,
+                subscription_id: None,
+                period_end,
+                cancel_at_period_end: false,
+                renewal_terms: "Sample terms".into(),
+                consented_at: now,
+            }),
+            stripe_invoice: None,
+            renewal_cancelled_at: None,
+            access_ends_at,
+        };
+        for (state, ends, period, active) in [
+            (PurchaseState::Active, None, after, true),
+            (PurchaseState::Active, after, after, true),
+            (PurchaseState::Active, before, after, false),
+            (PurchaseState::Active, after, before, false),
+            (PurchaseState::Active, after, None, false),
+            (PurchaseState::Expired, after, after, false),
+        ] {
+            assert_eq!(purchase(state, ends, period).is_active(now), active);
+        }
     }
 }

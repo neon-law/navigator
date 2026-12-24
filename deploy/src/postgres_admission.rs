@@ -52,14 +52,14 @@ pub fn run(json: bool) -> ExitCode {
     // This verifier builds its own runtime. It must finish before admission's runtime exists.
     admit(
         crate::devx::verified_native_admission_target(),
-        |key| std::env::var(key).ok(),
+        &|key| std::env::var(key).ok(),
         json,
     )
 }
 
 fn admit(
     target: anyhow::Result<Option<crate::devx::NativeAdmissionTarget>>,
-    env: impl Fn(&str) -> Option<String>,
+    env: &dyn Fn(&str) -> Option<String>,
     json: bool,
 ) -> ExitCode {
     let native = match target {
@@ -205,9 +205,12 @@ mod tests {
             })
         };
         let refused = ExitCode::from(2);
-        assert_eq!(admit(Err(anyhow::anyhow!("tier")), matching, true), refused);
-        assert_eq!(admit(Ok(Some(target())), |_| None, true), refused);
-        assert_eq!(admit(Ok(Some(target())), matching, true), refused);
+        assert_eq!(
+            admit(Err(anyhow::anyhow!("tier")), &matching, true),
+            refused
+        );
+        assert_eq!(admit(Ok(Some(target())), &|_| None, true), refused);
+        assert_eq!(admit(Ok(Some(target())), &matching, true), refused);
         assert_eq!(ready_report(&["s"], true)["native_kind_verified"], true);
         assert!(ready_report(&["s"], false)
             .get("native_kind_verified")

@@ -268,7 +268,7 @@ pub fn render_assumptions(body: &str, resolve: impl Fn(&str) -> Option<String>) 
         };
         let candidate = after[..close].trim();
         if candidate.is_empty() || candidate.chars().any(char::is_whitespace) {
-            rendered.push_str(&after[..close + 2]);
+            rendered.push_str(&rest[open..open + close + 4]);
         } else {
             rendered.push_str(resolve(candidate).as_deref().unwrap_or_default());
         }
@@ -746,5 +746,13 @@ mod tests {
         let found = catalog_violations(dir.path(), &filter).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].code, MALFORMED_CODE);
+    }
+
+    #[test]
+    fn a_span_that_names_no_key_renders_as_written() {
+        let rendered = super::render_assumptions("Kept {{ not a key }} and {{}}.", |_| {
+            Some("unused".to_string())
+        });
+        assert_eq!(rendered, "Kept {{ not a key }} and {{}}.");
     }
 }

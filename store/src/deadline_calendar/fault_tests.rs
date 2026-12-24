@@ -141,7 +141,7 @@ impl Matter {
     }
 
     /// A reviewed deadline, due 2099 so it stays upcoming.
-    async fn deadline(&self, title: &str, category: &str) -> Deadline {
+    pub(crate) async fn deadline(&self, title: &str, category: &str) -> Deadline {
         let row = project_deadlines::create(
             &self.db,
             &NewDeadline {
@@ -836,6 +836,334 @@ async fn a_row_no_event_can_carry_is_named_in_the_plan_the_pass_and_a_google_edi
         unreadable.due_at = "not a date".into();
         let error = deadline_event(&unreadable, "calendar-test", None, projects::FIRM_CLOCK);
         assert!(error.unwrap_err().to_string().contains("unreadable due_at"));
+    })
+    .await;
+}
+
+impl Matter {
+    /// Give the matter's Firm a Workspace calendar owner. Answers the Firm.
+    async fn own_calendar(&self) -> Uuid {
+        let project = find_project(&self.db, self.project).await.unwrap();
+        let firm = project.firm_id.unwrap();
+        crate::firms::set_calendar_owner(
+            &self.db,
+            crate::persons::Role::Owner,
+            None,
+            firm,
+            cloud::calendar::FAKE_CALENDAR_OWNER,
+        )
+        .await
+        .unwrap();
+        firm
+    }
+
+    /// Refuse each statement of `run` in turn, after `before` puts the matter
+    /// back. Answers the statements whose refusal went unreported.
+    async fn sweep<Run: std::future::Future<Output = bool> + 'static>(
+        self: &std::sync::Arc<Self>,
+        before: &'static str,
+        run: impl Fn(std::sync::Arc<Self>) -> Run + Copy + 'static,
+    ) -> Vec<String> {
+        crate::faulty_postgres::unreported_failures(&self.pg, &mut |_, _| {
+            let matter = std::sync::Arc::clone(self);
+            Box::pin(async move {
+                matter.execute(before).await;
+                run(matter).await
+            })
+        })
+        .await
+    }
+}
+
+/// Google moved and retitled a deadline and a task and deleted another of
+/// each. Whichever statement fails, the pass says so.
+#[tokio::test]
+async fn every_refused_statement_of_a_two_way_pass_is_named() {
+    with_postgres(async {
+        let matter = std::sync::Arc::new(Matter::open().await);
+        matter.deadline("Status call", "call").await;
+        matter.deadline("Removed notes", "internal").await;
+        matter.task("Draft the reply outline").await;
+        matter.task("Removed outline").await;
+        let undated = matter.task("Undated outline").await;
+        matter
+            .execute(
+                "SELECT set_config('navigator.project_task_actor',id::text,true), \
+                 set_config('navigator.project_task_event_kind','details_changed',true) \
+                 FROM person WHERE email='sample@calendar.test'; \
+                 UPDATE project_task SET due_on=NULL WHERE title='Undated outline'",
+            )
+            .await;
+        matter.pass().await;
+        let id = matter.calendar_id().await;
+        let events = matter.events().await;
+        let carries = |event: &StoredEvent, id: Uuid| {
+            let id = id.to_string();
+            event.private_properties.values().any(|value| *value == id)
+        };
+        assert!(!events.iter().any(|event| carries(event, undated.id)));
+        let unreported = matter
+            .sweep(
+                "UPDATE project_deadlines SET status='open', updated_at='2020-01-01T00:00:00Z', \
+                 title=CASE WHEN title LIKE 'Removed%' THEN title ELSE 'Status call' END; \
+                 SELECT set_config('navigator.project_task_actor',id::text,true), \
+                 set_config('navigator.project_task_event_kind','details_changed',true) \
+                 FROM person WHERE email='sample@calendar.test'; \
+                 UPDATE project_task SET state='todo', body=NULL, updated_at='2020-01-01', \
+                 title=CASE WHEN due_on IS NULL OR title LIKE 'Removed%' THEN title \
+                 ELSE 'Draft the reply outline' END; \
+                 DELETE FROM project_calendar_event_link; \
+                 INSERT INTO project_calendar_event_link \
+                 (project_id,calendar_id,event_id,item_kind,item_id) \
+                 SELECT p.id,p.calendar_id,'gone-'||i.id,i.kind,i.id FROM project p JOIN \
+                 (SELECT id,project_id,title,'deadline' AS kind FROM project_deadlines UNION ALL \
+                 SELECT id,project_id,title,'task' FROM project_task) i ON i.project_id=p.id \
+                 WHERE i.title LIKE 'Removed%'",
+                |matter| async move {
+                    let id = {
+                        let calendars = matter.calendar.inner.calendars();
+                        calendars[0].id.clone()
+                    };
+                    let calendar = &matter.calendar.inner;
+                    for event in calendar.events(&id) {
+                        if event.in_google().unwrap().summary.contains("Removed") {
+                            calendar.remove_event(&id, &event.id);
+                            continue;
+                        }
+                        let moved =
+                            DateTime::parse_from_rfc3339("2099-11-05T10:00:00-08:00").unwrap();
+                        let start = EventStart::Time(moved);
+                        let title = format!("calendar-test: Moved {}", Uuid::now_v7());
+                        calendar.edit_event(&id, &event.id, start, Some(&title));
+                    }
+                    let report = matter.reconcile(false).await;
+                    report.map_or(true, |report| !report.failures.is_empty())
+                },
+            )
+            .await;
+        // A matter without a readable clock is shown in the Firm's, and
+        // history left without its Google source is only logged.
+        let expected = [
+            "calendar_timezone",
+            "project_deadline_events",
+            "FROM \"case\"",
+            // Admission of the history write's own connection.
+            "public.database_",
+            "mirror_backfill_run",
+        ];
+        let silent: Vec<_> = unreported
+            .iter()
+            .filter(|sql| !expected.iter().any(|part| sql.contains(part)))
+            .collect();
+        assert!(silent.is_empty(), "{silent:#?}");
+        let after = matter.calendar.inner.events(&id);
+        assert_eq!(after.len(), 2);
+        let titles: BTreeSet<String> = sqlx::query_scalar(
+            "SELECT title||' '||status FROM project_deadlines UNION ALL \
+             SELECT title||' '||state FROM project_task",
+        )
+        .fetch_all(matter.pg.pool())
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+        assert!(titles.iter().any(|title| title.starts_with("Moved ")));
+        for settled in [
+            "Removed notes cancelled",
+            "Removed outline done",
+            "Undated outline todo",
+        ] {
+            assert!(titles.contains(settled), "{titles:?}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn every_refused_statement_of_a_membership_pass_reaches_the_caller() {
+    use crate::project_calendar::{backup_events, booking_calendars, ensure, sync_membership};
+    with_postgres(async {
+        let matter = std::sync::Arc::new(Matter::open().await);
+        matter.own_calendar().await;
+        matter.lawyer().await;
+        // A former participant's managed grant is revoked, the lawyer's is made.
+        let before = "UPDATE project SET calendar_id=calendar_id; \
+             DELETE FROM project_calendar_grant; \
+             INSERT INTO project_calendar_grant (project_id,firm_id,calendar_id,email) \
+             SELECT id,firm_id,calendar_id,'former@calendar.test' FROM project \
+             WHERE calendar_id IS NOT NULL";
+        let unreported = matter
+            .sweep(before, |matter| async move {
+                if let [calendar] = matter.calendar.inner.calendars().as_slice() {
+                    let shared = &matter.calendar.inner;
+                    let _ = shared
+                        .revoke_reader(&calendar.id, "sample@calendar.test")
+                        .await;
+                }
+                sync_membership(&matter.db, matter.project, &matter.calendar)
+                    .await
+                    .is_err()
+            })
+            .await;
+        assert_eq!(unreported, [""; 0]);
+        let id = matter.calendar_id().await;
+        assert!(matter
+            .calendar
+            .inner
+            .sharing(&id)
+            .contains_key("sample@calendar.test"));
+        let grants: Vec<String> = sqlx::query_scalar("SELECT email FROM project_calendar_grant")
+            .fetch_all(matter.pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(grants, ["sample@calendar.test"]);
+        let unreported = matter
+            .sweep("SELECT 1", |matter| async move {
+                backup_events(&matter.db, matter.project, &matter.calendar)
+                    .await
+                    .is_err()
+            })
+            .await;
+        assert_eq!(unreported, [""; 0]);
+
+        // A closed matter's calendar keeps no managed reader.
+        matter.execute("UPDATE project SET status='closed'").await;
+        let kept = sync_membership(&matter.db, matter.project, &matter.calendar).await;
+        assert!(kept.unwrap().is_empty());
+        assert!(!matter
+            .calendar
+            .inner
+            .sharing(&id)
+            .contains_key("sample@calendar.test"));
+        matter.execute("UPDATE project SET status='open'").await;
+
+        // A role this build does not know is never read as an eligible one.
+        let person = matter.lawyer().await;
+        matter.execute("UPDATE person SET role='sample-role'").await;
+        let refused = |error: ProjectCalendarError| {
+            assert!(error.to_string().contains("unknown persisted Person role"));
+        };
+        let synced = sync_membership(&matter.db, matter.project, &matter.calendar).await;
+        refused(synced.unwrap_err());
+        let project = find_project(&matter.db, matter.project).await.unwrap();
+        let firm = project.firm_id.unwrap();
+        refused(
+            booking_calendars(&matter.pg, &[firm], person)
+                .await
+                .err()
+                .unwrap(),
+        );
+        let mut found =
+            crate::project_calendar::participant_calendar_assignments(firm, person, None)
+                .await
+                .unwrap();
+        let access = crate::project_calendar::participant_calendar_access(
+            firm,
+            person,
+            found.remove(0),
+            None,
+            false,
+        )
+        .await;
+        refused(access.err().unwrap());
+
+        // Nor does a matter without a Firm have anyone to share with.
+        matter.execute("UPDATE project SET firm_id=NULL").await;
+        for refused in [
+            sync_membership(&matter.db, matter.project, &matter.calendar)
+                .await
+                .err(),
+            backup_events(&matter.db, matter.project, &matter.calendar)
+                .await
+                .err(),
+        ] {
+            assert!(refused.unwrap().to_string().contains("Firm is missing"));
+        }
+        let unowned = find_project(&matter.db, matter.project).await.unwrap();
+        let guests = crate::project_calendar::deadline_guests(&unowned, &id, &matter.calendar)
+            .await
+            .unwrap();
+        assert!(guests.eligible.is_empty() && guests.assigned.is_empty());
+        ensure(&matter.db, matter.project, &matter.calendar)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+/// A database rule that drops the recorded id leaves the matter without a
+/// calendar, and both passes refuse rather than write to an unrecorded one.
+#[tokio::test]
+async fn a_calendar_id_that_does_not_stay_recorded_stops_both_passes() {
+    with_postgres(async {
+        let matter = Matter::open().await;
+        matter.own_calendar().await;
+        matter
+            .execute(
+                "CREATE FUNCTION drop_calendar() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN NEW.calendar_id=NULL; RETURN NEW; END $$; \
+                 CREATE TRIGGER drop_calendar BEFORE UPDATE ON project \
+                 FOR EACH ROW EXECUTE FUNCTION drop_calendar()",
+            )
+            .await;
+        let refused = matter.pass_error().await.to_string();
+        assert!(refused.contains("has no calendar id"), "{refused}");
+        let refused =
+            crate::project_calendar::sync_membership(&matter.db, matter.project, &matter.calendar)
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(refused.contains("calendar is missing"), "{refused}");
+    })
+    .await;
+}
+
+/// The Firm replaces its calendar owner, or the matter reopens, between the
+/// closing backup and the deletion: the calendar stays.
+#[tokio::test]
+async fn a_replaced_calendar_owner_keeps_a_closing_calendar() {
+    with_postgres(async {
+        let matter = std::sync::Arc::new(Matter::open().await);
+        matter.own_calendar().await;
+        matter.pass().await;
+        matter.execute("UPDATE project SET status='closed'").await;
+        let backup =
+            || crate::project_calendar::backup_events(&matter.db, matter.project, &matter.calendar);
+        backup().await.unwrap();
+        let snapshot: String = sqlx::query_scalar("SELECT pg_current_snapshot()::text")
+            .fetch_one(matter.pg.pool())
+            .await
+            .unwrap();
+        crate::project_calendar::confirm_archived_calendars(&matter.pg, &snapshot, Uuid::now_v7())
+            .await
+            .unwrap();
+        let owner = "UPDATE firm_calendar_settings SET google_workspace_owner=";
+        crate::faulty_postgres::refused_after_interleaving(
+            &matter.pg,
+            "SELECT google_workspace_owner FROM firm_calendar_settings WHERE firm_id=$1 FOR SHARE",
+            &format!("{owner}'replaced@calendar.test'"),
+            &mut |_, _| {
+                let matter = std::sync::Arc::clone(&matter);
+                Box::pin(async move {
+                    crate::project_calendar::backup_events(
+                        &matter.db,
+                        matter.project,
+                        &matter.calendar,
+                    )
+                    .await
+                    .unwrap();
+                    false
+                })
+            },
+        )
+        .await;
+        assert_eq!(matter.calendar.inner.calendars().len(), 1);
+        assert!(find_project(&matter.db, matter.project)
+            .await
+            .unwrap()
+            .calendar_id
+            .is_some());
     })
     .await;
 }

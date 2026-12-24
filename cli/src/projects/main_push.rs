@@ -671,7 +671,7 @@ mod tests {
             Mock::given(method(verb))
                 .and(path(route))
                 .respond_with(reply(body))
-                .expect(1)
+                .expect(2)
                 .mount(&server)
                 .await;
         }
@@ -704,5 +704,25 @@ mod tests {
         let event: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
         assert_eq!(event["run_attempt"], 2);
         assert_eq!(event["short_sha"], "abcdef0");
+        assert!(event.get("pull_request_number").is_none());
+
+        // With a checkout token the event names the review that merged.
+        std::env::set_var("NAVIGATOR_FORGEJO_ACTIONS_TOKEN", "checkout-token");
+        std::env::set_var("FORGEJO_SERVER_URL", server.uri());
+        Mock::given(method("GET"))
+            .and(path(
+                "/api/v1/repos/firm/sample/commits/abcdef0123456789abcdef0123456789abcdef01/pull",
+            ))
+            .respond_with(reply(json!({
+                "number": 17, "merged": true,
+                "merge_commit_sha": "abcdef0123456789abcdef0123456789abcdef01",
+                "base": {"ref": "main", "repo": {"full_name": "firm/sample"}}
+            })))
+            .mount(&server)
+            .await;
+        notify(dir.path(), Outcome::Pass).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let event: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        assert_eq!(event["pull_request_number"], 17);
     }
 }

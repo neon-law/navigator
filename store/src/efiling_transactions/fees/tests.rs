@@ -568,3 +568,29 @@ async fn a_receipt_or_charge_that_disagrees_with_the_record_is_refused() {
     .unwrap();
     assert_eq!(settled, 0);
 }
+
+#[tokio::test]
+async fn an_unlinked_fee_receipt_names_a_store_failure_or_another_expense() {
+    let (pg, matter, _) = fixture().await;
+    let project = matter.project_id;
+    let receipt = receipt_document(&pg, project, ENVELOPE, "internal").await;
+    crate::fault_sweep_tests::sweep(&pg, "fee receipt", move |_, pg| async move {
+        record_postgres_with_fee(&pg, &report(project, "accepted"), Some(receipt))
+            .await
+            .is_err()
+    })
+    .await;
+    let copies = receipt_document(&pg, project, ENVELOPE, "internal").await;
+    sqlx::query(
+        "UPDATE asset SET metadata=jsonb_set(metadata,'{receipt,category}','\"copies\"') WHERE id=$1",
+    )
+    .bind(copies)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    assert!(
+        record_postgres_with_fee(&pg, &report(project, "accepted"), Some(copies))
+            .await
+            .is_err()
+    );
+}

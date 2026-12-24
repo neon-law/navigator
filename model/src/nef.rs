@@ -879,6 +879,21 @@ mod tests {
             parse_text("Notice of Electronic Filing\nDocket Text:\nx\n", &[]).unwrap_err(),
             NefError::Missing("Case Number")
         );
+        let attachment_only = b"Subject: scan\nContent-Type: application/pdf\n\n%PDF-1.7\n";
+        assert_eq!(
+            parse_eml(attachment_only).unwrap_err(),
+            NefError::NotANotice
+        );
+    }
+
+    #[test]
+    fn a_line_after_the_docket_text_is_not_part_of_it() {
+        let notice = parse_text(
+            "Notice of Electronic Filing\nCase Number: 9:30-cv-00042\nDocket Text:\n\nMOTION by Sample LLC.\n\nSample footer line\n",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(notice.docket_text, "MOTION by Sample LLC.");
     }
 
     #[test]

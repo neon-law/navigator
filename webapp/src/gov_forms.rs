@@ -407,34 +407,25 @@ fn blank_list(view: &GovFormsView) -> Element {
 /// The Forms page, server-side rendered with the rows already in the markup.
 #[component]
 pub fn GovForms() -> Element {
-    let resource = use_server_future(list_gov_forms)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "gov-forms", p { "Failed to load the form registry." } }
+    crate::workspace_page(
+        list_gov_forms,
+        "gov-forms",
+        "Failed to load the form registry.",
+        |view| {
+            rsx! {
+                document::Title { "Notations · Navigator" }
+                crate::redesign::Shell {
+                    destinations: view.shell.counts.destinations(view.role, None, true),
+                    active: "Notations",
+                    logo: view.logo.clone(),
+                    person: view.shell.person.clone(),
+                    firms: crate::redesign::ShellFirms { firms: view.shell.firms.clone(), selected: None, path: PATH.into() },
+                    alerts: view.shell.counts.overdue(),
+                    {forms_body(&view)}
+                }
             }
-        }
-        None => {
-            return rsx! {
-                main { id: "gov-forms", p { "Loading…" } }
-            }
-        }
-    };
-
-    rsx! {
-        document::Title { "Notations · Navigator" }
-        crate::redesign::Shell {
-            destinations: view.shell.counts.destinations(view.role, None, true),
-            active: "Notations",
-            logo: view.logo.clone(),
-            person: view.shell.person.clone(),
-            firms: crate::redesign::ShellFirms { firms: view.shell.firms.clone(), selected: None, path: PATH.into() },
-            alerts: view.shell.counts.overdue(),
-            {forms_body(&view)}
-        }
-    }
+        },
+    )
 }
 
 #[cfg(test)]

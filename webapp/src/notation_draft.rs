@@ -451,9 +451,8 @@ mod tests {
         let source = "---\ntitle: Licenses\nquestionnaire:\n  - heading: Licenses\n    questions:\n      - state: schedule__licenses\n        prompt: List each license.\n        columns:\n          - name: product\n            label: Product\n            type: text\n          - name: seats\n            type: number\n---\n\nBody.\n";
         let content = project_draft_source(source);
         assert!(content.questionnaire_error.is_none());
-        let [question] = content.demo_questions.as_slice() else {
-            panic!("one question: {:?}", content.demo_questions.len());
-        };
+        assert_eq!(content.demo_questions.len(), 1);
+        let question = &content.demo_questions[0];
         assert_eq!(question.code, "schedule__licenses");
         assert_eq!(question.prompt, "List each license.");
         let columns: Vec<(&str, &str, &str)> = question

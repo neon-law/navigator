@@ -617,4 +617,17 @@ mod tests {
         let refused = tag_exists("registry.example", "navigator-web", "26.10.12").unwrap_err();
         assert!(refused.to_string().contains("cannot list tags"));
     }
+
+    /// Each lookup reads the tag list this host's proxy refuses to tunnel to.
+    #[test]
+    fn a_lookup_that_cannot_reach_the_registry_never_answers() {
+        let refused = crate::test_https::refuse_https();
+        for error in [
+            resolve_latest_tag("registry.example/firm", "navigator-web").unwrap_err(),
+            tag_exists("registry.example/firm", "navigator-web", "26.10.12").unwrap_err(),
+        ] {
+            assert_eq!(error.to_string(), "request registry pull token");
+        }
+        assert_eq!(refused.lock().unwrap().len(), 2);
+    }
 }

@@ -237,19 +237,13 @@ impl DownloadSink {
     /// When the flush, rename, or hashing fails.
     pub(crate) fn finish(self) -> Result<CompletedDownload, DownloadError> {
         let mut file = self.file;
-        std::io::Write::flush(&mut file).map_err(|source| DownloadError::Io {
-            path: self.part_path.clone(),
-            source,
-        })?;
-        file.sync_all().map_err(|source| DownloadError::Io {
-            path: self.part_path.clone(),
-            source,
-        })?;
-        drop(file);
-        std::fs::rename(&self.part_path, &self.final_path).map_err(|source| DownloadError::Io {
-            path: self.part_path.clone(),
-            source,
-        })?;
+        std::io::Write::flush(&mut file)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| std::fs::rename(&self.part_path, &self.final_path))
+            .map_err(|source| DownloadError::Io {
+                path: self.part_path.clone(),
+                source,
+            })?;
         let digest = self.hasher.finalize();
         Ok(CompletedDownload {
             key: self.key,

@@ -631,7 +631,7 @@ mod tests {
     /// each state was entered, and the attempts on this Draft alone.
     #[tokio::test]
     async fn the_run_names_its_reviewer_entries_and_attempts_from_the_journal() {
-        store::test_support::with_native_application_fixture(|db, _| async move {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
             let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
                 &db,
                 "Reviewed matter",
@@ -649,6 +649,7 @@ mod tests {
             let id = catalog_notation(&db, "onboarding__letter", project.id, client.id).await;
             store::test_support::seed_project_notation(&db, project.id, client.id, None).await;
 
+            let other = catalog_notation(&db, "sample_other", project.id, client.id).await;
             let untouched = resolve(&state, id, &session).await.unwrap();
             assert!(untouched.reviewer.is_none());
 
@@ -665,6 +666,37 @@ mod tests {
                 .any(|step| step.state == "lawyer_review" && step.entered_at.is_some()));
             assert_eq!(run.attempts.len(), 1);
             assert_eq!(run.attempts[0].notation_id, id.to_string());
+            assert_ne!(run.attempts[0].notation_id, other.to_string());
+
+            // A reviewer or a Draft the store cannot read is not guessed at.
+            let notation = store::notations::find_by_id(&db, id)
+                .await
+                .unwrap()
+                .unwrap();
+            let runtime = state.workflow_runtime.as_ref();
+            store::test_support::hide_table(&pg, "person").await;
+            let nobody = reviewer(&db, runtime, &notation).await;
+            store::test_support::restore_table(&pg, "person").await;
+            assert!(nobody.is_none());
+            store::test_support::hide_table(&pg, "template").await;
+            let gone = resolve(&state, id, &session).await.err().unwrap();
+            store::test_support::restore_table(&pg, "template").await;
+            assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+
+            // A runtime that keeps its own journal names the states it entered.
+            let spec = workflows::WorkflowSpec::from_yaml(
+                "BEGIN:\n  _: lawyer_review\nlawyer_review:\n  approved: END\nEND: {}\n",
+            )
+            .unwrap();
+            let workflow = workflows::MachineKind::Workflow;
+            runtime.start(workflow, other, &spec).await.unwrap();
+            runtime.signal(workflow, other, "_", None).await.unwrap();
+            let notation = store::notations::find_by_id(&db, other)
+                .await
+                .unwrap()
+                .unwrap();
+            let entered = entered_states(&db, runtime, &notation).await;
+            assert_eq!(entered.get("lawyer_review"), Some(&None));
         })
         .await;
     }
@@ -766,6 +798,76 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(attempts.len(), 1);
+        })
+        .await;
+    }
+
+    /// Re-rendering opens the next attempt on the same Draft, keeps how the
+    /// client signs, and supersedes the attempt it replaces.
+    #[tokio::test]
+    async fn a_rerender_opens_the_next_attempt_and_supersedes_this_one() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Reopened matter",
+                "reopen-lawyer@example.test",
+            )
+            .await;
+            let client = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Sample Client", "reopen-client@example.test"),
+            )
+            .await
+            .unwrap();
+            store::projects::add_participation(&db, project.id, client.id, "client")
+                .await
+                .unwrap();
+            let state = crate::expense_forms::tests::admin_state(db.clone()).await;
+            let template = store::template_source::persist_with_clauses(
+                &db,
+                &state.storage,
+                store::templates::Scope::Project(project.id),
+                "sample_onboarding",
+                include_str!("../../templates/notations/neon_law/onboarding__letter.md").into(),
+                "a".repeat(40),
+                &[],
+            )
+            .await
+            .unwrap()
+            .template;
+            let id = store::notations::create(
+                &db,
+                &store::notations::NewNotation::new(
+                    template.id,
+                    client.id,
+                    project.id,
+                    "lawyer_review",
+                ),
+            )
+            .await
+            .unwrap()
+            .id;
+            sqlx::query("UPDATE notation SET delivery = 'emailed' WHERE id = $1")
+                .bind(id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let answer = rerender_post(State(state), AxumPath(id), Some(Extension(session))).await;
+            let status = answer.status();
+            let location = answer.headers().get("location").cloned();
+            let body = axum::body::to_bytes(answer.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(status, StatusCode::SEE_OTHER, "{body:?}");
+            let attempts = store::notations::list_by_project(&db, project.id)
+                .await
+                .unwrap();
+            let (old, new): (Vec<_>, Vec<_>) = attempts.iter().partition(|one| one.id == id);
+            assert!(old[0].superseded_at.is_some());
+            assert_eq!(new[0].delivery, "emailed");
+            assert_eq!(new[0].superseded_at, None);
+            let next = format!("/app/lawyer/notations/{}/run", new[0].id);
+            assert_eq!(location.unwrap(), next.as_str());
         })
         .await;
     }

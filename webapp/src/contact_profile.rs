@@ -33,13 +33,10 @@ async fn profile_data() -> Result<Option<Profile>, ServerFnError> {
     )
     .await
     .map_err(server_error)?;
-    if projects.is_empty() {
-        FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
-        return Ok(None);
-    }
     let Some(person) = store::persons::find_by_id(&db, id)
         .await
         .map_err(server_error)?
+        .filter(|_| !projects.is_empty())
     else {
         FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
         return Ok(None);

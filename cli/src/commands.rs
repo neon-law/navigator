@@ -472,37 +472,37 @@ fn run_github(action: GithubCmd) -> ExitCode {
         } => {
             let result = crate::github_setup::RepositoryTarget::resolve(repository)
                 .and_then(|target| crate::github_setup::run(&target, dry_run, &workflow_home));
-            match result {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("navigator: github setup: {error:#}");
-                    ExitCode::from(2)
-                }
-            }
+            finished(result, "navigator: github setup", 2)
+        }
+    }
+}
+
+/// The exit code of a verb that prints its own success: a failure prints its
+/// cause after `label` and exits with `failure`.
+fn finished(result: anyhow::Result<()>, label: &str, failure: u8) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{label}: {error:#}");
+            ExitCode::from(failure)
         }
     }
 }
 
 async fn run_forgejo(action: ForgejoCmd) -> ExitCode {
     match action {
-        ForgejoCmd::Login { host, forge } => {
-            match crate::forgejo_exchange::run(host.as_deref(), &forge).await {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("navigator: forgejo login: {error:#}");
-                    ExitCode::from(2)
-                }
-            }
-        }
+        ForgejoCmd::Login { host, forge } => finished(
+            crate::forgejo_exchange::run(host.as_deref(), &forge).await,
+            "navigator: forgejo login",
+            2,
+        ),
         ForgejoCmd::Release {
             action: ForgejoReleaseCmd::Mirror { url, version, host },
-        } => match crate::forgejo_release::run_mirror(&url, &version, host.as_deref()).await {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("navigator: forgejo release mirror: {error:#}");
-                ExitCode::from(2)
-            }
-        },
+        } => finished(
+            crate::forgejo_release::run_mirror(&url, &version, host.as_deref()).await,
+            "navigator: forgejo release mirror",
+            2,
+        ),
     }
 }
 
@@ -906,7 +906,12 @@ fn dispatch(cli: Cli) -> ExitCode {
 fn run_desktop() -> ExitCode {
     let executable = std::env::current_exe().and_then(std::fs::canonicalize).ok();
     let root = std::env::var_os(projects::workspace_root::WORKSPACE_ROOT_ENV);
-    match desktop_launcher(executable.as_deref(), root.as_deref()).status() {
+    launch_desktop(desktop_launcher(executable.as_deref(), root.as_deref()))
+}
+
+#[cfg(target_os = "macos")]
+fn launch_desktop(mut launcher: std::process::Command) -> ExitCode {
+    match launcher.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(_) => {
             eprintln!("Install Navigator.app from the macOS release, then run navigator desktop.");
@@ -5278,13 +5283,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             .await
         }
         ProjectsCmd::MigrateLetter {} => {
-            match projects::lifecycle::migrate_letter(Path::new(".")) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("navigator project migrate-letter: {error:#}");
-                    ExitCode::FAILURE
-                }
-            }
+            let migrated = projects::lifecycle::migrate_letter(Path::new("."));
+            finished(migrated, "navigator project migrate-letter", 1)
         }
         ProjectsCmd::Rename {
             code,
@@ -5546,13 +5546,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             .await
         }
         ProjectsCmd::NotifyMainPush { gate, ci: _ } => {
-            match projects::main_push::notify(std::path::Path::new("."), gate).await {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("navigator: main-push notice not sent: {error:#}");
-                    ExitCode::from(1)
-                }
-            }
+            let notified = projects::main_push::notify(std::path::Path::new("."), gate).await;
+            finished(notified, "navigator: main-push notice not sent", 1)
         }
         ProjectsCmd::Surfaces { action } => match action {
             SurfacesCmd::Archive {
@@ -5600,13 +5595,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 host,
             } => projects::archive::retry(host.host.as_deref(), &project_code, &dir, dry_run).await,
             ProjectRepositoryCmd::ReconcileLocal { dir, apply } => {
-                match projects::pointer_land::reconcile_local(&dir, apply) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => {
-                        eprintln!("navigator: {error:#}");
-                        ExitCode::from(2)
-                    }
-                }
+                finished(projects::pointer_land::reconcile_local(&dir, apply), "navigator", 2)
             }
             ProjectRepositoryCmd::SyncSkills { dir } => {
                 match projects::repository::repair_skills(&dir) {
@@ -5635,21 +5624,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     }
                 }
             }
-            ProjectRepositoryCmd::Jj { dir } => match projects::jj::run(&dir) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("navigator: {error:#}");
-                    ExitCode::from(2)
-                }
-            },
+            ProjectRepositoryCmd::Jj { dir } => finished(projects::jj::run(&dir), "navigator", 2),
             ProjectRepositoryCmd::MigrateDocuments { dir, dry_run } => {
-                match document_layout::migrate_checkout(&dir, dry_run) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => {
-                        eprintln!("navigator: {error:#}");
-                        ExitCode::from(2)
-                    }
-                }
+                finished(document_layout::migrate_checkout(&dir, dry_run), "navigator", 2)
             }
             ProjectRepositoryCmd::Push {
                 dir,
@@ -5660,7 +5637,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 documents,
                 dry_run,
             } => {
-                match projects::push::dispatch_with_documents(
+                let pushed = projects::push::dispatch_with_documents(
                     &dir,
                     &base,
                     branch.as_deref(),
@@ -5669,23 +5646,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     dry_run,
                     &documents,
                 )
-                .await
-                {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => {
-                        eprintln!("navigator: {error:#}");
-                        ExitCode::from(2)
-                    }
-                }
+                .await;
+                finished(pushed, "navigator", 2)
             }
             ProjectRepositoryCmd::MigrateFolders { dir, dry_run } => {
-                match document_layout::migrate_folder_tree(&dir, dry_run) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => {
-                        eprintln!("navigator: {error:#}");
-                        ExitCode::from(2)
-                    }
-                }
+                finished(document_layout::migrate_folder_tree(&dir, dry_run), "navigator", 2)
             }
         },
         ProjectsCmd::Documents { action } => match action {
@@ -5992,6 +5957,24 @@ pub fn document_pointer_path(
     .then(|| relative.to_path_buf())
 }
 
+/// Every file below `root` that `keep` admits. A `root` that does not exist
+/// holds none; a folder that cannot be listed is an error.
+fn files_below(
+    root: &Path,
+    keep: impl FnMut(&walkdir::DirEntry) -> bool,
+) -> std::io::Result<Vec<walkdir::DirEntry>> {
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut files = walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_entry(keep)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(std::io::Error::other)?;
+    files.retain(|entry| entry.file_type().is_file());
+    Ok(files)
+}
+
 /// Validate committed document pointers only when the walked root declares a
 /// Project. An unrelated tool may have its own `blobs/` YAML tree.
 fn document_pointer_pass(
@@ -6001,25 +5984,12 @@ fn document_pointer_pass(
     let mut errors = Vec::new();
     let mut files_scanned = 0usize;
     if is_project_repository(dir) {
-        for entry in walkdir::WalkDir::new(dir.join(crate::document_sync::POINTER_DIRECTORY))
-            .into_iter()
-            .filter_entry(|entry| {
-                entry.file_name() != ".git" && !is_ignored_path(dir, ignored, entry.path())
-            })
-        {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error)
-                    if error
-                        .io_error()
-                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
-                {
-                    break;
-                }
-                Err(error) => return Err(std::io::Error::other(error)),
-            };
+        let blobs = dir.join(crate::document_sync::POINTER_DIRECTORY);
+        for entry in files_below(&blobs, |entry| {
+            entry.file_name() != ".git" && !is_ignored_path(dir, ignored, entry.path())
+        })? {
             let path = entry.path();
-            if !entry.file_type().is_file() || document_pointer_path(dir, path).is_none() {
+            if document_pointer_path(dir, path).is_none() {
                 continue;
             }
             files_scanned += 1;
@@ -6040,14 +6010,8 @@ fn document_pointer_pass(
                     // (`onboarding`/`offboarding`/`invoices`) need the
                     // document's slug, which `without_yml` names below
                     // `blobs/` once its own `.yaml`/`.yml` suffix is stripped.
-                    if let Ok(source_relative) =
-                        without_yml.strip_prefix(dir.join(crate::document_sync::POINTER_DIRECTORY))
-                    {
-                        crate::document_sync::validate_folder_pointer_keys(
-                            source_relative,
-                            &pointer,
-                        )?;
-                    }
+                    let source_relative = crate::files::below(&without_yml, &blobs)?;
+                    crate::document_sync::validate_folder_pointer_keys(source_relative, &pointer)?;
                     Ok(pointer)
                 });
             if let Err(error) = validation {
@@ -6527,34 +6491,16 @@ pub fn document_filename_pass(dir: &std::path::Path) -> std::io::Result<Vec<Gate
     let documents = dir.join(crate::document_sync::DOCUMENT_DIRECTORY);
     if is_project_repository(dir) && documents.is_dir() {
         let form_blanks = project_form_blanks(dir, &mut errors)?;
-        for entry in walkdir::WalkDir::new(&documents)
-            .into_iter()
-            .filter_entry(|entry| entry.file_name() != ".git")
-        {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error)
-                    if error
-                        .io_error()
-                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
-                {
-                    break;
-                }
-                Err(error) => return Err(std::io::Error::other(error)),
-            };
+        for entry in files_below(&documents, |entry| entry.file_name() != ".git")? {
             let path = entry.path();
-            if !entry.file_type().is_file()
-                || form_blanks.contains(path)
-                || path
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+            let file_name = entry.file_name().to_string_lossy();
+            if form_blanks.contains(path)
+                || file_name.starts_with('.')
                 || crate::document_sync::is_pointer_path(path)
             {
                 continue;
             }
-            let Ok(relative) = path.strip_prefix(&documents) else {
-                continue;
-            };
+            let relative = crate::files::below(path, &documents).map_err(std::io::Error::other)?;
             // Bytes a pointer already records — a sibling legacy pointer,
             // or the `blobs/` pointer the blobs/ layout keeps for the same
             // document — are the materialization of a named document, not
@@ -6569,12 +6515,9 @@ pub fn document_filename_pass(dir: &std::path::Path) -> std::io::Result<Vec<Gate
             {
                 continue;
             }
-            let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
             files_scanned += 1;
             if let Some(message) =
-                projects::document_check::document_filename_finding(relative, path, file_name)
+                projects::document_check::document_filename_finding(relative, path, &file_name)
             {
                 print_violation(&path.display().to_string(), 1, "C004", &message);
                 errors.push(GateError::new(
@@ -7045,26 +6988,21 @@ fn run_repository_gate_with_visibility(
     // Cross-file `N111`: notation template filename stems must be unique across the
     // tree. Always run — only notation templates carry a `code`, so a
     // prose-only tree simply finds nothing.
-    match rules::code_uniqueness_violations(dir, &markdown_filter) {
-        Ok(mut found) => violations.append(&mut found),
-        Err(error) => {
-            eprintln!("navigator: {error}");
-            return ExitCode::from(2);
-        }
-    }
-    // Cross-file `N124`: every notation template named by a services catalog
-    // must exist under `templates/notations/`.
-    match rules::service_template_violations(dir, &markdown_filter) {
-        Ok(mut found) => violations.append(&mut found),
-        Err(error) => {
-            eprintln!("navigator: {error}");
-            return ExitCode::from(2);
-        }
-    }
-    // Cross-file `N126`/`N127`: every `skills/` catalog entry must parse and
-    // declare a unique `(jurisdiction, practice_area)` pair.
-    match rules::project_skill_catalog_violations(dir, &markdown_filter) {
-        Ok(mut found) => violations.append(&mut found),
+    let cross_file = || -> std::io::Result<Vec<rules::Violation>> {
+        let mut found = rules::code_uniqueness_violations(dir, &markdown_filter)?;
+        // Cross-file `N124`: every notation template named by a services catalog
+        // must exist under `templates/notations/`.
+        found.extend(rules::service_template_violations(dir, &markdown_filter)?);
+        // Cross-file `N126`/`N127`: every `skills/` catalog entry must parse and
+        // declare a unique `(jurisdiction, practice_area)` pair.
+        found.extend(rules::project_skill_catalog_violations(
+            dir,
+            &markdown_filter,
+        )?);
+        Ok(found)
+    };
+    match cross_file() {
+        Ok(found) => violations.extend(found),
         Err(error) => {
             eprintln!("navigator: {error}");
             return ExitCode::from(2);
@@ -7086,7 +7024,7 @@ fn run_repository_gate_with_visibility(
     }
 
     if project {
-        gate_errors.extend(crate::source_format::gate(dir, |path| {
+        gate_errors.extend(crate::source_format::gate(dir, &|path| {
             !is_ignored_path(dir, &markdown_filter.ignored, path)
         }));
     }
@@ -7411,9 +7349,6 @@ pub async fn run_document_check_gate(dir: &std::path::Path, ci: bool, deep: bool
     if !gate_errors.is_empty() {
         return ExitCode::from(1);
     }
-    if !is_project_repository(dir) {
-        return ExitCode::SUCCESS;
-    }
     eprintln!("navigator project gate: live project status");
     projects::gate::live_status(dir, ci).await
 }
@@ -7451,9 +7386,6 @@ pub fn append_skill_pin_findings(dir: &std::path::Path, gate_errors: &mut Vec<Ga
         return;
     }
     let manifest_path = dir.join(projects::manifest::FILE);
-    if !manifest_path.is_file() {
-        return;
-    }
     let resolutions = match projects::skill::resolve_pins(dir) {
         Ok(resolutions) => resolutions,
         Err(error) => {
@@ -7930,7 +7862,7 @@ fn fix_directory_with_final_lint(
 
 pub(crate) fn format_markdown_source(
     file: &mut rules::SourceFile,
-    rules_for_file: &impl Fn(&rules::SourceFile) -> Vec<Box<dyn rules::Rule>>,
+    rules_for_file: &dyn Fn(&rules::SourceFile) -> Vec<Box<dyn rules::Rule>>,
 ) {
     // Repeat until the file stops changing: one fix routinely
     // uncovers another. Dropping an overlapping edit defers it to
@@ -8601,6 +8533,8 @@ mod gate_helpers_tests {
 
     #[test]
     fn detect_mutable_tags_finds_consumed_latest_and_honors_pin_exempt() {
+        let notes = std::path::Path::new("notes.md");
+        assert!(detect_mutable_tags(notes, "image: repo/img:latest\n").is_empty());
         let manifest = std::path::Path::new("k8s/deploy.yaml");
         let findings = detect_mutable_tags(
             manifest,
@@ -9390,6 +9324,7 @@ mod skill_pin_tests {
 
 #[cfg(test)]
 mod repository_gate_tests {
+    use std::fmt::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::ExitCode;
 
@@ -9415,6 +9350,158 @@ mod repository_gate_tests {
         let gate = |check| super::run_repository_gate(tree.path(), true, check);
         assert_eq!(gate(true), ExitCode::from(1));
         assert_eq!(gate(false), ExitCode::SUCCESS);
+    }
+
+    /// A working directory that is gone, or that nobody may list, is no
+    /// repository root for any gate.
+    #[test]
+    fn a_gate_refuses_a_working_directory_it_cannot_read() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_gate_refuses_a_working_directory_it_cannot_read"
+        )) {
+            return;
+        }
+        let outer = tempfile::tempdir().unwrap();
+        let folder = outer.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::env::set_current_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let error = super::gate_root().unwrap_err();
+        assert!(error.starts_with("read "), "{error}");
+        assert!(error.contains("folder"), "{error}");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+        let error = super::gate_root().unwrap_err();
+        assert!(error.starts_with("read current directory: "), "{error}");
+        let gate = super::run_gate_with_visibility(false, false, false, true, false);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        assert_eq!(runtime.block_on(gate), ExitCode::from(2));
+    }
+
+    /// The scan prints each rule it finds broken; `--errors-only` leaves the
+    /// warnings out and never changes the verdict.
+    #[test]
+    fn a_scan_fails_on_an_error_whether_or_not_warnings_print() {
+        let root = tempfile::tempdir().unwrap();
+        let templates = root.path().join("templates/notations");
+        std::fs::create_dir_all(&templates).unwrap();
+        std::fs::write(templates.join("empty.md"), "No frontmatter.\n").unwrap();
+        std::fs::write(
+            root.path().join("notes.md"),
+            "Trailing space \n\n\n\nText.\n",
+        )
+        .unwrap();
+        for errors_only in [false, true] {
+            assert_eq!(
+                super::run_validate_scan(root.path(), errors_only),
+                ExitCode::from(1)
+            );
+        }
+    }
+
+    /// A file the gate cannot judge, or an unreadable folder, is named by its
+    /// path in the findings or the error.
+    #[test]
+    fn each_tree_pass_names_the_file_it_refuses() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::write(dir.join("navigator.yaml"), "project: sample-estate\n").unwrap();
+        let ignored = std::collections::HashSet::new();
+        assert!(super::document_pointer_pass(dir, &ignored)
+            .unwrap()
+            .is_empty());
+        let blobs = dir.join("blobs");
+        std::fs::create_dir(&blobs).unwrap();
+        let pointer = "kind: exhibit\nvisibility: internal\ncurrent_version:\n  version: 1\n  \
+             asset_id: 0192f0a0-0000-7000-8000-000000000001\n  \
+             created_at: '2026-09-05T12:00:00Z'\n  \
+             sha256: 0000000000000000000000000000000000000000000000000000000000000000\n  \
+             size_bytes: 5\n";
+        std::fs::write(blobs.join("scan.pdf.yaml"), pointer).unwrap();
+        std::fs::write(blobs.join("scan.yaml"), pointer).unwrap();
+        let errors = super::document_pointer_pass(dir, &ignored).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].location.ends_with("blobs/scan.yaml:1"));
+        assert!(errors[0].message.contains("retain the document extension"));
+
+        // Aliases that expand past the parser's limit fail with no line to name.
+        let mut bomb = String::from("a0: &a0 [x, x, x, x, x, x, x, x, x]\n");
+        for level in 1..9 {
+            let inner = vec![format!("*a{}", level - 1); 9].join(", ");
+            writeln!(bomb, "a{level}: &a{level} [{inner}]").unwrap();
+        }
+        std::fs::write(dir.join("bomb.yaml"), bomb).unwrap();
+        let errors = super::yaml_pass(dir, &ignored).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].location,
+            dir.join("bomb.yaml").display().to_string()
+        );
+
+        assert!(super::detect_mutable_tags("notes.md".as_ref(), "image: web:latest").is_empty());
+    }
+
+    /// Rewrites the first `from` in a file to `to`.
+    struct Rewrites {
+        code: &'static str,
+        from: &'static str,
+        to: &'static str,
+    }
+
+    impl rules::Rule for Rewrites {
+        fn code(&self) -> &'static str {
+            self.code
+        }
+
+        fn lint(&self, file: &rules::SourceFile) -> Vec<rules::Violation> {
+            let found = file.contents.find(self.from);
+            let found = found.map(|start| rules::Violation {
+                code: self.code,
+                path: file.path.clone(),
+                line: 1,
+                range: start..start + self.from.len(),
+                message: format!("{} is retired", self.from),
+            });
+            found.into_iter().collect()
+        }
+
+        fn fix(&self, _: &rules::SourceFile, found: &rules::Violation) -> Option<rules::TextEdit> {
+            Some(rules::TextEdit {
+                range: found.range.clone(),
+                new_text: self.to.into(),
+            })
+        }
+    }
+
+    /// Rules that rewrite the same text take turns, lower code first, and a
+    /// rewrite that changes nothing ends the passes.
+    #[test]
+    fn overlapping_fixes_take_turns() {
+        let mut file = rules::SourceFile {
+            path: "notes.md".into(),
+            contents: "one two three\n".into(),
+        };
+        super::format_markdown_source(&mut file, &|_| {
+            vec![
+                Box::new(Rewrites {
+                    code: "T2",
+                    from: "two three",
+                    to: "2 3",
+                }),
+                Box::new(Rewrites {
+                    code: "T1",
+                    from: "one two",
+                    to: "1 two",
+                }),
+                Box::new(Rewrites {
+                    code: "T3",
+                    from: "1",
+                    to: "1",
+                }),
+            ]
+        });
+        assert_eq!(file.contents, "1 2 3\n");
     }
 
     /// A folder the gate cannot list is an error, never an empty folder.
@@ -9518,6 +9605,15 @@ mod signed_out_dispatch_tests {
             assert_eq!(run_projects(action).await, ExitCode::SUCCESS, "{verb}");
         }
 
+        // A route the signed-in host cannot answer is only a notice too.
+        let manifest = checkout.join("navigator.yaml");
+        let named = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, named.replace("navigator.example.com", HOST)).unwrap();
+        let line = vec!["project", "repository", "sync-skills", "--dir", dir];
+        let action = project_verbs(&[line]).remove(0);
+        assert_eq!(run_projects(action).await, ExitCode::SUCCESS);
+        std::fs::write(&manifest, named).unwrap();
+
         let blobs = checkout.join("blobs");
         std::fs::create_dir_all(&blobs).unwrap();
         let digest = "0".repeat(64);
@@ -9591,14 +9687,57 @@ mod signed_out_dispatch_tests {
             .block_on(signed_out());
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().to_str().unwrap();
+        // A site that answers every route 404 is no firm's Navigator host.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let absent = runtime.block_on(wiremock::MockServer::start()).uri();
+        let proof = [
+            "00000000-0000-0000-0000-000000000001",
+            "--review-digest",
+            "digest",
+            "--host",
+            "http://127.0.0.1:1",
+        ];
         for args in [
             vec!["github", "setup", "--dry-run"],
+            with(
+                &["project", "envelope", "approve-service-proof", "sample"],
+                &proof,
+            ),
+            vec!["site", "login", "--no-browser", "--host", &absent],
             vec!["jj", "log", "--dir", dir],
             vec!["project", "jj", "log", "--dir", dir],
         ] {
             let cli = parse_all(&[args]).remove(0);
             assert_ne!(dispatch(cli), ExitCode::SUCCESS);
         }
+    }
+
+    /// A workspace root that is a file is refused before any drift is read.
+    #[test]
+    fn drift_needs_a_workspace_folder() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::drift_needs_a_workspace_folder"
+        )) {
+            return;
+        }
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::env::set_var(
+            crate::projects::workspace_root::WORKSPACE_ROOT_ENV,
+            file.path(),
+        );
+        let drift = parse_all(&[vec!["project", "drift"]]).remove(0);
+        assert_eq!(dispatch(drift), ExitCode::FAILURE);
+    }
+
+    /// The desktop verb reports whether the application opened.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_desktop_verb_reports_a_missing_application() {
+        let launch = |program: &str| super::launch_desktop(std::process::Command::new(program));
+        assert_eq!(launch("/usr/bin/true"), ExitCode::SUCCESS);
+        assert_eq!(launch("/usr/bin/false"), ExitCode::FAILURE);
+        assert_eq!(launch("/absent/open"), ExitCode::FAILURE);
     }
 
     #[test]
@@ -9635,6 +9774,20 @@ mod signed_out_dispatch_tests {
         }
         assert!(blanks(&mut errors).is_empty());
         assert!(errors.is_empty());
+
+        // An ignored blank is checked against the pin its Draft declares.
+        crate::projects::lifecycle::git_text(dir.path(), &["init", "--quiet"]).unwrap();
+        let ignore = crate::projects::repository::ROOT_GITIGNORE;
+        std::fs::write(dir.path().join(".gitignore"), ignore).unwrap();
+        let blank = crate::forms_render::project_form_path(dir.path(), "sample_form").unwrap();
+        std::fs::write(&blank, "not the pinned blank").unwrap();
+        assert_eq!(blanks(&mut errors), [blank].into());
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].message.contains("absent.md"),
+            "{}",
+            errors[0].message
+        );
         assert_eq!(super::help_headline("  "), "");
     }
 

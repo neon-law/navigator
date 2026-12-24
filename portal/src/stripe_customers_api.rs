@@ -278,36 +278,12 @@ pub(crate) mod tests {
             .is_empty());
     }
 
-    /// A sandbox Stripe at the mock server for one test; the previous environment returns on drop.
-    pub(crate) struct Restore(Vec<(&'static str, Option<String>)>);
-
-    impl Restore {
-        pub(crate) fn set(base: &str) -> Self {
-            let pairs = [
-                ("NAVIGATOR_STRIPE_API_BASE", base),
-                ("NAVIGATOR_STAGING", "true"),
-            ];
-            let saved = pairs
-                .iter()
-                .map(|(key, value)| {
-                    let previous = std::env::var(key).ok();
-                    std::env::set_var(key, value);
-                    (*key, previous)
-                })
-                .collect();
-            Self(saved)
-        }
-    }
-
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            for (key, previous) in &self.0 {
-                match previous {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
+    /// A sandbox Stripe at the mock server for one test.
+    pub(crate) fn sandbox_stripe(base: &str) -> crate::test_support::ScopedEnv {
+        crate::test_support::ScopedEnv::set(&[
+            ("NAVIGATOR_STRIPE_API_BASE", base),
+            ("NAVIGATOR_STAGING", "true"),
+        ])
     }
 
     /// Serializes the tests that point Stripe at a mock server through the environment.
@@ -328,7 +304,7 @@ pub(crate) mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = MockServer::start().await;
-            let _restore = Restore::set(&server.uri());
+            let _restore = sandbox_stripe(&server.uri());
 
             let db = ApplicationStore::uninitialized();
             store::test_support::seed_compiled_brands_postgres(&db).await;
@@ -504,13 +480,14 @@ pub(crate) mod tests {
     /// Reconciliation belongs to an unscoped Firm administrator, and reports
     /// nothing at all when any account or the ledger cannot be read.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn an_unreadable_account_or_ledger_reports_no_partial_reconciliation() {
         use wiremock::matchers::path;
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_native_application_fixture(|db, pg| async move {
             let server = MockServer::start().await;
-            let _restore = Restore::set(&server.uri());
+            let _restore = sandbox_stripe(&server.uri());
             let (firm, admin) =
                 store::test_support::seed_firm_with_new_brand(&db, "reconcile").await;
             let kms: Arc<dyn cloud::RuntimeKms> = Arc::new(cloud::FakeKms::new("reconcile"));
@@ -578,7 +555,44 @@ pub(crate) mod tests {
             sync_linked(&db, admin).await;
             store::test_support::restore_table(&pg, "stripe_customer").await;
             assert!(matches!(unread, Err(ApiError::Db(_))));
-            assert!(run(session).await.is_ok());
+            assert!(run(session.clone()).await.is_ok());
+
+            // Two keys on one account reconcile it once, and no failed statement passes for a report.
+            let route =
+                json!([{"firm": firm, "state": "NV", "account": "acct_one", "dedicated": true}]);
+            std::env::set_var("NAVIGATOR_STRIPE_TRUST_ROUTES", route.to_string());
+            let trust = store::firm_secrets::SecretPutRequest {
+                actor_role: store::persons::Role::Admin,
+                actor_person_id: Some(admin),
+                firm_id: firm,
+                provider: store::firm_secrets::IntegrationProvider::Stripe,
+                kind: IntegrationSecretKind::StripeNevadaAppKey,
+                value: "rk_test_example",
+            };
+            store::firm_secrets::put(&db, trust, kms.as_ref())
+                .await
+                .unwrap();
+            let report = |state: crate::api::ApiState| {
+                reconcile(
+                    State(state),
+                    AdminSession(session.clone()),
+                    Extension(kms.clone()),
+                    Path(firm),
+                )
+            };
+            let once = body(report(state.clone()).await.unwrap().into_response()).await;
+            assert_eq!(once["accounts"].as_array().unwrap().len(), 1);
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let mut state = state.clone();
+                state.application_store = db;
+                let report = report(state);
+                Box::pin(async move { report.await.is_err() })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+            let away = Box::pin(async { report(state.clone()).await.is_err() });
+            assert!(store::faulty_postgres::refused_while_unavailable(&pg, away).await);
+            std::env::remove_var("NAVIGATOR_STRIPE_TRUST_ROUTES");
         })
         .await;
     }

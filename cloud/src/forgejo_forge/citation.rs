@@ -656,14 +656,10 @@ mod tests {
                 )
                 .await
         ));
-        let plain = ForgejoForge::new("http://forge.example.test", "fixture", "fixture-secret");
-        if let Ok(plain) = plain {
-            assert!(invalid(
-                plain
-                    .citation_file(CitationRepository::Named("renamed"), &pin)
-                    .await
-            ));
-        }
+        assert!(matches!(
+            ForgejoForge::new("http://forge.example.test", "fixture", "fixture-secret"),
+            Err(ForgeError::InvalidConfig(_))
+        ));
     }
 
     #[tokio::test]

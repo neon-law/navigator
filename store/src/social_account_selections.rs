@@ -146,6 +146,18 @@ mod tests {
                 "page-99"
             );
             assert!(for_brand(&db, &other_brand).await.unwrap().is_empty());
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let saved = brand.clone();
+            crate::fault_sweep_tests::sweep(&pg, "saved destination", move |db, _| {
+                let brand = saved.clone();
+                async move {
+                    let facebook = SocialProvider::Facebook;
+                    save(&db, Role::Admin, actor, &brand, facebook, "page-99")
+                        .await
+                        .is_err()
+                }
+            })
+            .await;
             assert!(save(
                 &db,
                 Role::Admin,
