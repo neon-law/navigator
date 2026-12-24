@@ -23,6 +23,12 @@ RUN pg_package_version="$(dpkg-query -W -f='${Version}' "postgresql-${PG_MAJOR}"
       "postgresql-${PG_MAJOR}=${pg_package_version}" "postgresql-server-dev-${PG_MAJOR}=${pg_package_version}" \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+# AGE reads the catalog while it parses the ROLLBACK of a failed transaction.
+# Its locks then outlive the session, and later sessions fail with "failed to
+# re-find shared lock object" until the server restarts. The patch is
+# https://github.com/apache/age/pull/2600; it stops applying, and fails the
+# build, once a release carries it. Then the patch goes.
+COPY age-aborted-transaction.patch .
 # AGE names every catalog object it creates with its schema except the label
 # index's operator class, so create_graph() fails unless ag_catalog is on the
 # search_path. The sed qualifies it; the grep fails the build once a release
@@ -33,6 +39,7 @@ WORKDIR /src
 RUN curl -fLsS https://downloads.apache.org/age/PG${PG_MAJOR}/${AGE_VERSION}/apache-age-${AGE_VERSION}-src.tar.gz -o age.tar.gz \
  && echo "${AGE_SHA512}  age.tar.gz" | sha512sum -c - \
  && mkdir age && tar xzf age.tar.gz -C age --strip-components=1 \
+ && patch --batch --forward --fuzz=0 -d age -p1 < age-aborted-transaction.patch \
  && grep -q 'list_make1(makeString("graphid_ops"))' age/src/backend/commands/label_commands.c \
  && sed -i 's/list_make1(makeString("graphid_ops"))/list_make2(makeString("ag_catalog"), makeString("graphid_ops"))/' \
       age/src/backend/commands/label_commands.c \

@@ -43,6 +43,32 @@ elif [[ ${2:-} != --allow-pre-postgis ]]; then
   echo 'Expected a PostGIS image' >&2
   exit 1
 fi
+# Another session's DDL invalidates the catalog caches while a transaction
+# fails. Its ROLLBACK must read no catalog and leave no lock behind.
+aborted_transaction() {
+  docker exec -i -e PGOPTIONS='-c session_preload_libraries=age' "$name" psql -U postgres -d smoke -At <<'SQL'
+BEGIN;
+SELECT CASE WHEN pg_sleep(5) IS NOT NULL THEN pg_table_size('late') / (random() * 0)::int END;
+ROLLBACK;
+SELECT 'rolled back';
+SQL
+}
+sql 'CREATE TABLE late(n int)'
+aborted_transaction > aborted-transaction.log 2>&1 &
+aborted=$!
+for _ in $(seq 1 40); do
+  if [[ $(sql "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'") == 1 ]]; then break; fi
+  sleep 0.1
+done
+sql "DO \$\$ BEGIN FOR i IN 1..400 LOOP EXECUTE format('CREATE TABLE junk_%s(a int PRIMARY KEY, b text)', i); END LOOP; END \$\$"
+[[ $(sql "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'") == 1 ]]
+wait "$aborted"
+if ! grep -q 'division by zero' aborted-transaction.log || ! grep -qx 'rolled back' aborted-transaction.log \
+    || grep -q 'ResourceOwnerEnlarge' aborted-transaction.log; then
+  cat aborted-transaction.log
+  exit 1
+fi
+[[ $(sql "SELECT count(*) FROM pg_locks WHERE pid IS NOT NULL AND pid NOT IN (SELECT pid FROM pg_stat_activity)") == 0 ]]
 docker restart "$name" >/dev/null
 ready
 docker exec -i "$name" psql -U postgres -d smoke < tests/persistence.sql

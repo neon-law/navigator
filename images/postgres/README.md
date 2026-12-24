@@ -11,6 +11,11 @@ SHA-256 source checksums. PostgreSQL supplies citext, pg_trgm and full-text sear
 and is absent from the image. AGE needs `LOAD 'age'` and `SET search_path = ag_catalog, public` on each connection; no
 preload is assumed.
 
+`age-aborted-transaction.patch` carries [apache/age#2600](https://github.com/apache/age/pull/2600). Without it, AGE
+reads the catalog while it parses the `ROLLBACK` of a failed transaction. The locks it takes outlive the session, and
+later sessions fail with `failed to re-find shared lock object` until the server restarts. `tests/run.sh` reproduces the
+failure. The build fails once an AGE release includes the fix; remove the patch then.
+
 The recipe pins the matching PGDG Bookworm PostGIS binary and SQL script packages for PostgreSQL 18. Their package
 copyright files identify the upstream licenses. The image includes the matching PGDG source package, with the Debian
 packaging and patches, under `/usr/share/source/postgis`. Applications that need spatial types require an ordered
