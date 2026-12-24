@@ -2694,6 +2694,29 @@ fn envelope_card(
         })
 }
 
+async fn review_envelope_card(
+    state: &AdminState,
+    notation: &store::notations::Notation,
+    check_declaration_status: bool,
+) -> Option<webapp::intake_review::EnvelopeCard> {
+    let mut status = crate::signature_status::status_for_notation(
+        &state.application_store,
+        &state.storage,
+        notation,
+    )
+    .await;
+    if check_declaration_status {
+        crate::signature_status::refresh_declaration_status(
+            &mut status,
+            &state.application_store,
+            notation.project_id,
+            state.signature_provider.as_ref(),
+        )
+        .await;
+    }
+    envelope_card(&status, notation)
+}
+
 pub(crate) async fn review_notation(
     state: &AdminState,
     notation_id: Uuid,
@@ -2820,7 +2843,10 @@ async fn review_declaration_signing(
 ) -> Result<Option<webapp::intake_review::DeclarationSigning>, Response> {
     use crate::signature_flow::DeclarationSigner;
     use webapp::intake_review::DeclarationSigning;
-    if notation.is_counsel_preview() {
+    if notation.is_counsel_preview()
+        || !(notation.state.starts_with("generate_pdf")
+            || notation.state.starts_with("sent_for_signature"))
+    {
         return Ok(None);
     }
     match crate::signature_flow::declaration_signer(
@@ -2911,32 +2937,9 @@ pub(crate) async fn resolve_intake_review(
         .into_response());
     }
     let header = crate::notation_run::matter_header(&state.application_store, &notation_row).await;
-    let declaration_signing = if notation_row.state.starts_with("generate_pdf")
-        || notation_row.state.starts_with("sent_for_signature")
-    {
-        review_declaration_signing(state, &notation_row, header.as_ref()).await?
-    } else {
-        None
-    };
-
-    // The envelope status card (LAW-326): the same read the REST status
-    // door serves. A notation with no envelope carries no card.
-    let mut status = crate::signature_status::status_for_notation(
-        &state.application_store,
-        &state.storage,
-        &notation_row,
-    )
-    .await;
-    if declaration_signing.is_some() {
-        crate::signature_status::refresh_declaration_status(
-            &mut status,
-            &state.application_store,
-            notation_row.project_id,
-            state.signature_provider.as_ref(),
-        )
-        .await;
-    }
-    let envelope = envelope_card(&status, &notation_row);
+    let declaration_signing =
+        review_declaration_signing(state, &notation_row, header.as_ref()).await?;
+    let envelope = review_envelope_card(state, &notation_row, declaration_signing.is_some()).await;
     let signature_placements = if document_ready {
         review_signature_placements(state, notation_id).await
     } else {
@@ -6543,13 +6546,7 @@ workflow:
         .await;
     }
 
-    #[tokio::test]
-    async fn a_client_declaration_requires_the_client_respondent_even_when_a_draft_exists() {
-        use crate::signature::{
-            FakeSignatureProvider, SignatureManifest, SignatureProvider, SignatureRecipient,
-        };
-
-        const DECLARATION: &str = "---
+    const SYNTHETIC_CLIENT_DECLARATION: &str = "---
 kind: declaration
 title: Synthetic client declaration
 respondent_type: person
@@ -6584,6 +6581,97 @@ I observed the synthetic event. The selected law was {{custom_single_choice__gov
 
 {{client.signature}} {{client.date}}
 ";
+
+    async fn assert_approved_declaration_pdf(
+        state: &crate::admin::AdminState,
+        notation: Uuid,
+        lawyer: Uuid,
+        client: Uuid,
+        bytes: &[u8],
+    ) {
+        state
+            .storage
+            .put(
+                &store::notations::document_pdf_storage_key(notation),
+                bytes,
+                "application/pdf",
+            )
+            .await
+            .unwrap();
+        let mut session =
+            crate::session::SessionData::fresh("synthetic-lawyer", store::persons::Role::Lawyer);
+        session.person_id = Some(lawyer);
+        let Err(download) =
+            super::resolve_intake_review(state, notation, Some("approved-pdf"), &session).await
+        else {
+            panic!("approved PDF must return a download");
+        };
+        assert_eq!(download.status(), StatusCode::OK);
+        assert_eq!(
+            axum::body::to_bytes(download.into_body(), 4096)
+                .await
+                .unwrap()
+                .as_ref(),
+            bytes
+        );
+        let mut client_session =
+            crate::session::SessionData::fresh("synthetic-client", store::persons::Role::Client);
+        client_session.person_id = Some(client);
+        let Err(refusal) =
+            super::resolve_intake_review(state, notation, Some("approved-pdf"), &client_session)
+                .await
+        else {
+            panic!("a client-side participant must not get the lawyer download");
+        };
+        assert_eq!(refusal.status(), StatusCode::FORBIDDEN);
+    }
+
+    async fn record_synthetic_declaration_draft(
+        db: &store::application_store::ApplicationStore,
+        provider: &crate::signature::FakeSignatureProvider,
+        notation: Uuid,
+        draft_signer: Uuid,
+        bytes: &[u8],
+    ) -> crate::signature::SignatureRequestId {
+        use crate::signature::{SignatureManifest, SignatureProvider, SignatureRecipient};
+
+        let signer = store::persons::find_by_id(db, draft_signer)
+            .await
+            .unwrap()
+            .unwrap();
+        let request = provider
+            .send_for_signature(
+                notation,
+                bytes,
+                &SignatureManifest {
+                    recipients: vec![SignatureRecipient {
+                        role: "client".into(),
+                        name: "Synthetic signer".into(),
+                        email: signer.email,
+                        routing_order: 1,
+                        client_user_id: None,
+                    }],
+                    fields: Vec::new(),
+                },
+                super::SendMode::Prepare,
+            )
+            .await
+            .unwrap();
+        store::signatures::record_request(
+            db,
+            notation,
+            store::signatures::SignatureProvider::DocuSign,
+            &request.0,
+        )
+        .await
+        .unwrap();
+        request
+    }
+
+    #[tokio::test]
+    async fn a_client_declaration_requires_the_client_respondent_even_when_a_draft_exists() {
+        use crate::signature::{FakeSignatureProvider, SignatureProvider};
+
         store::test_support::with_postgres(async {
             let (state, db) = postgres_walk_state().await;
             let (project, client, lawyer) = onboarding_matter(&state, &db).await;
@@ -6597,7 +6685,7 @@ I observed the synthetic event. The selected law was {{custom_single_choice__gov
                 &state.storage,
                 project,
                 code,
-                DECLARATION.into(),
+                SYNTHETIC_CLIENT_DECLARATION.into(),
                 "synthetic-declaration-commit".into(),
             )
             .await
@@ -6610,8 +6698,11 @@ I observed the synthetic event. The selected law was {{custom_single_choice__gov
             };
             let directory = tempfile::tempdir().unwrap();
             let provider = FakeSignatureProvider::new_in(directory.path());
-            for (respondent, draft_signer) in [(lawyer, lawyer), (client, lawyer), (client, client)]
-            {
+            for (respondent, draft_signer, refusal) in [
+                (lawyer, lawyer, Some("Project client")),
+                (client, lawyer, Some("recorded draft")),
+                (client, client, None),
+            ] {
                 let notation = open_notation(&state, &db, code, respondent, project).await;
                 let step = post_step(
                     &state,
@@ -6639,80 +6730,15 @@ I observed the synthetic event. The selected law was {{custom_single_choice__gov
                     .unwrap()
                     .is_none());
                 let bytes = b"%PDF-1.4\nSynthetic approved PDF";
-                state
-                    .storage
-                    .put(
-                        &store::notations::document_pdf_storage_key(notation),
-                        bytes,
-                        "application/pdf",
-                    )
-                    .await
-                    .unwrap();
-                let mut session = crate::session::SessionData::fresh(
-                    "synthetic-lawyer",
-                    store::persons::Role::Lawyer,
-                );
-                session.person_id = Some(lawyer);
-                let Err(download) =
-                    super::resolve_intake_review(&state, notation, Some("approved-pdf"), &session)
-                        .await
-                else {
-                    panic!("approved PDF must return a download");
-                };
-                assert_eq!(download.status(), StatusCode::OK);
-                assert_eq!(
-                    axum::body::to_bytes(download.into_body(), 4096)
-                        .await
-                        .unwrap()
-                        .as_ref(),
-                    bytes
-                );
-                let mut client_session = crate::session::SessionData::fresh(
-                    "synthetic-client",
-                    store::persons::Role::Client,
-                );
-                client_session.person_id = Some(client);
-                let Err(refusal) = super::resolve_intake_review(
-                    &state,
-                    notation,
-                    Some("approved-pdf"),
-                    &client_session,
-                )
-                .await
-                else {
-                    panic!("a client-side participant must not get the lawyer download");
-                };
-                assert_eq!(refusal.status(), StatusCode::FORBIDDEN);
-                let signer = store::persons::find_by_id(&db, draft_signer)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let request = provider
-                    .send_for_signature(
-                        notation,
-                        bytes,
-                        &SignatureManifest {
-                            recipients: vec![SignatureRecipient {
-                                role: "client".into(),
-                                name: "Synthetic signer".into(),
-                                email: signer.email,
-                                routing_order: 1,
-                                client_user_id: None,
-                            }],
-                            fields: Vec::new(),
-                        },
-                        super::SendMode::Prepare,
-                    )
-                    .await
-                    .unwrap();
-                store::signatures::record_request(
+                assert_approved_declaration_pdf(&state, notation, lawyer, client, bytes).await;
+                let request = record_synthetic_declaration_draft(
                     &db,
+                    &provider,
                     notation,
-                    store::signatures::SignatureProvider::DocuSign,
-                    &request.0,
+                    draft_signer,
+                    bytes,
                 )
-                .await
-                .unwrap();
+                .await;
 
                 let prepare = super::send_notation_for_signature(
                     &ctx,
@@ -6721,12 +6747,7 @@ I observed the synthetic event. The selected law was {{custom_single_choice__gov
                     super::SendMode::Prepare,
                 )
                 .await;
-                if respondent != client || draft_signer != client {
-                    let message = if respondent != client {
-                        "Project client"
-                    } else {
-                        "recorded draft"
-                    };
+                if let Some(message) = refusal {
                     assert!(prepare.unwrap_err().to_string().contains(message));
                     let send = super::send_notation_for_signature(
                         &ctx,

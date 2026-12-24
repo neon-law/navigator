@@ -86,6 +86,13 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
     // Exercise the real provider's draft, status read and dispatch calls.
     let docusign = MockServer::start().await;
     let calls = |real| if fake.is_none() { real } else { 0 };
+    let read_calls = |retainer| -> wiremock::Times {
+        if declaration && fake.is_none() {
+            (1..).into()
+        } else {
+            calls(retainer).into()
+        }
+    };
     let envelope_path = format!("/v2.1/accounts/acct-guid/envelopes/{ENVELOPE_ID}");
     let draft = serde_json::json!({
         "envelopeId": ENVELOPE_ID,
@@ -105,7 +112,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
     Mock::given(method("GET"))
         .and(path(envelope_path.clone()))
         .respond_with(ResponseTemplate::new(200).set_body_json(draft))
-        .expect(calls(if declaration { 2 } else { 4 }))
+        .expect(read_calls(4))
         .mount(&docusign)
         .await;
     let mut signers = vec![serde_json::json!({
@@ -121,7 +128,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
         .respond_with(
             ResponseTemplate::new(200).set_body_json(serde_json::json!({"signers": signers})),
         )
-        .expect(calls(if declaration { 1 } else { 3 }))
+        .expect(read_calls(3))
         .mount(&docusign)
         .await;
     Mock::given(method("PUT"))
@@ -453,6 +460,11 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
         if fake.is_some() && action == "send" {
             break;
         }
+        let before_declaration_send = if declaration && action == "send" {
+            Some(docusign.received_requests().await.unwrap().len())
+        } else {
+            None
+        };
         let resp = app
             .clone()
             .oneshot(
@@ -474,6 +486,9 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
             Some(format!("/app/lawyer/notations/{nid}/review").as_str()),
             "{action} redirect target",
         );
+        if let Some(before_send) = before_declaration_send {
+            assert_declaration_recipient_checked_before_send(&docusign, before_send).await;
+        }
         if action == "approve-send" && !declaration {
             // The approval records the letterhead it rendered on, and a
             // render on another Brand's letterhead is refused at prepare.
@@ -947,6 +962,26 @@ async fn check_signature_loop_reaches_end_through_real_provider_and_webhook() {
         .expect("certificate of completion archived")
         .bytes;
     assert_eq!(cert, b"%PDF-certificate");
+}
+
+async fn assert_declaration_recipient_checked_before_send(
+    docusign: &MockServer,
+    before_send: usize,
+) {
+    let requests = docusign.received_requests().await.unwrap();
+    let send_requests = &requests[before_send..];
+    let envelope = format!("/v2.1/accounts/acct-guid/envelopes/{ENVELOPE_ID}");
+    let dispatch = send_requests
+        .iter()
+        .position(|request| request.method.as_str() == "PUT" && request.url.path() == envelope)
+        .expect("the explicit send dispatches the recorded draft");
+    let recipients = format!("{envelope}/recipients");
+    assert!(
+        send_requests[..dispatch].iter().any(|request| {
+            request.method.as_str() == "GET" && request.url.path() == recipients
+        }),
+        "the explicit send reads the recorded client recipient before dispatch"
+    );
 }
 
 async fn assert_declaration_draft(docusign: &MockServer) {

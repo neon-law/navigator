@@ -415,8 +415,7 @@ fn review_navigation(notation_id: &str, preview_digest: Option<&str>) -> Element
     }
 }
 
-fn review_body(view: &IntakeReviewView) -> Element {
-    let data = &view.data;
+fn review_phase(data: &IntakeReviewData) -> Phase {
     let declaration_draft = data.declaration_signing.is_some()
         && data
             .envelope
@@ -426,11 +425,16 @@ fn review_body(view: &IntakeReviewView) -> Element {
         .signature_request_id
         .as_deref()
         .filter(|_| !declaration_draft);
-    let phase = if declaration_draft && data.workflow_state.starts_with("sent_for_signature__") {
+    if declaration_draft && data.workflow_state.starts_with("sent_for_signature__") {
         Phase::ReadyToSend
     } else {
         Phase::of(&data.workflow_state, request_id)
-    };
+    }
+}
+
+fn review_body(view: &IntakeReviewView) -> Element {
+    let data = &view.data;
+    let phase = review_phase(data);
     let heading = review_heading(data, phase);
     let notation_id = data.notation_id.clone();
     let actions = review_actions(&notation_id);
@@ -512,18 +516,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
                     {request_changes_panel(&actions.request_changes, &csrf, &data.reask_questions)}
                 }
             }
-            if let Some(declaration) = &data.declaration_signing {
-                { declaration_signing(declaration, data.document_ready, &notation_id) }
-            }
-            if can_send {
-                form { id: "signature-send", method: "post", action: "{actions.send}", "aria-label": "Send for signature",
-                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                    p { "Sending approves the rendered PDF, signers, and signing fields." }
-                    button { class: "nav-btn nav-btn--primary", r#type: "submit",
-                        "Send for signature"
-                    }
-                }
-            }
+            { signature_send_controls(data, &actions.send, &csrf, can_send) }
                 { confirm_delivery_form(data.confirm_delivery, &actions.confirm_delivery, &csrf) }
             if data.governing_law_defaulted {
                 p { class: "nav-muted", role: "status",
@@ -535,6 +528,28 @@ fn review_body(view: &IntakeReviewView) -> Element {
                 a { href: "/app/lawyer/retainers/new", "Start another intake" }
             }
         }
+        }
+    }
+}
+
+fn signature_send_controls(
+    data: &IntakeReviewData,
+    action: &str,
+    csrf: &str,
+    can_send: bool,
+) -> Element {
+    rsx! {
+        if let Some(declaration) = &data.declaration_signing {
+            { declaration_signing(declaration, data.document_ready, &data.notation_id) }
+        }
+        if can_send {
+            form { id: "signature-send", method: "post", action: "{action}", "aria-label": "Send for signature",
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                p { "Sending approves the rendered PDF, signers, and signing fields." }
+                button { class: "nav-btn nav-btn--primary", r#type: "submit",
+                    "Send for signature"
+                }
+            }
         }
     }
 }
