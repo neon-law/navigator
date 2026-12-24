@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 use store::postgres::archive_rows::ArchiveRows;
 
+mod graph;
+
 /// Catalog identity, independent of the connection's search path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relation {
@@ -26,6 +28,8 @@ pub enum RelationKind {
     Sequence,
     View,
     ForeignTable,
+    /// A portable projection computed during capture without a live relation.
+    Derived,
 }
 
 /// Reviewed logical coverage for one exact relation.
@@ -44,7 +48,7 @@ pub struct CoverageManifest {
 }
 
 impl Rule {
-    fn relation(&self) -> &Relation {
+    pub(super) fn relation(&self) -> &Relation {
         match self {
             Self::Export(relation)
             | Self::AssistantChatRetention { relation, .. }
@@ -69,7 +73,7 @@ impl Rule {
     }
 
     fn exported(&self) -> bool {
-        !matches!(self, Self::Derived { .. })
+        self.relation().kind != RelationKind::View
     }
 }
 
@@ -87,6 +91,11 @@ impl CoverageManifest {
                 bail!("duplicate coverage identity");
             }
             match rule {
+                Rule::Derived { reason, .. }
+                    if relation.kind == RelationKind::Derived
+                        && graph::Projection::for_relation(relation).is_some()
+                        && relation.accessible
+                        && !reason.trim().is_empty() => {}
                 Rule::Export(relation) | Rule::AssistantChatRetention { relation, .. }
                     if !relation.accessible =>
                 {
@@ -108,7 +117,7 @@ impl CoverageManifest {
                 Rule::Export(_)
                     if matches!(
                         relation.kind,
-                        RelationKind::View | RelationKind::ForeignTable
+                        RelationKind::View | RelationKind::ForeignTable | RelationKind::Derived
                     ) =>
                 {
                     bail!("view or foreign source requires a separate coverage contract");
@@ -144,7 +153,11 @@ impl CoverageManifest {
                 );
             }
         }
-        if seen.len() != expected.len() {
+        let catalog_count = expected
+            .values()
+            .filter(|rule| rule.relation().kind != RelationKind::Derived)
+            .count();
+        if seen.len() != catalog_count {
             bail!("expected relation dropped from database");
         }
         Ok(())
@@ -157,6 +170,9 @@ impl CoverageManifest {
         });
         for rule in &self.relations {
             let relation = rule.relation();
+            if !navigator && relation.kind == RelationKind::Derived {
+                bail!("portable graph coverage requires the Navigator source");
+            }
             let protected =
                 ArchiveRows::navigator(&relation.schema, &relation.name) != ArchiveRows::All;
             let reviewed = matches!(rule, Rule::AssistantChatRetention { .. });
@@ -435,6 +451,47 @@ async fn source_table_schema(
     ))
 }
 
+async fn capture_relation(
+    tx: &mut Transaction<'_, Postgres>,
+    rule: &Rule,
+    navigator: bool,
+    bounds: Option<&crate::postgres::ExportBounds>,
+) -> Result<(TableSchema, usize, Vec<u8>)> {
+    let relation = rule.relation();
+    if let Some(graph) = graph::Projection::for_relation(relation) {
+        let schema = TableSchema {
+            relation: relation.clone(),
+            columns: graph
+                .columns()
+                .iter()
+                .map(|(name, pg_type)| (name.to_string(), pg_type.to_string()))
+                .collect(),
+        };
+        let (rows, bytes) = crate::postgres::export_derived_bounded(
+            tx,
+            graph.sql(),
+            graph.columns(),
+            "graphid",
+            bounds,
+        )
+        .await
+        .with_context(|| format!("export derived graph relation {}", relation.name))?;
+        return Ok((schema, rows, bytes));
+    }
+
+    let (schema, projection) = source_table_schema(tx, rule, navigator).await?;
+    let (rows, bytes) = crate::postgres::export_table_bounded(
+        tx,
+        &relation.schema,
+        &relation.name,
+        None,
+        bounds,
+        projection,
+    )
+    .await?;
+    Ok((schema, rows, bytes))
+}
+
 pub(super) async fn extract_database_with_bounds(
     source: DatabaseSource<'_>,
     generation: uuid::Uuid,
@@ -467,18 +524,9 @@ pub(super) async fn extract_database_with_bounds(
         .filter(|rule| rule.exported())
     {
         let relation = rule.relation();
-        let (schema, projection) =
-            source_table_schema(&mut tx, rule, source.name == "navigator").await?;
+        let (schema, rows, bytes) =
+            capture_relation(&mut tx, rule, source.name == "navigator", bounds).await?;
         schemas.push(schema);
-        let (rows, bytes) = crate::postgres::export_table_bounded(
-            &mut tx,
-            &relation.schema,
-            &relation.name,
-            None,
-            bounds,
-            projection,
-        )
-        .await?;
         encoded = encoded
             .checked_add(bytes.len())
             .context("capture byte count overflow")?;

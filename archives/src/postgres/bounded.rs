@@ -16,8 +16,23 @@ impl ExportBounds {
         rows: ArchiveRows,
     ) -> Result<()> {
         // Sequence relations need a projected record because they have no composite row type.
-        let query=format!("SELECT count(*)::bigint, coalesce(sum(octet_length(to_jsonb(t)::text)),0)::bigint FROM (SELECT * FROM ONLY {}.{}{}) AS t",super::quote_ident(schema),super::quote_ident(table),rows.predicate());
-        let (rows, bytes): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        let query = format!(
+            "SELECT * FROM ONLY {}.{}{}",
+            super::quote_ident(schema),
+            super::quote_ident(table),
+            rows.predicate()
+        );
+        self.check_query(tx, &query).await
+    }
+
+    pub(super) async fn check_query(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        query: &str,
+    ) -> Result<()> {
+        let (rows, bytes): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*)::bigint, coalesce(sum(octet_length(to_jsonb(t)::text)),0)::bigint FROM ({query}) AS t"
+        )))
             .fetch_one(&mut **tx)
             .await?;
         ensure!(

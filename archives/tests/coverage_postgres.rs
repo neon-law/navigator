@@ -5,6 +5,8 @@ use sqlx::{postgres::PgConnectOptions, PgPool};
 use store::postgres::history::{require_scope, Family, FamilyError, SourceReceipt};
 use store::postgres::PostgresDb;
 
+#[path = "coverage_postgres/graph.rs"]
+mod graph;
 #[path = "coverage_postgres/native_origin.rs"]
 mod native_origin;
 #[path = "coverage_postgres/native_ownership.rs"]

@@ -616,7 +616,8 @@ async fn roundtrip(
             .unwrap(),
         Some(domain.operation)
     );
-    let nav = manifest(source_pg.pool()).await;
+    let mut nav = manifest(source_pg.pool()).await;
+    nav.relations.extend(super::graph::portable_rules());
     let forge_manifest = manifest(forge).await;
     let dir = tempfile::tempdir().unwrap();
     let storage = ZeroDelete {
@@ -705,8 +706,8 @@ async fn seed_age_role(pool: &PgPool) {
     sqlx::raw_sql(
         "LOAD 'age'; SET LOCAL search_path = ag_catalog, public;
          SELECT * FROM cypher('navigator_graph', $$
-            CREATE (:Person {id: 'synthetic-person'})
-                -[:HAS_ROLE {role: 'synthetic'}]->(:Entity {id: 'synthetic-entity'})
+            CREATE (:Person {id: '00000000-0000-4000-8000-000000000001'})
+                -[:HAS_ROLE {role: 'synthetic'}]->(:Entity {id: '00000000-0000-4000-8000-000000000002'})
          $$) AS (value agtype)",
     )
     .execute(&mut *tx)

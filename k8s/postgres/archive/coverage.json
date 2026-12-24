@@ -275,6 +275,26 @@
         "accessible": true
       },
       {
+        "action": "derived",
+        "relation": {
+          "schema": "navigator_graph",
+          "name": "graph_edge",
+          "kind": "derived",
+          "accessible": true
+        },
+        "reason": "Resolve edge labels, endpoint source keys, and JSON properties for archive readers."
+      },
+      {
+        "action": "derived",
+        "relation": {
+          "schema": "navigator_graph",
+          "name": "graph_vertex",
+          "kind": "derived",
+          "accessible": true
+        },
+        "reason": "Expose vertex labels, source keys, and JSON properties for archive readers."
+      },
+      {
         "action": "export",
         "schema": "pg_catalog",
         "name": "pg_largeobject",

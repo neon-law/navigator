@@ -875,16 +875,65 @@ pub(super) async fn export_table_bounded(
                 .join(", ")
         )
     };
-    let declare = format!(
-        "DECLARE archive_export NO SCROLL CURSOR FOR SELECT {select} FROM ONLY {}.{}{}{order}",
+    let query = format!(
+        "SELECT {select} FROM ONLY {}.{}{}{order}",
         quote_ident(schema),
         quote_ident(table),
         rows.predicate()
     );
-    sqlx::raw_sql(sqlx::AssertSqlSafe(declare))
-        .execute(&mut **tx)
-        .await
-        .context("open export cursor")?;
+    write_export_cursor(tx, &query, &columns, arrow_schema, bounds).await
+}
+
+/// Write a reviewed archive query with fixed, required columns. Projection
+/// fields have stable positions and no live PostgreSQL relation identity.
+pub(super) async fn export_derived_bounded(
+    tx: &mut Transaction<'_, Postgres>,
+    query: &str,
+    fields: &[(&str, &str)],
+    sort_key: &str,
+    bounds: Option<&ExportBounds>,
+) -> Result<(usize, Vec<u8>)> {
+    if let Some(bounds) = bounds {
+        bounds.check_query(tx, query).await?;
+    }
+    let columns = fields
+        .iter()
+        .enumerate()
+        .map(|(index, (name, pg_type))| {
+            let kind = Kind::from_pg(pg_type).context("unsupported archive projection type")?;
+            let field = kind.field(name, pg_type).with_nullable(false);
+            let mut metadata = field.metadata().clone();
+            metadata.insert(PARQUET_FIELD_ID_KEY.to_owned(), (index + 1).to_string());
+            let column = Column {
+                name: (*name).to_owned(),
+                kind,
+            };
+            Ok((column, field.with_metadata(metadata)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let schema = Arc::new(Schema::new(
+        columns
+            .iter()
+            .map(|(_, field)| field.clone())
+            .collect::<Vec<_>>(),
+    ));
+    let ordered_query = format!("{query} ORDER BY {}", quote_ident(sort_key));
+    write_export_cursor(tx, &ordered_query, &columns, schema, bounds).await
+}
+
+async fn write_export_cursor(
+    tx: &mut Transaction<'_, Postgres>,
+    query: &str,
+    columns: &[(Column, Field)],
+    arrow_schema: SchemaRef,
+    bounds: Option<&ExportBounds>,
+) -> Result<(usize, Vec<u8>)> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DECLARE archive_export NO SCROLL CURSOR FOR {query}"
+    )))
+    .execute(&mut **tx)
+    .await
+    .context("open export cursor")?;
 
     let mut buffer = bounded::Buffer::new(bounds.map_or(usize::MAX, |bounds| bounds.object_bytes));
     let properties = WriterProperties::builder()
