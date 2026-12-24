@@ -1036,14 +1036,14 @@ mod tests {
     async fn firm(args: &[&str]) -> std::process::ExitCode {
         use clap::Parser;
         let cli = FirmCli::try_parse_from(std::iter::once("firm").chain(args.iter().copied()))
-            .unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            .expect("invariant: the test names a firm verb");
         super::run_firm(cli.action).await
     }
 
     async fn brand(args: &[&str]) -> std::process::ExitCode {
         use clap::Parser;
         let cli = BrandCli::try_parse_from(std::iter::once("brand").chain(args.iter().copied()))
-            .unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            .expect("invariant: the test names a brand verb");
         super::run_brand(cli.action).await
     }
 
@@ -1535,7 +1535,7 @@ mod tests {
                 json!({ "transition": "close", "reason": "engagement_completed" }),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-            .expect(2)
+            .expect(3)
             .mount(&server)
             .await;
         let deleted = Arc::new(AtomicBool::new(false));
@@ -1580,6 +1580,14 @@ mod tests {
             "keep",
         ];
         assert_eq!(firm(&close).await, ExitCode::FAILURE);
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(409))
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert_eq!(firm(&close).await, ExitCode::FAILURE);
+        assert!(!deleted.load(Ordering::SeqCst));
         assert_eq!(firm(&close).await, ExitCode::SUCCESS);
     }
 
@@ -2055,11 +2063,12 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
                     firm,
                     brand: brand.as_deref(),
                 },
-                (None, Some(reason)) => RetireMode::Close {
-                    reason: reason.into_reason(),
+                (None, reason) => RetireMode::Close {
+                    reason: reason
+                        .expect("invariant: clap requires --to or --close with --reason")
+                        .into_reason(),
                     deadlines,
                 },
-                (None, None) => unreachable!("clap requires --to or --close with --reason"),
             };
             run(
                 host.host.as_deref(),

@@ -484,15 +484,15 @@ where
 {
     let backend = get("NAVIGATOR_STORAGE_BACKEND")
         .ok_or(StorageError::MissingEnv("NAVIGATOR_STORAGE_BACKEND"))?;
-    validate_backend_name(&backend)?;
     match backend.as_str() {
         "gcs" | "google" => Ok(Arc::new(
             GcsStorage::new_from_config(GcsStorageConfig::archived_projects_from_lookup(&get)?)
                 .await?,
         )),
-        "s3" => Ok(Arc::new(S3Storage::new(
-            S3StorageConfig::archived_projects_from_lookup(&get)?,
-        )?)),
+        "s3" => {
+            let config = S3StorageConfig::archived_projects_from_lookup(&get)?;
+            Ok(Arc::new(S3Storage::new(config)?))
+        }
         "fs" => {
             let root = get(ARCHIVED_PROJECTS_FS_ROOT_ENV)
                 .filter(|value| !value.trim().is_empty())
@@ -504,7 +504,7 @@ where
             }
             Ok(Arc::new(FsStorage::new(root).await?))
         }
-        _ => unreachable!("backend name validated above"),
+        other => Err(unknown_backend(other)),
     }
 }
 
@@ -552,16 +552,28 @@ where
 {
     let backend = get("NAVIGATOR_STORAGE_BACKEND")
         .ok_or(StorageError::MissingEnv("NAVIGATOR_STORAGE_BACKEND"))?;
-    validate_backend_name(&backend)?;
     match backend.as_str() {
         "gcs" | "google" => Ok(Arc::new(GcsStorage::new_from_config(gcs_config()?).await?)),
         "s3" => Ok(Arc::new(S3Storage::new(s3_config()?)?)),
-        "fs" => {
-            let root =
-                get("NAVIGATOR_STORAGE_FS_ROOT").unwrap_or_else(|| "./var/storage".to_string());
-            Ok(Arc::new(FsStorage::new(root).await?))
-        }
-        _ => unreachable!("backend name validated above"),
+        "fs" => Ok(Arc::new(FsStorage::new(fs_root(&get)).await?)),
+        other => Err(unknown_backend(other)),
+    }
+}
+
+/// The shared filesystem root, or the local default when a deployment names none.
+fn fs_root<F>(get: F) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    get("NAVIGATOR_STORAGE_FS_ROOT").unwrap_or_else(|| "./var/storage".to_string())
+}
+
+fn unknown_backend(name: &str) -> StorageError {
+    StorageError::S3 {
+        key: "<backend>".into(),
+        message: format!(
+            "unknown NAVIGATOR_STORAGE_BACKEND `{name}` (expected fs, gcs/google, or s3)"
+        ),
     }
 }
 
@@ -570,12 +582,7 @@ where
 pub fn validate_backend_name(value: &str) -> Result<(), StorageError> {
     match value {
         "fs" | "gcs" | "google" | "s3" => Ok(()),
-        other => Err(StorageError::S3 {
-            key: "<backend>".into(),
-            message: format!(
-                "unknown NAVIGATOR_STORAGE_BACKEND `{other}` (expected fs, gcs/google, or s3)"
-            ),
-        }),
+        other => Err(unknown_backend(other)),
     }
 }
 
@@ -637,62 +644,76 @@ async fn wait_until_ready_with(
 
 #[cfg(test)]
 mod ready_tests {
-    use super::{wait_until_ready_with, StorageError, StorageService, StoredObject};
+    use super::{wait_until_ready_with, FsStorage, StorageError, StorageService, StoredObject};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// A storage whose readiness probe (`exists` → `get`) errors with a
-    /// connection-like `Gcs` error for the first `fail_for` probes, then
-    /// reports "object absent" (`NotFound` → `exists` returns `Ok(false)`).
-    /// Models the object store coming up partway through web boot.
+    /// An object store that comes up partway through web boot: its first
+    /// `fail_for` requests fail as connection errors, and it then serves an
+    /// empty folder.
     struct FlakyStore {
-        probes: AtomicU32,
+        requests: AtomicU32,
         fail_for: u32,
+        objects: FsStorage,
+    }
+
+    impl FlakyStore {
+        fn connect(&self, key: &str) -> Result<&FsStorage, StorageError> {
+            if self.requests.fetch_add(1, Ordering::SeqCst) < self.fail_for {
+                return Err(StorageError::Gcs {
+                    key: key.to_string(),
+                    message: "connection refused".to_string(),
+                });
+            }
+            Ok(&self.objects)
+        }
     }
 
     #[async_trait::async_trait]
     impl StorageService for FlakyStore {
         async fn get(&self, key: &str) -> Result<StoredObject, StorageError> {
-            let n = self.probes.fetch_add(1, Ordering::SeqCst);
-            if n < self.fail_for {
-                Err(StorageError::Gcs {
-                    key: key.to_string(),
-                    message: "connection refused".to_string(),
-                })
-            } else {
-                Err(StorageError::NotFound(key.to_string()))
-            }
+            self.connect(key)?.get(key).await
         }
-        async fn put(&self, _: &str, _: &[u8], _: &str) -> Result<(), StorageError> {
-            unimplemented!()
+        async fn put(&self, key: &str, bytes: &[u8], kind: &str) -> Result<(), StorageError> {
+            self.connect(key)?.put(key, bytes, kind).await
         }
-        async fn delete(&self, _: &str) -> Result<(), StorageError> {
-            unimplemented!()
+        async fn delete(&self, key: &str) -> Result<(), StorageError> {
+            self.connect(key)?.delete(key).await
         }
-        async fn signed_url(&self, _: &str, _: Duration) -> Result<String, StorageError> {
-            unimplemented!()
+        async fn signed_url(&self, key: &str, ttl: Duration) -> Result<String, StorageError> {
+            self.connect(key)?.signed_url(key, ttl).await
         }
     }
 
-    fn store(fail_for: u32) -> Arc<dyn StorageService> {
-        Arc::new(FlakyStore {
-            probes: AtomicU32::new(0),
+    async fn store(fail_for: u32) -> (Arc<dyn StorageService>, tempfile::TempDir) {
+        let folder = tempfile::tempdir().unwrap();
+        let flaky = FlakyStore {
+            requests: AtomicU32::new(0),
             fail_for,
-        })
+            objects: FsStorage::new(folder.path()).await.unwrap(),
+        };
+        (Arc::new(flaky), folder)
     }
 
     #[tokio::test]
     async fn returns_ok_once_the_store_answers() {
         // Errors twice, then ready — wait should ride out the retries.
-        let s = store(2);
+        let (s, _folder) = store(2).await;
         let r = wait_until_ready_with(&s, Duration::from_secs(5), Duration::from_millis(1)).await;
         assert!(r.is_ok(), "expected ready after retries, got {r:?}");
+        // The seed that follows the wait stores and reads its first object.
+        s.put("templates/first", b"body", "text/plain")
+            .await
+            .unwrap();
+        assert_eq!(s.get("templates/first").await.unwrap().bytes, b"body");
+        s.delete("templates/first").await.unwrap();
+        assert!(!s.exists("templates/first").await.unwrap());
     }
 
     #[tokio::test]
     async fn the_public_wait_and_the_trait_defaults_answer_without_a_bucket() {
-        let s = store(0);
+        let (s, _folder) = store(0).await;
         assert!(super::wait_until_ready(&s, Duration::from_secs(5))
             .await
             .is_ok());
@@ -701,11 +722,13 @@ mod ready_tests {
             s.list("application/").await,
             Err(StorageError::Unsupported("list"))
         ));
+        let unsigned = s.signed_url("any", Duration::from_mins(1)).await;
+        assert!(matches!(unsigned, Err(StorageError::Unsupported(_))));
     }
 
     #[tokio::test]
     async fn ready_on_first_probe_returns_immediately() {
-        let s = store(0);
+        let (s, _folder) = store(0).await;
         assert!(
             wait_until_ready_with(&s, Duration::from_secs(5), Duration::from_millis(1))
                 .await
@@ -717,7 +740,7 @@ mod ready_tests {
     async fn times_out_with_the_last_error_when_never_ready() {
         // Never answers — the probe key is irrelevant; we just need the
         // deadline to win and the connection error to propagate.
-        let s = store(u32::MAX);
+        let (s, _folder) = store(u32::MAX).await;
         let err = wait_until_ready_with(&s, Duration::from_millis(20), Duration::from_millis(1))
             .await
             .expect_err("never-ready store must time out");
@@ -736,6 +759,7 @@ mod backend_tests {
         GcsStorageConfig, S3StorageConfig, StorageError, ARCHIVED_PROJECTS_BUCKET_ENV,
         ARCHIVED_PROJECTS_FS_ROOT_ENV,
     };
+    use crate::test_http::lookup;
 
     #[tokio::test]
     async fn assets_from_lookup_selects_the_backend_from_the_supplied_getter() {
@@ -758,19 +782,29 @@ mod backend_tests {
         // `fs` with a root reaches the filesystem arm through the same getter.
         let root = tempfile::tempdir().unwrap();
         let fs_root = root.path().to_str().unwrap().to_string();
-        let fs_env = move |key: &str| match key {
-            "NAVIGATOR_STORAGE_BACKEND" => Some("fs".to_string()),
-            "NAVIGATOR_STORAGE_FS_ROOT" => Some(fs_root.clone()),
-            _ => None,
-        };
-        assert!(assets_from_lookup(fs_env).await.is_ok());
+        let fs = [
+            ("NAVIGATOR_STORAGE_BACKEND", "fs"),
+            ("NAVIGATOR_STORAGE_FS_ROOT", fs_root.as_str()),
+        ];
+        assert!(assets_from_lookup(lookup(&fs)).await.is_ok());
+        assert_eq!(super::fs_root(lookup(&fs)), fs_root);
+        assert_eq!(super::fs_root(lookup(&[])), "./var/storage");
+
+        // A `gcs` lane that names no assets bucket is refused by name.
+        let gcs = lookup(&[("NAVIGATOR_STORAGE_BACKEND", "gcs")]);
+        assert!(matches!(
+            assets_from_lookup(gcs).await,
+            Err(StorageError::MissingEnv(_))
+        ));
 
         // An unknown selector is a hard error, not a silent fs fallback.
-        let typo_env = |key: &str| (key == "NAVIGATOR_STORAGE_BACKEND").then(|| "typo".to_string());
-        assert!(matches!(
-            assets_from_lookup(typo_env).await,
-            Err(StorageError::S3 { .. })
-        ));
+        let typo = lookup(&[("NAVIGATOR_STORAGE_BACKEND", "typo")]);
+        for opened in [
+            assets_from_lookup(&typo).await,
+            archived_projects_from_lookup(&typo).await,
+        ] {
+            assert!(matches!(opened, Err(StorageError::S3 { .. })));
+        }
     }
 
     /// The selector fails closed: with no `NAVIGATOR_STORAGE_BACKEND` there is
@@ -796,9 +830,7 @@ mod backend_tests {
 
         // An `fs` root alone does not revive the old implicit default: the
         // selector still has to be named.
-        let root_only = |key: &str| {
-            (key == "NAVIGATOR_STORAGE_FS_ROOT").then(|| "/tmp/navigator-storage".to_string())
-        };
+        let root_only = lookup(&[("NAVIGATOR_STORAGE_FS_ROOT", "/tmp/navigator-storage")]);
         assert!(matches!(
             assets_from_lookup(root_only).await,
             Err(StorageError::MissingEnv("NAVIGATOR_STORAGE_BACKEND"))
@@ -921,14 +953,6 @@ mod backend_tests {
         clear_storage_vars();
     }
 
-    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let map: std::collections::HashMap<String, String> = pairs
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect();
-        move |key| map.get(key).cloned()
-    }
-
     /// The archived-projects lane is resolved through a lookup, so these cases
     /// never touch the process environment the serial test above owns.
     #[tokio::test]
@@ -943,6 +967,20 @@ mod backend_tests {
         assert!(matches!(
             archived_projects_from_lookup(lookup(&s3)).await,
             Err(StorageError::MissingEnv(ARCHIVED_PROJECTS_BUCKET_ENV))
+        ));
+
+        // Neither does a lane without credentials, or an unknown backend.
+        let keyless = [
+            ("NAVIGATOR_STORAGE_BACKEND", "s3"),
+            (ARCHIVED_PROJECTS_BUCKET_ENV, "navigator-archived-projects"),
+        ];
+        assert!(archived_projects_from_lookup(lookup(&keyless))
+            .await
+            .is_err());
+        let typo = lookup(&[("NAVIGATOR_STORAGE_BACKEND", "typo")]);
+        assert!(matches!(
+            archived_projects_from_lookup(typo).await,
+            Err(StorageError::S3 { .. })
         ));
 
         let mut shared = s3.to_vec();

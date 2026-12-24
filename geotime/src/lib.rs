@@ -147,11 +147,8 @@ mod tests {
     #[test]
     fn lists_every_bundled_country() {
         let countries = countries();
-        assert!(
-            countries.len() > 200,
-            "index bundles {} countries",
-            countries.len()
-        );
+        let bundled = countries.len();
+        assert!(bundled > 200, "index bundles {bundled} countries");
         assert!(countries
             .iter()
             .any(|country| country.iso2 == "US" && country.name == "United States"));

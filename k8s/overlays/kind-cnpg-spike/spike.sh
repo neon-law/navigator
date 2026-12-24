@@ -204,8 +204,8 @@ switchover)
     table_counts navigator-postgres-0 "$database" | { grep -v '^cnpg_cutover\.' || true; } > "$scratch/$database"
   done
 
-  (cd "$root" && cargo test -p hudson --bin hudson \
-    devx::postgres_cnpg::tests::kind_admission_fence_rehearsal -- --ignored --exact --nocapture)
+  (cd "$root" && CNPG_SPIKE_CONTEXT="$context" cargo test -p hudson --bin hudson \
+    devx::postgres_cnpg::tests::kind_admission_fence_rehearsal -- --exact --nocapture)
 
   # Every write acknowledged by the source or promoted primary is on the
   # new primary. Take the writer log snapshot before reading the table.

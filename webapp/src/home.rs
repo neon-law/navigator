@@ -1094,6 +1094,68 @@ mod tests {
         assert!(!statement_only_html().contains("home-photo"));
     }
 
+    /// The estate home shows the Brand's posts, so posts that cannot be read are an error.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn an_estate_home_needs_its_posts_and_their_publications() {
+        use crate::workspace_agenda::server_harness::serve_with;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let read = || {
+                let injected = InjectedHome {
+                    content: HomeContent {
+                        estate: Some(estate::EstateContent::default()),
+                        ..HomeContent::default()
+                    },
+                    brand_key: views::brand::BrandKey::Vesta.as_str().into(),
+                    ..InjectedHome::default()
+                };
+                let visitor = crate::people::ViewerRole::Client;
+                serve_with(injected, visitor, None, "", db.clone(), async {
+                    provide_context(LeadCaptureContext::default());
+                    home_page_view().await
+                })
+            };
+            assert!(read().await.unwrap().video_posts.is_empty());
+            sqlx::query(
+                "INSERT INTO post (brand_key, slug, title, description, body_html, status) \
+                 VALUES ('vesta', 'synthetic-post', 'Synthetic', '', '', 'published')",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            for table in ["post", "social_publication"] {
+                store::test_support::hide_table(&pg, table).await;
+                assert!(read().await.is_err(), "{table}");
+                store::test_support::restore_table(&pg, table).await;
+            }
+        })
+        .await;
+    }
+
+    /// A Signals home takes over the page and collects beta sign-ups with the site's own lead form.
+    #[test]
+    fn a_signals_home_carries_its_stylesheet_and_the_beta_form() {
+        fn app() -> Element {
+            let signals =
+                serde_yaml::from_str(include_str!("../../neon/locales/en/signals/home.yaml"))
+                    .expect("Signals catalog");
+            rsx! {
+                HomePage {
+                    chrome: PublicChrome::default(),
+                    content: HomeContent { signals: Some(signals), ..HomeContent::default() },
+                    lead_capture: Some(LeadCaptureCopy::default()),
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(r#"id="signals-home""#) && html.contains(r#"id="beta""#),
+            "{html}"
+        );
+    }
+
     fn testimonial_html() -> String {
         fn app() -> Element {
             rsx! {
@@ -2071,6 +2133,12 @@ mod tests {
                 "https://www.tiktok.com/@sample/video/1",
                 Some("TikTok"),
             ),
+            (
+                "instagram",
+                "https://www.instagram.com/reel/1/",
+                Some("Instagram"),
+            ),
+            ("instagram", "https://www.instagram.com/sample/", None),
         ] {
             let home =
                 home_video_post_with_publications(post(None, link(provider, "1", permalink)), &[]);

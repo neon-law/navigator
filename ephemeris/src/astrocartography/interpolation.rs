@@ -326,5 +326,20 @@ mod tests {
             refinement.midpoint(point, point),
             Err(ChartError::InvalidGeometry)
         ));
+        // Adjacent representable longitudes have no vertex between them.
+        let equatorial = Refinement {
+            declination: 0.0,
+            ..refinement
+        };
+        assert!(matches!(
+            equatorial.midpoint(point, [10.0_f64.next_up(), 5.0]),
+            Err(ChartError::InvalidGeometry)
+        ));
+    }
+
+    #[test]
+    fn a_segment_without_vertices_refines_to_nothing() {
+        let refined = refine(vec![Vec::new()], 20.0, 0.0, Angle::Asc).unwrap();
+        assert_eq!(refined, vec![Vec::<Point>::new()]);
     }
 }

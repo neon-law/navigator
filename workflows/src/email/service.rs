@@ -610,15 +610,10 @@ mod tests {
 
         let svc = SendGridEmail::new("BAD_KEY", "support@neonlaw.com").with_base_url(server.uri());
         let err = svc.send(message("libra@example.com")).await.unwrap_err();
-        match err {
-            EmailError::Transport(msg) => {
-                assert!(msg.contains("401"), "expected 401 in error, got: {msg}");
-                assert!(msg.contains("Unauthorized"));
-            }
-            EmailError::InvalidRecipient(r) => {
-                panic!("expected Transport error, got InvalidRecipient({r})")
-            }
-        }
+        assert!(matches!(err, EmailError::Transport(_)), "{err}");
+        let message = err.to_string();
+        assert!(message.contains("401"), "{message}");
+        assert!(message.contains("Unauthorized"), "{message}");
     }
 
     #[tokio::test]

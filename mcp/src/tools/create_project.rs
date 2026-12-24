@@ -966,10 +966,12 @@ mod tests {
                 None,
                 &json!({ "name": "Open", "code": "open-matter", "entity_id": eid, "client_dri_person_id": cid, "attestation": true }),
             )
-            .await;
-            if let Err(error) = &no_firm_principal {
-                assert!(matches!(error, ToolError::InvalidArguments(_)), "{error:?}");
-            }
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(no_firm_principal, ToolError::InvalidArguments(_)),
+                "{no_firm_principal:?}"
+            );
             let lawyer = seed_lawyer(&application_store, "counsel@example.com").await;
             let not_client = call(
                 &application_store,

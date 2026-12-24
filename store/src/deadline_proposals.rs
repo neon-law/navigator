@@ -1072,6 +1072,36 @@ mod citation_tests {
                 path: "orders/order.pdf".into(),
             });
             assert!(matches!(check(&pinned).await, Err(Error::Invalid(_))));
+            let (owner, name): (String, String) = sqlx::query_as(
+                "SELECT f.slug,p.code FROM project p JOIN firm f ON f.id=p.firm_id WHERE p.id=$1",
+            )
+            .bind(project.id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let verified = VerifiedForgejo {
+                project_id: project.id,
+                firm_id: firm,
+                source_id: document,
+                asset_id: document,
+                sha256_hex: digest.clone(),
+                pin: pinned.evidence[0].forgejo.clone().unwrap(),
+                origin: "https://git.example.test".into(),
+                owner,
+                name,
+                repository_id: 7,
+            };
+            let mut conn = pg.pool().acquire().await.unwrap();
+            let captured =
+                receipts::capture(&mut conn, project.id, &pinned, &assets, &[verified]).await;
+            drop(conn);
+            let mut saved = captured.unwrap();
+            assert_eq!(saved[0].forgejo.as_ref().unwrap().repository_id, 7);
+            rewrite(&pg, id, serde_json::to_value(&saved).unwrap()).await;
+            check(&pinned).await.unwrap();
+            saved[0].forgejo.as_mut().unwrap().firm_id = Uuid::now_v7();
+            rewrite(&pg, id, serde_json::to_value(&saved).unwrap()).await;
+            assert!(matches!(check(&pinned).await, Err(Error::Invalid(_))));
             // A revision that predates receipts opens its own document, and
             // proves nothing about a Forgejo commit.
             rewrite(&pg, id, serde_json::Value::Null).await;
@@ -1118,6 +1148,9 @@ mod citation_tests {
                 .await
                 .unwrap();
             assert!(opened().await.is_none());
+            crate::test_support::hide_table(&pg, "communication").await;
+            assert!(evidence_receipt(&pg, project.id, confirmed, 1, 0).await.is_err());
+            crate::test_support::restore_table(&pg, "communication").await;
         })
         .await;
     }

@@ -181,7 +181,7 @@ async fn dial(
         .https_only(exchange.https_only)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| submission_unverified())?
+        .map_err(unverified)?
         .post(url)
         .timeout(Duration::from_secs(15))
         .basic_auth(account, Some(credential))
@@ -195,11 +195,11 @@ async fn dial(
         ])
         .send()
         .await
-        .map_err(|_| submission_unverified())?;
+        .map_err(unverified)?;
     if !response.status().is_success() {
         return Err(submission_unverified());
     }
-    let created: CreatedCall = response.json().await.map_err(|_| submission_unverified())?;
+    let created: CreatedCall = response.json().await.map_err(unverified)?;
     if !valid_call_sid(&created.sid) {
         return Err(submission_unverified());
     }
@@ -403,6 +403,10 @@ fn invalid(message: &str) -> ApiError {
 
 fn database(error: impl std::fmt::Display) -> ApiError {
     ApiError::Db(error.to_string())
+}
+
+fn unverified(_: reqwest::Error) -> ApiError {
+    submission_unverified()
 }
 
 fn submission_unverified() -> ApiError {
@@ -737,12 +741,22 @@ mod tests {
                 &NewPersonFirmRole {
                     person_id: actor,
                     firm_id: firm,
-                    membership: FirmMembership::Lawyer,
+                    membership: FirmMembership::Clerk,
                     is_dri: false,
                 },
             )
             .await
             .unwrap();
+            // A Clerk places no call for the Firm.
+            assert_eq!(
+                start_response(&app, project, actor, &request).await.0,
+                StatusCode::NOT_FOUND,
+            );
+            sqlx::query("UPDATE person_firm_role SET membership='lawyer' WHERE person_id=$1")
+                .bind(actor)
+                .execute(pg.pool())
+                .await
+                .unwrap();
 
             let unconfirmed = json!({
                 "request_id": Uuid::new_v4(),
@@ -930,7 +944,8 @@ mod tests {
         let seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
         let log = seen.clone();
         tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
                 let mut buffer = vec![0; 4096];
                 let read = stream.read(&mut buffer).await.unwrap_or(0);
                 log.lock()
@@ -1038,17 +1053,16 @@ mod tests {
                     ),
                 )
             };
-            let refusal = |error: ApiError| match error {
-                ApiError::CommunicationInvalid(message) => message.clone(),
-                _ => String::new(),
+            let refused_with = |error: ApiError, reason: &str| {
+                matches!(error, ApiError::CommunicationInvalid(message) if message.contains(reason))
             };
             let error = call(&state).await.unwrap_err();
-            assert!(refusal(error).contains("one verified Voice number"));
+            assert!(refused_with(error, "one verified Voice number"));
             // The registry reads the number; the deployment names no host.
             let kms = Arc::new(cloud::FakeKms::new("voice-start-test"));
             state.integration_providers = Arc::new(crate::integrations::FirmIntegrations::new(kms));
             let error = call(&state).await.unwrap_err();
-            assert!(refusal(error).contains("configure the public host"));
+            assert!(refused_with(error, "configure the public host"));
             let attempts: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM communication WHERE call IS NOT NULL")
                     .fetch_one(pg.pool())
@@ -1083,7 +1097,7 @@ mod tests {
             .await
             .unwrap();
             let mut state = crate::expense_forms::tests::api_state(db.clone()).await;
-            state.integration_providers = Arc::new(crate::integrations::FirmIntegrations::new(kms));
+            state.integration_providers = Arc::new(crate::integrations::FirmIntegrations::new(kms.clone()));
             state.canonical_base_url = Some(HOST.into());
             let mut session = crate::session::SessionData::fresh("synthetic", Role::Lawyer);
             session.person_id = Some(actor);
@@ -1139,6 +1153,44 @@ mod tests {
             let blocked =
                 start_through(&secure, &state, &session, project, &request(Uuid::new_v4())).await;
             assert!(blocked.is_err());
+
+            // A credential that opens to nothing never signs a call.
+            let sent = server.received_requests().await.unwrap().len();
+            let context = cloud::KmsContext::new(firm, "twilio", "twilio_auth_token");
+            let data_key = [7_u8; 32];
+            let sealed = cloud::seal(b" ", &data_key, &context).unwrap();
+            let wrapped = cloud::RuntimeKms::wrap_data_key(kms.as_ref(), &data_key, &context)
+                .await
+                .unwrap();
+            let encode = |bytes: Vec<u8>| {
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+            };
+            let good: (String, String, String) = sqlx::query_as(
+                "SELECT ciphertext, wrapped_dek, kms_key_version FROM firm_integration_secret",
+            )
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let store_secret = async |(ciphertext, wrapped, version): (String, String, String)| {
+                sqlx::query(
+                    "UPDATE firm_integration_secret SET ciphertext=$1, wrapped_dek=$2, kms_key_version=$3",
+                )
+                .bind(ciphertext)
+                .bind(wrapped)
+                .bind(version)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            };
+            store_secret((encode(sealed), encode(wrapped.ciphertext), wrapped.key_version)).await;
+            let blank =
+                start_through(&exchange, &state, &session, project, &request(Uuid::new_v4())).await;
+            store_secret(good).await;
+            assert!(matches!(
+                blank,
+                Err(ApiError::CommunicationInvalid(message)) if message.contains("credential is unavailable")
+            ));
+            assert_eq!(server.received_requests().await.unwrap().len(), sent);
 
             // A receipt for another call than the one on record is named, not lost.
             sqlx::raw_sql(

@@ -150,16 +150,21 @@ mod tests {
                 .execute(pg.pool())
                 .await
                 .unwrap();
-            let ArchiveAdmission::Allowed { status, guard } =
-                admit_recorded_archive(&db, &target).await.unwrap()
-            else {
-                panic!("a closed Project with no other active channel link can archive");
+            let archive = async |target| match admit_recorded_archive(&db, target).await.unwrap() {
+                ArchiveAdmission::Allowed { status, guard } => {
+                    guard.finish().await.unwrap();
+                    Some(status)
+                }
+                _ => None,
             };
-            assert_eq!(status, "closed");
-            guard.finish().await.unwrap();
-            target.id = Uuid::new_v4();
+            assert_eq!(archive(&target).await.as_deref(), Some("closed"));
+            let missing = Project {
+                id: Uuid::new_v4(),
+                ..target.clone()
+            };
+            assert_eq!(archive(&missing).await, None);
             assert!(matches!(
-                admit_recorded_archive(&db, &target).await.unwrap(),
+                admit_recorded_archive(&db, &missing).await.unwrap(),
                 ArchiveAdmission::MissingProject
             ));
         })

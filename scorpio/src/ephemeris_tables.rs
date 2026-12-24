@@ -390,13 +390,12 @@ fn csv_bytes(batch: &RecordBatch) -> Result<Vec<u8>> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     writer.write_record(batch.schema().fields().iter().map(|f| f.name()))?;
     for row in 0..batch.num_rows() {
-        writer.write_record(
-            batch
-                .columns()
-                .iter()
-                .map(|array| cell(array.as_ref(), row))
-                .collect::<Result<Vec<_>>>()?,
-        )?;
+        let record = batch
+            .columns()
+            .iter()
+            .map(|array| cell(array.as_ref(), row))
+            .collect::<Result<Vec<_>>>()?;
+        writer.write_record(record)?;
     }
     Ok(writer.into_inner()?)
 }
@@ -497,40 +496,59 @@ pub(crate) async fn publish(
     iceberg: bool,
     operation: TableOperation<'_>,
 ) -> Result<TableResult> {
-    let (duckdb_bin, requires_existing) = match operation {
-        TableOperation::Generate(path) => (path, false),
-        TableOperation::Measure(path) => (Some(path), true),
-        TableOperation::Verify(path) => (path, true),
+    let duckdb_bin = match operation {
+        TableOperation::Generate(path) | TableOperation::Verify(path) => path,
+        TableOperation::Measure(path) => Some(path),
     };
     ensure!(
         valid_coverage(from, to),
         "invalid bounded reference interval"
     );
-    let duckdb = duckdb_bin.map(Tool::verified).transpose()?;
+    let duckdb: Option<Box<dyn SnapshotTool>> = match duckdb_bin {
+        Some(path) => Some(Box::new(Tool::verified(path)?)),
+        None => None,
+    };
+    let tool = duckdb.as_deref();
+    let calculate = || calculate_table(source_dir, manifest, from, to);
+    let source = serde_json::to_vec_pretty(manifest)?;
+    publish_calculated(
+        (from, to),
+        source,
+        dir,
+        iceberg,
+        tool,
+        &operation,
+        calculate,
+    )
+    .await
+}
+
+/// Checks the destination for the operation, then calculates the table and publishes or verifies it.
+async fn publish_calculated(
+    (from, to): (NaiveDate, NaiveDate),
+    source: Vec<u8>,
+    dir: &Path,
+    iceberg: bool,
+    duckdb: Option<&dyn SnapshotTool>,
+    operation: &TableOperation<'_>,
+    calculate: impl FnOnce() -> Result<EphemerisReferenceTable>,
+) -> Result<TableResult> {
     let location = iceberg
         .then(|| crate::ephemeris_iceberg::location(dir))
         .transpose()?;
-    let source = serde_json::to_vec_pretty(manifest)?;
     let saved = existing_manifest(dir, from, to, &source, iceberg, duckdb.is_some())?;
-    if requires_existing && saved.is_none() {
-        let operation = if matches!(operation, TableOperation::Measure(_)) {
-            "measurement"
-        } else {
-            "promotion"
-        };
-        anyhow::bail!("{operation} requires an existing complete bundle");
+    let complete = saved.is_some();
+    match operation {
+        TableOperation::Generate(_) => {}
+        TableOperation::Measure(_) => {
+            ensure!(complete, "measurement requires an existing complete bundle");
+        }
+        TableOperation::Verify(_) => {
+            ensure!(complete, "promotion requires an existing complete bundle");
+        }
     }
-    let table = calculate_table(source_dir, manifest, from, to)?;
-    publish_table(
-        dir,
-        &table,
-        source,
-        saved,
-        location,
-        duckdb.as_ref().map(|tool| tool as &dyn SnapshotTool),
-        &operation,
-    )
-    .await
+    let table = calculate()?;
+    publish_table(dir, &table, source, saved, location, duckdb, operation).await
 }
 
 /// Encodes, verifies against an existing bundle, or publishes an already calculated table.
@@ -579,14 +597,9 @@ async fn publish_table(
             };
             if matches!(operation, TableOperation::Measure(_)) {
                 let native_queries = tool.measure(dir, &reference).await?;
-                return Ok(TableResult::Measured(observation(
-                    dir,
-                    &saved,
-                    &batch,
-                    &files[1].1,
-                    iceberg,
-                    native_queries,
-                )?));
+                let parquet = &files[1].1;
+                return observation(dir, &saved, &batch, parquet, iceberg, native_queries)
+                    .map(TableResult::Measured);
             }
             Some(tool.verify(dir, &reference).await?)
         } else {
@@ -883,9 +896,8 @@ fn validate_readers(dir: &Path, expected: &RecordBatch) -> Result<()> {
 
 fn content_digest(content: &Content) -> Result<String> {
     // Normalize object ordering through serde_json before hashing; generated_at is outside content.
-    Ok(digest(&serde_json::to_vec(&serde_json::to_value(
-        content,
-    )?)?))
+    let normalized = serde_json::to_value(content)?;
+    Ok(digest(&serde_json::to_vec(&normalized)?))
 }
 
 #[cfg(test)]
@@ -1611,6 +1623,27 @@ mod artifact_tests {
     }
 
     #[test]
+    fn a_source_whose_reader_panicked_is_refused() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("de440.bsp");
+        std::fs::write(&path, b"synthetic").unwrap();
+        let store = PinnedSource {
+            file: Mutex::new(open_regular(&path).unwrap()),
+            bytes: 9,
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = store.file.lock().unwrap();
+            panic!("synthetic reader panic");
+        }))
+        .unwrap_err();
+        let error = store.read("de440.bsp").unwrap_err();
+        assert!(
+            error.to_string().contains("source lock unavailable"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_replaced_source_size_is_not_read() {
         let parent = tempfile::tempdir().unwrap();
         let path = parent.path().join("de440.bsp");
@@ -1672,6 +1705,20 @@ mod artifact_tests {
         serde_json::to_vec_pretty(&crate::ephemeris_download::expected_manifest().unwrap()).unwrap()
     }
 
+    fn receipt(result: TableResult) -> Option<VerifiedBundle> {
+        match result {
+            TableResult::Verified(verified) => Some(verified),
+            _ => None,
+        }
+    }
+
+    fn measurement(result: TableResult) -> Option<Observation> {
+        match result {
+            TableResult::Measured(observed) => Some(observed),
+            _ => None,
+        }
+    }
+
     #[test]
     fn described_content_drops_the_source_manifest_and_names_every_file() {
         let table = table();
@@ -1723,6 +1770,7 @@ mod artifact_tests {
         .await
         .unwrap();
         assert!(matches!(ready, TableResult::Ready));
+        assert!(receipt(ready).is_none());
         for name in [MANIFEST, SOURCE, PARQUET, CSV] {
             assert!(dir.join(name).is_file(), "{name} missing");
         }
@@ -1730,7 +1778,7 @@ mod artifact_tests {
         let saved = reload();
         let snapshot = saved.0.snapshot_id.clone();
         let derived = saved.1.clone();
-        let TableResult::Verified(verified) = publish_table(
+        let verified = publish_table(
             &dir,
             &table,
             source(),
@@ -1740,9 +1788,8 @@ mod artifact_tests {
             &TableOperation::Verify(None),
         )
         .await
-        .unwrap() else {
-            panic!("verification returns a receipt");
-        };
+        .unwrap();
+        let verified = receipt(verified).expect("verification returns a receipt");
         assert_eq!(verified.snapshot_id, snapshot);
         assert_eq!(verified.derived_sha256, derived);
         assert_eq!((verified.from, verified.to_exclusive), (from, to));
@@ -1828,7 +1875,7 @@ mod artifact_tests {
         let saved = existing_manifest(&dir, from, to, &source(), true, false)
             .unwrap()
             .unwrap();
-        let TableResult::Verified(verified) = publish_table(
+        let verified = publish_table(
             &dir,
             &table,
             source(),
@@ -1838,9 +1885,8 @@ mod artifact_tests {
             &TableOperation::Verify(None),
         )
         .await
-        .unwrap() else {
-            panic!("verification returns a receipt");
-        };
+        .unwrap();
+        let verified = receipt(verified).expect("verification returns a receipt");
         assert!(verified.iceberg_sha256.is_some());
     }
 
@@ -1910,12 +1956,19 @@ mod artifact_tests {
     use crate::ephemeris_duckdb::{QueryObservations, Reference, Step, DATABASE, QUERY, RECEIPT};
 
     /// Writes the snapshot files a bundle lists, refusing one it did not write.
-    struct SyntheticSnapshot;
+    struct SyntheticSnapshot {
+        /// The files `author` writes.
+        files: &'static [&'static str],
+    }
+
+    const SYNTHETIC: SyntheticSnapshot = SyntheticSnapshot {
+        files: &[RECEIPT, QUERY, DATABASE],
+    };
 
     impl SnapshotTool for SyntheticSnapshot {
         fn author<'a>(&'a self, dir: &'a Path, reference: &'a Reference<'a>) -> Step<'a, ()> {
             Box::pin(async move {
-                for name in [RECEIPT, QUERY, DATABASE] {
+                for name in self.files {
                     write_new(&dir.join(name), reference.snapshot_id.as_bytes())?;
                 }
                 Ok(())
@@ -1958,28 +2011,25 @@ mod artifact_tests {
                     source(),
                     saved,
                     None,
-                    Some(&SyntheticSnapshot),
+                    Some(&SYNTHETIC),
                     &operation,
                 )
                 .await
             }
         };
         let reload = || existing_manifest(&dir, from, to, &source(), false, true).unwrap();
-        run(None, TableOperation::Generate(None)).await.unwrap();
+        let ready = run(None, TableOperation::Generate(None)).await.unwrap();
+        assert!(measurement(ready).is_none());
         let snapshot = reload().unwrap().0.snapshot_id;
 
         let verified = run(reload(), TableOperation::Verify(None)).await.unwrap();
-        let TableResult::Verified(verified) = verified else {
-            panic!("verification returns a receipt");
-        };
+        let verified = receipt(verified).expect("verification returns a receipt");
         assert_eq!(verified.duckdb_sha256, Some(digest(snapshot.as_bytes())));
 
         let measured = run(reload(), TableOperation::Measure(Path::new("synthetic")))
             .await
             .unwrap();
-        let TableResult::Measured(mut observed) = measured else {
-            panic!("measurement returns an observation");
-        };
+        let mut observed = measurement(measured).expect("measurement returns an observation");
         assert_eq!(observed.reference_snapshot_id, snapshot);
         assert_eq!((observed.coverage_days, observed.row_count), (1, 2));
 
@@ -1998,6 +2048,57 @@ mod artifact_tests {
             error.to_string().contains("synthetic snapshot differs"),
             "{error}"
         );
+
+        std::fs::write(dir.join(DATABASE), vec![0; MAX_FILE_BYTES + 1]).unwrap();
+        let error = run(reload(), TableOperation::Measure(Path::new("synthetic")))
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("artifact exceeds its bound"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_operation_needs_its_bundle_and_every_snapshot_file_before_publishing() {
+        let table = table();
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("reference");
+        let run = |tool, operation| {
+            let (dir, table) = (&dir, &table);
+            let dates = (table.from, table.to_exclusive);
+            async move {
+                let calculate = || Ok(table.clone());
+                publish_calculated(dates, source(), dir, false, tool, &operation, calculate).await
+            }
+        };
+        let measure = TableOperation::Measure(Path::new("synthetic"));
+        for (tool, operation, reason) in [
+            (
+                Some(&SYNTHETIC as &dyn SnapshotTool),
+                measure,
+                "measurement requires an existing complete bundle",
+            ),
+            (
+                None,
+                TableOperation::Verify(None),
+                "promotion requires an existing complete bundle",
+            ),
+            (
+                Some(&SyntheticSnapshot { files: &[] }),
+                TableOperation::Generate(None),
+                "not a complete reference bundle",
+            ),
+        ] {
+            let error = run(tool, operation).await.err().expect(reason);
+            assert!(error.to_string().contains(reason), "{error}");
+            assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0);
+        }
+        let ready = run(None, TableOperation::Generate(None)).await.unwrap();
+        assert!(matches!(ready, TableResult::Ready));
+        let verified = run(None, TableOperation::Verify(None)).await.unwrap();
+        assert!(receipt(verified).is_some());
     }
 
     /// A bundle that matches its manifest still has to hold the pinned kernel.

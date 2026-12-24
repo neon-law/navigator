@@ -310,7 +310,7 @@ fn the_snapshot_id_is_positive_and_names_the_content() {
     assert!(id > 0);
     assert_eq!(id, snapshot_id_for(&digest).unwrap());
     assert_eq!(
-        days_since_epoch(NaiveDate::from_ymd_opt(1970, 1, 2).unwrap()).unwrap(),
+        days_since_epoch(NaiveDate::from_ymd_opt(1970, 1, 2).unwrap()),
         1
     );
 }
@@ -338,7 +338,7 @@ fn identity_helpers_refuse_short_digests_bad_slots_and_foreign_keys() {
     assert!(snapshot_id_for("abc").is_err());
     assert!(snapshot_id_for("zzzzzzzzzzzzzzz").is_err());
     assert_eq!(
-        days_since_epoch(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).unwrap(),
+        days_since_epoch(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()),
         0
     );
     let day = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
@@ -580,6 +580,11 @@ async fn the_workflow_records_each_step_and_a_stopped_schedule_returns() {
         purge: std::sync::Mutex::new(Ok(vec![])),
     });
     let workflow = register(&runtime, source.clone()).unwrap();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().unwrap()));
+    let _logging = tracing::subscriber::set_default(subscriber.finish());
     runtime.launch().await.unwrap();
 
     *source.pending.lock().unwrap() = Err("pending unreadable".into());

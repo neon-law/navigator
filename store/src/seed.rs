@@ -19,6 +19,8 @@
 mod module_records;
 mod sample_records;
 
+use anyhow::Context as _;
+
 use crate::application_store::ApplicationStore;
 use crate::jurisdictions::{self, NewJurisdiction};
 pub use model::seed::{
@@ -1124,12 +1126,9 @@ async fn require_seed_reach_entity(
         };
     };
     for row in crate::projects::participations_for_person(application_store, actor_id).await? {
-        if let Some(project) =
-            crate::projects::find_by_id(application_store, row.project_id).await?
-        {
-            if project.entity_id == entity_id {
-                return Ok(());
-            }
+        let project = crate::projects::find_by_id(application_store, row.project_id).await?;
+        if project.is_some_and(|project| project.entity_id == entity_id) {
+            return Ok(());
         }
     }
     Err(ScopeViolation::CrossProject.into())
@@ -1257,10 +1256,8 @@ async fn reconcile_person_entity_roles(
                         rec.entity.name
                     )
                 })?;
-            if let Some(scope) = scope_project {
-                if entity.id != scope.entity_id {
-                    return Err(anyhow::Error::new(ScopeViolation::CrossProject));
-                }
+            if scope_project.is_some_and(|scope| scope.entity_id != entity.id) {
+                return Err(anyhow::Error::new(ScopeViolation::CrossProject));
             }
             if crate::entity_roles::find(application_store, person.id, entity.id, &rec.role)
                 .await?
@@ -1587,11 +1584,9 @@ async fn reconcile_addresses(
         ..ReconcileReport::default()
     };
     for (index, rec) in parse_address_seed(yaml)?.into_iter().enumerate() {
-        let refused_key = match (&rec.person, &rec.entity) {
-            (Some(person), _) => person.email.clone(),
-            (None, Some(entity)) => entity.name.clone(),
-            (None, None) => String::new(),
-        };
+        let person_key = rec.person.as_ref().map(|person| person.email.clone());
+        let entity_key = rec.entity.as_ref().map(|entity| entity.name.clone());
+        let refused_key = person_key.or(entity_key).unwrap_or_default();
         async {
             let mut new = crate::addresses::NewAddress {
                 line1: rec.line1,
@@ -1627,7 +1622,10 @@ async fn reconcile_addresses(
                     person.email,
                     crate::addresses::for_person(application_store, found.id).await?,
                 )
-            } else if let Some(entity) = rec.entity {
+            } else {
+                let entity = rec
+                    .entity
+                    .expect("invariant: a parsed address record names exactly one owner");
                 let found = if let Some(kind) = entity.entity_type {
                     let kind = crate::entity_types::find_by_name(application_store, &kind.name)
                         .await?
@@ -1657,8 +1655,6 @@ async fn reconcile_addresses(
                     entity.name,
                     crate::addresses::for_entity(application_store, found.id).await?,
                 )
-            } else {
-                anyhow::bail!("address seed must name an owner");
             };
             let key = format!("{} / {} {}", owner, new.line1, new.postal_code);
             let existing = addresses.into_iter().any(|address| {
@@ -2468,7 +2464,7 @@ async fn open_sample_matter(
         // the pages and Drafts themselves.
         let project = crate::projects::find_by_id(application_store, project_id)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("seed: Project `{}` vanished", matter.code))?;
+            .context(format!("seed: Project `{}` vanished", matter.code))?;
         sample_records::seed(
             application_store,
             storage,
@@ -2683,22 +2679,20 @@ async fn ensure_project_participation(
                 // row and reconcile its value, the same settle-on-one-row
                 // contract `find_or_create_by_code` gives the project itself.
                 Err(crate::projects::ProjectStoreError::DuplicateParticipation) => {
-                    if let Some(existing) = crate::projects::participation_for_person(
+                    let winner = crate::projects::participation_for_person(
                         application_store,
                         person_id,
                         project_id,
                     )
-                    .await?
-                    {
-                        if existing.participation != participation {
-                            crate::projects::update_participation(
-                                application_store,
-                                existing.id,
-                                person_id,
-                                participation,
-                            )
-                            .await?;
-                        }
+                    .await?;
+                    if let Some(winner) = winner.filter(|row| row.participation != participation) {
+                        crate::projects::update_participation(
+                            application_store,
+                            winner.id,
+                            person_id,
+                            participation,
+                        )
+                        .await?;
                     }
                     Ok(())
                 }
@@ -2944,10 +2938,10 @@ async fn seed_templates(
         let fm: TemplateFrontmatter = serde_yaml::from_str(fm_str)
             .map_err(|e| anyhow::anyhow!("{label}: parse frontmatter: {e}"))?;
         let code = template_code(label)?;
-        if fm.code.as_deref().is_some_and(|declared| declared != code) {
+        if let Some(declared_code) = fm.code.as_deref().filter(|declared| *declared != code) {
             tracing::warn!(
                 template = label,
-                declared_code = fm.code.as_deref().unwrap_or_default(),
+                declared_code,
                 filename_code = code,
                 "Template code frontmatter does not match the filename"
             );
@@ -3532,7 +3526,7 @@ async fn ensure_seeded_firm(
         Err(crate::firms::FirmError::DuplicateEntity) => {
             crate::firms::find_by_entity_id(application_store, entity.id)
                 .await?
-                .ok_or_else(|| anyhow::anyhow!("Firm for {} exists but did not read", entity.name))
+                .context(format!("Firm for {} exists but did not read", entity.name))
         }
         Err(error) => Err(error.into()),
     }
@@ -8042,6 +8036,21 @@ records:
             .await
             .unwrap();
 
+            let own = entities::find_by_id(&application_store, project.entity_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let granted = reconcile_yaml(
+                &application_store,
+                SeedModel::PersonEntityRole,
+                &person_entity_role_yaml("jane@example.com", &own.name, "manages"),
+                "Firm",
+                false,
+                &scoped_actor("acme"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(granted.created, 1);
             let error = reconcile_yaml(
                 &application_store,
                 SeedModel::PersonEntityRole,
@@ -8056,7 +8065,6 @@ records:
                 v,
                 ScopeViolation::CrossProject
             )));
-            let _ = project;
         })
         .await;
     }
@@ -8832,10 +8840,8 @@ records:
         // fatal boot error. Asserts against the real bundled catalog, so
         // it fails on whichever platform is actually broken.
         for template in SEEDED_TEMPLATES {
-            let (fm_str, _) = split_template(template.markdown)
-                .unwrap_or_else(|| panic!("{}: frontmatter not found", template.label));
-            let fm: TemplateFrontmatter = serde_yaml::from_str(fm_str)
-                .unwrap_or_else(|e| panic!("{}: frontmatter parse: {e}", template.label));
+            let (fm_str, _) = split_template(template.markdown).expect(template.label);
+            let fm: TemplateFrontmatter = serde_yaml::from_str(fm_str).expect(template.label);
             assert!(!fm.title.is_empty(), "{}: empty title", template.label);
             assert!(
                 !template_code(template.label)
@@ -8908,10 +8914,10 @@ records:
             let body = crate::templates::body(&application_store, &fs_storage().await, &tmpl)
                 .await
                 .expect("template body in storage");
+            let opening: String = body.chars().take(20).collect();
             assert!(
-                !body.starts_with("---"),
-                "body should not include the YAML frontmatter; got {:?}",
-                &body[..body.len().min(20)]
+                !opening.starts_with("---"),
+                "frontmatter in the body: {opening:?}"
             );
             assert!(body.contains("{{person__client.name}}"));
             assert!(body.contains("contact@neonlaw.com"));
@@ -8988,7 +8994,7 @@ records:
             let tmpl = crate::templates::resolve(&application_store, None, code)
                 .await
                 .unwrap()
-                .unwrap_or_else(|| panic!("{code} seeded"));
+                .expect(code);
             let body = crate::templates::body(&application_store, &storage, &tmpl)
                 .await
                 .expect("retainer body");

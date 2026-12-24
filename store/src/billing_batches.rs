@@ -271,13 +271,7 @@ pub async fn insert_with_reservations(
             approval.reason,
             approval.preview_digest,
         )
-        .await
-        .map_err(|error| match error {
-            crate::invoice_destinations::DestinationError::Database(error) => {
-                BillingBatchError::Database(error)
-            }
-            _ => BillingBatchError::Invalid("operating approval"),
-        })?;
+        .await?;
         batch.destination_approval_id = Some(recorded.id);
     }
     let batch = insert_in_tx(&mut tx, &batch).await?;

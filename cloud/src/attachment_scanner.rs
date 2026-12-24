@@ -109,8 +109,7 @@ impl ClamdAttachmentScanner {
         let mut stream = TcpStream::connect(&self.addr).await?;
         stream.write_all(b"zINSTREAM\0").await?;
         for chunk in bytes.chunks(64 * 1024) {
-            let len = u32::try_from(chunk.len())
-                .map_err(|_| ScanError::MalformedReply("stream chunk is too large".into()))?;
+            let len = u32::try_from(chunk.len()).expect("invariant: a chunk is at most 64 KiB");
             stream.write_all(&len.to_be_bytes()).await?;
             stream.write_all(chunk).await?;
         }
@@ -220,10 +219,8 @@ mod tests {
     async fn clamd_adapter_bounds_an_unresponsive_scanner() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (_socket, _) = listener.accept().await.unwrap();
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        });
+        // The accepted connection stays open, and silent, until the test ends.
+        let server = tokio::spawn(async move { listener.accept().await.unwrap() });
         let scanner =
             ClamdAttachmentScanner::new(addr.to_string()).with_timeout(Duration::from_millis(5));
         assert_eq!(

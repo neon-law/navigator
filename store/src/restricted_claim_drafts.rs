@@ -291,7 +291,102 @@ mod tests {
         .await;
     }
 
+    /// Hands the Project to another client while the date is being sealed.
+    struct ReassigningKms(PostgresDb, Uuid);
+
+    #[async_trait::async_trait]
+    impl RuntimeKms for ReassigningKms {
+        async fn wrap_data_key(
+            &self,
+            data_key: &[u8],
+            context: &KmsContext,
+        ) -> Result<WrappedDataKey, cloud::kms::KmsError> {
+            sqlx::query("UPDATE project SET client_dri_person_id=$2 WHERE id=$1")
+                .bind(self.1)
+                .bind(
+                    sqlx::query_scalar::<_, Uuid>(
+                        "INSERT INTO person(name,email,role)
+                         VALUES ('Synthetic Successor','successor@example.invalid','client') RETURNING id",
+                    )
+                    .fetch_one(self.0.pool())
+                    .await
+                    .unwrap(),
+                )
+                .execute(self.0.pool())
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO person_project_role(project_id,person_id,participation)
+                 SELECT id,client_dri_person_id,'client' FROM project WHERE id=$1",
+            )
+            .bind(self.1)
+            .execute(self.0.pool())
+            .await
+            .unwrap();
+            cloud::FakeKms::new("synthetic")
+                .wrap_data_key(data_key, context)
+                .await
+        }
+
+        async fn unwrap_data_key(
+            &self,
+            wrapped: &WrappedDataKey,
+            context: &KmsContext,
+        ) -> Result<Vec<u8>, cloud::kms::KmsError> {
+            cloud::FakeKms::new("synthetic")
+                .unwrap_data_key(wrapped, context)
+                .await
+        }
+    }
+
     #[tokio::test]
+    async fn a_date_sealed_for_one_member_is_not_saved_after_the_client_changes() {
+        test_support::with_postgres(async {
+            let db = PostgresDb::application().await.unwrap();
+            let (person, notation, _) = fixtures::workflow_fixture(&db).await;
+            let (firm, project) = fixtures::firm_for_notation(&db, notation).await;
+            let attorney = Uuid::new_v4();
+            let request = Request {
+                project,
+                claim: Uuid::new_v4(),
+                form: Uuid::new_v4(),
+                request: Uuid::new_v4(),
+            };
+            seed_claim(&db, request, firm, person, attorney, Uuid::new_v4()).await;
+            let date = "1970-01-01".parse().unwrap();
+            let kms = ReassigningKms(db.clone(), project);
+            claim_member_birth_date::save(
+                &db,
+                &cloud::FakeKms::new("synthetic"),
+                project,
+                attorney,
+                date,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                claim_member_birth_date::open(&db, &kms, project, attorney)
+                    .await
+                    .unwrap(),
+                (person, Some(date))
+            );
+            let later = "1970-01-02".parse().unwrap();
+            assert!(matches!(
+                claim_member_birth_date::save(&db, &kms, project, attorney, later).await,
+                Err(Error::NotFound)
+            ));
+            let holders: Vec<Uuid> =
+                sqlx::query_scalar("SELECT person_id FROM claim_member_birth_date")
+                    .fetch_all(db.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(holders, [person]);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn files_an_encrypted_browser_only_claim_with_idempotent_retry() {
         test_support::with_postgres(async {
             let db = PostgresDb::application().await.unwrap();
@@ -339,6 +434,10 @@ mod tests {
             .unwrap();
             assert!(!sealed.windows(10).any(|window| window == b"1970-01-01"));
             let bytes = b"%PDF-1.7 synthetic claim";
+            assert!(matches!(
+                file(&db, &kms, attorney, request, attorney, bytes, &[]).await,
+                Err(Error::NotFound)
+            ));
             let filed = file(&db, &kms, attorney, request, person, bytes, &[])
                 .await
                 .unwrap();

@@ -533,3 +533,23 @@ async fn paginated_complete_absence_sends_each_initial_notification_once() {
     assert_eq!(keys.len(), 2);
     assert_ne!(keys[0], keys[1]);
 }
+
+#[tokio::test]
+async fn a_notice_without_a_channel_fails_before_it_posts() {
+    let Some(db) = database().await else {
+        return;
+    };
+    let bot = CapturingSlackBot::new();
+    let executor = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
+    let mut unrouted = context(Arc::new(bot.clone()));
+    unrouted.channel_id.clear();
+    let workflow = general_nag::register(&executor, unrouted).expect("register GeneralNag");
+    executor.launch().await.expect("launch");
+    let run = general_nag::fire(&workflow, slot()).await.expect("start");
+    assert!(matches!(
+        run.result().await,
+        Err(dbos::Error::Application(GeneralNagError::Notify))
+    ));
+    executor.shutdown().await;
+    assert!(bot.posted_messages().is_empty());
+}

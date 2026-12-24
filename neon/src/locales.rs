@@ -799,16 +799,18 @@ pub(crate) fn signals_home(
     load_page(branding, "home")
 }
 
+fn shared_lead_copy(branding: &views::brand::Branding, key: &str) -> String {
+    let raw = shared_catalog()
+        .lookup(branding.brand_key.as_str(), key)
+        .unwrap_or_else(|| panic!("invariant: shared lead key `{key}` is present"));
+    interpolate(raw, branding.firm.site_name, branding.firm_email)
+}
+
 /// Resolve the shared consent language for the mounted brand. The marketing
 /// page constructors replace this default with the request's brand copy below;
 /// the helper is kept at the same catalog boundary as the page readers.
 pub fn lead_capture(branding: &views::brand::Branding) -> LeadCaptureCopy {
-    let copy = |key: &str| {
-        let raw = shared_catalog()
-            .lookup(branding.brand_key.as_str(), key)
-            .unwrap_or_else(|| panic!("invariant: shared lead key `{key}` is present"));
-        interpolate(raw, branding.firm.site_name, branding.firm_email)
-    };
+    let copy = |key: &str| shared_lead_copy(branding, key);
     LeadCaptureCopy {
         consent_sentence: copy("lead.consent"),
         phone_helper: copy("lead.phone_helper"),
@@ -1410,18 +1412,21 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "shared lead key `lead.absent` is present")]
+    fn a_missing_shared_lead_key_is_named() {
+        super::shared_lead_copy(&views::brand::DEFAULT_BRANDING, "lead.absent");
+    }
+
+    #[test]
     fn every_catalog_head_title_reads_brand_pipe_page() {
         for &key in BrandKey::ALL {
             for &page in key.catalog_pages() {
-                let Some(yaml) = catalog_yaml(key, page) else {
-                    continue;
-                };
+                let yaml = catalog_yaml(key, page).expect("declared catalog exists");
                 let value: serde_yaml::Value = serde_yaml::from_str(yaml).expect("catalog parses");
-                let Some(title) = value.get("head_title").and_then(serde_yaml::Value::as_str)
-                else {
-                    continue;
-                };
                 let key_name = key.as_str();
+                let title = value.get("head_title").and_then(serde_yaml::Value::as_str);
+                assert!(title.is_some(), "{key_name}/{page}.yaml has no head_title");
+                let title = title.unwrap_or_default();
                 let page_name = title.strip_prefix("{site_name} | ");
                 assert!(
                     page_name.is_some(),
@@ -1530,8 +1535,9 @@ mod tests {
                         "{key_name} `{page}` references `{referenced}`, which the shared catalog does not define",
                     );
                 }
-                views::locales::shared::resolve_references(yaml, catalog, key.as_str())
-                    .unwrap_or_else(|err| panic!("{} `{page}`: {err}", key.as_str()));
+                let refusal =
+                    views::locales::shared::resolve_references(yaml, catalog, key.as_str()).err();
+                assert!(refusal.is_none(), "{key:?} `{page}`: {refusal:?}");
             }
         }
     }
@@ -1641,14 +1647,16 @@ mod tests {
         let page = home(&views::brand::DAYBRIDGE_BRANDING)
             .daybridge
             .expect("Daybridge home content");
-        let stages = page
+        let priced: Vec<_> = page
             .bands
             .iter()
-            .find_map(|band| match band {
+            .filter_map(|band| match band {
                 RenderedBand::Steps { anchor, items, .. } if anchor == "prices" => Some(items),
                 _ => None,
             })
-            .expect("Daybridge publishes its pricing stages");
+            .collect();
+        assert_eq!(priced.len(), 1, "Daybridge publishes its pricing stages");
+        let stages = priced[0];
         let entry_points: Vec<_> = stages
             .iter()
             .filter(|stage| stage.id.is_some() && stage.after.is_empty())
@@ -1684,10 +1692,9 @@ mod tests {
         assert!(band.services.iter().all(|service| service.fee.is_none()));
 
         let service = |id: &str| {
-            band.services
-                .iter()
-                .find(|service| service.id == id)
-                .unwrap_or_else(|| panic!("{id} renders"))
+            let found = band.services.iter().find(|service| service.id == id);
+            assert!(found.is_some(), "{id} renders");
+            found.unwrap()
         };
         assert_eq!(service("o1-new").category, "Work visas");
         assert_eq!(service("eb2-niw").category, "Green cards");
@@ -1773,9 +1780,7 @@ mod tests {
     fn every_tel_link_in_a_brands_copy_dials_a_published_number() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales/en");
         for key in BrandKey::ALL {
-            let Ok(entries) = std::fs::read_dir(root.join(key.as_str())) else {
-                continue;
-            };
+            let entries = std::fs::read_dir(root.join(key.as_str())).expect("locale directory");
             let dial = webapp::components::site_footer::tel_href(
                 key.resolve_branding(&views::brand::DEFAULT_BRANDING)
                     .firm_phone,
@@ -1814,15 +1819,7 @@ mod tests {
     #[test]
     fn the_home_page_no_longer_markets_to_individuals() {
         let content = home(&views::brand::DEFAULT_BRANDING);
-        let mut text = vec![content.heading.clone(), content.lead.clone()];
-        if let Some(service) = content.service.as_ref() {
-            text.extend(service.body.iter().flatten().map(|run| run.text.clone()));
-        }
-        for practice in &content.practices {
-            text.push(practice.heading.clone());
-            text.push(practice.body.clone());
-        }
-        let text = text.join(" ");
+        let text = serde_yaml::to_string(&content).expect("home serializes");
 
         for gone in ["Personal plan", "Personal Plan", "your family", "/personal"] {
             assert!(
@@ -1915,72 +1912,7 @@ mod tests {
     /// guard here. Scoped to this test module rather than reused from
     /// `firm_copy::firm_copy_tests`, whose `band_text` guards Neon's public pages.
     fn dyd_page_text(content: &PageContent) -> String {
-        fn paragraphs(body: &[Vec<Run>]) -> String {
-            body.iter()
-                .flat_map(|p| p.iter().map(|r| r.text.clone()))
-                .collect::<Vec<_>>()
-                .join(" ")
-        }
-        let bands = content
-            .bands
-            .iter()
-            .map(|band| match band {
-                Band::Statement {
-                    heading,
-                    lead,
-                    body,
-                } => {
-                    format!("{heading} {lead} {}", paragraphs(body))
-                }
-                Band::Cards {
-                    overline,
-                    heading,
-                    description,
-                    items,
-                    ..
-                } => {
-                    let cards = items
-                        .iter()
-                        .map(|c| {
-                            format!("{} {} {}", c.title, c.chips.join(" "), paragraphs(&c.body))
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    format!(
-                        "{overline} {heading} {} {cards}",
-                        description.clone().unwrap_or_default()
-                    )
-                }
-                Band::Steps {
-                    overline,
-                    heading,
-                    description,
-                    items,
-                    tabs,
-                    ..
-                } => {
-                    let steps = items
-                        .iter()
-                        .chain(tabs.iter().flat_map(|tab| tab.items.iter()))
-                        .map(|s| format!("{} {}", s.title, paragraphs(&s.body)))
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    format!(
-                        "{overline} {heading} {} {steps}",
-                        description.clone().unwrap_or_default()
-                    )
-                }
-                Band::Cta { heading, body, .. } => {
-                    format!("{heading} {}", body.clone().unwrap_or_default())
-                }
-                _ => String::new(),
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        format!(
-            "{} {} {} {bands}",
-            content.tagline, content.hero_lead, content.meta_description
-        )
+        serde_yaml::to_string(content).expect("page serializes")
     }
 
     #[test]
@@ -2047,6 +1979,16 @@ mod tests {
         );
     }
 
+    /// The name of `band`'s shape.
+    fn band_kind(band: &Band) -> String {
+        let shape = serde_yaml::to_string(band).expect("band serializes");
+        shape
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
     /// The home tells the consumer Navigator story: anyone can use it, then
     /// how to connect in chat.
     #[test]
@@ -2061,17 +2003,8 @@ mod tests {
             content.hero_cta.as_ref().expect("template door").href,
             "/notations"
         );
-        let kinds: Vec<&str> = content
-            .bands
-            .iter()
-            .map(|band| match band {
-                Band::Cards { .. } => "cards",
-                Band::Steps { .. } => "steps",
-                Band::Downloads { .. } => "downloads",
-                _ => panic!("the home publishes only cards, steps, and downloads"),
-            })
-            .collect();
-        assert_eq!(kinds, ["cards", "steps", "downloads"]);
+        let kinds: Vec<String> = content.bands.iter().map(band_kind).collect();
+        assert_eq!(kinds, ["!Cards", "!Steps", "!Downloads"]);
         assert_eq!(
             content.hero_lead,
             "Open-source agentic legal software used by lawyers and \
@@ -2079,21 +2012,17 @@ mod tests {
         );
         let text = serde_yaml::to_string(&content).expect("home serializes");
         assert!(!text.contains("Represent yourself"));
-        let Band::Cards {
-            description, items, ..
-        } = &content.bands[0]
-        else {
-            panic!("the home opens on its cards");
-        };
-        assert_eq!(items.len(), 3, "the home publishes three doors");
+        let opening = serde_yaml::to_value(&content.bands[0]).expect("band serializes");
+        let doors = opening["items"].as_sequence().expect("cards");
+        assert_eq!(doors.len(), 3, "the home publishes three doors");
         assert_eq!(
-            description.as_deref(),
-            Some(concat!(
+            opening["description"],
+            concat!(
                 "Navigator ships with an MCP to use in your LLM inferences, a CLI to run legal ",
                 "software on your machine, an LSP to help you write efficient markdown Notation ",
                 "templates, and a Web service to securely store your data and durably execute ",
                 "your legal workflows."
-            ))
+            )
         );
         assert!(text.contains("href: /lawyers"));
         assert!(!text.contains("href: /navigator"));
@@ -2114,27 +2043,18 @@ mod tests {
     fn neon_lawyers_page_maps_the_connected_project() {
         let content = lawyers(&views::brand::DEFAULT_BRANDING);
         assert_eq!(content.tagline, "Connected Legal Agents");
-        let kinds: Vec<&str> = content
-            .bands
-            .iter()
-            .map(|band| match band {
-                Band::ProjectNetwork { .. } => "project_network",
-                Band::Video { .. } => "video",
-                Band::Cta {
-                    action, body_runs, ..
-                } => {
-                    assert!(action.is_none(), "the closing band keeps its inquiry form");
-                    assert!(body_runs.iter().any(|run| {
-                        run.text == "public repository"
-                            && run.href.as_deref()
-                                == Some("https://www.github.com/neon-law/navigator")
-                    }));
-                    "cta"
-                }
-                _ => panic!("the lawyers page publishes the connected Project"),
-            })
-            .collect();
-        assert_eq!(kinds, ["project_network", "video", "cta"]);
+        let kinds: Vec<String> = content.bands.iter().map(band_kind).collect();
+        assert_eq!(kinds, ["!ProjectNetwork", "!Video", "!Cta"]);
+        let closing = serde_yaml::to_value(&content.bands[2]).expect("band serializes");
+        assert!(
+            closing["action"].is_null(),
+            "the closing band keeps its inquiry form"
+        );
+        let runs = closing["body_runs"].as_sequence().expect("runs");
+        assert!(runs.iter().any(|run| {
+            run["text"] == "public repository"
+                && run["href"] == "https://www.github.com/neon-law/navigator"
+        }));
         let text = serde_yaml::to_string(&content).expect("lawyers serializes");
         assert!(!text.contains("href: /navigator"));
         assert_ne!(content.tagline, "Exacting Agentic Lawyering");
@@ -2525,11 +2445,10 @@ mod tests {
                 body: "The firm wrote back.".into(),
             }],
         };
-        let Band::Testimonials { items, .. } = band(testimonials, None) else {
-            panic!("testimonials band");
-        };
-        assert_eq!(items[0].author, "A. Client");
-        assert_eq!(items[0].body, "The firm wrote back.");
+        let rendered = serde_yaml::to_value(band(testimonials, None)).expect("band serializes");
+        let quoted = &rendered["items"][0];
+        assert_eq!(quoted["author"], "A. Client");
+        assert_eq!(quoted["body"], "The firm wrote back.");
     }
 
     /// The through-stack gate for the new copy fields: Daybridge's real
@@ -2542,13 +2461,16 @@ mod tests {
         let _yaml = catalog_yaml(branding.brand_key, "services")
             .expect("invariant: daybridge publishes services");
         let content = legal_services(branding);
-        let Some(RenderedBand::Steps { on_ramp, items, .. }) = content
+        let mut steps: Vec<_> = content
             .bands
             .into_iter()
-            .find(|band| matches!(band, RenderedBand::Steps { .. }))
-        else {
-            panic!("daybridge services carries a steps band");
-        };
+            .filter_map(|band| match band {
+                RenderedBand::Steps { on_ramp, items, .. } => Some((on_ramp, items)),
+                _ => None,
+            })
+            .collect();
+        assert!(!steps.is_empty(), "daybridge services carries a steps band");
+        let (on_ramp, items) = steps.remove(0);
         let on_ramp = on_ramp.expect("invariant: daybridge authors an on_ramp");
         assert_eq!(
             on_ramp.title,
@@ -2647,24 +2569,17 @@ mod tests {
             None,
             &views::brand::DEFAULT_BRANDING,
         );
-        let [RenderedBand::Photos(photos), RenderedBand::Stats {
-            anchor,
-            heading,
-            items,
-            ..
-        }] = page.bands.as_slice()
-        else {
-            panic!("a photo strip then a figures band");
-        };
-        assert_eq!(photos[0].alt, "An example office");
-        let src = &photos[0].src;
+        let bands = serde_yaml::to_value(&page.bands).expect("bands serialize");
+        assert_eq!(bands.as_sequence().map(Vec::len), Some(2), "{bands:?}");
+        let photo = &bands[0][0];
+        assert_eq!(photo["alt"], "An example office");
+        let src = photo["src"].as_str().expect("a photo source");
         assert!(src.ends_with("img/example.jpg"), "{src}");
-        assert_eq!(
-            (anchor.as_str(), heading.as_str()),
-            ("figures", "By the numbers")
-        );
-        assert_eq!(items[0].value, "7 weeks");
-        assert_eq!(items[0].note, "for many matters");
+        let stats = &bands[1];
+        assert_eq!(stats["anchor"], "figures");
+        assert_eq!(stats["heading"], "By the numbers");
+        assert_eq!(stats["items"][0]["value"], "7 weeks");
+        assert_eq!(stats["items"][0]["note"], "for many matters");
     }
 
     #[test]

@@ -62,7 +62,8 @@ pub(super) fn location(dir: &Path) -> Result<String> {
         .to_str()
         .context("Iceberg output requires a URI-safe ASCII path")?;
     let uri = url::Url::from_file_path(&path)
-        .map_err(|()| anyhow::anyhow!("Iceberg output requires an absolute local path"))?;
+        .ok()
+        .context("Iceberg output requires an absolute local path")?;
     // The native filesystem reader strips file: but does not percent-decode its path.
     ensure!(
         text.is_ascii() && !text.contains('%') && uri.path() == text,
@@ -474,7 +475,39 @@ fn validate_envelope(metadata: &TableMetadata, layout: &Layout) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::location;
+    use super::{compare, location, valid_name};
+    use std::sync::Arc;
+
+    #[test]
+    fn only_the_authored_metadata_file_names_are_accepted() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        for (name, accepted) in [
+            ("metadata/v1.metadata.json".to_owned(), true),
+            (format!("metadata/{id}-m0.avro"), true),
+            (format!("metadata/snap-7-{id}.avro"), true),
+            (format!("metadata/snap-8-{id}.avro"), false),
+            ("v1.metadata.json".to_owned(), false),
+            (format!("data/{id}-m0.avro"), false),
+        ] {
+            assert_eq!(valid_name(&name, 7), accepted, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_column_type_the_reference_does_not_use_is_refused() {
+        let actual = arrow_array58::RecordBatch::try_from_iter([(
+            "flag",
+            Arc::new(arrow_array58::BooleanArray::from(vec![true])) as arrow_array58::ArrayRef,
+        )])
+        .unwrap();
+        let expected = arrow::array::RecordBatch::try_from_iter([(
+            "flag",
+            Arc::new(arrow::array::BooleanArray::from(vec![true])) as arrow::array::ArrayRef,
+        )])
+        .unwrap();
+        let error = compare(&[actual], &expected).unwrap_err();
+        assert_eq!(error.to_string(), "unsupported reference physical type");
+    }
 
     #[test]
     fn output_uri_rejects_escaping_without_creating_paths() {

@@ -570,12 +570,7 @@ mod tests {
             "<abbr>x</abbr><a href='https://agent.example.test/doc?id=1&amp;v=2'>Docket \n 12</a>\
              <a name=top>no link</a><a\thref=https://agent.example.test/two>Two",
         );
-        assert_eq!(
-            links.len(),
-            2,
-            "{:?}",
-            links.iter().map(|l| &l.url).collect::<Vec<_>>()
-        );
+        assert_eq!(links.len(), 2);
         assert_eq!(links[0].url, "https://agent.example.test/doc?id=1&v=2");
         assert_eq!(links[0].label, "Docket 12");
         assert_eq!(links[1].url, "https://agent.example.test/two");

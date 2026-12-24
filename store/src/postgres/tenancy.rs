@@ -1005,7 +1005,7 @@ async fn brand_key_exists_on(
 }
 
 pub async fn brands_for_firm(firm_id: Uuid) -> Result<Vec<brands::Brand>, TenancyError> {
-    brand_list("firm_id=$1", Some(firm_id)).await
+    brand_list(BrandScope::Firm(firm_id)).await
 }
 
 pub async fn create_brand(
@@ -1338,11 +1338,11 @@ async fn authorize_brand_edit(
 }
 
 pub async fn system_brands() -> Result<Vec<brands::Brand>, TenancyError> {
-    brand_list("firm_id IS NULL", None).await
+    brand_list(BrandScope::Vacant).await
 }
 
 pub async fn all_firm_brands() -> Result<Vec<brands::Brand>, TenancyError> {
-    brand_list("firm_id IS NOT NULL", None).await
+    brand_list(BrandScope::Seated).await
 }
 
 pub async fn brand_for_actor(
@@ -1386,16 +1386,18 @@ pub async fn visible_brands_for_actor(
     Ok(brands)
 }
 
-async fn brand_list(
-    filter: &str,
-    firm_id: Option<Uuid>,
-) -> Result<Vec<brands::Brand>, TenancyError> {
+enum BrandScope {
+    Firm(Uuid),
+    Vacant,
+    Seated,
+}
+
+async fn brand_list(scope: BrandScope) -> Result<Vec<brands::Brand>, TenancyError> {
     let pg = db().await?;
-    let rows = match (filter, firm_id) {
-        ("firm_id=$1", Some(id)) => sqlx::query("SELECT id,name,brand_key,firm_id,primary_color,accent_color,typeface,is_law_firm,legal_entity,logo_object_key,logo_content_type,font_family,font_object_key,font_licence,website_url,inserted_at,updated_at FROM brand WHERE firm_id=$1 ORDER BY name,id").bind(id).fetch_all(pg.pool()).await?,
-        ("firm_id IS NULL", None) => sqlx::query("SELECT id,name,brand_key,firm_id,primary_color,accent_color,typeface,is_law_firm,legal_entity,logo_object_key,logo_content_type,font_family,font_object_key,font_licence,website_url,inserted_at,updated_at FROM brand WHERE firm_id IS NULL ORDER BY name,id").fetch_all(pg.pool()).await?,
-        ("firm_id IS NOT NULL", None) => sqlx::query("SELECT id,name,brand_key,firm_id,primary_color,accent_color,typeface,is_law_firm,legal_entity,logo_object_key,logo_content_type,font_family,font_object_key,font_licence,website_url,inserted_at,updated_at FROM brand WHERE firm_id IS NOT NULL ORDER BY name,id").fetch_all(pg.pool()).await?,
-        _ => return Err(TenancyError::Configuration),
+    let rows = match scope {
+        BrandScope::Firm(id) => sqlx::query("SELECT id,name,brand_key,firm_id,primary_color,accent_color,typeface,is_law_firm,legal_entity,logo_object_key,logo_content_type,font_family,font_object_key,font_licence,website_url,inserted_at,updated_at FROM brand WHERE firm_id=$1 ORDER BY name,id").bind(id).fetch_all(pg.pool()).await?,
+        BrandScope::Vacant => sqlx::query("SELECT id,name,brand_key,firm_id,primary_color,accent_color,typeface,is_law_firm,legal_entity,logo_object_key,logo_content_type,font_family,font_object_key,font_licence,website_url,inserted_at,updated_at FROM brand WHERE firm_id IS NULL ORDER BY name,id").fetch_all(pg.pool()).await?,
+        BrandScope::Seated => sqlx::query("SELECT id,name,brand_key,firm_id,primary_color,accent_color,typeface,is_law_firm,legal_entity,logo_object_key,logo_content_type,font_family,font_object_key,font_licence,website_url,inserted_at,updated_at FROM brand WHERE firm_id IS NOT NULL ORDER BY name,id").fetch_all(pg.pool()).await?,
     };
     rows.iter().map(brand).collect()
 }

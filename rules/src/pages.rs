@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dashboard::{Lens, Section};
+use crate::dashboard::{skeleton, Lens, Section, Skeleton};
 use crate::kind::Kind;
 use crate::{line_byte_range, SourceFile, Violation};
 
@@ -171,6 +171,8 @@ pub fn is_valid_slug(slug: &str) -> bool {
 pub struct DeclaredPage {
     pub slug: String,
     pub kind: Kind,
+    /// The sections `kind` requires, permits, and keeps to the lawyer lens.
+    pub skeleton: Skeleton,
     /// `None` when the entry has no `lenses:` mapping (D004 reports it);
     /// otherwise each lens key and its section names as written.
     pub lenses: Option<Vec<(String, Vec<String>)>>,
@@ -279,9 +281,9 @@ pub fn declared_pages(contents: &str) -> Vec<DeclaredPage> {
         let Some(entry) = item.as_mapping() else {
             continue;
         };
-        let Some(kind) = text(entry, "kind")
+        let Some((kind, skeleton)) = text(entry, "kind")
             .and_then(|k| Kind::parse(&k))
-            .filter(|k| k.is_dashboard())
+            .and_then(|kind| Some((kind, skeleton(kind)?)))
         else {
             continue;
         };
@@ -290,6 +292,7 @@ pub fn declared_pages(contents: &str) -> Vec<DeclaredPage> {
         out.push(DeclaredPage {
             slug: text(entry, "slug").unwrap_or_default(),
             kind,
+            skeleton,
             lenses: lenses_of(entry),
             line,
             end_line,
@@ -664,6 +667,9 @@ lenses:\n      lawyer: [whatsapp_timeline, boundary_note, provenance_statement]\
         assert_eq!(pages[0].line_of(VALID, "key_dates_strip"), 8);
         // A name outside the entry falls back to the entry's first line.
         assert_eq!(pages[0].line_of(VALID, "engagement_letter"), 3);
+
+        let spaced = VALID.replacen("  - slug: engagement", "\n  - slug: engagement", 1);
+        assert_eq!(declared_pages(&spaced)[1].line, 10);
     }
 
     #[test]
@@ -812,5 +818,24 @@ lenses:\n      1: [deadline_board]\n      lawyer: [deadline_board]\n";
     fn an_entry_that_is_not_a_map_declares_no_page() {
         assert!(declared_pages("version: 1\npages:\n  - timeline\n").is_empty());
         assert!(declared_pages("version: 1\n\"pages\":\n  - timeline\n").is_empty());
+    }
+
+    #[test]
+    fn a_page_ends_where_the_next_top_level_key_starts() {
+        let manifest =
+            "pages:\n  - slug: engagement\n    kind: engagement_billing_records\nversion: 1\n";
+        let pages = declared_pages(manifest);
+        assert_eq!((pages[0].line, pages[0].end_line), (2, 4));
+        assert!(declared_pages("version: 1\n").is_empty());
+    }
+
+    #[test]
+    fn a_quoted_pages_key_still_yields_its_mapping_entries() {
+        let pages = declared_pages(
+            "\"pages\":\n  - just text\n  - slug: engagement\n    kind: engagement_billing_records\n",
+        );
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].slug, "engagement");
+        assert_eq!((pages[0].line, pages[0].end_line), (1, 5));
     }
 }

@@ -329,6 +329,28 @@ fn complete_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refused save redirects back with its reason; a plain visit, or a blank reason, shows none.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_page_shows_why_a_save_was_refused() {
+        for (query, shown) in [
+            ("error=Choose+a+person", Some("Choose a person")),
+            ("error=", None),
+        ] {
+            let view = crate::workspace_agenda::server_harness::serve(
+                crate::people::ViewerRole::Lawyer,
+                None,
+                query,
+                store::application_store::ApplicationStore::uninitialized(),
+                get_client_intake(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(view.error.as_deref(), shown);
+            assert!(view.firm_view);
+        }
+    }
     use crate::components::form::{assert_forms_accessible, rendered_form};
 
     fn step(answer_type: &str, prior: &str, country_options: &[&str]) -> ClientIntakeView {

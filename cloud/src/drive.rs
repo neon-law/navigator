@@ -387,18 +387,22 @@ impl GoogleDrive {
             .token_source(&[DRIVE_SCOPE])
             .await
             .map_err(|_| DriveError::Authentication)?;
-        let drive = Self {
+        Self {
             projects_root_folder_id: config.projects_root_folder_id,
             ..Self::from_parts(config.projects_drive_id, token_source, DRIVE_BASE_URL)
-        };
-        if drive.projects_root_folder_id != drive.projects_drive_id
-            && !drive
-                .is_ingest_folder(&drive.projects_root_folder_id)
-                .await?
+        }
+        .inside_its_boundary()
+        .await
+    }
+
+    /// Refuse a Projects root that is not a live folder of the configured shared drive.
+    async fn inside_its_boundary(self) -> Result<Self, DriveError> {
+        if self.projects_root_folder_id != self.projects_drive_id
+            && !self.is_ingest_folder(&self.projects_root_folder_id).await?
         {
             return Err(DriveError::TreeBoundary);
         }
-        Ok(drive)
+        Ok(self)
     }
 
     /// Construct from `NAVIGATOR_DRIVE_NEON_LAW_*` when a deployment has
@@ -1905,6 +1909,7 @@ mod tests {
         DriveRole, DriveService, DriveWorkspace, DriveWorkspaceConfig, FakeDrive, GoogleDrive,
         FOLDER_MIME_TYPE, MAX_DRIVE_DOWNLOAD_BYTES, MAX_IMPORT_FILE_LIST,
     };
+    use crate::test_http::lookup;
     use async_trait::async_trait;
     use wiremock::matchers::{body_json, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -2223,17 +2228,24 @@ mod tests {
     #[test]
     fn a_deployment_reads_its_projects_folder_or_falls_back_to_its_drive() {
         let coordinates = |deployment: Option<&'static str>, folder: Option<&'static str>| {
-            let config =
-                DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, move |key| match key {
-                    "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID" => Some("projects-drive".into()),
-                    "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER" => Some("drive@example.com".into()),
-                    "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT" => Some("robot@example.com".into()),
-                    crate::workspace::NAVIGATOR_GCP_PROJECT_ID => deployment.map(str::to_owned),
-                    crate::workspace::NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID => {
-                        folder.map(str::to_owned)
-                    }
-                    _ => None,
-                });
+            let mut pairs = vec![
+                (
+                    "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID",
+                    "projects-drive",
+                ),
+                (
+                    "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER",
+                    "drive@example.com",
+                ),
+                (
+                    "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT",
+                    "robot@example.com",
+                ),
+            ];
+            pairs.extend(deployment.map(|id| (crate::workspace::NAVIGATOR_GCP_PROJECT_ID, id)));
+            let folder_key = crate::workspace::NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID;
+            pairs.extend(folder.map(|id| (folder_key, id)));
+            let config = DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, lookup(&pairs));
             config.unwrap().projects_root_folder_id
         };
         assert_eq!(coordinates(None, Some("folder")), "projects-drive");
@@ -2241,6 +2253,9 @@ mod tests {
         for unset in [None, Some(" ")] {
             assert_eq!(coordinates(Some("sample"), unset), "projects-drive");
         }
+        let empty = lookup(&[]);
+        let missing = DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, empty);
+        assert!(matches!(missing, Err(DriveError::MissingConfig(_))));
     }
 
     #[tokio::test]
@@ -3445,6 +3460,19 @@ mod tests {
         .await;
         std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
         assert!(drive.is_ok_and(|drive| drive.projects_root_folder_id == "drive-1"));
+    }
+
+    /// A Projects root the shared drive does not hold is refused before the client is used.
+    #[tokio::test]
+    async fn a_projects_root_outside_the_shared_drive_is_refused() {
+        let server = MockServer::start().await;
+        let token = Arc::new(StaticToken);
+        let mut drive = GoogleDrive::from_parts("drive-1".into(), token, &server.uri());
+        drive.projects_root_folder_id = "folder-elsewhere".into();
+        assert!(matches!(
+            drive.inside_its_boundary().await,
+            Err(DriveError::TreeBoundary)
+        ));
     }
 
     #[tokio::test]

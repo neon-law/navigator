@@ -39,7 +39,7 @@ impl Failure {
         let message = serde_json::from_slice::<serde_json::Value>(&answer.unwrap_or_default())
             .ok()
             .and_then(|value| value["error"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| UNWRITTEN.into());
+            .unwrap_or(UNWRITTEN.into());
         Self { status, message }
     }
 
@@ -81,11 +81,7 @@ pub(crate) fn register(
         let store = store.clone();
         let kms = kms.clone();
         async move {
-            let pg = store
-                .postgres()
-                .await
-                .map_err(|_| Failure::database_unavailable())?;
-            store::postgres::PostgresDb::with_application_db(pg, async {
+            let dispatched = async {
                 let submitted = dbos::step_with("submit-to-stripe", retries(), || {
                     let store = store.clone();
                     let kms = kms.clone();
@@ -119,9 +115,14 @@ pub(crate) fn register(
                     .await?;
                 }
                 Ok(())
-            })
-            .await
-            .map_err(|_| Failure::database_unavailable())?
+            };
+            let admitted = async {
+                let pg = store.postgres().await?;
+                store::postgres::PostgresDb::with_application_db(pg, dispatched).await
+            };
+            admitted
+                .await
+                .map_err(|_| Failure::database_unavailable())?
         }
     })
 }
@@ -262,10 +263,11 @@ mod tests {
 
     #[test]
     fn an_unavailable_database_is_a_retryable_service_failure() {
-        let dbos::Error::Application(failure) = Failure::database_unavailable() else {
-            panic!("an application failure");
-        };
-        assert_eq!(failure.status, 503);
+        let unavailable = Failure::database_unavailable();
+        assert!(
+            matches!(&unavailable, dbos::Error::Application(failure) if failure.status == 503),
+            "{unavailable:?}"
+        );
         let unknown = Failure {
             status: 42,
             message: "no such status".into(),

@@ -402,8 +402,7 @@ pub(crate) async fn run_approved(
     )
     .await
     {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(done) => crate::commands::passed(done),
         Err(error) => {
             println!(
                 "{}",
@@ -478,8 +477,8 @@ async fn bump_approved(
     }
     if !dry_run && std::io::stdin().is_terminal() {
         crate::projects::workspace_sessions::renew(
-            fleet.site_sessions.keys().map(String::as_str),
-            login_needed,
+            fleet.site_sessions.keys().map(String::as_str).collect(),
+            &login_needed,
         )
         .await?;
     }
@@ -895,6 +894,10 @@ async fn pre_rollout_archives<'a>(
     archives
 }
 
+fn every_status<K>(rows: &BTreeMap<K, Value>, status: &str) -> bool {
+    rows.values().all(|row| row["status"] == status)
+}
+
 async fn readiness(
     fleet: &Fleet,
     tag: &str,
@@ -933,14 +936,15 @@ async fn readiness(
         projects.insert(name, row);
     }
     let registries = check_registries(fleet, tag, registries).await;
-    if let Some(row) = fleet
+    let staging = fleet
         .staging
         .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| projects.get_mut(name))
-    {
-        verify_preview_archive(row, &registries, tag, upstream).await;
-    }
+        .expect("Fleet has named checkouts")
+        .to_string_lossy();
+    let row = projects
+        .get_mut(&staging)
+        .expect("invariant: the loop above files staging's row");
+    verify_preview_archive(row, &registries, tag, upstream).await;
     let archives = pre_rollout_archives(fleet, tag, rollout_id, sessions).await;
     let mut workspace_holds = Vec::new();
     let mut workspace_pending = Vec::new();
@@ -959,14 +963,21 @@ async fn readiness(
         }
     }
     let release_matches = crate::cli_version() == tag;
+    let ready = [
+        workspace_holds.is_empty(),
+        release_matches,
+        sessions.values().all(|row| row.get("login").is_none()),
+        forgejo_sessions
+            .values()
+            .all(|row| row.get("fix").is_none()),
+        every_status(&projects, "ready"),
+        every_status(&registries, "available"),
+        every_status(&archives, "verified"),
+    ];
     let mut plan = json!({"release":tag,"installed_release":crate::cli_version(),
         "rollout_id":rollout_id,"projects":projects,"archive_receipts":archives,"registries":registries,
         "workspace_holds":workspace_holds,"workspace_pending":workspace_pending,
-        "ready":workspace_holds.is_empty() && release_matches && sessions.values().all(|row| row.get("login").is_none())
-            && forgejo_sessions.values().all(|row| row.get("fix").is_none())
-            && projects.values().all(|row| row["status"] == "ready")
-            && registries.values().all(|row| row["status"] == "available")
-            && archives.values().all(|row| row["status"] == "verified")});
+        "ready":ready == [true; 7]});
     plan["session_holds"] = json!(sessions
         .iter()
         .filter_map(|(host, report)| report["login"].as_str().map(|reason| (*host, reason)))
@@ -1128,12 +1139,8 @@ async fn project_readiness(
                 if !report.errors.is_empty() || !report.fixes.is_empty() {
                     holds.push("live document pointers require review".into());
                 }
-                report
-                    .errors
-                    .sort_by(|a, b| (&a.location, &a.message).cmp(&(&b.location, &b.message)));
-                report
-                    .fixes
-                    .sort_by(|a, b| (&a.path, &a.action).cmp(&(&b.path, &b.action)));
+                report.errors.sort();
+                report.fixes.sort();
                 row["documents"] =
                     json!({"revision":sha,"errors":report.errors,"changes":report.fixes});
             }
@@ -2668,7 +2675,10 @@ pub(super) mod tests {
         let unreadable = root.join("unreadable");
         fs::create_dir(&unreadable)?;
         let mut fleet = bare_fleet(&root);
-        fleet.projects = BTreeMap::from([("unreadable".to_owned(), unreadable)]);
+        fleet.projects = BTreeMap::from([
+            ("unreadable".to_owned(), unreadable),
+            ("nameless".to_owned(), PathBuf::from("/")),
+        ]);
         fleet.forgejo_sessions = BTreeMap::from([(
             forge.uri(),
             BTreeSet::from(["canary".to_owned(), "unreadable".to_owned()]),
@@ -2692,6 +2702,12 @@ pub(super) mod tests {
         assert!(row["holds"][0]
             .as_str()
             .is_some_and(|hold| hold.starts_with("staging release archive:")));
+
+        let mut row = held_row();
+        let verified = super::super::tests::loopback();
+        verify_preview_archive(&mut row, &available, "26.12.3", verified).await;
+        assert_eq!(row["release_archive_sha256"], "a".repeat(64));
+        assert_eq!(row["status"], "ready");
 
         let mut row = held_row();
         let missing = BTreeMap::from([(forge.to_owned(), json!({"status":"held"}))]);
@@ -2790,6 +2806,10 @@ pub(super) mod tests {
         fleet(&root)?;
         let _login = sessions_for(&["https://www.neonlaw.com"], 7_200).await;
         assert!(!bump(&root, "26.12.3", false, false, &[], None, ROLLOUT).await?);
+        assert_eq!(
+            run(&root, "26.12.3", false, false, &[], None, None).await,
+            ExitCode::FAILURE
+        );
         Ok(())
     }
 
@@ -2988,7 +3008,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_preview_of_the_installed_release_holds_an_unreadable_staging_checkout() {
         let temp = tempfile::tempdir().unwrap();
-        let fleet = bare_fleet(temp.path());
+        let mut fleet = bare_fleet(temp.path());
         let tag = crate::cli_version();
         let none = BTreeMap::new();
         let plan = readiness(&fleet, tag, ROLLOUT, &none, &none, Upstream::default()).await;
@@ -3000,6 +3020,18 @@ pub(super) mod tests {
             .is_some_and(|hold| hold.contains("read navigator.yaml")));
         assert_eq!(plan["workspace_holds"], json!([]));
         assert!(plan["id"].as_str().is_some_and(|id| id.len() == 64));
+
+        // A workspace whose skill moves cannot be read is held for its cause.
+        fs::create_dir_all(temp.path().join(".agents/skills")).unwrap();
+        fs::write(
+            temp.path().join(".agents/skills/.navigator-moves.json"),
+            "{",
+        )
+        .unwrap();
+        let selected = BTreeSet::from(["sample".to_owned()]);
+        fleet.hosts = BTreeMap::from([("http://127.0.0.1:9".to_owned(), selected)]);
+        let plan = readiness(&fleet, tag, ROLLOUT, &none, &none, Upstream::default()).await;
+        assert_ne!(plan["workspace_holds"], json!([]));
     }
 
     /// Before publishing, a forge credential that lapses within the push
@@ -3103,6 +3135,8 @@ pub(super) mod tests {
                 site.uri()
             )
         };
+        let audience = "/auth/ci/forgejo/audience";
+        crate::projects::test_login::answer(&site, "POST", audience, 204, json!(null)).await;
         let root = forge.checkout(
             "matter",
             &[
@@ -3387,6 +3421,62 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// A draft run opens each review as a draft and lists it apart from the
+    /// rows that need attention.
+    #[tokio::test]
+    async fn a_draft_run_lists_each_review_it_opened() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_draft_run_lists_each_review_it_opened"
+        )) {
+            return Ok(());
+        }
+        let tag = "26.12.3";
+        let project = pinned(tag).await;
+        let mut fleet = bare_fleet(project.root.parent().unwrap());
+        fleet.projects = BTreeMap::from([("matter".to_owned(), project.root.clone())]);
+        let home = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(home.path(), tag)?;
+        ledger.upstream = super::super::tests::loopback();
+        let mut attention = BTreeMap::new();
+        let (verified, drafts) = deliver(&fleet, tag, true, &ledger, &mut attention).await;
+        assert_eq!((verified, attention.len()), (0, 0), "{attention:?}");
+        assert_eq!(drafts[&"matter".to_owned()]["status"], "draft");
+        assert_eq!(project.forge.titles().len(), 1);
+        Ok(())
+    }
+
+    /// Staging that already carries the release opens no second review: the
+    /// one that landed it is verified in its place.
+    #[tokio::test]
+    async fn a_staging_project_already_on_the_release_is_verified_by_its_review() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_staging_project_already_on_the_release_is_verified_by_its_review"
+        )) {
+            return Ok(());
+        }
+        let tag = "26.12.3";
+        let topic = format!("release/{tag}");
+        let project = pinned(tag).await;
+        let head = git_text(&project.root, &["rev-parse", &topic])?;
+        project.forge.land(&topic, "Release");
+        git_text(&project.root, &["branch", "-D", &topic])?;
+        git_text(&project.forge.bare, &["branch", "-D", &topic])?;
+        git_text(&project.root, &["update-ref", &prepared_ref(tag), &head])?;
+        let mut fleet = bare_fleet(project.root.parent().unwrap());
+        fleet.staging.clone_from(&project.root);
+        let home = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(home.path(), tag)?;
+        ledger.upstream = super::super::tests::loopback();
+        assert_eq!(
+            verify_staging_delivery(&fleet, tag, false, &ledger).await?,
+            None
+        );
+        assert_eq!(project.forge.titles(), ["Release"]);
+        Ok(())
+    }
+
     /// A fleet over the staging Project `matter` alone, whose release already
     /// merged, with every credential a bump reads.
     async fn staged_fleet(tag: &str) -> Pinned {
@@ -3506,6 +3596,16 @@ pub(super) mod tests {
         assert!(bump_staged(&project, &root, true, "rollout-draft", upstream).await?);
         assert_eq!(project.forge.titles(), ["Release"]);
 
+        // Staging kept inside the workspace is synchronized with the fleet,
+        // and local work there stops the bump.
+        let inside = project.root.parent().unwrap();
+        let manifest = project.root.join(manifest::FILE);
+        let committed = fs::read_to_string(&manifest)?;
+        fs::write(&manifest, format!("{committed}  firm: sample\n"))?;
+        assert!(!bump_staged(&project, inside, false, "rollout-sync", upstream).await?);
+        assert!(fs::read_to_string(&manifest)?.ends_with("firm: sample\n"));
+        fs::write(&manifest, committed)?;
+
         // A preview over the same fleet waits for its Forgejo credential.
         let staging = Some(project.root.as_path());
         let ready = bump_approved(
@@ -3527,10 +3627,14 @@ pub(super) mod tests {
     /// whose checkout cannot synchronize keeps the rollout incomplete.
     #[tokio::test]
     async fn a_production_project_waits_for_its_receipt_and_its_checkout() -> Result<()> {
-        if crate::test_paths::run_in_subprocess(concat!(
-            module_path!(),
-            "::a_production_project_waits_for_its_receipt_and_its_checkout"
-        )) {
+        // At a terminal, current sessions are kept and nothing is asked.
+        if crate::test_paths::run_on_terminal(
+            concat!(
+                module_path!(),
+                "::a_production_project_waits_for_its_receipt_and_its_checkout"
+            ),
+            "",
+        ) {
             return Ok(());
         }
         let tag = crate::cli_version();

@@ -1080,8 +1080,7 @@ mod tests {
                 ("reimbursable", 1),
                 ("notwithstanding", 1),
             ] {
-                let found = crate::passage::occurrence_count(&pdf, word)
-                    .unwrap_or_else(|e| panic!("{format:?} counting `{word}`: {e}"));
+                let found = crate::passage::occurrence_count(&pdf, word).unwrap();
                 assert_eq!(
                     found, expected,
                     "{format:?} broke `{word}` across a line (found {found}, want {expected})"
@@ -1126,7 +1125,7 @@ mod tests {
         );
         let mut seen = Vec::new();
         for v in OutputFormat::FRONTMATTER_VALUES {
-            let format = OutputFormat::parse(v).unwrap_or_else(|| panic!("unparseable: {v}"));
+            let format = OutputFormat::parse(v).expect(v);
             assert_ne!(
                 format,
                 OutputFormat::Plain,
@@ -1134,8 +1133,7 @@ mod tests {
             );
             assert!(!seen.contains(&format), "`{v}` duplicates {format:?}");
             seen.push(format.clone());
-            super::render_document("# Clause\n\nBody.", format, &Letterhead::default())
-                .unwrap_or_else(|e| panic!("declarable `{v}` does not render: {e}"));
+            super::render_document("# Clause\n\nBody.", format, &Letterhead::default()).expect(v);
         }
     }
 
@@ -1970,5 +1968,19 @@ mod tests {
         let source = OutputFormat::Resume.document_source("## Experience\n\nCounsel.\n");
         assert!(!source.contains("#align(center)"), "{source}");
         assert!(source.contains("Experience"), "{source}");
+    }
+
+    #[test]
+    fn a_pleading_with_a_malformed_caption_is_refused_by_name() {
+        let error = super::render_document(
+            "```caption\nno separator here\n```\n\n# Motion\n",
+            OutputFormat::Pleading(crate::pleading::Variant::NumberedRailTrial),
+            &Letterhead::default(),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("is not `field: value`"),
+            "{error}"
+        );
     }
 }

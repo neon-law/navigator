@@ -103,6 +103,19 @@ struct JwksEntry {
     key: DecodingKey,
 }
 
+/// The claims of a token the key named by its header signed.
+fn signed_by_known_key(
+    token: &str,
+    keys: &[JwksEntry],
+    validation: &Validation,
+) -> Option<VerifiedBearer> {
+    let kid = decode_header(token).ok()?.kid?;
+    let entry = keys.iter().find(|entry| entry.kid == kid)?;
+    decode::<VerifiedBearer>(token, &entry.key, validation)
+        .ok()
+        .map(|verified| verified.claims)
+}
+
 struct AuthConfigInner {
     disabled: bool,
     verifier: Option<Verifier>,
@@ -313,14 +326,7 @@ impl AuthConfig {
             Verifier::Hs256 { key, validation } => decode::<VerifiedBearer>(token, key, validation)
                 .ok()
                 .map(|d| d.claims),
-            Verifier::Jwks { keys, validation } => {
-                let header = decode_header(token).ok()?;
-                let kid = header.kid?;
-                let entry = keys.iter().find(|e| e.kid == kid)?;
-                decode::<VerifiedBearer>(token, &entry.key, validation)
-                    .ok()
-                    .map(|d| d.claims)
-            }
+            Verifier::Jwks { keys, validation } => signed_by_known_key(token, keys, validation),
         }
         .filter(|bearer| {
             (0..=crate::session::now_unix_secs()).contains(&bearer.iat)

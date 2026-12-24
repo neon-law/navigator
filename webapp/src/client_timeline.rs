@@ -232,17 +232,13 @@ pub async fn load(
     let people = store::persons::find_by_ids(application_store, &people)
         .await
         .map_err(|e| error(&e))?;
-    let email = |id: uuid::Uuid| {
-        people
-            .iter()
-            .find(|person| person.id == id)
-            .map(|person| person.email.trim().to_ascii_lowercase())
-    };
-    let counterparties: Vec<(uuid::Uuid, String)> = counterparty_ids
+    let emails: std::collections::BTreeMap<uuid::Uuid, String> = people
         .iter()
-        .filter_map(|id| Some((*id, email(*id)?)))
+        .map(|person| (person.id, person.email.trim().to_ascii_lowercase()))
         .collect();
-    let invitee = client.and_then(email);
+    let mut counterparties: Vec<(uuid::Uuid, String)> = emails.clone().into_iter().collect();
+    counterparties.retain(|(id, _)| counterparty_ids.contains(id));
+    let invitee = client.and_then(|id| emails.get(&id).cloned());
     let pg = store::postgres::PostgresDb::application()
         .await
         .map_err(|e| error(&e))?;
@@ -310,6 +306,10 @@ mod tests {
                 store::test_support::seed_firm_with_new_brand(&db, "client-timeline").await;
             let project =
                 store::test_support::seed_project_on_firm(&db, Some(firm), "Timeline matter").await;
+            let opponent = store::test_support::dri_person(&db).await;
+            store::projects::add_participation(&db, project.id, opponent, "counterparty")
+                .await
+                .unwrap();
             let load = || super::load(&db, project.id, "acme", None);
             assert_eq!(load().await, Ok(Vec::new()));
             for table in [
@@ -324,6 +324,37 @@ mod tests {
                 store::test_support::restore_table(&pg, table).await;
                 assert!(refused.is_err(), "{table}");
             }
+            // `case` is a reserved word, so its rename is quoted here.
+            for (from, to) in [("\"case\"", "hidden_case"), ("hidden_case", "\"case\"")] {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "ALTER TABLE {from} RENAME TO {to}"
+                )))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                assert_eq!(load().await.is_err(), to == "hidden_case");
+            }
+            // A counterparty deleted meanwhile leaves the rest of the Timeline.
+            let gone = format!(
+                "SET session_replication_role = replica; DELETE FROM person WHERE id = '{opponent}'; \
+                 SET session_replication_role = DEFAULT"
+            );
+            let id = project.id;
+            let refused = store::faulty_postgres::refused_after_interleaving(
+                &pg,
+                "FROM person WHERE",
+                &gone,
+                &mut |db, _| {
+                    Box::pin(async move { super::load(&db, id, "acme", None).await.is_err() })
+                },
+            )
+            .await;
+            assert!(!refused);
+            let closing = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                Box::pin(async { load().await.is_err() })
+            })
+            .await;
+            assert!(closing.contains(&true));
         })
         .await;
     }
@@ -382,6 +413,11 @@ mod tests {
             );
             store::ics::events(&raw).remove(0)
         };
+        let mut wordless = message(None, "", Some("opposing_counsel"), "");
+        wordless.subject = None;
+        wordless.counterparty = None;
+        wordless.occurred_at = "2026-12-02T12:00:00-08:00".into();
+        let communications = [communications.as_slice(), &[wordless]].concat();
         let events = [
             calendar("a", "acme: Prep session", "client@example.test"),
             calendar("b", "acme: Strategy (firm only)", "lawyer@example.test"),
@@ -404,6 +440,7 @@ mod tests {
         assert_eq!(
             seen,
             [
+                ("2026-12-02", ClientTimelineKind::OtherSide, "Message"),
                 (
                     "2026-12-03",
                     ClientTimelineKind::OtherSide,

@@ -241,4 +241,21 @@ mod tests {
             std::process::ExitCode::FAILURE
         );
     }
+
+    #[tokio::test]
+    async fn the_catalog_a_site_returns_is_printed() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/assumptions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        assert_eq!(
+            run(FIRM, Some(base), AssumptionsCmd::Catalog).await,
+            std::process::ExitCode::SUCCESS
+        );
+    }
 }

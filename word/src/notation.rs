@@ -1457,4 +1457,26 @@ mod tests {
             |inline| matches!(inline, CanonicalInline::Text { text, .. } if text == "Sample prose.")
         ));
     }
+
+    #[test]
+    fn a_block_joins_a_parent_nested_below_another() {
+        let block = |anchor: &str| CanonicalBlock {
+            anchor: anchor.into(),
+            kind: CanonicalBlockKind::Paragraph,
+            text: anchor.into(),
+            outline: None,
+            manual_label: None,
+            inlines: Vec::new(),
+            children: Vec::new(),
+        };
+        let roots = super::nest(vec![
+            (None, block("root")),
+            (Some("root".into()), block("child")),
+            (Some("child".into()), block("grandchild")),
+            (Some("missing".into()), block("orphan")),
+        ]);
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[0].children[0].children[0].anchor, "grandchild");
+        assert_eq!(roots[1].anchor, "orphan");
+    }
 }

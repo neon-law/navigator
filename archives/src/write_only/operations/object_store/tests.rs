@@ -733,11 +733,32 @@ async fn sealed_probe_refuses_bad_manifests_foreign_receipts_and_incomplete_repl
     let saved = prepared(None).await.unwrap();
     let again = prepared(Some(&saved)).await.unwrap();
     assert_eq!(again.inventory_sha256, saved.inventory_sha256);
+    let repeated = prepared(None).await.unwrap();
+    assert_eq!(repeated.inventory_sha256, saved.inventory_sha256);
     assert_eq!(
         extractions.into_inner(),
         1,
-        "a receipt is not extracted again"
+        "neither a receipt nor its sealed request is extracted again"
     );
+    let never = || async { anyhow::bail!("a sealed request reads its own generation") };
+    let verified = crate::write_only::operations::verify::from_store(&source, &config, &saved);
+    assert_eq!(verified.await.unwrap().query_counts[0].rows, 1);
+    let replayed = prepare(&source, &config, "probe-request", None, never).await;
+    assert_eq!(replayed.unwrap().inventory_sha256, saved.inventory_sha256);
+
+    let prefix = "attempts/stray";
+    let root = super::settings(&config).unwrap().root();
+    let mut stray = probe().bundle_at(&root, prefix).await.unwrap();
+    crate::write_only::operations::bind_sources(&mut stray, &config);
+    stray.add(
+        format!("{prefix}/stray.json"),
+        b"{}".to_vec(),
+        "application/json",
+    );
+    let error = super::seal(&source, &config, stray, None)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("unreferenced object"), "{error}");
 
     let mut filesystem = saved.clone();
     filesystem.object_store = None;
@@ -1016,6 +1037,24 @@ async fn the_source_bucket_answers_absence_and_refuses_an_unreadable_or_repeated
     });
     std::fs::write(&config.credentials_file, external.to_string()).unwrap();
     assert!(connect(&config).await.is_ok());
+    // A request that names no capture reaches its source and is refused before any read.
+    let mut sealed = configured();
+    sealed.object_store = Some(config.clone());
+    let request = crate::write_only::operations::Request {
+        capture_id: None,
+        delivery_attempt: 0,
+        config_sha256: sealed.digest().unwrap(),
+        config: sealed,
+        reuse_local: None,
+    };
+    let target = |_: String| -> futures::future::BoxFuture<'static, _> {
+        Box::pin(async { anyhow::bail!("no destination is opened") })
+    };
+    let refused = super::execute(&request, &target).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("explicit capture identity"),
+        "{refused}"
+    );
     config.authentication = Authentication::GkeMetadata;
     config.credentials_file = PathBuf::new();
     std::env::set_var("GCE_METADATA_HOST", "127.0.0.1:1");

@@ -244,7 +244,7 @@ async fn gmail_draft_result_requires_the_current_personal_mailbox_owner() {
     use crate::session::SessionData;
     use store::persons::Role;
 
-    store::test_support::with_native_application_fixture(|db, _| async move {
+    store::test_support::with_native_application_fixture(|db, pg| async move {
         let fixture = archive_fixture(db.clone()).await;
         let target = &fixture.target;
         let scope = Scope {
@@ -291,6 +291,22 @@ async fn gmail_draft_result_requires_the_current_personal_mailbox_owner() {
         assert!(page.contains("https://mail.google.com/mail/u/"));
         assert!(page.contains("#drafts/draft-message"));
         assert!(page.contains("Open the unsent draft in Gmail"));
+
+        // A stored ID that is no Gmail ID never becomes a link.
+        sqlx::query("UPDATE inbox_draft_submission SET gmail_message_id='../draft'")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let unlinked = super::result(
+            State(fixture.state.clone()),
+            Some(Extension(owner.clone())),
+            Path((scope.conversation, scope.submission)),
+            Query(super::ResultQuery {
+                message: scope.message,
+            }),
+        )
+        .await;
+        assert_eq!(unlinked.status(), StatusCode::NOT_FOUND);
 
         persons::set_email_confirmed(&db, fixture.owner, false)
             .await
@@ -707,7 +723,7 @@ async fn gmail_draft_consent_asks_google_for_the_personal_mailbox_with_pkce() {
     use crate::session::SessionData;
     use store::persons::Role;
 
-    store::test_support::with_native_application_fixture(|db, _| async move {
+    store::test_support::with_native_application_fixture(|db, pg| async move {
         let fixture = archive_fixture(db).await;
         let target = &fixture.target;
         let conversation = target.conversation.id;
@@ -812,6 +828,16 @@ async fn gmail_draft_consent_asks_google_for_the_personal_mailbox_with_pkce() {
                 "/app/inbox/{conversation}/gmail/drafts/{}?message={source}",
                 scope.submission
             )
+        );
+        store::test_support::hide_table(&pg, "inbox_draft_submission").await;
+        let unrecorded = start(Uuid::now_v7(), Cookies::default()).await;
+        store::test_support::restore_table(&pg, "inbox_draft_submission").await;
+        assert_eq!(
+            location(&unrecorded),
+            location(&crate::inbox::redirect_error(
+                &super::inbox(conversation),
+                &super::DraftError::Record.to_string()
+            ))
         );
     })
     .await;
@@ -977,15 +1003,18 @@ async fn a_returned_consent_saves_one_draft_or_reports_why_it_did_not() {
         // The original changed while Google was asked for consent.
         let edited = consent();
         submissions::begin(edited.scope(), "Synthetic reply").await.unwrap();
-        sqlx::query("UPDATE message SET provider_message_id='replaced' WHERE id=$1")
-            .bind(edited.message)
-            .execute(pg.pool())
-            .await
-            .unwrap();
         let (_server, gmail) = gmail_server("owner@example.test").await;
-        let refused =
-            super::create_verified(&fixture.state, edited.scope(), target, &gmail).await;
-        assert!(matches!(refused, Err(super::DraftError::Original)));
+        for replacement in ["replaced", "another@example.test"] {
+            sqlx::query("UPDATE message SET provider_message_id=$2 WHERE id=$1")
+                .bind(edited.message)
+                .bind(replacement)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let refused =
+                super::create_verified(&fixture.state, edited.scope(), target, &gmail).await;
+            assert!(matches!(refused, Err(super::DraftError::Original)));
+        }
     })
     .await;
 }

@@ -612,7 +612,7 @@ async fn an_unreachable_issuer_or_unreadable_key_set_trusts_nothing() {
 async fn signing_keys_are_refused_until_the_issuer_serves_them_and_then_reused() {
     let client = reqwest::Client::new();
     let cache = AsyncMutex::new(None);
-    assert!(load_jwks("not an issuer", &client, &cache, true)
+    assert!(load_jwks("not an issuer", &client, &cache, None)
         .await
         .is_err());
 
@@ -636,14 +636,18 @@ async fn signing_keys_are_refused_until_the_issuer_serves_them_and_then_reused()
         drop(listener);
         socket.write_all(answer.as_bytes()).await.unwrap();
     });
-    assert!(load_jwks(&issuer, &client, &cache, true).await.is_err());
+    assert!(load_jwks(&issuer, &client, &cache, None).await.is_err());
     once.await.unwrap();
     assert!(cache.lock().await.is_none());
 
     let held: JwksDocument = serde_json::from_value(serde_json::json!({ "keys": [] })).unwrap();
     *cache.lock().await = Some((Instant::now(), held));
-    assert!(load_jwks(&issuer, &client, &cache, false).await.is_ok());
-    assert!(load_jwks(&issuer, &client, &cache, true).await.is_err());
+    assert!(
+        load_jwks(&issuer, &client, &cache, Some(std::time::Instant::now()))
+            .await
+            .is_ok()
+    );
+    assert!(load_jwks(&issuer, &client, &cache, None).await.is_err());
 
     let elsewhere = Url::parse("https://forge.example.test/elsewhere").unwrap();
     assert!(forgejo_root(&elsewhere).is_err());

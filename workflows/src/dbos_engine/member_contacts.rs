@@ -123,14 +123,10 @@ mod tests {
             let id = format!("{WORKFLOW}:{slot}");
             let stop = dbos::CancellationToken::new();
             let schedule = starter(stop.clone());
-            let handle = loop {
-                if let Ok(handle) =
-                    runtime.retrieve_workflow::<ContactSyncReport, super::SyncFailed>(&id)
-                {
-                    break handle;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            };
+            crate::dbos_engine::schedule_loop_tests::started(&runtime, &id).await;
+            let handle = runtime
+                .retrieve_workflow::<ContactSyncReport, super::SyncFailed>(&id)
+                .unwrap();
             assert!(handle.result().await.is_ok());
             stop.cancel();
             schedule.await.unwrap();
@@ -202,6 +198,39 @@ mod tests {
             assert_eq!(report.members, 2);
             assert_eq!(report.created, current);
             assert_eq!(books.contacts("closed@example.test").len(), current);
+        })
+        .await;
+    }
+
+    /// An executor that refuses the start is asked again within the minute.
+    #[tokio::test]
+    async fn a_refused_submission_keeps_the_schedule_waiting() {
+        store::test_support::with_postgres(async {
+            let runtime = dbos::DBOS::new(super::super::config(
+                "postgres://example.invalid/navigator",
+                "member-contacts-refused",
+            ));
+            let starter = register(
+                &runtime,
+                Context {
+                    pg: PostgresDb::application().await.unwrap(),
+                    books: Arc::new(FakeContactBooks::default()),
+                },
+            )
+            .unwrap();
+            let logs = crate::test_logs::capture();
+            let stop = dbos::CancellationToken::new();
+            let schedule = starter(stop.clone());
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while !logs.text().contains("Member Contacts submission failed") {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(!schedule.is_finished());
+            stop.cancel();
+            schedule.await.unwrap();
         })
         .await;
     }

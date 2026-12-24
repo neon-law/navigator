@@ -72,17 +72,21 @@ fn configured_router(lookup: impl Fn(&str) -> Option<String>) -> Option<Arc<dyn 
     let location = lookup("NAVIGATOR_CLAUDE_CHAT_LOCATION")
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| cloud::DEFAULT_CLAUDE_CHAT_LOCATION.to_owned());
-    let source =
+    let adapter =
         cloud::MetadataTokenSource::new(crate::contract_review::DEFAULT_METADATA_TOKEN_URL)
             .and_then(|source| cloud::ClaudeVertexAdapter::new(Arc::new(source)));
-    if let Ok(adapter) = source {
-        Some(Arc::new(crate::claude_router::ClaudeVertexRouter::new(
-            adapter, project, location, model,
-        )))
-    } else {
+    let adapter = usable(adapter)?;
+    Some(Arc::new(crate::claude_router::ClaudeVertexRouter::new(
+        adapter, project, location, model,
+    )))
+}
+
+/// The adapter, or none with an error in the log: Assistant Chat then stays off.
+fn usable<T, E>(adapter: Result<T, E>) -> Option<T> {
+    if adapter.is_err() {
         tracing::error!("Assistant Chat router could not be initialized");
-        None
     }
+    adapter.ok()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -330,31 +334,8 @@ async fn answer(
     meter.record_totals(&span, started.elapsed());
     let (text, usage, mut turns) = match outcome {
         Ok(outcome) => {
-            let mut usage = outcome.call_usage.into_iter();
-            let added = outcome
-                .history
-                .into_iter()
-                .skip(history_len)
-                .filter_map(|step| match step {
-                    Turn::Call(call) => Some(turn(
-                        person,
-                        TurnKind::ToolCall,
-                        call.arguments.to_string(),
-                        Some(call.tool_name),
-                        usage.next().unwrap_or_default(),
-                    )),
-                    Turn::Result {
-                        tool_name, content, ..
-                    } => Some(turn(
-                        person,
-                        TurnKind::ToolResult,
-                        content.to_string(),
-                        Some(tool_name),
-                        TokenUsage::default(),
-                    )),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
+            let added = outcome.history.into_iter().skip(history_len);
+            let added = tool_turns(person, added, outcome.call_usage);
             (outcome.text, outcome.reply_usage, added)
         }
         Err(ToolLoopError::Router(RouterError::NotConfigured)) => {
@@ -376,6 +357,36 @@ async fn answer(
     };
     turns.push(turn(person, TurnKind::Reply, text, None, usage));
     turns
+}
+
+/// The tool calls and results of one exchange, as turns to store. The prompt and earlier replies are stored already.
+fn tool_turns(
+    person: Uuid,
+    exchange: impl Iterator<Item = Turn>,
+    call_usage: Vec<TokenUsage>,
+) -> Vec<NewTurn> {
+    let mut usage = call_usage.into_iter();
+    exchange
+        .filter_map(|step| match step {
+            Turn::Call(call) => Some(turn(
+                person,
+                TurnKind::ToolCall,
+                call.arguments.to_string(),
+                Some(call.tool_name),
+                usage.next().unwrap_or_default(),
+            )),
+            Turn::Result {
+                tool_name, content, ..
+            } => Some(turn(
+                person,
+                TurnKind::ToolResult,
+                content.to_string(),
+                Some(tool_name),
+                TokenUsage::default(),
+            )),
+            Turn::User(_) | Turn::Assistant(_) => None,
+        })
+        .collect()
 }
 
 /// One provider exchange's span; [`MeteredRouter::record_totals`] fills the measured fields.
@@ -469,6 +480,15 @@ mod tests {
     }
 
     #[test]
+    fn a_router_that_cannot_start_turns_chat_off_and_says_so() {
+        let log = crate::test_tracing::capture_text();
+        assert_eq!(usable(Ok::<_, ()>(())), Some(()));
+        assert_eq!(log.text(), "");
+        assert_eq!(usable::<(), _>(Err(())), None);
+        assert!(log.text().contains("router could not be initialized"));
+    }
+
+    #[test]
     fn a_missing_chat_is_not_found_and_a_storage_failure_names_no_detail() {
         assert_eq!(
             ChatError::NotFound.into_response().status(),
@@ -486,8 +506,29 @@ mod tests {
         }
     }
 
-    /// Answers every step with one fixed outcome.
-    struct Fixed(fn() -> Result<crate::agent_router::Step, RouterError>);
+    #[test]
+    fn only_tool_calls_and_results_are_stored_from_an_exchange() {
+        let call =
+            crate::agent_router::RoutedCall::named("glossary_show", json!({"term": "Matter"}));
+        let [asked, answered] = Turn::exchange(call, json!({"title": "Matter"}));
+        let stored = [Turn::User("What is a Matter?".into()), asked, answered];
+        let measured = TokenUsage {
+            input: Some(23),
+            ..TokenUsage::default()
+        };
+        let turns = tool_turns(Uuid::now_v7(), stored.into_iter(), vec![measured]);
+        assert_eq!(turns.len(), 2);
+        assert!(matches!(turns[0].kind, TurnKind::ToolCall));
+        assert_eq!(turns[0].input_tokens, Some(23));
+        assert!(matches!(turns[1].kind, TurnKind::ToolResult));
+        assert!(turns[1].content.contains("Matter"));
+    }
+
+    /// Answers every step with one fixed outcome and the output tokens it used.
+    struct Fixed(
+        fn() -> Result<crate::agent_router::Step, RouterError>,
+        Option<u64>,
+    );
 
     #[async_trait::async_trait]
     impl AgentRouter for Fixed {
@@ -506,6 +547,19 @@ mod tests {
             _: &[Value],
         ) -> Result<crate::agent_router::Step, RouterError> {
             self.0()
+        }
+
+        async fn measured_step(
+            &self,
+            history: &[Turn],
+            tools: &[Value],
+        ) -> Result<(crate::agent_router::Step, TokenUsage), RouterError> {
+            let usage = TokenUsage {
+                input: self.1,
+                output: self.1,
+                ..TokenUsage::default()
+            };
+            Ok((self.next_step(history, tools).await?, usage))
         }
     }
 
@@ -529,12 +583,14 @@ mod tests {
             };
             let outage = || Err(RouterError::Transport("synthetic outage".into()));
             let blank = || Ok(crate::agent_router::Step::Done("  ".into()));
-            for (outcome, expected) in [
-                (outage as fn() -> _, COMPLETION_FAILED),
-                (blank, COMPLETION_FAILED),
-                (|| Err(RouterError::NotConfigured), UNCONFIGURED),
+            for (outcome, used, expected) in [
+                (outage as fn() -> _, None, COMPLETION_FAILED),
+                (blank, Some(7), COMPLETION_FAILED),
+                // An answer whose cost is unknown is withheld.
+                (blank, None, COMPLETION_FAILED),
+                (|| Err(RouterError::NotConfigured), None, UNCONFIGURED),
             ] {
-                let router: Arc<dyn AgentRouter> = Arc::new(Fixed(outcome));
+                let router: Arc<dyn AgentRouter> = Arc::new(Fixed(outcome, used));
                 let state = ChatState {
                     router: router.clone(),
                     mcp: mcp.clone(),

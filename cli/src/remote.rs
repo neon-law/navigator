@@ -388,7 +388,7 @@ pub async fn import_records(
     let mut counts = SeedCounts::default();
     let mut committed = 0usize;
     for chunk in records.chunks(SEED_CHUNK_RECORDS) {
-        let yaml = seed_document(lookup_fields, chunk)?;
+        let yaml = seed_document(lookup_fields, chunk);
         let (chunk_counts, _) =
             send_chunk(&session, model, &yaml, chunk.len(), SeedOptions::default())
                 .await
@@ -402,12 +402,17 @@ pub async fn import_records(
 fn seed_document<F: serde::Serialize, R: serde::Serialize>(
     lookup_fields: &[F],
     records: &[R],
-) -> Result<String> {
-    serde_yaml::to_string(&serde_json::json!({
-        "lookup_fields": lookup_fields,
-        "records": records,
-    }))
-    .context("encode seed document")
+) -> String {
+    #[derive(serde::Serialize)]
+    struct Document<'a, F, R> {
+        lookup_fields: &'a [F],
+        records: &'a [R],
+    }
+    serde_yaml::to_string(&Document {
+        lookup_fields,
+        records,
+    })
+    .expect("invariant: parsed YAML and JSON values serialize as YAML")
 }
 
 /// The `lookup_fields` and `records` of a seed document, when it has that
@@ -439,8 +444,7 @@ async fn post_seed(
     let total = records.len();
     let mut committed = 0usize;
     for chunk in records.chunks(SEED_CHUNK_RECORDS) {
-        let document = seed_document(&lookup_fields, chunk)
-            .map_err(|error| SeedFailure { committed, error })?;
+        let document = seed_document(&lookup_fields, chunk);
         let (_, body) = send_chunk(session, model, &document, chunk.len(), options)
             .await
             .map_err(|failure| {
@@ -589,7 +593,7 @@ pub(crate) async fn import_person_phone(
         "email": email,
         "phones": [{ "number": number, "label": label }],
     });
-    let yaml = seed_document(&["email"], &[record])?;
+    let yaml = seed_document(&["email"], &[record]);
     let (counts, _) = send_chunk(
         session,
         "person",
@@ -1564,6 +1568,24 @@ pub fn authenticated_client_builder(base: &str) -> Result<reqwest::ClientBuilder
         .redirect(reqwest::redirect::Policy::none()))
 }
 
+/// `base` with `segments` appended to its path, each one escaped.
+pub(crate) fn url_below<'a>(
+    base: &reqwest::Url,
+    segments: impl IntoIterator<Item = &'a str>,
+) -> Result<reqwest::Url> {
+    let mut url = base.clone();
+    url.path_segments_mut()
+        .map_err(|()| anyhow!("{base} cannot accept path segments"))?
+        .pop_if_empty()
+        .extend(segments);
+    Ok(url)
+}
+
+/// The client [`authenticated_client_builder`] configures, with no further option.
+pub(crate) fn authenticated_client(base: &str) -> Result<reqwest::Client> {
+    Ok(authenticated_client_builder(base)?.build()?)
+}
+
 /// Send `request`. A write ingress requires an explicit length even when the
 /// caller sends no body, so every bodiless or empty-bodied write declares
 /// `Content-Length: 0`.
@@ -1676,7 +1698,7 @@ impl DocumentClient {
         project_id: Uuid,
         project_code: String,
     ) -> Result<Self> {
-        let client = authenticated_client_builder(&base)?.build()?;
+        let client = authenticated_client(&base)?;
         Ok(Self {
             base,
             token,
@@ -3187,15 +3209,18 @@ pub async fn document_upload_directory(
         transcript_quality,
         execution,
         folder,
-        &|base| {
-            async move {
-                eprintln!("Session expired; pausing the batch for sign-in once.");
-                resumes_after(crate::login::run_login(&base, false).await)
-            }
-            .boxed()
-        },
+        &pause_for_sign_in,
     )
     .await
+}
+
+/// Renew an expired session once in the middle of a batch.
+fn pause_for_sign_in(base: String) -> BoxFuture<'static, Result<()>> {
+    async move {
+        eprintln!("Session expired; pausing the batch for sign-in once.");
+        resumes_after(crate::login::run_login(&base, false).await)
+    }
+    .boxed()
 }
 
 fn resumes_after(sign_in: ExitCode) -> Result<()> {
@@ -4335,12 +4360,7 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
         .with_context(|| format!("move {source} to {target_relative}"))
     {
         if moved_bytes {
-            rename_local_file(&target_bytes, &source_bytes).with_context(|| {
-                format!(
-                    "restore {} after the pointer could not move: {error:#}",
-                    source_bytes.display()
-                )
-            })?;
+            put_back(&target_bytes, &source_bytes, &error)?;
         }
         return Err(error);
     }
@@ -4360,11 +4380,19 @@ fn rename_checkout_pointer(
 ) -> Result<()> {
     rename_local_file(source, target)?;
     if let Some(Err(error)) = rewritten.map(|file| file.persist(target)) {
-        rename_local_file(target, source)
-            .with_context(|| format!("restore the pointer after folder update failed: {error}"))?;
-        return Err(error.into());
+        let error = error.into();
+        put_back(target, source, &error)?;
+        return Err(error);
     }
     Ok(())
+}
+
+/// Undo one half of a move whose other half failed with `cause`.
+fn put_back(moved: &Path, origin: &Path, cause: &anyhow::Error) -> Result<()> {
+    rename_local_file(moved, origin).with_context(|| {
+        let origin = origin.display();
+        format!("restore {origin} after the pointer could not move: {cause:#}")
+    })
 }
 
 /// `navigator site document repair <asset_id> --project <code>`
@@ -4712,7 +4740,7 @@ async fn delete_pitch(
         .find_map(|(id, code)| (code == project_code).then_some(id))
         .ok_or_else(|| anyhow!("no visible matter with code `{project_code}`"))?;
     let url = format!("{base}/app/api/projects/{id}/pitch-deletion");
-    let client = authenticated_client_builder(&base)?.build()?;
+    let client = authenticated_client(&base)?;
     let body = send_for_body(
         client.get(&url),
         &token,
@@ -5593,7 +5621,7 @@ pub async fn notation_create_on_project(
         let saved = answers_from.map(crate::answers_file::load_answers_file).transpose()?;
         let (base, token) = resolve(host)?;
         let project_id = crate::projects::surfaces::resolve_project_id(&base, &token, project_code).await?;
-        let client = authenticated_client_builder(&base)?.build()?;
+        let client = authenticated_client(&base)?;
         let response = client
             .post(format!("{base}/app/api/projects/{project_id}/notations"))
             .bearer_auth(&token)
@@ -5687,7 +5715,7 @@ pub(crate) async fn notation_prefill(
 ) -> Result<()> {
     let saved = crate::answers_file::load_answers_file(path)?;
     let (base, token) = resolve(host)?;
-    let client = authenticated_client_builder(&base)?.build()?;
+    let client = authenticated_client(&base)?;
     prefill_from_saved_answers(&client, &base, &token, notation_id, &saved).await
 }
 
@@ -5949,7 +5977,7 @@ pub async fn review_local_notation_draft(
         let code = file.file_stem().and_then(std::ffi::OsStr::to_str).context("Draft file must have a UTF-8 name")?;
         let source = std::fs::read_to_string(file).context("read local Draft")?;
         let (base, token) = resolve(host)?;
-        let request = authenticated_client_builder(&base)?.build()?
+        let request = authenticated_client(&base)?
             .post(format!("{base}/app/projects/{project}/notations/draft"))
             .json(&serde_json::json!({
                 "slug": code.replace('_', "-"), "code": code, "source": source, "counsel_only": true,
@@ -6340,7 +6368,7 @@ async fn envelope_transport(
         return Ok((site.base, site.token, site.client));
     }
     let (base, token) = resolve(Some(host))?;
-    let client = authenticated_client_builder(&base)?.build()?;
+    let client = authenticated_client(&base)?;
     Ok((base, token, client))
 }
 
@@ -7477,13 +7505,9 @@ pub async fn notation_update(
 pub async fn notation_document(host: Option<&str>, notation_id: Uuid, out: &Path) -> ExitCode {
     run(async {
         let (base, token) = resolve(host)?;
-        let bytes = fetch_notation_document(
-            &authenticated_client_builder(&base)?.build()?,
-            &base,
-            &token,
-            notation_id,
-        )
-        .await?;
+        let bytes =
+            fetch_notation_document(&authenticated_client(&base)?, &base, &token, notation_id)
+                .await?;
         crate::files::write(out, &bytes)?;
         println!(
             "{} {} ({} bytes)",
@@ -12866,12 +12890,7 @@ mod tests {
             ExitCode::SUCCESS
         );
         // Nothing was answered: the file failed before the walk began.
-        assert!(server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .all(|request| request.method == "GET"));
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     /// LAW-465: a fill whose answers are all filed resumes the notation's
@@ -15050,16 +15069,23 @@ mod tests {
             .mount(&server)
             .await;
 
-        super::upload_transcript(
-            &DocumentClient::for_check_tests(server.uri(), project_id),
-            "filings/order.pdf",
-            &source,
-            text,
-            "proofread",
-            "Reviewed against the source scan.",
-        )
-        .await
-        .unwrap();
+        let client = DocumentClient::for_check_tests(server.uri(), project_id);
+        let file = |slug: &'static str| {
+            super::upload_transcript(
+                &client,
+                slug,
+                &source,
+                text,
+                "proofread",
+                "Reviewed against the source scan.",
+            )
+        };
+        let unnamed = file("filings/..").await.unwrap_err();
+        assert!(
+            unnamed.to_string().contains("no filename stem"),
+            "{unnamed}"
+        );
+        file("filings/order.pdf").await.unwrap();
 
         let request = only_body(&server, &route).await;
         assert_eq!(request["kind"], "transcript");
@@ -16192,8 +16218,7 @@ mod tests {
         let (lookup, records) =
             super::seed_records("lookup_fields: [email]\nrecords: [{email: a}]\n").unwrap();
         assert_eq!((lookup.len(), records.len()), (1, 1));
-        let document =
-            super::seed_document(&["email"], &[serde_json::json!({"email": "a"})]).unwrap();
+        let document = super::seed_document(&["email"], &[serde_json::json!({"email": "a"})]);
         assert_eq!(super::seed_records(&document).unwrap().1.len(), 1);
 
         let untouched = super::SeedFailure {
@@ -17522,17 +17547,19 @@ mod tests {
         test_login::answer(&site, "PATCH", &route, 200, moved).await;
         let dir = tempfile::tempdir().unwrap();
         let host = site.uri();
-        let exit = super::document_reslug(
-            Some(&host),
-            "sample",
-            asset,
-            "new.pdf",
-            dir.path(),
-            false,
-            true,
-        )
-        .await;
-        assert_eq!(exit, ExitCode::SUCCESS);
+        for dry_run in [false, true] {
+            let exit = super::document_reslug(
+                Some(&host),
+                "sample",
+                asset,
+                "new.pdf",
+                dir.path(),
+                dry_run,
+                true,
+            )
+            .await;
+            assert_eq!(exit, ExitCode::SUCCESS);
+        }
         let requests = site.received_requests().await.unwrap();
         let patch = requests.iter().find(|r| r.method.as_str() == "PATCH");
         let body: serde_json::Value = patch.unwrap().body_json().unwrap();
@@ -17831,6 +17858,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(super::envelope_target(dir.path(), None), None);
+        std::fs::write(dir.path().join("navigator.yaml"), "project: acme\n").unwrap();
+        assert_eq!(super::envelope_target(dir.path(), None), None);
         std::fs::write(
             dir.path().join("navigator.yaml"),
             "project:\n  host: https://site.example\n  name: acme\n",
@@ -17853,6 +17882,16 @@ mod tests {
         super::resumes_after(ExitCode::SUCCESS).unwrap();
         let stopped = super::resumes_after(ExitCode::from(2)).unwrap_err();
         assert!(stopped.to_string().contains("remaining files are unfiled"));
+    }
+
+    /// A host that serves no sign-in stops the batch before a browser opens.
+    #[tokio::test]
+    async fn a_batch_whose_sign_in_fails_leaves_the_rest_unfiled() {
+        let server = MockServer::start().await;
+        let stopped = super::pause_for_sign_in(server.uri()).await.unwrap_err();
+        assert!(stopped.to_string().contains("sign-in did not complete"));
+        let asked = server.received_requests().await.unwrap();
+        assert_eq!(asked[0].url.path(), "/auth/cli/whoami");
     }
 
     #[test]
@@ -18058,6 +18097,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    #[allow(clippy::too_many_lines)]
     async fn machine_transcription_refuses_downloaded_bytes_that_differ_from_the_pointer() {
         let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
@@ -18141,6 +18181,22 @@ mod tests {
             document_transcribe_from(root, &pointer, Some(&text)).await,
             ExitCode::SUCCESS
         );
+        // Without a host there is no deployment to file the text with.
+        let bare = tempfile::tempdir().unwrap();
+        std::fs::write(
+            bare.path().join("navigator.yaml"),
+            "project:\n  name: sample\n",
+        )
+        .unwrap();
+        assert_eq!(
+            document_transcribe_from(bare.path(), &pointer, Some(&text)).await,
+            ExitCode::from(2)
+        );
+        std::fs::write(bare.path().join("navigator.yaml"), "project: sample\n").unwrap();
+        assert_eq!(
+            document_transcribe_from(bare.path(), &pointer, Some(&text)).await,
+            ExitCode::from(2)
+        );
         // A recording is never machine-read here.
         let recording = root.join("blobs/call.wav.yaml");
         std::fs::copy(&pointer, &recording).unwrap();
@@ -18221,7 +18277,7 @@ mod tests {
             None,
             &DocumentExecution::default(),
             None,
-            &|_| async { Ok(()) }.boxed(),
+            &super::pause_for_sign_in,
         )
         .await;
         assert_ne!(exit, ExitCode::SUCCESS);
@@ -18616,7 +18672,7 @@ mod tests {
                 None,
                 &DocumentExecution::default(),
                 None,
-                &|base| async move { Err(anyhow!("{base} needs sign-in")) }.boxed(),
+                &pause_for_sign_in,
             )
             .await;
             assert_eq!(exit, ExitCode::from(2));
@@ -18692,6 +18748,32 @@ mod tests {
             let target = root.join("blobs/b.pdf.yaml");
             assert!(rename_checkout_pointer(&pointer, &target, Some(gone)).is_err());
             assert!(pointer.is_file() && !target.exists());
+        }
+
+        /// A preview inside the checkout reads it without requiring a current
+        /// main, and a Pointer that records another row is not the match.
+        #[tokio::test]
+        async fn a_previewed_edit_reads_the_checkout_it_would_change() {
+            let (server, _login, project) = site().await;
+            let dir = checkout(&server.uri());
+            let init = crate::projects::lifecycle::git(dir.path(), &["init", "--quiet"]).unwrap();
+            assert!(init.status.success());
+            let client = DocumentClient::for_check_tests(server.uri(), project);
+            let root = document_edit_checkout(dir.path(), "acme", &client, true, false)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(root, dir.path().canonicalize().unwrap());
+
+            std::fs::create_dir(root.join("blobs")).unwrap();
+            std::fs::write(root.join("blobs/a.pdf.yaml"), SIBLING_POINTER).unwrap();
+            let row: LiveDocumentSummary = serde_json::from_value(json!({
+                "id": Uuid::now_v7(), "visibility": "internal", "byte_size": 4,
+                "sha256_hex": "", "inserted_at": "2026-01-01T00:00:00Z", "slug": "a.pdf"
+            }))
+            .unwrap();
+            let found = retirement_pointer(&root, &row, std::slice::from_ref(&row)).unwrap();
+            assert_eq!(found, None);
         }
 
         #[test]
@@ -18860,6 +18942,47 @@ mod tests {
             assert_eq!(error.to_string(), "GET the test route");
         }
 
+        /// A prepared envelope opens its sender view; a site named outright
+        /// sends without a Project Pointer to stamp.
+        #[test]
+        fn a_prepared_envelope_opens_for_review_and_a_named_site_stamps_nothing() {
+            use std::os::unix::fs::PermissionsExt as _;
+            if crate::test_paths::run_in_subprocess(concat!(
+                module_path!(),
+                "::a_prepared_envelope_opens_for_review_and_a_named_site_stamps_nothing"
+            )) {
+                return;
+            }
+            let tools = tempfile::tempdir().unwrap();
+            let opened = tools.path().join("opened");
+            for opener in ["open", "xdg-open"] {
+                let path = tools.path().join(opener);
+                let script = format!("#!/bin/sh\necho \"$1\" > {}\n", opened.display());
+                std::fs::write(&path, script).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            std::env::set_var("PATH", tools.path());
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let (server, _login, _) = site().await;
+                let notation = Uuid::now_v7();
+                let envelope = json!({
+                    "notation_id": notation, "signature_request_id": "synthetic", "state": "sent"
+                });
+                let signature = format!("/app/api/notations/{notation}/signature");
+                answer(&server, "POST", &signature, 200, envelope).await;
+                let host = server.uri();
+                let dir = tempfile::tempdir().unwrap();
+                for prepare in [true, false] {
+                    let exit =
+                        notation_envelope_in(dir.path(), Some(&host), notation, prepare, true);
+                    assert_eq!(exit.await, ExitCode::SUCCESS);
+                }
+                let url = std::fs::read_to_string(&opened).unwrap();
+                assert_eq!(url.trim(), sender_view_url(&host, notation));
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+            });
+        }
+
         #[tokio::test]
         async fn envelope_answers_that_do_not_parse_or_match_fail_their_verb() {
             let (server, _login, _) = site().await;
@@ -18883,6 +19006,10 @@ mod tests {
             assert_eq!(voided, ExitCode::FAILURE);
             let sent = notation_envelope_in(dir.path(), host, notation, false, false).await;
             assert_eq!(sent, ExitCode::from(2));
+            let nameless = dir.path().join("navigator.yaml");
+            std::fs::write(&nameless, "project:\n  host: navigator.example.com\n").unwrap();
+            assert_eq!(envelope_target(dir.path(), None), None);
+            std::fs::remove_file(&nameless).unwrap();
 
             server.reset().await;
             let envelope = json!({
@@ -19080,7 +19207,7 @@ mod tests {
                         quality,
                         &DocumentExecution::default(),
                         None,
-                        &|_| async { Ok(()) }.boxed(),
+                        &pause_for_sign_in,
                     )
                     .await
                 }
@@ -19243,6 +19370,17 @@ mod tests {
                 assert_eq!(error.to_string(), moving);
                 assert!(pointer.is_file() && bytes.is_file());
             }
+            // A Pointer without local bytes has nothing else to put back.
+            std::fs::remove_file(&bytes).unwrap();
+            crate::files::chmod(&root.join("blobs"), 0o500);
+            let error = move_local_pointer(root, "a.pdf", "b.pdf").unwrap_err();
+            crate::files::chmod(&root.join("blobs"), 0o700);
+            assert!(error.to_string().starts_with("move blobs/a.pdf.yaml"));
+            let cause = anyhow!("no space left");
+            let error = put_back(&root.join("absent"), &bytes, &cause).unwrap_err();
+            let error = error.to_string();
+            assert!(error.contains("documents/a.pdf after"), "{error}");
+            assert!(error.ends_with("could not move: no space left"), "{error}");
         }
 
         /// A respelled file that cannot take its new name goes back to its
@@ -19335,6 +19473,9 @@ mod tests {
             let answers = json!([{
                 "id": Uuid::now_v7(), "question_id": Uuid::now_v7(), "state_name": null,
                 "value": "Nevada", "source": "workflow", "authored_by_person_id": null
+            }, {
+                "id": Uuid::now_v7(), "question_id": Uuid::now_v7(), "state_name": null,
+                "value": "Reno", "source": "lawyer", "authored_by_person_id": Uuid::now_v7()
             }]);
             let at = format!("/app/api/notations/{notation}/answers");
             answer(&server, "GET", &at, 200, answers).await;
@@ -19343,6 +19484,57 @@ mod tests {
                 notation_answers(Some(&host), notation, false, None).await,
                 ExitCode::SUCCESS
             );
+        }
+
+        /// A Notation whose questionnaire the saved answers complete is
+        /// created and carried on.
+        #[tokio::test]
+        async fn saved_answers_that_complete_the_questionnaire_finish_the_create() {
+            let (server, _login, project) = site().await;
+            let notation = Uuid::now_v7();
+            let door = format!("/app/api/projects/{project}/notations");
+            let created = json!({ "notation_id": notation });
+            answer(&server, "POST", &door, 201, created).await;
+            let step = format!("/app/lawyer/notations/{notation}/step");
+            let complete = json!({ "state": "lawyer_review", "complete": true });
+            answer(&server, "GET", &step, 200, complete).await;
+            answer(&server, "POST", &step, 200, json!({})).await;
+            let review = format!("/app/lawyer/notations/{notation}/review");
+            let body = json!({
+                "state": "lawyer_review", "signature_request_id": null,
+                "reviewer": null, "render": { "source_revision": "abc" }
+            });
+            answer(&server, "GET", &review, 200, body).await;
+            let dir = tempfile::tempdir().unwrap();
+            let answers = dir.path().join("answers.yaml");
+            std::fs::write(&answers, "state__venue: NV\n").unwrap();
+            let exit = notation_create_on_project(
+                Some(&server.uri()),
+                "catalog__letter",
+                "client@example.test",
+                "acme",
+                Some(&answers),
+            )
+            .await;
+            assert_eq!(exit, ExitCode::SUCCESS);
+            let requests = server.received_requests().await.unwrap();
+            let steps = |requests: &[wiremock::Request]| {
+                let step = |sent: &&wiremock::Request| sent.url.path() == step;
+                requests.iter().filter(step).count()
+            };
+            assert!(steps(&requests) > 1);
+            // With no saved answers the Notation is left at its first question.
+            let exit = notation_create_on_project(
+                Some(&server.uri()),
+                "catalog__letter",
+                "client@example.test",
+                "acme",
+                None,
+            )
+            .await;
+            assert_eq!(exit, ExitCode::SUCCESS);
+            let after = server.received_requests().await.unwrap();
+            assert_eq!(steps(&after), steps(&requests));
         }
 
         /// A saved answer the question cannot take stops the prefill, and the
@@ -19447,6 +19639,25 @@ mod tests {
             let placeholders = ["person__buyer"].into_iter().collect();
             let fields = client.pdf_store_defaults(&at, &manifest, &placeholders);
             assert_eq!(fields.await.unwrap(), std::collections::BTreeMap::new());
+
+            // A pinned client contact settles which of the two is meant.
+            server.reset().await;
+            let pinned = json!({ "id": project, "client_dri_person_id": second });
+            answer(&server, "GET", &at, 200, pinned).await;
+            let rows = json!([
+                { "person_id": first, "is_client_dri": true },
+                { "person_id": second, "is_client_dri": true }
+            ]);
+            answer(&server, "GET", &format!("{at}/participants"), 200, rows).await;
+            let person = json!({ "name": "Prine", "email": "prine@example.test" });
+            let route = format!("/app/api/people/{second}");
+            answer(&server, "GET", &route, 200, person).await;
+            let fields = client.pdf_store_defaults(&at, &manifest, &placeholders);
+            fields.await.unwrap();
+            let asked = server.received_requests().await.unwrap();
+            let first = format!("/app/api/people/{first}");
+            assert!(asked.iter().any(|sent| sent.url.path() == route));
+            assert!(asked.iter().all(|sent| sent.url.path() != first));
         }
     }
 }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::document_sync::{
@@ -470,18 +470,18 @@ async fn watch(
     let mut interval = tokio::time::interval(INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    tokio::select! {
-        signal = interrupt => signal.context("listen for Ctrl-C"),
-        () = async {
-            loop {
-                interval.tick().await;
-                if let Err(error) = poll(&dir, host, &mut copies, checkouts_only, json).await {
-                    emit(json, &failure_event(&error));
-                    eprintln!("navigator: {error:#}");
-                }
+    // Polling never ends, so only the interrupt answers.
+    let polling: futures::future::BoxFuture<'_, std::io::Result<()>> = Box::pin(async {
+        loop {
+            interval.tick().await;
+            if let Err(error) = poll(&dir, host, &mut copies, checkouts_only, json).await {
+                emit(json, &failure_event(&error));
+                eprintln!("navigator: {error:#}");
             }
-        } => Ok(()),
-    }
+        }
+    });
+    let (signal, ..) = futures::future::select_all([interrupt, polling]).await;
+    signal.context("listen for Ctrl-C")
 }
 
 async fn poll(
@@ -1051,7 +1051,7 @@ async fn hydrate(
     );
     let parent = target
         .parent()
-        .ok_or_else(|| anyhow!("document has no parent directory"))?;
+        .expect("invariant: a pull target is a file below the checkout");
     std::fs::create_dir_all(parent)?;
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     staged.write_all(&bytes)?;
@@ -1079,6 +1079,7 @@ async fn hydrate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::anyhow;
     use uuid::Uuid;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1743,6 +1744,76 @@ exec '{}' "$@"
         Ok(())
     }
 
+    /// A rebase jj declines leaves the checkout where it was, counted as behind.
+    #[tokio::test]
+    async fn a_checkout_jj_does_not_move_is_kept_and_counted() -> Result<()> {
+        let jj = jj_stand_in();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let (project, origin, _) = seed_checkout_forges(&dir, "site.example.test").await?;
+        let url = origin.to_str().unwrap();
+        let base = "https://site.example.test";
+        super::update_checkout(&dir, &project, url, base).await?;
+        let checkout = dir.join("matter");
+        let previous = checkout_commit(&checkout, "main@origin").await?;
+        std::fs::write(dir.join("seed/server.txt"), "first")?;
+        publish_checkout_change(&dir, &origin).await?;
+        command(&checkout, "jj", &["git", "fetch", "--remote", "origin"]).await?;
+        let declining = jj.2.path().join("jj");
+        let script = std::fs::read_to_string(&declining)?;
+        let selected = r#""log "*"-r @ & empty() "*) "#;
+        // jj either declines the rebase or selects no revision to move.
+        for (answer, silent) in [
+            (
+                "exec git merge --quiet --ff-only origin/main".to_owned(),
+                "exit 0".to_owned(),
+            ),
+            (
+                format!("{selected}exec git rev-parse HEAD"),
+                format!("{selected}exit 0"),
+            ),
+        ] {
+            assert!(script.contains(&answer));
+            std::fs::write(&declining, script.replace(&answer, &silent))?;
+            let outcome = super::advance_clean_checkout(&checkout, "matter", &previous).await?;
+            assert!(matches!(outcome, Checkout::LocalWork { behind: 1.. }));
+            assert_eq!(checkout_commit(&checkout, "parents(@)").await?, previous);
+        }
+        Ok(())
+    }
+
+    /// A release sync updates the checkout whose origin is the recorded one.
+    #[tokio::test]
+    async fn a_release_sync_updates_a_checkout_on_its_recorded_origin() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_release_sync_updates_a_checkout_on_its_recorded_origin"
+        )) {
+            return Ok(());
+        }
+        let _jj = jj_stand_in();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let server = MockServer::start().await;
+        let (mut project, origin, _) = seed_checkout_forges(&dir, &server.uri()).await?;
+        // SSH reaches the local bare repository, so no Git rewrite is needed.
+        let ssh = format!("exec git upload-pack '{}'", origin.display());
+        crate::media_transcribe::tests::fake_tool(&dir, "ssh-stand-in", &ssh);
+        std::env::set_var("GIT_SSH_COMMAND", dir.join("ssh-stand-in"));
+        std::env::set_var("GIT_SSH_VARIANT", "simple");
+        let url = "ssh://git@forge.example.test/sample-firm/matter";
+        project.repository_url = Some(url.into());
+        let door = format!("/app/api/projects/{}", project.id);
+        let status = json!({"repository_remotes": {"origin": url}});
+        answer(&server, "GET", &door, 200, status).await;
+        for _ in 0..2 {
+            let synced = sync_checkout(&dir, &project, &server.uri(), "test-token", true).await?;
+            assert!(matches!(synced, Checkout::Current));
+        }
+        assert!(dir.join("matter/.jj").is_dir());
+        Ok(())
+    }
+
     #[test]
     fn a_checkout_root_that_is_a_file_cannot_be_previewed() {
         let temp = tempfile::tempdir().unwrap();
@@ -1831,22 +1902,14 @@ exec '{}' "$@"
         std::fs::create_dir(&blocked)?;
         let hidden = blocked.join("root");
         std::fs::create_dir(&hidden)?;
-        std::fs::set_permissions(&blocked, std::os::unix::fs::PermissionsExt::from_mode(0o0))?;
-        let hidden_from_this_user = std::fs::read_dir(&blocked).is_err();
-        if hidden_from_this_user {
-            let error = checkout_preview(&hidden, "https://site.example.test", Vec::new())
-                .err()
-                .expect("expected error");
-            assert!(
-                format!("{error:#}").contains("inspect checkout root"),
-                "{error:#}"
-            );
-        }
-        std::fs::set_permissions(
-            &blocked,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        let _blocked = crate::files::Locked::with_mode(&blocked, 0o000);
+        let error = checkout_preview(&hidden, "https://site.example.test", Vec::new())
+            .err()
+            .expect("expected error");
+        assert!(
+            format!("{error:#}").contains("inspect checkout root"),
+            "{error:#}"
+        );
         Ok(())
     }
 
@@ -1969,19 +2032,12 @@ exec '{}' "$@"
         assert_eq!(error.to_string(), "Git metadata is a symlink");
         let blocked = dir.join("blocked");
         std::fs::create_dir(&blocked)?;
-        std::fs::set_permissions(&blocked, std::os::unix::fs::PermissionsExt::from_mode(0o0))?;
-        if std::fs::read_dir(&blocked).is_err() {
-            let error = prepare_jj(&blocked).await.unwrap_err();
-            assert!(
-                format!("{error:#}").contains("inspect jj metadata"),
-                "{error:#}"
-            );
-        }
-        std::fs::set_permissions(
-            &blocked,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        let _blocked = crate::files::Locked::with_mode(&blocked, 0o000);
+        let error = prepare_jj(&blocked).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("inspect jj metadata"),
+            "{error:#}"
+        );
         let missing = command(&dir, "navigator-missing-binary", &["--version"])
             .await
             .unwrap_err();

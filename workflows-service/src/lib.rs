@@ -149,9 +149,8 @@ pub(crate) mod launched_dbos {
     /// outside the test's task-local fixture, as the executor saw it.
     pub(crate) async fn release(dbos: dbos::DBOS) {
         dbos.shutdown().await;
-        if let Ok(Ok(pg)) = tokio::spawn(PostgresDb::from_env()).await {
-            pg.pool().close().await;
-        }
+        let named = tokio::spawn(PostgresDb::from_env()).await.unwrap();
+        named.unwrap().pool().close().await;
     }
 }
 

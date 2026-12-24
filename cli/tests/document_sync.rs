@@ -1718,6 +1718,11 @@ async fn project_sync_refuses_an_invoice_filename_that_breaks_the_rule() {
     assert!(output.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("skip "), "{stdout}");
     assert!(writes(&fx.server).await.is_empty());
+
+    write(fx.root.path(), "documents/invoices/INV-1.pdf", b"numbered");
+    let (output, stdout, stderr) = fx.sync(&["--dry-run"]).await;
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("INV-1.pdf"), "{stdout}");
 }
 
 /// ENG-860: a capture under `documents/cases/**` with its `.authority.yaml`

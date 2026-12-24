@@ -47,10 +47,7 @@ impl JjPushPipeline {
             return self.skip_file_ready(receipt).await;
         }
         let token = self.credentials.slack_bot_token(project.id).await?;
-        let slack = match self.slack_api_base.as_deref() {
-            Some(base) => cloud::SlackClient::with_base_url(token, base),
-            None => cloud::SlackClient::new(token),
-        };
+        let slack = self.slack_client(token);
         let channel = self.project_channel(&slack, project.id, code).await?;
         slack
             .verify_private_file_channel(&channel)

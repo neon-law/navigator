@@ -69,7 +69,7 @@ fn authorization_url(
     state: &str,
     challenge: &str,
     account: &str,
-) -> Result<Url> {
+) -> Url {
     let scope = GMAIL_SCOPES.join(" ");
     Url::parse_with_params(
         GOOGLE_AUTHORIZATION_API,
@@ -86,7 +86,7 @@ fn authorization_url(
             ("code_challenge_method", "S256"),
         ],
     )
-    .context("build the Google authorization URL")
+    .expect("invariant: the Google authorization endpoint is a constant URL")
 }
 
 /// Refuses a grant that carries any scope beyond the two, or that is
@@ -614,7 +614,7 @@ async fn authorize(
         &state,
         &pkce_challenge(&verifier),
         client.account,
-    )?);
+    ));
 
     let code = wait_for_code(listener, &state).await?;
     let http = reqwest::Client::new();
@@ -716,8 +716,7 @@ mod tests {
             "nonce",
             "challenge",
             "lawyer@example.test",
-        )
-        .unwrap();
+        );
         assert_eq!(url.host_str(), Some("accounts.google.com"));
         let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(
@@ -1295,6 +1294,29 @@ mod tests {
             .err()
             .unwrap();
         assert!(!format!("{garbage}").contains("shh"));
+    }
+
+    /// `mail login` asks nothing before it knows the account it signs in,
+    /// and a hidden answer is read only from a controlling terminal.
+    #[tokio::test]
+    async fn login_needs_an_account_and_a_terminal() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::login_needs_an_account_and_a_terminal"
+        )) {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        for variable in ["HOME", "XDG_CONFIG_HOME"] {
+            std::env::set_var(variable, home.path());
+        }
+        for variable in ["NAVIGATOR_GMAIL_ACCOUNT", "NAVIGATOR_GMAIL_CLIENT_ID"] {
+            std::env::remove_var(variable);
+        }
+        assert!(super::login_command(None).await.is_err());
+        nix::unistd::setsid().unwrap();
+        let error = super::prompt_hidden("Client secret: ").err().unwrap();
+        assert!(error.to_string().contains("no terminal"), "{error:#}");
     }
 
     #[test]

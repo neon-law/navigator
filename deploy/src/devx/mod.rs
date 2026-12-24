@@ -1546,9 +1546,7 @@ fn dispatch_with_dns_provider(
                                 gcp::client::GcpClient::new(gcp::auth::adc_token_provider().await?);
                             call_script::TwilioStudio::for_deployment(&client, &project_id).await?
                         }
-                        None => {
-                            call_script::TwilioStudio::from_lookup(|name| std::env::var(name).ok())?
-                        }
+                        None => call_script::TwilioStudio::from_lookup(crate::process_env)?,
                     };
                     call_script::reconcile(&twilio, &number, &script, apply).await
                 })?;

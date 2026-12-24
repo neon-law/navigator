@@ -22,15 +22,11 @@ pub fn byte_to_position(text: &str, byte_offset: usize) -> Position {
             line_start = i + 1;
         }
     }
-    let mut character: u32 = 0;
-    let mut byte = line_start;
-    while byte < byte_offset {
-        let Some(ch) = text[byte..].chars().next() else {
-            break;
-        };
-        character += u32::try_from(ch.len_utf16()).unwrap_or(0);
-        byte += ch.len_utf8();
-    }
+    let character = text[line_start..]
+        .char_indices()
+        .take_while(|(at, _)| line_start + at < byte_offset)
+        .map(|(_, ch)| u32::try_from(ch.len_utf16()).unwrap_or(0))
+        .sum();
     Position { line, character }
 }
 

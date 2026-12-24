@@ -91,7 +91,7 @@ async fn import_tree(
     operation_key: Option<&str>,
     wait: bool,
 ) -> Result<ExitCode> {
-    let archive = source_archive::write_canonical_zip(tree).map_err(|error| anyhow!("{error}"))?;
+    let archive = source_archive::write_canonical_zip(tree)?;
     let key = operation_key.map_or_else(|| default_operation_key(code, tree), str::to_string);
     let project_id = crate::projects::surfaces::resolve_project_id(base, token, code).await?;
     let client = reqwest::Client::new();
@@ -286,6 +286,17 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
+    }
+
+    /// An import that never lands stops the wait and says how to look again.
+    #[tokio::test(start_paused = true)]
+    async fn waiting_gives_up_on_an_import_that_stays_pending() {
+        let server = deployment(202, serde_json::json!({ "id": "imp-1" })).await;
+        status_poll(&server, serde_json::json!({ "state": "running" })).await;
+        let error = import_tree(&server.uri(), "t", "matter-one", &tree(), None, true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("still pending"), "{error}");
     }
 
     #[tokio::test]

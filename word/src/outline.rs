@@ -568,35 +568,23 @@ fn canonical_paragraph(
         return paragraph_block(anchor, text, inlines, paragraph.style_id.as_deref());
     }
 
-    let detected_scheme = match level_definition.number_format.as_str() {
-        "upper_roman" | "upperRoman" => Some(OutlineScheme::Roman),
-        "decimal" | "decimal_zero" | "decimalZero" => Some(OutlineScheme::Arabic),
-        _ => None,
-    };
     // A root this document cannot settle is an ambiguity for an attorney to
     // resolve, not a marker for Navigator to choose. Like an unsupported
     // level and a skipped one, it stops here and keeps the paragraph as
     // anchored text: a diagnostic beside an invented `I.` would still have
     // put a number on the page that the source document never displayed.
     if depth == 1 {
-        match (detected_scheme, *scheme) {
-            (Some(detected), Some(existing)) if existing != detected => {
-                diagnostics.push(crate::Diagnostic::ambiguous_outline(&anchor));
-                return paragraph_block(anchor, text, inlines, paragraph.style_id.as_deref());
-            }
-            (Some(detected), None) => *scheme = Some(detected),
-            (Some(_), Some(_)) => {}
-            (None, _) => {
-                diagnostics.push(crate::Diagnostic::ambiguous_outline(&anchor));
-                return paragraph_block(anchor, text, inlines, paragraph.style_id.as_deref());
-            }
+        // `level_matches_depth` admits only these two families at the root.
+        let detected = match level_definition.number_format.as_str() {
+            "upper_roman" | "upperRoman" => OutlineScheme::Roman,
+            _ => OutlineScheme::Arabic,
+        };
+        if *scheme.get_or_insert(detected) != detected {
+            diagnostics.push(crate::Diagnostic::ambiguous_outline(&anchor));
+            return paragraph_block(anchor, text, inlines, paragraph.style_id.as_deref());
         }
     }
-    let display_scheme = if depth == 1 {
-        detected_scheme.or(*scheme)
-    } else {
-        *scheme
-    };
+    let display_scheme = *scheme;
     let counters = counters
         .entry(identity.numbering_id.clone())
         .or_insert_with(|| vec![0_u32; usize::from(MAX_DEPTH)]);
@@ -687,12 +675,9 @@ fn paragraph_block(
     }
 }
 
-#[allow(clippy::match_same_arms)]
 fn marker_for(scheme: Option<OutlineScheme>, depth: u8, value: u32) -> String {
     match depth {
         1 if scheme == Some(OutlineScheme::Roman) => roman(value),
-        1 => value.to_string(),
-        3 => value.to_string(),
         2 => alpha(value, false),
         4 => alpha(value, false).to_ascii_lowercase(),
         5 => format!("({value})"),
@@ -879,7 +864,11 @@ mod tests {
     }
 
     fn paragraph(anchor: &str, level: Option<u8>, text: &str) -> Block {
-        Block::Paragraph(Paragraph {
+        Block::Paragraph(source_paragraph(anchor, level, text))
+    }
+
+    fn source_paragraph(anchor: &str, level: Option<u8>, text: &str) -> Paragraph {
+        Paragraph {
             anchor: anchor.into(),
             style_id: None,
             numbering: level.map(|level| NumberingIdentity {
@@ -892,7 +881,7 @@ mod tests {
                 revision: None,
             }],
             revisions: Vec::new(),
-        })
+        }
     }
 
     fn model(blocks: Vec<Block>, levels: Vec<NumberingLevel>) -> DocumentModel {
@@ -1489,10 +1478,7 @@ mod tests {
 
     #[test]
     fn with_block_text_refuses_a_block_carrying_a_hyperlink() {
-        let mut blocks = vec![paragraph("p0", None, "click here")];
-        let Block::Paragraph(p) = &mut blocks[0] else {
-            unreachable!()
-        };
+        let mut p = source_paragraph("p0", None, "click here");
         p.nodes.push(Inline::Hyperlink {
             relationship_id: Some("rId1".into()),
             anchor: None,
@@ -1502,7 +1488,7 @@ mod tests {
                 revision: None,
             }],
         });
-        let document = model(blocks, vec![]).canonical_outline();
+        let document = model(vec![Block::Paragraph(p)], vec![]).canonical_outline();
         assert!(!document.stories[0].blocks[0].is_editable());
         assert!(matches!(
             document.with_block_text("p0", "x"),
@@ -1664,5 +1650,16 @@ mod tests {
             document.stories[0].blocks[0].kind,
             CanonicalBlockKind::Signature
         );
+    }
+
+    #[test]
+    fn an_unresolved_list_level_in_a_signature_style_stays_a_signature() {
+        let mut signature = source_paragraph("s0", Some(0), "By:");
+        signature.style_id = Some("SignatureLine".into());
+        let document = model(vec![Block::Paragraph(signature)], vec![]).canonical_outline();
+        let block = &document.stories[0].blocks[0];
+        assert_eq!(block.kind, CanonicalBlockKind::Signature);
+        assert!(block.outline.is_none());
+        assert_eq!(document.diagnostics.len(), 1, "{:?}", document.diagnostics);
     }
 }

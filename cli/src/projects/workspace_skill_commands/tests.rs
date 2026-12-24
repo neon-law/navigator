@@ -104,6 +104,42 @@ fn pending(root: &Path, destination: Destination, reviewed: &Snapshot) -> String
     marker
 }
 
+/// A local copy with no Claude link has only its folder to remove, and a
+/// preview of a release promotion leaves the local text in place.
+#[test]
+fn a_move_finishes_without_a_link_and_a_preview_promotes_nothing() {
+    let reviewed = "# Reviewed demo\n";
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, ".agents/skills/demo/SKILL.md", SKILL);
+    let firm = Destination::Firm("sample".into());
+    pending(root, firm, &Snapshot::single(reviewed));
+    write(root, ".firm/sample/skills/demo/SKILL.md", reviewed);
+    let firms = BTreeMap::from([("test-checkout".into(), "sample".into())]);
+    let preserve = BTreeSet::new();
+    // The first pass links the Firm layer, and the next one finishes.
+    for _ in 0..2 {
+        materialize(root, &[], &firms, &preserve, false).unwrap();
+    }
+    assert!(!root.join(".agents/skills/demo").exists());
+    assert!(Ledger::load(root).unwrap().0.is_empty());
+
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, ".agents/skills/demo/SKILL.md", SKILL);
+    pending(root, Destination::Release, &Snapshot::single(reviewed));
+    let release = [("demo", reviewed)];
+    materialize(root, &release, &BTreeMap::new(), &preserve, true).unwrap();
+    let kept = || fs::read_to_string(root.join(".agents/skills/demo/SKILL.md")).unwrap();
+    assert_eq!(kept(), SKILL);
+    // A folder that cannot be written stops the promotion with the text intact.
+    let locked = crate::files::Locked::with_mode(&root.join(".agents/skills/demo"), 0o500);
+    let refused = materialize(root, &release, &BTreeMap::new(), &preserve, false);
+    drop(locked);
+    assert!(refused.is_err());
+    assert_eq!(kept(), SKILL);
+}
+
 #[test]
 fn sync_finishes_a_firm_move_after_linking_the_reviewed_skill() {
     let root = tempfile::tempdir().unwrap();
@@ -296,6 +332,10 @@ async fn the_list_command_prints_a_filtered_workspace_inventory() {
         .await,
         ExitCode::SUCCESS
     );
+    // Neither a home nor a workspace root that holds a file in place of a
+    // skill's folder can be inventoried.
+    write(root.path(), "home/.claude/skills/demo/SKILL.md/x", "");
+    assert!(inventory(root.path(), &root.path().join("home")).is_err());
     // A workspace root that is a file cannot be inventoried.
     let _file = crate::test_paths::Override::new(
         &crate::test_paths::WORKSPACE,

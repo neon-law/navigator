@@ -30,10 +30,10 @@ pub async fn register_number(
     // person no membership row would admit.
     let dri = crate::firms::memberships_for_firm(db, firm_id)
         .await
-        .unwrap_or_else(|error| panic!("seed reads the Firm's memberships: {error}"))
+        .expect("seed reads the Firm's memberships")
         .into_iter()
         .find(|row| row.is_dri && row.membership == crate::firms::FirmMembership::Admin)
-        .unwrap_or_else(|| panic!("seed firm has no Admin DRI to authorize the secret put"));
+        .expect("seed firm has an Admin DRI to authorize the secret put");
     let secret_ref = crate::firm_secrets::put_twilio_auth_token(
         db,
         crate::firm_secrets::SecretPutRequest {
@@ -47,7 +47,7 @@ pub async fn register_number(
         &cloud::FakeKms::new("spine-test"),
     )
     .await
-    .unwrap_or_else(|error| panic!("seed stores the number's token: {error}"));
+    .expect("seed stores the number's token");
     brand_phone_numbers::put(
         pg,
         &NewBrandPhoneNumber {

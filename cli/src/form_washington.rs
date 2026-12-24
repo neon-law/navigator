@@ -35,7 +35,7 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn render(&self) -> Result<String> {
+    pub(super) fn render(&self) -> String {
         let mut statewide = vec![
             "wa__domestic_case_cover_sheet",
             "wa__fl_divorce_200",
@@ -59,7 +59,7 @@ impl Plan {
                 statewide.extend_from_slice(codes);
             }
         }
-        Ok(serde_json::to_string_pretty(&serde_json::json!({
+        let packet = serde_json::json!({
             "confidential_forms": statewide.iter().copied().filter(|code| {
                 matches!(*code, forms::washington::CONFIDENTIAL_INFORMATION | "wa__po_003")
             }).collect::<Vec<_>>(),
@@ -69,7 +69,8 @@ impl Plan {
                 "provider": self.filing_provider,
                 "fee_cents": self.filing_fee_cents,
             },
-        }))?)
+        });
+        format!("{packet:#}")
     }
 }
 
@@ -99,18 +100,7 @@ pub(super) fn check(
     let actual = std::fs::read(pdf_file).context("read the private review PDF")?;
     pdf::validate_pdf(&actual)?;
     let pages = pdf::passage::page_count(&actual)?;
-    let expected_pages = match code {
-        "wa__fl_all_family_185" | forms::washington::FINANCIAL_STATEMENT => 1,
-        "wa__fl_divorce_200" | forms::washington::CONFIDENTIAL_INFORMATION => 2,
-        "wa__domestic_case_cover_sheet" => 4,
-        "wa__fl_divorce_222" => 5,
-        "wa__po_003" => 6,
-        "wa__fl_divorce_223" => 8,
-        "wa__fl_divorce_221" => 9,
-        "wa__fl_divorce_201" => 11,
-        "wa__fl_all_family_140" => 28,
-        _ => anyhow::bail!("unverified Washington pattern form"),
-    };
+    let expected_pages = official_pages(code)?;
     ensure!(
         pages == expected_pages,
         "review PDF has {pages} pages; expected {expected_pages}"
@@ -124,13 +114,12 @@ pub(super) fn check(
     );
     let fields = forms::fill_values(code, &answers)?.context("form has no answer mapping")?;
     let case_number = forms::washington::CASE_NUMBER_FIELD;
-    if new_case && !fields.contains_key(case_number) {
-        ensure!(
-            pdf::acroform::read_field_value(&actual, case_number)
-                .is_none_or(|value| value.trim().is_empty()),
-            "review PDF contains a case number absent from the supplied Answers"
-        );
-    }
+    let numbered = pdf::acroform::read_field_value(&actual, case_number)
+        .is_some_and(|value| !value.trim().is_empty());
+    ensure!(
+        !new_case || fields.contains_key(case_number) || !numbered,
+        "review PDF contains a case number absent from the supplied Answers"
+    );
     for (name, value) in fields {
         let actual_value = pdf::acroform::read_field_value(&actual, &name);
         ensure!(
@@ -141,6 +130,22 @@ pub(super) fn check(
     Ok(format!(
         "Verified {pages} Washington review page(s) and their confirmed Answers."
     ))
+}
+
+/// How many pages the official form has.
+fn official_pages(code: &str) -> Result<usize> {
+    Ok(match code {
+        "wa__fl_all_family_185" | forms::washington::FINANCIAL_STATEMENT => 1,
+        "wa__fl_divorce_200" | forms::washington::CONFIDENTIAL_INFORMATION => 2,
+        "wa__domestic_case_cover_sheet" => 4,
+        "wa__fl_divorce_222" => 5,
+        "wa__po_003" => 6,
+        "wa__fl_divorce_223" => 8,
+        "wa__fl_divorce_221" => 9,
+        "wa__fl_divorce_201" => 11,
+        "wa__fl_all_family_140" => 28,
+        _ => anyhow::bail!("unverified Washington pattern form"),
+    })
 }
 
 #[cfg(test)]
@@ -159,7 +164,7 @@ mod tests {
             filing_provider: None,
             filing_fee_cents: None,
         };
-        let output: serde_json::Value = serde_json::from_str(&plan.render().unwrap()).unwrap();
+        let output: serde_json::Value = serde_json::from_str(&plan.render()).unwrap();
         assert_eq!(
             output["confidential_forms"],
             serde_json::json!(["wa__fl_all_family_001", "wa__po_003"])
@@ -211,16 +216,8 @@ mod tests {
             error.to_string(),
             "supply a Washington family-law form code"
         );
-        if !forms::washington::review_opening_questions(
-            code,
-            &std::collections::BTreeMap::default(),
-        )
-        .unwrap()
-        .is_empty()
-        {
-            let error = check(code, &empty, &pdf_path, true).unwrap_err();
-            assert!(error.to_string().starts_with("confirm these form answers"));
-        }
+        let error = check(code, &empty, &pdf_path, true).unwrap_err();
+        assert!(error.to_string().starts_with("confirm these form answers"));
         let answers = reviewed_answers(dir.path(), code);
         assert!(check(code, &answers, &dir.path().join("absent.pdf"), true).is_err());
         let error = check(code, &answers, &pdf_path, true)
@@ -264,24 +261,19 @@ mod tests {
                 "{code}"
             );
         }
+        let error = official_pages("wa__fl_unknown").unwrap_err();
+        assert_eq!(error.to_string(), "unverified Washington pattern form");
         // An existing case asks the ordinary review questions, not the opening ones.
         let empty = dir.path().join("empty.yaml");
         std::fs::write(&empty, "{}\n").unwrap();
         let code = "wa__fl_divorce_222";
-        let missing =
-            forms::washington::review_questions(code, &std::collections::BTreeMap::default())
-                .unwrap();
         let outcome = check(code, &empty, &pdf_path, false)
             .unwrap_err()
             .to_string();
-        if missing.is_empty() {
-            assert_eq!(outcome, "review PDF has 1 pages; expected 5");
-        } else {
-            assert!(
-                outcome.starts_with("confirm these form answers"),
-                "{outcome}"
-            );
-        }
+        assert!(
+            outcome.starts_with("confirm these form answers"),
+            "{outcome}"
+        );
     }
 
     #[test]

@@ -631,6 +631,33 @@ mod tests {
         assert_eq!(access, "fake-access");
         let rotated = store.stored(TOKEN_SERVICE, &account);
         assert_eq!(rotated.as_deref(), Some("rotated-refresh"));
+        // Microsoft may leave the stored credential in force.
+        let unrotated = microsoft(None, "owner@example.test").await.uri();
+        binding
+            .access_through(&doors(&unrotated), &http)
+            .await
+            .unwrap();
+        let kept = store.stored(TOKEN_SERVICE, &account);
+        assert_eq!(kept.as_deref(), Some("rotated-refresh"));
+    }
+
+    /// A terminal reaches the browser step, and a machine that cannot open
+    /// one stores nothing.
+    #[tokio::test]
+    async fn a_login_whose_browser_does_not_open_stops() {
+        if crate::test_paths::run_on_terminal(
+            concat!(
+                module_path!(),
+                "::a_login_whose_browser_does_not_open_stops"
+            ),
+            "",
+        ) {
+            return;
+        }
+        let empty = tempfile::tempdir().unwrap();
+        std::env::set_var("PATH", empty.path());
+        let error = owner_binding().login().await.unwrap_err();
+        assert!(error.to_string().contains("could not open"), "{error:#}");
     }
 
     /// Plays the lawyer's browser: checks the request and follows it back to
@@ -671,6 +698,15 @@ mod tests {
             assert!(unopened.to_string().contains("could not open"));
             assert!(store.stored(TOKEN_SERVICE, &account).is_none());
         }
+        let nowhere = Doors {
+            store: &store,
+            identity: "",
+            graph: "",
+        };
+        assert!(binding
+            .sign_in(&nowhere, &consenting_browser)
+            .await
+            .is_err());
         let server = microsoft(Some("fake-refresh"), "owner@example.test").await;
         let uri = server.uri();
         let doors = Doors {

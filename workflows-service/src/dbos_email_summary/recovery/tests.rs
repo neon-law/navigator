@@ -454,6 +454,11 @@ async fn native_recovery_rejects_unsafe_delivery_wrong_input_and_concurrent_owne
         let mut command = case.command();
         command.after_failed_result = None;
         assert_eq!(case.submit(&command, true).await, StatusCode::CONFLICT);
+        command.after_failed_result = Some("a".repeat(17 * 1024));
+        assert_eq!(
+            case.submit(&command, true).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
         for state in ["sending", "unknown"] {
             sqlx::query("UPDATE email_delivery SET state=$2 WHERE receipt_id=$1")
                 .bind(case.request.receipt_id)
@@ -1237,6 +1242,13 @@ async fn a_recovery_must_name_the_operation_that_owns_the_receipt() {
             case.submit(&oversized, true).await,
             StatusCode::PAYLOAD_TOO_LARGE
         );
+        // The handler holds the limit itself, without the worker's body limit.
+        let request = Request::post("/internal/dbos/email-summary/recover")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::from(serde_json::to_vec(&oversized).unwrap()))
+            .unwrap();
+        let unlayered = router(case.ingress.clone()).oneshot(request).await.unwrap();
+        assert_eq!(unlayered.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(
             ownership::current_operation(&case.pg, case.request.receipt_id)
                 .await
@@ -1398,6 +1410,92 @@ async fn a_controller_adopts_only_the_child_its_own_operation_made() {
             Err(dbos::Error::Application(RecoveryError::Unavailable))
         ));
         store::test_support::restore_table(&case.pg, "email_receipt").await;
+    })
+    .await;
+}
+
+/// Storage whose reads are scripted: each turn runs before one read, and a
+/// read without a turn is refused.
+struct ScriptedReads {
+    archive: Arc<dyn cloud::StorageService>,
+    pg: store::postgres::PostgresDb,
+    turns: std::sync::Mutex<std::collections::VecDeque<&'static str>>,
+}
+
+#[async_trait::async_trait]
+impl cloud::StorageService for ScriptedReads {
+    async fn put(&self, key: &str, bytes: &[u8], kind: &str) -> Result<(), cloud::StorageError> {
+        self.archive.put(key, bytes, kind).await
+    }
+
+    async fn get(&self, key: &str) -> Result<cloud::StoredObject, cloud::StorageError> {
+        let turn = self.turns.lock().unwrap().pop_front();
+        let Some(sql) = turn else {
+            return Err(cloud::StorageError::Unsupported("synthetic outage"));
+        };
+        sqlx::raw_sql(sql).execute(self.pg.pool()).await.unwrap();
+        self.archive.get(key).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), cloud::StorageError> {
+        self.archive.delete(key).await
+    }
+
+    async fn signed_url(&self, key: &str, valid: Duration) -> Result<String, cloud::StorageError> {
+        self.archive.signed_url(key, valid).await
+    }
+}
+
+/// The sender is checked again right before the provider is called, so an
+/// approval withdrawn in between skips the summary. An archive that cannot be
+/// read is a failed step, never a summary of nothing.
+#[tokio::test]
+async fn a_withdrawn_approval_skips_the_provider_and_an_unreadable_archive_fails_its_step() {
+    const WITHDRAW: &str = "BEGIN; SET LOCAL session_replication_role = replica; \
+        DELETE FROM summary_sender_approval; COMMIT";
+    with_case(|case| async move {
+        let source = store::application_store::ApplicationStore::uninitialized();
+        let run = |matter: Option<Uuid>, turns: &[&'static str]| {
+            let storage = ScriptedReads {
+                archive: Arc::new(store::test_support::MemoryStorage::default()),
+                pg: case.pg.clone(),
+                turns: std::sync::Mutex::new(turns.iter().copied().collect()),
+            };
+            let mut request = case.request.clone();
+            request.matter_project_id = matter;
+            let providers = crate::email_summary::SummaryProviders {
+                gemini: cloud::GeminiVertexAdapter::new(Arc::new(cloud::StaticTokenSource::new(
+                    "synthetic-token",
+                )))
+                .unwrap()
+                .with_base_url(case.provider.uri()),
+            };
+            let (source, slack) = (source.clone(), case.slack.clone());
+            async move {
+                storage
+                    .put("inbound/synthetic.eml", ARCHIVE, "message/rfc822")
+                    .await
+                    .unwrap();
+                let context =
+                    super::super::Context::new(source, Arc::new(storage), slack, Some(providers));
+                super::super::run_summary(context, request).await
+            }
+        };
+        let matter = case.request.matter_project_id;
+        let gate = run(matter, &[]).await.unwrap_err();
+        assert!(matches!(
+            gate,
+            dbos::Error::Application(EmailSummaryError::SenderGate(_))
+        ));
+        let unread = run(matter, &["SELECT 1"]).await.unwrap_err();
+        assert!(matches!(
+            unread,
+            dbos::Error::Application(EmailSummaryError::Provider(_))
+        ));
+        let withdrawn = run(matter, &["SELECT 1", WITHDRAW, "SELECT 1", "SELECT 1"]);
+        withdrawn.await.unwrap();
+        run(None, &["SELECT 1", "SELECT 1"]).await.unwrap();
+        assert!(case.provider.received_requests().await.unwrap().is_empty());
     })
     .await;
 }

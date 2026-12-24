@@ -48,13 +48,14 @@ pub fn enrich(row: &Value) -> Value {
             .unwrap_or_default();
         let title = row.get("title").and_then(Value::as_str).unwrap_or_default();
         if let Ok(file_name) = model::cases::filing_name(number, title, "yaml") {
-            if let Some(stem) = file_name.strip_suffix(".yaml") {
-                enriched["document_slug"] = Value::String(format!(
-                    "{}/{}",
-                    model::document_pointers::MatterFolder::DocketFilings.as_str(),
-                    stem
-                ));
-            }
+            let stem = file_name
+                .strip_suffix(".yaml")
+                .expect("invariant: a filing name keeps the extension it is given");
+            enriched["document_slug"] = Value::String(format!(
+                "{}/{}",
+                model::document_pointers::MatterFolder::DocketFilings.as_str(),
+                stem
+            ));
         }
     }
     enriched
@@ -134,8 +135,7 @@ pub fn plan(root: &Path, rows: &[Value]) -> Result<Plan> {
     let mut plan = Plan::default();
     let folder = root.join(document_sync::DOCUMENT_DIRECTORY).join(FOLDER);
     document_sync::ensure_documents_tree_is_safe(&root.join(document_sync::DOCUMENT_DIRECTORY))?;
-    for entry in walkdir::WalkDir::new(&folder).follow_links(false) {
-        let entry = entry.with_context(|| format!("walk {}", folder.display()))?;
+    for entry in crate::files::walk(&folder)? {
         let name = entry.file_name().to_string_lossy();
         if !entry.file_type().is_file() || name.starts_with('.') || !name.ends_with(".yaml") {
             continue;
@@ -179,19 +179,9 @@ pub fn has_records(root: &Path) -> Result<bool> {
         return Ok(false);
     }
     document_sync::ensure_documents_tree_is_safe(&documents)?;
-    for file in walkdir::WalkDir::new(&folder).follow_links(false) {
-        match file {
-            Ok(file)
-                if file.file_type().is_file()
-                    && file.file_name().to_string_lossy().ends_with(".yaml") =>
-            {
-                return Ok(true)
-            }
-            Ok(_) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(false)
+    Ok(crate::files::walk(&folder)?.iter().any(|file| {
+        file.file_type().is_file() && file.file_name().to_string_lossy().ends_with(".yaml")
+    }))
 }
 
 #[cfg(test)]

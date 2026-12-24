@@ -61,9 +61,7 @@ pub(super) async fn load(
     })?;
     let mut entries = Vec::with_capacity(page_rows.rows.len());
     for row in page_rows.rows {
-        let Some(project) = open.get(&row.project_id) else {
-            continue;
-        };
+        let project = open[&row.project_id];
         let due = DateTime::parse_from_rfc3339(&row.due_at)
             .map_err(|_| ServerFnError::new("A Deadline has an unreadable due date"))?;
         entries.push(Entry {
@@ -386,7 +384,20 @@ mod tests {
             assert_eq!(entries[2].authority, "Standing order");
             assert!(entries.iter().all(|entry| entry.project_code == open.code));
 
+            // PostgreSQL holds a day without end, which no reader can place on a calendar.
             let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query("UPDATE project_deadlines SET due_at = 'infinity' WHERE id = $1")
+                .bind(named.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let endless = load(std::slice::from_ref(&open), today, 0).await;
+            assert!(endless
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("unreadable due date"));
+
             store::test_support::hide_table(&pg, "project_deadlines").await;
             let refused = crate::workspace_agenda::server_harness::serve(
                 crate::people::ViewerRole::Admin,

@@ -46,8 +46,7 @@ fn every_registered_host_wears_its_brands_letterhead() {
     for key in BrandKey::ALL.iter().copied() {
         let branding = key.resolve_branding(&DEFAULT_BRANDING);
         for host in key.hosts() {
-            let letterhead =
-                for_project(None, Some(host)).unwrap_or_else(|error| panic!("{host}: {error}"));
+            let letterhead = for_project(None, Some(host)).expect(host);
             assert_eq!(letterhead.name, branding.firm.site_name, "{host}");
             assert_eq!(letterhead.entity, branding.firm.legal_entity, "{host}");
             // The wordmark and the entity line are deliberately distinct

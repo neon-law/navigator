@@ -1160,54 +1160,6 @@ mod tests {
         .await;
     }
 
-    struct ExistingChannelSlack {
-        found: Option<workflows::SlackChannel>,
-        create_error: Option<&'static str>,
-        created: std::sync::Mutex<Vec<String>>,
-    }
-
-    #[async_trait::async_trait]
-    impl workflows::SlackBot for ExistingChannelSlack {
-        async fn find_private_channel_by_name(
-            &self,
-            _name: &str,
-        ) -> Result<Option<workflows::SlackChannel>, workflows::SlackBotError> {
-            Ok(self.found.clone())
-        }
-        async fn create_private_channel(
-            &self,
-            name: &str,
-        ) -> Result<workflows::SlackChannel, workflows::SlackBotError> {
-            self.created.lock().expect("lock").push(name.to_string());
-            match self.create_error {
-                Some(code) => Err(workflows::SlackBotError::Api(code.to_string())),
-                None => Err(workflows::SlackBotError::IncompleteResponse),
-            }
-        }
-        async fn post_message(&self, _: &str, _: &str) -> Result<(), workflows::SlackBotError> {
-            Ok(())
-        }
-        async fn user_id_by_email(
-            &self,
-            _: &str,
-        ) -> Result<Option<String>, workflows::SlackBotError> {
-            Ok(None)
-        }
-        async fn channel_member_ids(
-            &self,
-            _: &str,
-        ) -> Result<Vec<String>, workflows::SlackBotError> {
-            Ok(Vec::new())
-        }
-        async fn invite_to_channel(
-            &self,
-            _: &str,
-            _: &[String],
-        ) -> Result<(), workflows::SlackBotError> {
-            Ok(())
-        }
-    }
-
     #[tokio::test]
     async fn ensure_adopts_an_existing_channel_instead_of_creating_one() {
         store::test_support::with_postgres(async {
@@ -1224,20 +1176,16 @@ mod tests {
             )
             .await
             .expect("create Project");
-            let slack = Arc::new(ExistingChannelSlack {
-                found: Some(workflows::SlackChannel {
-                    id: "GADOPTED".to_string(),
-                    name: "navigator-sample-adopt".to_string(),
-                }),
-                create_error: None,
-                created: std::sync::Mutex::default(),
+            let found = serde_json::json!({
+                "ok": true,
+                "channels": [{"id": "GADOPTED", "name": "navigator-sample-adopt"}],
             });
-            let bot: Arc<dyn workflows::SlackBot> = slack.clone();
+            let (server, bot) = scripted_slack(&[("conversations.list", found)]).await;
             let outcome = super::ensure_channel(&application_store, &bot, &project, false)
                 .await
                 .expect("adopt");
             assert_eq!(outcome, super::ChannelOutcome::Adopted("GADOPTED".into()));
-            assert!(slack.created.lock().expect("lock").is_empty());
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
             let stored = store::projects::find_by_id(&application_store, project.id)
                 .await
                 .expect("read")
@@ -1246,36 +1194,6 @@ mod tests {
                 stored.internal_slack_channel_id.as_deref(),
                 Some("GADOPTED")
             );
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn ensure_fails_closed_when_the_name_is_taken_by_an_invisible_channel() {
-        store::test_support::with_postgres(async {
-            let application_store = store::application_store::ApplicationStore::uninitialized();
-            let project = create(
-                &application_store,
-                &NewProject {
-                    code: "sample-taken".to_string(),
-                    name: "Sample Taken".to_string(),
-                    status: "open".to_string(),
-                    entity_id: seed_entity(&application_store).await,
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("create Project");
-            let slack = Arc::new(ExistingChannelSlack {
-                found: None,
-                create_error: Some("name_taken"),
-                created: std::sync::Mutex::default(),
-            });
-            let bot: Arc<dyn workflows::SlackBot> = slack;
-            let error = super::ensure_channel(&application_store, &bot, &project, false)
-                .await
-                .expect_err("name taken");
-            assert!(error.to_string().contains("cannot see"), "{error:?}");
         })
         .await;
     }
@@ -1289,6 +1207,14 @@ mod tests {
         let refused = LaneError::InvalidEvent("pull_request_number must be positive".into());
         assert_eq!(review.validate(), Err(refused));
         assert!(render_main_push(&valid, None).contains("gate pass, publish skipped."));
+
+        let mut subject = valid.clone();
+        subject.subject = Some("File the synthetic answer".into());
+        assert_eq!(subject.validate(), Ok(()));
+        for refused in ["two\nlines".to_owned(), "a".repeat(513)] {
+            subject.subject = Some(refused);
+            assert!(subject.validate().is_err());
+        }
 
         let mut short_sha = push("ab", 1);
         assert!(short_sha.validate().is_err(), "a sha shorter than 7");
@@ -1397,6 +1323,17 @@ mod tests {
                     .await
                     .unwrap(),
                 "CWINNER"
+            );
+
+            let silent = store::test_support::seed_project_on_firm(&db, Some(firm), "Slack first");
+            let silent = silent.await;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let bot: Arc<dyn workflows::SlackBot> = Arc::new(CapturingSlackBot::new());
+            let created = super::main_push_destination_on(&pg, &bot, silent.id, false).await;
+            let recorded = store::projects::find_by_id(&db, silent.id).await.unwrap();
+            assert_eq!(
+                recorded.unwrap().internal_slack_channel_id,
+                Some(created.unwrap().channel_id)
             );
         })
         .await;

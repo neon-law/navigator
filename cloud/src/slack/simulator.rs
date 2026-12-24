@@ -287,6 +287,24 @@ mod tests {
         assert_eq!(readback["messages"].as_array().unwrap().len(), 1);
         server.abort();
     }
+    /// A link exists only for a message the channel holds.
+    #[tokio::test]
+    async fn an_absent_message_has_no_permalink() {
+        let (base, server) = serve_fixture().await;
+        let answer: Value = reqwest::Client::new()
+            .get(format!("{base}/api/chat.getPermalink"))
+            .bearer_auth(TOKEN)
+            .query(&[("channel", CHANNEL), ("message_ts", "0.000000")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(answer["error"], "message_not_found");
+        server.abort();
+    }
+
     #[tokio::test]
     async fn named_private_channels_keep_their_message_history_across_archive_and_rename() {
         let (base, server) = serve_fixture().await;

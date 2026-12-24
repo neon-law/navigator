@@ -1022,6 +1022,17 @@ async fn project_commands_refuse_a_firm_uuid_instead_of_a_name() {
             .stderr(predicates::str::contains("no Firm with that name"));
     }
     let destination = checkout.path().join("scaffold");
+    // Input that ends before the first answer opens nothing.
+    terminal::output(
+        navigator_command()
+            .env("NAVIGATOR_CREDENTIALS_FILE", &credentials_path)
+            .args(["project", "scaffold", "--host", &host, "--dir"])
+            .arg(&destination),
+        "\u{4}",
+    )
+    .assert()
+    .success()
+    .stderr(predicates::str::contains("cancelled before writes"));
     terminal::output(
         navigator_command()
             .env("NAVIGATOR_CREDENTIALS_FILE", &credentials_path)

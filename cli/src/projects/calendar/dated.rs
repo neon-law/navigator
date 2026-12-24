@@ -48,11 +48,7 @@ pub(super) async fn run(
             } else {
                 print(&report);
             }
-            if report["complete"] == true {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            crate::commands::passed(report["complete"] == true)
         }
         Err(error) => {
             eprintln!("navigator calendar: {error:#}");

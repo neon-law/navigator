@@ -116,11 +116,8 @@ mod tests {
         let u = [1.0, 0.0, 0.0];
         let velocity = [0.0, EARTH_SPEED_KM_S, 0.0];
         let corrected = aberrate(u, &velocity);
-        assert!(
-            corrected[1] > 0.0,
-            "the y component must tilt toward +y, got {}",
-            corrected[1]
-        );
+        let y = corrected[1];
+        assert!(y > 0.0, "the y component must tilt toward +y, got {y}");
         let magnitude = norm(corrected);
         assert!(
             (magnitude - 1.0).abs() < 2.0e-4,

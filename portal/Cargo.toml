@@ -98,6 +98,7 @@ toml.workspace = true
 tracing-opentelemetry.workspace = true
 uuid.workspace = true
 wiremock.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

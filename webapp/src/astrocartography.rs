@@ -228,11 +228,14 @@ fn parse_specimen(json: &str) -> Result<SpecimenChart, String> {
 
 /// The fixture's provenance metadata: who generated the snapshot and against
 /// which binding verification gate. Surfaced in the page's transparency copy.
-static SPECIMEN_PROVENANCE: LazyLock<Result<(String, String), String>> = LazyLock::new(|| {
-    parse_specimen(SPECIMEN_JSON)
-        .map(|chart| (chart.generator, chart.swisseph_gate))
-        .map_err(|error| format!("embedded specimen fixture is malformed: {error}"))
+static SPECIMEN_PROVENANCE: LazyLock<(String, String)> = LazyLock::new(|| {
+    let chart = parse_specimen(SPECIMEN_JSON).expect(SPECIMEN_PARSES);
+    (chart.generator, chart.swisseph_gate)
 });
+
+/// The fixture is compiled in, so only a build whose fixture and parser drifted
+/// apart could fail to read it; this module's tests read all of it.
+const SPECIMEN_PARSES: &str = "invariant: the embedded specimen fixture parses";
 
 /// The embedded specimen chart as line-engine geometry: 48 calculated lines
 /// (twelve bodies × four angles) at [`SPECIMEN_INSTANT`]. The fixture carries
@@ -242,14 +245,14 @@ static SPECIMEN_PROVENANCE: LazyLock<Result<(String, String), String>> = LazyLoc
 ///
 /// # Errors
 ///
-/// A malformed embedded fixture surfaces as a message the specimen renders
-/// instead of a chart; the fixture ships with the crate, so this only fires
-/// if the asset and its parser drift apart.
+/// A malformed embedded fixture. It ships with the crate, so this only fires if
+/// the asset and its parser drift apart.
 pub fn specimen_lines() -> Result<Vec<AngularLine>, String> {
     parse_specimen(SPECIMEN_JSON).and_then(|chart| chart.lines())
 }
 
-static SPECIMEN: LazyLock<Result<Vec<AngularLine>, String>> = LazyLock::new(specimen_lines);
+static SPECIMEN: LazyLock<Vec<AngularLine>> =
+    LazyLock::new(|| specimen_lines().expect(SPECIMEN_PARSES));
 
 // --- the island's GeoJSON payload ---
 //
@@ -308,8 +311,11 @@ struct IslandCollection<'a> {
 /// # Errors
 ///
 /// A non-finite coordinate (a NaN would serialize as `null` and corrupt the
-/// geometry silently) or a payload that fails to re-parse.
-fn island_geojson(lines: &[AngularLine], provenance: &IslandProvenance) -> Result<String, String> {
+/// geometry silently).
+fn island_geojson(
+    lines: &[AngularLine],
+    provenance: &IslandProvenance,
+) -> Result<serde_json::Value, String> {
     let mut features = Vec::with_capacity(lines.len());
     for line in lines {
         for point in &line.points {
@@ -337,12 +343,12 @@ fn island_geojson(lines: &[AngularLine], provenance: &IslandProvenance) -> Resul
             },
         });
     }
-    serde_json::to_string(&IslandCollection {
+    let collection = serde_json::to_value(IslandCollection {
         kind: "FeatureCollection",
         provenance,
         features,
-    })
-    .map_err(|error| format!("island GeoJSON serialization failed: {error}"))
+    });
+    Ok(collection.expect("invariant: strings and finite numbers serialize"))
 }
 
 /// One person's line set on the island: an id for layer naming, a label for
@@ -363,26 +369,22 @@ struct IslandPayload<'a> {
 /// The specimen page's island payload: one person (the calculated specimen)
 /// whose `GeoJSON` source is the line engine's output, serialized once and
 /// cached for the life of the process.
-static ISLAND_PAYLOAD: LazyLock<Result<String, String>> = LazyLock::new(|| {
-    let lines = specimen_lines()?;
-    let (generator, gate) = SPECIMEN_PROVENANCE
-        .as_ref()
-        .map_err(std::clone::Clone::clone)?;
+static ISLAND_PAYLOAD: LazyLock<String> = LazyLock::new(|| {
+    let (generator, gate) = &*SPECIMEN_PROVENANCE;
     let provenance = IslandProvenance {
         source: generator,
         instant: SPECIMEN_INSTANT,
         swisseph_gate: gate,
     };
-    let geojson = island_geojson(&lines, &provenance)?;
     let payload = IslandPayload {
         persons: vec![IslandPersonPayload {
             id: "specimen",
             label: "Specimen chart",
-            geojson: serde_json::from_str(&geojson)
-                .map_err(|error| format!("island GeoJSON failed to re-parse: {error}"))?,
+            geojson: island_geojson(&SPECIMEN, &provenance)
+                .expect("invariant: JSON holds no non-finite coordinate"),
         }],
     };
-    serde_json::to_string(&payload).map_err(|error| format!("island payload failed: {error}"))
+    serde_json::to_string(&payload).expect("invariant: strings and JSON values serialize")
 });
 
 /// One preprojected overlay for the reusable map. Coordinates use a 960×480 view box.
@@ -473,13 +475,8 @@ fn body_reflection(body: LineBody) -> &'static str {
 /// The specimen lines use fixed inputs; the interactive basemap downloads tiles.
 #[component]
 pub fn AstrocartographyDesign(#[props(default)] aster_asset_href: String) -> Element {
-    let Ok(lines) = &*SPECIMEN else {
-        return rsx! {
-            section { id: "astrocartography", class: "astro-map-design", role: "alert",
-                p { "The calculated specimen chart could not be read. The embedded fixture and its parser have drifted apart; regenerate the fixture from the line engine." }
-            }
-        };
-    };
+    let lines = &*SPECIMEN;
+    let (generator, gate) = &*SPECIMEN_PROVENANCE;
     let mut visible = use_signal(|| [true; LINE_BODIES.len()]);
     let mut selected = use_signal(|| 0_usize);
     let body = LINE_BODIES[selected()];
@@ -502,9 +499,7 @@ pub fn AstrocartographyDesign(#[props(default)] aster_asset_href: String) -> Ele
             p { class: "astro-demo-notice", role: "note",
                 strong { "Calculated specimen chart. " }
                 "These specimen lines were calculated for {SPECIMEN_INSTANT}. The static map and lines are included in the page. The interactive map downloads tiles from OpenStreetMap without sending birth details."
-                if let Ok((generator, gate)) = &*SPECIMEN_PROVENANCE {
-                    span { class: "astro-map-provenance", " Snapshot: {generator}, verified against Swiss Ephemeris to within {gate}." }
-                }
+                span { class: "astro-map-provenance", " Snapshot: {generator}, verified against Swiss Ephemeris to within {gate}." }
             }
             fieldset { class: "astro-map-layers",
                 legend { "Visible planetary lines" }
@@ -550,9 +545,7 @@ pub fn AstrocartographyDesign(#[props(default)] aster_asset_href: String) -> Ele
 /// Readable coordinates from the same geometry as the reference map.
 #[component]
 fn SpecimenCoordinateTable(body: LineBody) -> Element {
-    let Ok(lines) = &*SPECIMEN else {
-        return rsx! {};
-    };
+    let lines = &*SPECIMEN;
     rsx! {
         table {
             caption { "{body_display_name(body)} reference line coordinates" }
@@ -590,13 +583,7 @@ fn SpecimenCoordinateTable(body: LineBody) -> Element {
 /// retire the static frame — the "Read the map" text alternative below stays.
 #[component]
 fn AstrocartographyMapIsland(aster_asset_href: String) -> Element {
-    let Ok(payload) = &*ISLAND_PAYLOAD else {
-        return rsx! {
-            p { class: "astro-demo-notice", role: "alert",
-                "The interactive map payload could not be built from the embedded fixture. The static map remains the full experience."
-            }
-        };
-    };
+    let payload = &*ISLAND_PAYLOAD;
     rsx! {
         div {
             id: ISLAND_CLASS,
@@ -894,8 +881,7 @@ mod tests {
             Angle::Mc,
             vec![Point(0.0, 0.0), Point(1.0, 1.0)],
         );
-        let json = island_geojson(&[crossing, simple], &test_provenance()).expect("serializes");
-        let value: serde_json::Value = serde_json::from_str(&json).expect("parses");
+        let value = island_geojson(&[crossing, simple], &test_provenance()).expect("serializes");
         assert_eq!(value["type"], "FeatureCollection");
         assert_eq!(value["provenance"]["instant"], SPECIMEN_INSTANT);
         assert_eq!(value["features"].as_array().map(Vec::len), Some(2));
@@ -933,9 +919,9 @@ mod tests {
     #[test]
     fn island_geojson_matches_the_engine_export() {
         let lines = specimen_lines().expect("embedded fixture parses");
-        let ours: serde_json::Value =
-            serde_json::from_str(&island_geojson(&lines, &test_provenance()).expect("serializes"))
-                .expect("parses");
+        let ours = island_geojson(&lines, &test_provenance()).expect("serializes");
+        // The engine export is text, so compare both as a browser parses them.
+        let ours: serde_json::Value = serde_json::from_str(&ours.to_string()).expect("parses");
         let engine_provenance = ephemeris::lines::geojson::LineProvenance {
             instant_utc: Some(SPECIMEN_INSTANT.to_string()),
             reference: None,
@@ -960,8 +946,7 @@ mod tests {
 
     #[test]
     fn island_payload_carries_the_specimen_geometry() {
-        let payload = ISLAND_PAYLOAD.as_ref().expect("payload builds");
-        let value: serde_json::Value = serde_json::from_str(payload).expect("parses");
+        let value: serde_json::Value = serde_json::from_str(&ISLAND_PAYLOAD).expect("parses");
         assert_eq!(value["persons"].as_array().map(Vec::len), Some(1));
         let person = &value["persons"][0];
         assert_eq!(person["id"], "specimen");
@@ -980,7 +965,7 @@ mod tests {
     /// and the test fails loudly if the fixture or serializer ever changes.
     #[test]
     fn island_payload_is_inert_inside_a_script_element() {
-        let payload = ISLAND_PAYLOAD.as_ref().expect("payload builds");
+        let payload = &*ISLAND_PAYLOAD;
         assert!(!payload.contains('<'), "no tag-unsafe character: {payload}");
         assert!(!payload.contains("</"), "no closing tag hazard");
     }
@@ -999,9 +984,8 @@ mod tests {
             .1;
         let table = table.split_once("</table>").unwrap().0;
         let body = LINE_BODIES[0];
-        let lines = SPECIMEN.as_ref().unwrap();
         let mut rows = 0;
-        for line in lines.iter().filter(|line| line.body == body) {
+        for line in SPECIMEN.iter().filter(|line| line.body == body) {
             let Point(longitude, latitude) = line.points[line.points.len() / 2];
             assert!(
                 table.contains(&format!(
@@ -1040,9 +1024,8 @@ mod tests {
         assert!(html.contains(r#"id="astro-map-island-data""#), "{html}");
         assert!(html.contains(r#"id="astro-map-aster""#));
         assert!(html.contains(r#"data-aster-pose="illustrate""#));
-        let payload = ISLAND_PAYLOAD.as_ref().expect("payload builds");
         assert!(
-            html.contains(payload),
+            html.contains(ISLAND_PAYLOAD.as_str()),
             "the payload rides the page verbatim"
         );
         assert!(html.contains(r#"name="astro-map-body""#), "{html}");

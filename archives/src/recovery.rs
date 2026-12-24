@@ -473,7 +473,7 @@ impl RelationTarget<'_> {
                     .await?;
             }
             (_, _, RelationKind::Table | RelationKind::PartitionedTable) if ordinary => {
-                insert_rows(tx, schema, batch, "pg_temp", staging).await?;
+                insert_rows(tx, schema, batch, staging).await?;
             }
             _ => bail!("unsupported stored relation"),
         }
@@ -668,15 +668,14 @@ async fn insert_rows(
     tx: &mut Transaction<'_, Postgres>,
     schema: &TableSchema,
     batch: &RecordBatch,
-    target_schema: &str,
-    target_table: &str,
+    staging: &str,
 ) -> Result<()> {
     ensure!(
         batch.num_columns() == schema.columns.len(),
         "Parquet column count differs"
     );
     let generated:Vec<String>=sqlx::query_scalar("SELECT a.attname::text FROM pg_catalog.pg_attribute a WHERE a.attrelid=pg_catalog.to_regclass(pg_catalog.quote_ident($1)||'.'||pg_catalog.quote_ident($2)) AND a.attgenerated<>'' AND NOT a.attisdropped")
-        .bind(target_schema).bind(target_table).fetch_all(&mut **tx).await?;
+        .bind("pg_temp").bind(staging).fetch_all(&mut **tx).await?;
     let included = schema
         .columns
         .iter()
@@ -702,13 +701,9 @@ async fn insert_rows(
         })
         .collect::<Vec<_>>()
         .join(",");
-    let fixed = target_schema == "public"
-        && ["spatial_ref_sys", "astrocartography_reference_geometry"].contains(&target_table);
-    let conflict = if fixed { " ON CONFLICT DO NOTHING" } else { "" };
     let sql = format!(
-        "INSERT INTO {}.{} ({columns}) OVERRIDING SYSTEM VALUE VALUES ({placeholders}){conflict}",
-        ident(target_schema),
-        ident(target_table)
+        "INSERT INTO pg_temp.{} ({columns}) OVERRIDING SYSTEM VALUE VALUES ({placeholders})",
+        ident(staging)
     );
     for row in 0..batch.num_rows() {
         let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
@@ -827,6 +822,7 @@ async fn validate_source_staging(
 #[cfg(test)]
 mod tests {
     use super::{archive_age_labels, restore_largeobjects, verify_age_labels};
+    use super::{DatabaseManifest, PostgresTableEntry, RecoveryPlan, RelationKind, TableSchema};
     use arrow_array58::{BinaryArray, Int32Array, RecordBatch, StringArray};
     use std::collections::BTreeSet;
     use std::sync::Arc;
@@ -903,6 +899,199 @@ mod tests {
             tx.rollback().await.unwrap();
         })
         .await;
+    }
+
+    fn table(schema: &str, name: &str, kind: RelationKind) -> TableSchema {
+        TableSchema {
+            relation: crate::coverage::Relation {
+                schema: schema.into(),
+                name: name.into(),
+                kind,
+                accessible: true,
+            },
+            columns: vec![("id".into(), "bigint".into())],
+        }
+    }
+
+    /// A Navigator source that exported `names` from `public`, and its plan.
+    fn exported(names: &[&str]) -> (DatabaseManifest, RecoveryPlan) {
+        let columns = vec![("id".to_owned(), "bigint".to_owned())];
+        let relation =
+            |name: &&str| store::postgres::native_origin::recovery_plan::RecoveryRelation {
+                schema: "public".into(),
+                name: (*name).into(),
+                kind: "r".into(),
+                columns: columns.clone(),
+                column_contract: Vec::new(),
+                view_definition: None,
+                sequence_options: None,
+                rows: 0,
+                sha256: String::new(),
+            };
+        let plan = RecoveryPlan {
+            format_version: 1,
+            database_name: "sample".into(),
+            source_origin: serde_json::Value::Null,
+            source_upgrades: Vec::new(),
+            source_migrations: serde_json::Value::Null,
+            prior_recovery: Vec::new(),
+            relations: names.iter().map(relation).collect(),
+            constraints: Vec::new(),
+            large_objects: Vec::new(),
+        };
+        let entry = |name: &&str| PostgresTableEntry {
+            table: format!("public.{name}"),
+            rows: 0,
+            bytes: 0,
+            key: format!("attempts/not-an-attempt/{name}/data/snapshot.parquet"),
+            sha256: String::new(),
+        };
+        let db = DatabaseManifest {
+            database: "navigator".into(),
+            database_name: "sample".into(),
+            cutoff_at: chrono::DateTime::UNIX_EPOCH,
+            snapshot: String::new(),
+            server_version: String::new(),
+            extensions: Vec::new(),
+            column_schema_sha256: String::new(),
+            coverage: crate::coverage::CoverageManifest { relations: vec![] },
+            tables: names.iter().map(entry).collect(),
+            non_mvcc_relations: Vec::new(),
+            iceberg_metadata_keys: names.iter().map(ToString::to_string).collect(),
+            schemas: names
+                .iter()
+                .map(|name| table("public", name, RelationKind::Table))
+                .collect(),
+            recovery_plan: None,
+        };
+        (db, plan)
+    }
+
+    /// Tables that name each other have no safe order, a foreign object is
+    /// never read, and a source without a graph has no labels to compare.
+    #[tokio::test]
+    async fn a_restore_refuses_a_cycle_and_a_foreign_object_and_needs_no_graph() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let mut tx = pg.pool().begin().await.unwrap();
+            sqlx::raw_sql(
+                "CREATE TABLE probe_a (id bigint PRIMARY KEY); \
+                 CREATE TABLE probe_b (id bigint PRIMARY KEY REFERENCES probe_a(id)); \
+                 ALTER TABLE probe_a ADD FOREIGN KEY (id) REFERENCES probe_b(id)",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let (db, plan) = exported(&["probe_a", "probe_b"]);
+            let cycle = super::ordered_entries(&mut tx, &db, &plan).await;
+            assert!(cycle.unwrap_err().to_string().contains("FK cycle"));
+
+            let root = tempfile::tempdir().unwrap();
+            let storage = cloud::FsStorage::new(root.path()).await.unwrap();
+            let context = super::RestoreContext {
+                db: &db,
+                storage: &storage,
+                base: "memory://sample",
+                generation: uuid::Uuid::nil(),
+                plan: &plan,
+            };
+            context.verify_age_label_identity(&mut tx).await.unwrap();
+            let entry = &db.tables[0];
+            let foreign = super::read_table(&db, entry, "", &storage, "", uuid::Uuid::nil()).await;
+            assert!(foreign
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("foreign data key"));
+        })
+        .await;
+    }
+
+    /// Pages reach their captured large object, a view holds no rows to restore,
+    /// and a row its table refuses names the table.
+    #[tokio::test]
+    async fn a_batch_restores_by_relation_kind_and_a_refused_row_names_its_table() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let mut tx = pg.pool().begin().await.unwrap();
+            let oid: i64 = sqlx::query_scalar("SELECT pg_catalog.lo_create(0)::bigint")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            let oid = u32::try_from(oid).unwrap();
+            let batch = pages(oid, &[(0, b"first page")]);
+            let (db, _) = exported(&["probe"]);
+            let mut captured = BTreeSet::from([oid]);
+            let objects = table("pg_catalog", "pg_largeobject", RelationKind::Table);
+            let view = table("public", "probe", RelationKind::View);
+            let target = |schema| super::RelationTarget {
+                entry: &db.tables[0],
+                schema,
+                staging: "staged".into(),
+                ordinary: true,
+            };
+            let restored = target(&objects)
+                .restore_batch(&mut tx, &batch, &mut captured)
+                .await;
+            restored.unwrap();
+            let bytes: Vec<u8> = sqlx::query_scalar("SELECT pg_catalog.lo_get($1::oid)")
+                .bind(i64::from(oid))
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(bytes, b"first page");
+            let refused = target(&view)
+                .restore_batch(&mut tx, &batch, &mut captured)
+                .await;
+            assert!(refused
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported stored"));
+
+            sqlx::raw_sql(
+                "CREATE TABLE probe (id bigint CHECK (id>0)); \
+                 CREATE TEMP TABLE staged (id bigint); INSERT INTO staged VALUES (-1)",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let refused = super::copy_staged_relation(&mut tx, &db.schemas[0], "staged").await;
+            assert!(refused
+                .unwrap_err()
+                .to_string()
+                .contains("\"public\".\"probe\""));
+        })
+        .await;
+    }
+
+    /// A pending target bound to something other than an archive marker is
+    /// refused before any row is read.
+    #[tokio::test]
+    async fn a_target_bound_to_no_archive_marker_is_refused() {
+        use store::postgres::native_origin::{create, recovery::RecoveryInput, TierBinding};
+        let options = crate::postgres::tests::test_server();
+        let operation = uuid::Uuid::new_v4();
+        let tier = TierBinding {
+            tier_id: uuid::Uuid::new_v4(),
+            namespace_uid: uuid::Uuid::new_v4(),
+            cluster_name: "synthetic-cluster".into(),
+        };
+        let input = RecoveryInput::new(uuid::Uuid::new_v4(), vec![1], vec![1]).unwrap();
+        let native = create(options.clone(), operation, tier).await.unwrap();
+        let pending = native.initialize_recovery(input).await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let storage = cloud::FsStorage::new(root.path()).await.unwrap();
+        let refused = super::rehydrate(&pending, &storage, "memory://sample").await;
+        let database = pending.database();
+        pending.postgres().pool().close().await;
+        let admin = sqlx::PgPool::connect_with(options).await.unwrap();
+        let drop = format!("DROP DATABASE {database} WITH (FORCE)");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(drop))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+        assert!(refused.is_err());
     }
 
     #[test]

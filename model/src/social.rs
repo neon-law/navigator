@@ -207,9 +207,9 @@ impl PostReceiptLink {
     /// # Errors
     /// The provider, post ID or public permalink is invalid.
     pub fn validate(&self) -> Result<(), String> {
-        validate_publication_link(&self.provider, &self.post_id, &self.permalink)?;
         let url = url::Url::parse(&self.permalink)
             .map_err(|_| format!("the {} permalink is invalid", self.provider))?;
+        validate_publication_link(&self.provider, &self.post_id, &self.permalink)?;
         if self
             .url_account(&url)
             .is_some_and(|account| !account.eq_ignore_ascii_case(&self.account))
@@ -472,6 +472,17 @@ mod receipt_metadata_tests {
             };
             assert_eq!(link.validate().is_ok(), accepted, "{provider} {path}");
         }
+    }
+
+    #[test]
+    fn a_receipt_permalink_that_is_not_a_url_is_refused() {
+        let link = PostReceiptLink {
+            provider: "x".into(),
+            account: "synthetic-fixture".into(),
+            post_id: "1".into(),
+            permalink: "https://".into(),
+        };
+        assert_eq!(link.validate().unwrap_err(), "the x permalink is invalid");
     }
 }
 

@@ -288,17 +288,6 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use std::sync::Arc;
 
-    struct EmptyCounts;
-
-    #[async_trait::async_trait]
-    impl super::CountSource for EmptyCounts {
-        async fn read(
-            &self,
-        ) -> Result<Vec<store::projects::BrandOpenPitch>, super::GeneralNagError> {
-            Ok(Vec::new())
-        }
-    }
-
     fn unlaunched_workflow() -> super::GeneralNagWorkflow {
         let dbos = dbos::DBOS::new(crate::dbos_engine::config(
             "postgres://localhost/navigator?sslmode=disable",
@@ -306,12 +295,13 @@ mod tests {
         ));
         super::register(
             &dbos,
-            super::Context {
-                slack: Arc::new(crate::notify::CapturingSlackBot::new()),
-                channel_id: "C_GENERAL".to_owned(),
-                simulated: true,
-                counts: Arc::new(EmptyCounts),
-            },
+            super::Context::from_lookup(
+                store::test_support::uninitialized_store(),
+                Arc::new(crate::CapturingSlackBot::new()),
+                true,
+                crate::test_lookup::lookup(&[("SLACK_GENERAL_CHANNEL_ID", "C_GENERAL")]),
+            )
+            .unwrap(),
         )
         .unwrap()
     }

@@ -248,9 +248,6 @@ impl Rule for S106MarkdownHygiene {
         };
         // The repack covers whole lines, so it spans the spelled line;
         // shrink its end back into the original file's offsets.
-        if wrap.range.start > line.start || wrap.range.end < line.end + grow {
-            return Some(single);
-        }
         Some(TextEdit {
             range: wrap.range.start..wrap.range.end - grow,
             new_text: wrap.new_text,

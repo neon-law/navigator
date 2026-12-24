@@ -198,6 +198,19 @@ pub(crate) fn check_host<R: CommandRunner>(
     expected_site_name: &str,
     timeout_secs: u32,
 ) -> HostReport {
+    let live = key.is_live();
+    check_host_as(runner, key, live, host, expected_site_name, timeout_secs)
+}
+
+/// [`check_host`] for a brand that is `live`, or registered ahead of its launch.
+fn check_host_as<R: CommandRunner>(
+    runner: &mut R,
+    key: BrandKey,
+    live: bool,
+    host: &'static str,
+    expected_site_name: &str,
+    timeout_secs: u32,
+) -> HostReport {
     let url = format!("https://{host}/");
     let outcome = runner.run(
         "curl",
@@ -223,7 +236,7 @@ pub(crate) fn check_host<R: CommandRunner>(
         };
     }
     let status = parse_status_code(&outcome.stdout);
-    if !key.is_live() {
+    if !live {
         return held_out(key, host, status);
     }
     if status == Some(200) && declares_brand(&outcome.stdout, expected_site_name) {
@@ -958,5 +971,9 @@ mod tests {
             assert_eq!(report.verdict, verdict);
             assert_eq!(report.name, "held-out.example.test");
         }
+        let mut runner = ScriptedRunner::new(vec![ok_headers_and_body(404, "")]);
+        let host = "held-out.example.test";
+        let report = check_host_as(&mut runner, BrandKey::Neon, false, host, "Held out", 10);
+        assert_eq!(report.verdict, Verdict::Ready);
     }
 }

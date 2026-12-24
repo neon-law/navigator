@@ -136,16 +136,16 @@ pub(super) async fn create(
         Ok(bytes) if !bytes.is_empty() && bytes.len() <= MAX_BLANK_BYTES => bytes,
         _ => return Ok(invalid("blank_pdf")),
     };
-    let bytes = match tokio::task::spawn_blocking(move || {
+    let checked = tokio::task::spawn_blocking(move || {
         validate_fields(&bytes, &input.fields)?;
         let fields = serde_json::to_value(input.fields).map_err(|_| "field_mapping")?;
         Ok::<_, &'static str>((bytes, fields))
     })
-    .await
-    {
-        Ok(Ok(validated)) => validated,
-        Ok(Err(field)) => return Ok(invalid(field)),
-        Err(_) => return Ok(invalid("blank_pdf")),
+    .await;
+    // A blank whose check stopped is one that could not be read.
+    let bytes = match checked.unwrap_or(Err("blank_pdf")) {
+        Ok(validated) => validated,
+        Err(field) => return Ok(invalid(field)),
     };
     let pg = match legal_plans_api::plan_store().await {
         Ok(pg) => pg,
@@ -379,7 +379,6 @@ mod tests {
             )
             .await;
             assert!(matches!(hidden, Err(ApiError::NotFound)));
-            // The caller is authorized, but the process has no plan store to open.
             let away = Box::pin(async {
                 let listed = list(
                     State(state.clone()),
@@ -393,10 +392,31 @@ mod tests {
                 );
                 let answers = [listed.await, downloaded.await];
                 answers
-                    .into_iter()
-                    .all(|answer| answer.map_or(true, |answer| answer.status().is_server_error()))
+                    .iter()
+                    .all(|answer| matches!(answer, Err(ApiError::Db(_))))
             });
-            assert!(store::faulty_postgres::refused_while_unavailable(&pg, away).await);
+            assert!(
+                store::faulty_postgres::refused_while_unavailable(&pg, away).await,
+                "without the database nobody can be authorized"
+            );
+            // The database goes away once the caller is authorized.
+            for reads_file in [false, true] {
+                let answers = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                    Box::pin(async {
+                        let caller = LawyerSession(session.clone());
+                        let answer = if reads_file {
+                            let file = Path((firm, plan, Uuid::now_v7()));
+                            download(State(state.clone()), caller, file).await
+                        } else {
+                            list(State(state.clone()), caller, Path((firm, plan))).await
+                        };
+                        answer
+                            .is_ok_and(|answer| answer.status() == StatusCode::SERVICE_UNAVAILABLE)
+                    })
+                })
+                .await;
+                assert!(answers.contains(&true));
+            }
             store::test_support::hide_table(&pg, "legal_plan").await;
             let listed = list(
                 State(state.clone()),

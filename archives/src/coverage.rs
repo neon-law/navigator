@@ -188,6 +188,19 @@ impl CoverageManifest {
     }
 }
 
+/// The kind PostgreSQL's one-letter `relkind` names.
+fn relation_kind(relkind: &str) -> Result<RelationKind> {
+    Ok(match relkind {
+        "r" => RelationKind::Table,
+        "p" => RelationKind::PartitionedTable,
+        "m" => RelationKind::MaterializedView,
+        "S" => RelationKind::Sequence,
+        "v" => RelationKind::View,
+        "f" => RelationKind::ForeignTable,
+        _ => bail!("unsupported relation kind"),
+    })
+}
+
 /// Read `pg_catalog`, rather than `information_schema`, so missing grants do
 /// not hide persistent tables. Include extension-owned AGE catalogs and graph
 /// tables, DBOS, migration ledgers, and PostgreSQL large-object storage.
@@ -206,15 +219,7 @@ pub async fn inventory(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Relatio
     ).fetch_all(&mut **tx).await?;
     rows.into_iter()
         .map(|(schema, name, kind, accessible)| {
-            let kind = match kind.as_str() {
-                "r" => RelationKind::Table,
-                "p" => RelationKind::PartitionedTable,
-                "m" => RelationKind::MaterializedView,
-                "S" => RelationKind::Sequence,
-                "v" => RelationKind::View,
-                "f" => RelationKind::ForeignTable,
-                _ => bail!("unsupported relation kind"),
-            };
+            let kind = relation_kind(&kind)?;
             Ok(Relation {
                 schema,
                 name,
@@ -336,7 +341,7 @@ pub async fn export_pair(
                 .key
                 .strip_prefix(&format!("{lane}/"))
                 .and_then(|key| key.split_once("/data/").map(|(table, _)| table))
-                .ok_or_else(|| anyhow::anyhow!("invalid generation data key"))?;
+                .expect("invariant: the extraction above keyed each table under this lane");
             let authored = crate::author_iceberg_for_prefix(
                 storage,
                 crate::PromotionRequest {
@@ -351,7 +356,7 @@ pub async fn export_pair(
                 },
             )
             .await?
-            .ok_or_else(|| anyhow::anyhow!("Iceberg metadata missing"))?;
+            .expect("invariant: a promotion that names its data file authors it or fails");
             database.iceberg_metadata_keys.push(format!(
                 "{lane}/{table}/metadata/v{}.metadata.json",
                 authored.version
@@ -664,8 +669,45 @@ fn hex_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{write_paired_manifest, PairedManifest};
+    use super::{CoverageManifest, Relation, RelationKind, Rule};
     use crate::test_support::CollisionStorage;
     use cloud::StorageService;
+
+    /// Only the Navigator source carries the portable graph and the chat
+    /// retention rules, and only the two reviewed projections are portable.
+    #[test]
+    fn a_source_is_admitted_only_with_the_rules_that_belong_to_it() {
+        let relation = |schema: &str, name: &str, kind| Relation {
+            schema: schema.into(),
+            name: name.into(),
+            kind,
+            accessible: true,
+        };
+        let derived = |name: &str| Rule::Derived {
+            relation: relation("navigator_graph", name, RelationKind::Derived),
+            reason: "synthetic projection".into(),
+        };
+        let refusal = |rules: Vec<Rule>, observed: &[Relation], navigator: bool| {
+            let manifest = CoverageManifest { relations: rules };
+            manifest
+                .verify_source(observed, navigator)
+                .err()
+                .map(|error| error.to_string())
+        };
+        assert_eq!(refusal(vec![derived("graph_vertex")], &[], true), None);
+        assert_eq!(refusal(vec![derived("graph_edge")], &[], true), None);
+        let unreviewed = refusal(vec![derived("graph_other")], &[], true).unwrap();
+        assert!(unreviewed.contains("ordinary view"), "{unreviewed}");
+        let foreign = refusal(vec![derived("graph_vertex")], &[], false).unwrap();
+        assert!(
+            foreign.contains("requires the Navigator source"),
+            "{foreign}"
+        );
+        let chat = relation("public", "assistant_chat", RelationKind::Table);
+        let exported = vec![Rule::Export(chat.clone())];
+        let unretained = refusal(exported, std::slice::from_ref(&chat), true).unwrap();
+        assert!(unretained.contains("retention coverage"), "{unretained}");
+    }
 
     /// The marker is the generation's commit point: on a retention-locked
     /// lane an existing marker is never rewritten — the standing manifest
@@ -720,6 +762,12 @@ mod tests {
             .to_string()
             .contains("parse the standing"));
         assert_eq!(storage.get("marker").await.unwrap().bytes, damaged);
+        let unwritable = storage.unwritable();
+        let refused = write_paired_manifest(&unwritable, "other", &manifest).await;
+        assert!(refused
+            .unwrap_err()
+            .to_string()
+            .contains("read the standing"));
     }
 
     /// Two names for one database, or the wrong names, would pass one backup
@@ -799,6 +847,17 @@ mod tests {
             let elsewhere = super::source_table_schema(&mut tx, &export, false).await;
             assert_eq!(elsewhere.unwrap().0.relation, relation);
 
+            // An origin whose binding no longer matches its database yields no plan.
+            sqlx::raw_sql(
+                "ALTER TABLE database_origin DISABLE TRIGGER USER; \
+                 UPDATE database_origin SET database_name='synthetic-elsewhere'",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let unbound = super::capture_recovery_plan("navigator", &mut tx).await;
+            assert!(unbound.unwrap().is_none());
+
             assert!(sqlx::query("SELECT 1/0").execute(&mut *tx).await.is_err());
             let plan = super::capture_recovery_plan("navigator", &mut tx).await;
             assert!(plan.is_err());
@@ -806,6 +865,15 @@ mod tests {
             assert!(forgejo.unwrap().is_none());
         })
         .await;
+    }
+
+    #[test]
+    fn a_relation_kind_the_archive_does_not_know_is_refused() {
+        assert_eq!(
+            super::relation_kind("f").unwrap(),
+            super::RelationKind::ForeignTable
+        );
+        assert!(super::relation_kind("i").is_err());
     }
 
     /// The recovery plan records a sequence only from its one exported row.

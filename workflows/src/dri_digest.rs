@@ -111,4 +111,20 @@ mod tests {
         assert!(rendered.contains("Client DRI: Synthetic Client DRI"));
         assert!(!rendered.contains("Private project display name"));
     }
+
+    #[tokio::test]
+    async fn counts_that_cannot_be_read_are_an_error_not_an_empty_notice() {
+        use crate::firm_slack::DeploymentSlackFirm::Configured;
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "counts").await;
+            let counts = super::slack_firm_open_pitch_counts(&db, Configured(firm));
+            assert_eq!(counts.await.unwrap().len(), 1);
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::test_support::hide_table(&pg, "project").await;
+            let counts = super::slack_firm_open_pitch_counts(&db, Configured(firm));
+            assert!(counts.await.is_err());
+        })
+        .await;
+    }
 }

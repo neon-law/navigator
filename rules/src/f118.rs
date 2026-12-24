@@ -424,6 +424,9 @@ mod tests {
         assert!(F118QuestionnaireRoutes
             .lint(&file("---\ntitle: T\n---\nbody\n"))
             .is_empty());
+        assert!(F118QuestionnaireRoutes
+            .lint(&file("---\ntitle: [\n---\nbody\n"))
+            .is_empty());
     }
 
     #[test]
@@ -459,5 +462,18 @@ mod tests {
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].message.contains("stops or cycles"), "{}", v[0].message);
         assert_eq!(v[0].line, 1, "{v:?}");
+    }
+
+    #[test]
+    fn unreadable_choices_and_an_undeclared_next_state_are_left_to_the_parse_gate() {
+        let body = "---\nchoices: pick one\nquestionnaire:\n  BEGIN:\n    _: END\n  END: {}\n---\n";
+        assert!(F118QuestionnaireRoutes.lint(&file(body)).is_empty());
+        let graph = serde_yaml::from_str("BEGIN: {_: person__client}").unwrap();
+        let (mut on_path, mut visited) = Default::default();
+        assert_eq!(
+            super::walk_routes(&graph, "BEGIN", &mut on_path, &mut visited),
+            Ok("BEGIN")
+        );
+        assert!(visited.contains("person__client") && on_path.is_empty());
     }
 }

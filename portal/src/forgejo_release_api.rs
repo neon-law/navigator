@@ -109,14 +109,19 @@ pub(crate) async fn mirror(
         directory,
         origin: origin.clone(),
     };
-    let Ok(registry) = Registry::with_publisher(&origin, publisher) else {
+    publish(Registry::with_publisher(&origin, publisher), &body.version).await
+}
+
+/// Mirror `version` into the deployment's registry and say what happened.
+async fn publish(registry: anyhow::Result<Registry<Publisher>>, version: &str) -> Response {
+    let Ok(registry) = registry else {
         return refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "forgejo_publisher_unavailable",
             "The release registry client could not be initialized.",
         );
     };
-    match registry.ensure(&body.version).await {
+    match registry.ensure(version).await {
         Ok(outcome) => Json(json!({"uploaded": outcome == Mirrored::Uploaded})).into_response(),
         Err(error) if error.is::<PublisherUnavailable>() => refused(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -142,6 +147,16 @@ mod tests {
     use project_scaffold::forgejo_release::MIRROR_PATH;
     use store::persons::Role;
     use tower::ServiceExt as _;
+
+    #[tokio::test]
+    async fn a_registry_client_that_cannot_start_publishes_nothing() {
+        let answer = publish(Err(anyhow::anyhow!("synthetic")), "26.12.20").await;
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(answer.into_body(), 1024)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("forgejo_publisher_unavailable"));
+    }
 
     #[test]
     fn an_unavailable_publisher_names_the_missing_token_or_binding() {

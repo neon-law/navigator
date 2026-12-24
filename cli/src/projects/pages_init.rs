@@ -325,11 +325,9 @@ pub fn propose(
     }
     if let Some(draft) = drafts.iter().find(|draft| draft.is_engagement()) {
         let kind = Kind::EngagementBillingRecords;
-        if let Some(page) = pages.iter_mut().find(|page| page.kind == kind) {
-            page.draft.get_or_insert_with(|| draft.path.clone());
-        } else if let Some((slug, title)) = default_seed(kind) {
-            push_page(&mut pages, kind, slug, title, Some(draft.path.clone()));
-        }
+        let (slug, title) =
+            default_seed(kind).expect("invariant: the engagement page has a default seed");
+        push_page(&mut pages, kind, slug, title, Some(draft.path.clone()));
     }
     if matter || drafts.iter().any(DraftFile::is_pleading) {
         push_matter_pages(&mut pages, drafts);
@@ -424,18 +422,16 @@ fn push_lawyer_page(
     title: &str,
     extra: &[Section],
 ) {
-    let before = pages.len();
+    let added = !pages.iter().any(|page| page.kind == kind);
     push_page(pages, kind, slug, title, None);
-    if pages.len() > before {
-        if let Some(page) = pages.last_mut() {
-            page.lawyer_only = true;
-        }
-    }
-    if let Some(page) = pages.iter_mut().find(|page| page.kind == kind) {
-        for section in extra {
-            if !page.sections.contains(section) {
-                page.sections.push(*section);
-            }
+    let page = pages
+        .iter_mut()
+        .find(|page| page.kind == kind)
+        .expect("invariant: a lawyer page's kind has a skeleton, so it is listed");
+    page.lawyer_only |= added;
+    for section in extra {
+        if !page.sections.contains(section) {
+            page.sections.push(*section);
         }
     }
 }
@@ -630,10 +626,12 @@ fn scan_drafts(dir: &Path) -> Vec<DraftFile> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") || !path.is_file() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            let markdown = path.extension().is_some_and(|extension| extension == "md");
+            let Some(name) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|_| markdown && path.is_file())
+            else {
                 continue;
             };
             let kind = std::fs::read_to_string(&path).ok().and_then(|text| {

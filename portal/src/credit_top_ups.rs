@@ -291,7 +291,6 @@ async fn profile_top_up(
     .await
     {
         Ok(checkout) => Redirect::to(&checkout).into_response(),
-        Err(TopUpRefusal::BelowMinimum) => credit_profile(Some("minimum")).into_response(),
         Err(TopUpRefusal::OpenTopUp) => credit_profile(Some("open")).into_response(),
         Err(_) => credit_profile(Some("unavailable")).into_response(),
     }
@@ -424,6 +423,7 @@ mod tests {
     /// Only a client of the host's Firm buys Workspace Credit, and a purchase
     /// that cannot start returns to the profile without opening a Project.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn only_a_client_opens_a_personal_project_or_a_top_up() {
         store::test_support::with_native_application_fixture(|db, pg| async move {
             store::test_support::seed_compiled_brands_postgres(&db).await;
@@ -512,6 +512,35 @@ mod tests {
                 credit_profile(None).into_response().headers()[header::LOCATION]
             );
             assert_eq!(personal(&client).await.status(), StatusCode::SEE_OTHER);
+            // A Purchase whose checkout never opened is still pending.
+            let person = client.person_id.unwrap();
+            let firm = store::firms::firm_id_for_brand_key(&db, brand.as_str())
+                .await
+                .unwrap()
+                .unwrap();
+            let project = store::personal_projects::credit_project(&pg, person, firm)
+                .await
+                .unwrap()
+                .unwrap();
+            let unopened = credit_top_ups::NewTopUp {
+                person_id: person,
+                email: "credit-client@example.test",
+                project_id: project,
+                firm_id: firm,
+                account_id: "acct_synthetic",
+                top_up_cents: 2_500,
+            };
+            credit_top_ups::open(&pg, &unopened, Utc::now())
+                .await
+                .unwrap();
+            sqlx::query("UPDATE purchase SET state='invoiced', stripe_checkout_session_id='cs_test_synthetic'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(
+                returned(&client).await.headers()[header::LOCATION],
+                credit_profile(Some("pending")).into_response().headers()[header::LOCATION]
+            );
             store::test_support::hide_table(&pg, "purchase").await;
             let pending = returned(&client).await;
             store::test_support::restore_table(&pg, "purchase").await;

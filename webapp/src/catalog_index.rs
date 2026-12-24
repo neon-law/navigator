@@ -833,6 +833,7 @@ mod tests {
                 brand_key: matter.brand.clone(),
                 ..CatalogIndexContent::default()
             };
+            let praised = content.clone();
             let view = load(content, "q=%20%20wills%20").await.unwrap();
             assert_eq!(view.search.q, "wills");
             assert_eq!(view.testimonials.len(), 1);
@@ -840,6 +841,9 @@ mod tests {
             assert_eq!(view.testimonials[0].attribution, "A client");
             let bare = load(CatalogIndexContent::default(), "").await.unwrap();
             assert!(bare.testimonials.is_empty() && bare.search.q.is_empty());
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::test_support::hide_table(&pg, "testimonial").await;
+            assert!(load(praised, "").await.is_err());
         })
         .await;
     }
@@ -881,5 +885,24 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Synthetic letter") && html.contains("Synthetic note"));
+        let materials = vec![
+            material("Synthetic letter", "letter"),
+            material("Synthetic reply", "letter"),
+            material("Synthetic petition", "filing"),
+        ];
+        assert_eq!(distinct_kinds(&materials)[0].2, 2);
+        let mut dom = VirtualDom::new_with_props(
+            TemplateGallery,
+            TemplateGalleryProps {
+                materials,
+                search: CatalogSearch {
+                    kind: "letter".into(),
+                    ..Default::default()
+                },
+            },
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Synthetic reply") && !html.contains("Synthetic petition"));
     }
 }

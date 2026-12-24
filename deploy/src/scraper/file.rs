@@ -284,10 +284,9 @@ impl FilingStore for ProjectFilingStore {
         })?;
         // A fresh checkout has a `documents/` tree but no `Docket Filings`
         // matter folder yet; create it, then run the safety walk.
-        let parent = bytes_path.parent().ok_or_else(|| StorageError::Pointer {
-            name: name.to_owned(),
-            detail: format!("{} has no parent", bytes_path.display()),
-        })?;
+        let parent = bytes_path
+            .parent()
+            .expect("invariant: bytes_path joins the matter folder below the checkout");
         std::fs::create_dir_all(parent).map_err(|source| StorageError::Io {
             path: parent.to_path_buf(),
             source,
@@ -307,11 +306,8 @@ impl FilingStore for ProjectFilingStore {
                 source,
             }
         })?;
-        let pointer = pointer_for(
-            request,
-            uuid::Uuid::now_v7(),
-            chrono::Utc::now().to_rfc3339(),
-        )?;
+        let created_at = chrono::Utc::now().to_rfc3339();
+        let pointer = pointer_for(request, uuid::Uuid::now_v7(), created_at);
         let pointer_path = crate::document_sync::write_uploaded_pointer(&self.root, name, &pointer)
             .map_err(|error| StorageError::Pointer {
                 name: name.to_owned(),
@@ -332,12 +328,10 @@ fn pointer_for(
     request: &FilingRequest,
     asset_id: uuid::Uuid,
     created_at: String,
-) -> Result<store::document_pointers::DocumentPointer, StorageError> {
-    let size_bytes = i64::try_from(request.bytes.len()).map_err(|_| StorageError::Pointer {
-        name: request.entry_number.clone(),
-        detail: "byte count does not fit in a pointer's size_bytes".to_owned(),
-    })?;
-    Ok(store::document_pointers::DocumentPointer {
+) -> store::document_pointers::DocumentPointer {
+    let size_bytes = i64::try_from(request.bytes.len())
+        .expect("invariant: a Vec holds at most isize::MAX bytes");
+    store::document_pointers::DocumentPointer {
         receipt: None,
         checkout_path: None,
         kind: store::document_pointers::MatterFolder::DocketFilings
@@ -365,7 +359,7 @@ fn pointer_for(
         notarization: Vec::new(),
         service: Vec::new(),
         evidence: None,
-    })
+    }
 }
 
 /// The intake-seam implementation that files docket documents straight
@@ -492,8 +486,7 @@ mod tests {
                 request,
                 uuid::Uuid::nil(),
                 "1970-01-01T00:00:00+00:00".to_owned(),
-            )
-            .expect("the pointer builds");
+            );
             self.files
                 .lock()
                 .expect("uncontended")

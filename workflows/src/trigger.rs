@@ -130,13 +130,8 @@ pub async fn start_dbos_deadline_slack_action<B: Serialize + ?Sized>(
     token: &str,
     body: &B,
 ) -> Result<(), TriggerError> {
-    send_dbos_start(
-        ingress,
-        token,
-        "/internal/dbos/deadline-slack-action",
-        |request| request.form(body),
-    )
-    .await
+    let route = "/internal/dbos/deadline-slack-action";
+    send_dbos_start(dbos_start_request(ingress, token, route)?.form(body)).await
 }
 
 /// The idempotency key of a Deadline Slack completion (LAW-714): one
@@ -389,15 +384,16 @@ async fn start_dbos_at<B: Serialize + ?Sized>(
     route: &str,
     body: &B,
 ) -> Result<(), TriggerError> {
-    send_dbos_start(ingress, token, route, |request| request.json(body)).await
+    send_dbos_start(dbos_start_request(ingress, token, route)?.json(body)).await
 }
 
-async fn send_dbos_start(
+/// An authenticated start that carries the caller's trace context, without a
+/// body. A route whose workflow now runs on its own schedule is refused.
+fn dbos_start_request(
     ingress: &str,
     token: &str,
     route: &str,
-    encode: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
-) -> Result<(), TriggerError> {
+) -> Result<reqwest::RequestBuilder, TriggerError> {
     if matches!(
         route,
         "/internal/dbos/reconcile-invoices" | "/internal/dbos/sandbox-credit-reset"
@@ -417,10 +413,11 @@ async fn send_dbos_start(
     for (name, value) in telemetry::current_trace_context_headers() {
         request = request.header(name, value);
     }
-    let response = encode(request)
-        .send()
-        .await
-        .map_err(|_| TriggerError::Transport)?;
+    Ok(request)
+}
+
+async fn send_dbos_start(request: reqwest::RequestBuilder) -> Result<(), TriggerError> {
+    let response = request.send().await.map_err(|_| TriggerError::Transport)?;
     let status = response.status();
     if !status.is_success() {
         return Err(TriggerError::Rejected { status });
@@ -717,13 +714,10 @@ mod ingress_tests {
     #[test]
     fn ingress_configuration_is_trimmed_and_both_values_are_required() {
         let vars = |url: Option<&str>, token: Option<&str>| {
-            let url = url.map(str::to_owned);
-            let token = token.map(str::to_owned);
-            dbos_ingress(&move |key| match key {
-                DBOS_INGRESS_URL_ENV => url.clone(),
-                DBOS_INGRESS_TOKEN_ENV => token.clone(),
-                _ => None,
-            })
+            let url = url.map(|url| (DBOS_INGRESS_URL_ENV, url));
+            let token = token.map(|token| (DBOS_INGRESS_TOKEN_ENV, token));
+            let settings: Vec<_> = url.into_iter().chain(token).collect();
+            dbos_ingress(&crate::test_lookup::lookup(&settings))
         };
         assert_eq!(
             vars(Some(" https://worker.example.com/ "), Some(" secret ")),
@@ -740,6 +734,65 @@ mod ingress_tests {
         assert!(ServiceTargetError::Missing(DBOS_INGRESS_TOKEN_ENV)
             .to_string()
             .contains(DBOS_INGRESS_TOKEN_ENV));
+    }
+
+    /// A start carries the caller's W3C trace context to the worker.
+    #[tokio::test]
+    async fn dbos_start_injects_w3c_traceparent_when_a_span_is_active() {
+        use opentelemetry::trace::TracerProvider as _;
+        use tracing::Instrument as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+        opentelemetry::global::set_text_map_propagator(
+            opentelemetry_sdk::propagation::TraceContextPropagator::new(),
+        );
+        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
+        let tracer = provider.tracer("trace-propagation-test");
+        // The test runs on this thread, so its request is sent under this subscriber.
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer)),
+        );
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/dbos/finance-aggregate"))
+            .and(wiremock::matchers::header_exists("traceparent"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        crate::trigger::start_dbos_finance_aggregate(&server.uri(), "synthetic-token", &json!({}))
+            .instrument(tracing::info_span!("test.caller"))
+            .await
+            .expect("the worker accepts a start that carries traceparent");
+    }
+
+    #[tokio::test]
+    async fn a_cron_the_worker_accepts_is_submitted() {
+        let server = MockServer::start().await;
+        let route = "/internal/dbos/example-cron";
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&server)
+            .await;
+        std::env::set_var(DBOS_INGRESS_URL_ENV, server.uri());
+        std::env::set_var(DBOS_INGRESS_TOKEN_ENV, "worker-secret");
+        run_dbos_cron("example-cron", "ExampleCron", route, &json!({}))
+            .await
+            .unwrap();
+    }
+
+    /// A scheduled run whose worker is gone is a failed submission.
+    #[tokio::test]
+    async fn a_cron_without_a_worker_reports_the_transport() {
+        std::env::set_var(DBOS_INGRESS_URL_ENV, "http://127.0.0.1:1");
+        std::env::set_var(DBOS_INGRESS_TOKEN_ENV, "worker-secret");
+        let route = "/internal/dbos/example-cron";
+        let gone = run_dbos_cron("example-cron", "ExampleCron", route, &json!({})).await;
+        assert_eq!(
+            gone.unwrap_err().to_string(),
+            TriggerError::Transport.to_string()
+        );
     }
 
     /// One test owns the process environment: it walks the env-configured

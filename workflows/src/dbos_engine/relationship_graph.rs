@@ -199,7 +199,7 @@ pub async fn schedule(graph: RelationshipGraph, clock: Clock, stop: Cancellation
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use chrono::TimeZone;
     use store::relationship_logs::scoped::Derivation;
@@ -250,7 +250,8 @@ mod tests {
         assert_eq!(slot(now).format("%S").to_string(), "00");
     }
 
-    struct Script {
+    #[derive(Default)]
+    pub(in crate::dbos_engine) struct Script {
         /// 0 reads no drift, 1 returns two Projects, 2 fails the queue read.
         mode: std::sync::atomic::AtomicU8,
     }
@@ -373,6 +374,9 @@ mod tests {
 
             assert!(StoreSource.drifted().await.unwrap().is_empty());
             assert_eq!(StoreSource.derive(Uuid::nil()).await, "added=0 removed=0");
+            store::test_support::hide_table(&pg, "derived_relationship_log").await;
+            let unreadable = StoreSource.derive(Uuid::nil()).await;
+            assert!(unreadable.starts_with("failed: "), "{unreadable}");
         })
         .await;
     }

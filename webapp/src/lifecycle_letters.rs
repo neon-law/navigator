@@ -303,6 +303,13 @@ mod tests {
             assert_eq!(open[0].heading, "Engagement letter");
             assert!(open[0].filed.is_none());
             assert_eq!(cards(&[], true, true).len(), 2);
+            let mut unnamed = asset("letter.pdf", "onboarding", "internal", 1);
+            unnamed.filename = None;
+            let filed = cards(&[unnamed], true, false);
+            assert_eq!(
+                filed[0].filed.as_ref().unwrap().filename,
+                "Engagement letter"
+            );
             let filed = cards(
                 &[asset("closing.pdf", "offboarding", "internal", 1)],
                 true,

@@ -331,16 +331,16 @@ pub async fn manageable_brand_keys(
         .await
         .map_err(|error| PostError::Db(error.to_string()))?;
     let mut keys = Vec::new();
-    for brand in brands {
-        let Some(firm_id) = brand.firm_id else {
-            continue;
-        };
+    let firm_scoped = brands
+        .into_iter()
+        .filter_map(|brand| Some((brand.key, brand.firm_id?)));
+    for (key, firm_id) in firm_scoped {
         let decision = FirmCapability::ManageBrandContent
             .resolve(db, actor_role, Some(actor_person_id), firm_id)
             .await
             .map_err(|error| PostError::Db(error.to_string()))?;
         if decision == FirmCapabilityDecision::Allowed {
-            keys.push(brand.key);
+            keys.push(key);
         }
     }
     Ok(keys)
@@ -1904,6 +1904,7 @@ mod tests {
             let db = crate::application_store::ApplicationStore::uninitialized();
             test_support::seed_compiled_brands_postgres(&db).await;
 
+            let pg_for_sweep = PostgresDb::application().await.unwrap();
             let now = Utc::now();
             let from = import_source(&db, &source("neon", "receipts", "Receipts"), now)
                 .await
@@ -2023,11 +2024,9 @@ mod tests {
             conflicting.social_links[0].post_id = "remote-8".into();
             conflicting.social_links[0].permalink =
                 "https://www.facebook.com/synthetic/posts/remote-8".into();
+            let refused = import_receipts(&db, conflicting).await;
             assert!(
-                matches!(
-                    import_receipts(&db, conflicting).await,
-                    Err(PostError::InvalidSocialLink(_))
-                ),
+                matches!(refused, Err(PostError::InvalidSocialLink(_))),
                 "a recorded link is not silently replaced by another post id"
             );
             let mut missing = read(serialize(&metadata));
@@ -2048,12 +2047,16 @@ mod tests {
             other_route.slug = "receipts".into();
             other_route.social_links[0].permalink =
                 "https://www.facebook.com/synthetic/videos/remote-7".into();
-            match import_receipts(&db, other_route).await {
-                Err(PostError::InvalidSocialLink(reason)) => {
-                    assert!(reason.contains("confirmed receipt"), "{reason}");
-                }
-                other => panic!("expected the confirmed URL to win, got {other:?}"),
-            }
+            let reason = import_receipts(&db, other_route).await.unwrap_err();
+            assert!(matches!(reason, PostError::InvalidSocialLink(_)));
+            assert!(reason.to_string().contains("confirmed receipt"), "{reason}");
+
+            let payload = serialize(&metadata);
+            crate::fault_sweep_tests::sweep(&pg_for_sweep, "receipt import", move |db, _| {
+                let metadata = serde_json::from_value(payload.clone()).unwrap();
+                async move { import_receipts(&db, metadata).await.is_err() }
+            })
+            .await;
 
             // Instagram's URL names no account, so its receipt is exported
             // only once the Post itself carries the same link.
@@ -2121,6 +2124,13 @@ mod tests {
             assert_eq!(publications.len(), 1);
             assert_eq!(publications[0].attempt_count, 1, "nothing was re-admitted");
 
+            let unnumbered = [crate::posts::SocialLink {
+                post_id: None,
+                ..links[0].clone()
+            }];
+            check_receipts(&db, first.post_id, &unnumbered)
+                .await
+                .unwrap();
             let wrong = [link("facebook", "someone-else")];
             post.social_links = &wrong;
             assert!(matches!(
@@ -2273,6 +2283,14 @@ mod tests {
             assert_eq!(row.video_orientation.as_deref(), Some("vertical"));
             assert_eq!(row.video_asset.as_deref(), Some(portrait.as_str()));
             assert_eq!(row.selected_social_accounts.len(), 1);
+
+            // A source that declares no orientation takes the measured one.
+            let mut unstated = source(&brand, "unstated", "Unstated");
+            unstated.video_asset = Some(&portrait);
+            assert!(unstated.vertical_video.is_none());
+            let measured = import_source(&db, &unstated, now).await.unwrap();
+            let row = find_by_id(&db, measured.post_id).await.unwrap().unwrap();
+            assert_eq!(row.video_orientation.as_deref(), Some("vertical"));
 
             post.video_asset = Some(&landscape);
             assert!(matches!(
@@ -2592,11 +2610,9 @@ mod tests {
                     },
                 ),
             ] {
+                let refused = import_source(&db, &post, now).await;
                 assert!(
-                    matches!(
-                        import_source(&db, &post, now).await,
-                        Err(PostError::InvalidCopy(_))
-                    ),
+                    matches!(refused, Err(PostError::InvalidCopy(_))),
                     "{label} should be refused"
                 );
             }

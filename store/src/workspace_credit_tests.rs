@@ -590,12 +590,55 @@ async fn a_transfer_waits_for_an_eligible_pair_settled_charges_and_a_single_revi
 }
 
 #[tokio::test]
+async fn a_trust_leg_naming_another_matter_is_an_error_and_not_a_balance() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        for key in ["purchase-1", "purchase-2"] {
+            top_up(&db, &pg, firm, project, 10 * DOLLAR, key)
+                .await
+                .unwrap();
+        }
+        let foreign = Movement::deposit(Uuid::new_v4(), "USD", "0.01", 1, Utc::now().to_rfc3339())
+            .with_phase(TRUST_PHASE);
+        sqlx::raw_sql("ALTER TABLE notation_event DISABLE TRIGGER USER")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let rewritten = sqlx::query(
+            "UPDATE notation_event SET payload=$1 WHERE id=(SELECT id FROM notation_event
+             WHERE machine_kind=$2 ORDER BY id DESC LIMIT 1)",
+        )
+        .bind(serde_json::to_string(&foreign).unwrap())
+        .bind(trust::MACHINE_TRUST_LEDGER)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(rewritten.rows_affected(), 1);
+        assert!(matches!(
+            trust_position(&db, project).await,
+            Err(CreditError::Trust(_))
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn credit_without_an_engagement_has_no_trust_ledger_to_land_in() {
     with_native_application_fixture(|db, pg| async move {
         let (firm, _) = seed_firm_with_new_brand(&db, "syntheticanchor").await;
         let project = seed_project_on_firm(&db, Some(firm), "Unengaged matter").await;
         assert!(matches!(
             top_up(&db, &pg, firm, project.id, DOLLAR, "purchase-1").await,
+            Err(CreditError::NoTrustAnchor)
+        ));
+        // The engagement can be gone by the time a settled movement posts.
+        let settled = Settled {
+            id: Uuid::now_v7(),
+            trust_cents: 100,
+            created: true,
+        };
+        assert!(matches!(
+            post_trust(&db, project.id, "top_up", &settled).await,
             Err(CreditError::NoTrustAnchor)
         ));
     })
@@ -654,4 +697,15 @@ async fn a_close_out_that_fails_partway_finishes_on_the_next_run() {
         assert_eq!(balance(&pg, firm, project).await.unwrap().settled_micros, 0);
     })
     .await;
+}
+
+#[test]
+fn a_trust_ledger_refusal_keeps_its_reason() {
+    let refused = trust::TrustLedgerError::MixedProjects {
+        expected_project_id: Uuid::from_u128(1),
+        actual_project_id: Uuid::from_u128(2),
+    };
+    let reason = refused.to_string();
+    let error = CreditError::from(Box::new(refused));
+    assert_eq!(error.to_string(), format!("trust ledger: {reason}"));
 }

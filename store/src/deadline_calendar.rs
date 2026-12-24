@@ -130,15 +130,38 @@ pub enum MirrorError {
     InvalidDeadline(Uuid, String),
 }
 
+impl From<ProjectCalendarError> for MirrorError {
+    fn from(error: ProjectCalendarError) -> Self {
+        match error {
+            ProjectCalendarError::Calendar(source)
+            | ProjectCalendarError::Participant { source, .. } => Self::Calendar(source),
+            ProjectCalendarError::NotFound => Self::NotFound,
+            ProjectCalendarError::Command(command) => Self::Db(command.to_string()),
+            ProjectCalendarError::Db(message) => Self::Db(message),
+            ProjectCalendarError::IneligibleGuest { reason, .. } => Self::Db(reason),
+        }
+    }
+}
+
+/// A store read or write the pass cannot go on without.
+fn unread(error: impl std::fmt::Display) -> MirrorError {
+    MirrorError::Db(error.to_string())
+}
+
+/// The words a pass reports for one item it leaves for the next pass.
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
 /// IDs and codes of open Projects in stable directory order for the scheduled mirror.
 pub async fn open_projects() -> Result<Vec<(Uuid, String)>, MirrorError> {
     let pg = crate::postgres::PostgresDb::application()
         .await
-        .map_err(|error| MirrorError::Db(error.to_string()))?;
+        .map_err(unread)?;
     sqlx::query_as("SELECT id, code FROM project WHERE status = 'open' ORDER BY name, id")
         .fetch_all(pg.pool())
         .await
-        .map_err(|error| MirrorError::Db(error.to_string()))
+        .map_err(unread)
 }
 
 /// Reconcile the Project's mirrored events to its Deadline rows.
@@ -238,21 +261,21 @@ async fn reconcile_rows(
         report.failures.extend(
             project_deadlines::settle_saved_all_day(application_store, project.id)
                 .await
-                .map_err(|error| MirrorError::Db(error.to_string()))?,
+                .map_err(unread)?,
         );
     }
     let mut rows = project_deadlines::list(application_store, project.id)
         .await
-        .map_err(|error| MirrorError::Db(error.to_string()))?;
+        .map_err(unread)?;
     let mut stored = calendar
         .mirrored_events(calendar_id, MARKER_KEY, MARKER_VALUE)
         .await?;
     let policy = project_deadlines::scheduling_policy(project.firm_id)
         .await
-        .map_err(|error| MirrorError::Db(error.to_string()))?;
+        .map_err(unread)?;
     let db = crate::postgres::PostgresDb::application()
         .await
-        .map_err(|e| MirrorError::Db(e.to_string()))?;
+        .map_err(unread)?;
     let zone = projects::calendar_timezone(application_store, project)
         .await
         .unwrap_or(chrono_tz::America::New_York);
@@ -289,7 +312,7 @@ async fn reconcile_rows(
         if changed || deleted {
             rows = project_deadlines::list(application_store, project.id)
                 .await
-                .map_err(|error| MirrorError::Db(error.to_string()))?;
+                .map_err(unread)?;
         }
         for event in &stored {
             let Some(id) = source_id(event).filter(|id| rows.iter().any(|row| row.id == *id))
@@ -326,7 +349,7 @@ async fn reconcile_rows(
     });
     let mut chosen_reminders = crate::reminders::for_project_deadlines(project.id)
         .await
-        .map_err(|error| MirrorError::Db(error.to_string()))?;
+        .map_err(unread)?;
     // Reminders a lawyer changed in Google Calendar become the deadline's own before the pass writes anything, so
     // Navigator never overwrites them (Waleed, 2026-12-05).
     for row in rows
@@ -360,7 +383,7 @@ async fn reconcile_rows(
     let mut live: BTreeSet<String> = BTreeSet::new();
     let invitations = project_calendar::invitation_policy(&db, project)
         .await
-        .map_err(|e| MirrorError::Db(e.to_string()))?;
+        .map_err(unread)?;
     let roster = if invitations.invite_participants
         || !invitations.matter_invitees.is_empty()
         || invitations
@@ -832,10 +855,10 @@ async fn apply_google_edit(
     let edit = change.edit;
     let zone = projects::calendar_timezone(application_store, project)
         .await
-        .map_err(|e| e.to_string())?;
-    let rendered = event_with_policy(row, &project.code, None, policy, None, None, zone)
-        .map_err(|e| e.to_string())?;
-    let due_at = DateTime::parse_from_rfc3339(row.due_at.trim()).map_err(|e| e.to_string())?;
+        .map_err(text)?;
+    let rendered =
+        event_with_policy(row, &project.code, None, policy, None, None, zone).map_err(text)?;
+    let due_at = DateTime::parse_from_rfc3339(row.due_at.trim()).map_err(text)?;
     let category = row.category.as_deref().and_then(|value| value.parse().ok());
     let mut patch = DeadlinePatch::default();
     if edit.summary.trim() != rendered.summary.trim() {
@@ -892,7 +915,7 @@ async fn apply_google_edit(
             on,
         )
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(text)?;
         patch.due_at = Some(at);
         patch.due_on = on;
     }
@@ -901,7 +924,7 @@ async fn apply_google_edit(
     }
     project_deadlines::update_by_lawyer(application_store, project.id, row.id, &patch)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(text)?;
     if let Err(error) = project_deadlines::mark_latest_event_google(row.id).await {
         tracing::warn!(%error, deadline_id = %row.id, "deadline history left without its Google source");
     }
@@ -932,10 +955,9 @@ async fn apply_google_deletions(
         if stored.iter().any(|event| event.id == link.event_id) {
             continue;
         }
-        let LinkedItem::Deadline(id) = link.item else {
-            continue;
-        };
-        let row = rows.iter().find(|row| row.id == id);
+        let row = rows
+            .iter()
+            .find(|row| link.item == LinkedItem::Deadline(row.id));
         let Some(row) = row.filter(|row| {
             row.status == project_deadlines::STATUS_OPEN && !row.calendar_review_pending
         }) else {
@@ -1000,13 +1022,13 @@ async fn cancel_from_google(
     };
     project_deadlines::update_by_lawyer(application_store, project.id, row.id, &patch)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(text)?;
     if let Err(error) = project_deadlines::mark_latest_event_google(row.id).await {
         tracing::warn!(%error, deadline_id = %row.id, "deadline history left without its Google source");
     }
     project_deadlines::cancel(application_store, project.id, row.id)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(text)?;
     if let Err(error) = project_deadlines::mark_latest_event_google(row.id).await {
         tracing::warn!(%error, deadline_id = %row.id, "deadline history left without its Google source");
     }
@@ -1174,14 +1196,14 @@ async fn plan_rows(
 ) -> Result<(), MirrorError> {
     let mut rows = project_deadlines::list(application_store, project.id)
         .await
-        .map_err(|error| MirrorError::Db(error.to_string()))?;
+        .map_err(unread)?;
     let policy = project_deadlines::scheduling_policy(project.firm_id)
         .await
-        .map_err(|error| MirrorError::Db(error.to_string()))?;
+        .map_err(unread)?;
     rows.sort_by_key(|row| row.status != project_deadlines::STATUS_OPEN);
     let chosen_reminders = crate::reminders::for_project_deadlines(project.id)
         .await
-        .map_err(|error| MirrorError::Db(error.to_string()))?;
+        .map_err(unread)?;
     let mut slots = BTreeSet::new();
     for deadline in rows.iter().filter(|row| {
         !row.calendar_review_pending && row.status != project_deadlines::STATUS_CANCELLED
@@ -1224,19 +1246,7 @@ async fn ensure_calendar(
     project_id: Uuid,
     calendar: &dyn CalendarService,
 ) -> Result<project_calendar::CalendarReport, MirrorError> {
-    project_calendar::ensure(application_store, project_id, calendar)
-        .await
-        .map_err(|error| match error {
-            ProjectCalendarError::Calendar(calendar_error)
-            | ProjectCalendarError::Participant {
-                source: calendar_error,
-                ..
-            } => MirrorError::Calendar(calendar_error),
-            ProjectCalendarError::NotFound => MirrorError::NotFound,
-            ProjectCalendarError::Command(command) => MirrorError::Db(command.to_string()),
-            ProjectCalendarError::Db(message) => MirrorError::Db(message),
-            ProjectCalendarError::IneligibleGuest { reason, .. } => MirrorError::Db(reason),
-        })
+    Ok(project_calendar::ensure(application_store, project_id, calendar).await?)
 }
 
 async fn find_project(
@@ -1245,7 +1255,7 @@ async fn find_project(
 ) -> Result<Project, MirrorError> {
     projects::find_by_id(application_store, project_id)
         .await
-        .map_err(|error| MirrorError::Db(error.to_string()))?
+        .map_err(unread)?
         .ok_or(MirrorError::NotFound)
 }
 
@@ -1430,7 +1440,7 @@ pub async fn source_document_names(
     }
     Ok(crate::assets::find_by_ids(application_store, &ids)
         .await
-        .map_err(|error| MirrorError::Db(error.to_string()))?
+        .map_err(unread)?
         .into_iter()
         .map(|asset| (asset.id, asset.documents_path()))
         .filter(|(_, path)| !path.is_empty())
@@ -2219,20 +2229,10 @@ mod tests {
             super::project_calendar::sync_membership(&db, project_id, &calendar)
                 .await
                 .unwrap();
-            assert!(
-                guests(&saved()).contains("lawyer@firm-b.test"),
-                "open hearing guests: {:?}",
-                guests(&saved())
-            );
-            assert!(
-                report
-                    .failures
-                    .iter()
-                    .any(|line| line.contains("unverified_address")
-                        || line.contains("outside_firm_workspace")),
-                "{:?}",
-                report.failures
-            );
+            let invited = guests(&saved());
+            assert!(invited.contains("lawyer@firm-b.test"), "{invited:?}");
+            let named = report.failures.concat();
+            assert!(named.contains("unverified_address"), "{named}");
 
             sqlx::query("UPDATE person SET email = $2, email_confirmed = true WHERE id = $1")
                 .bind(lawyer.id)
@@ -2272,12 +2272,8 @@ mod tests {
             super::project_calendar::sync_membership(&db, project_id, &calendar)
                 .await
                 .unwrap();
-            assert!(
-                guests(&saved()).contains("lawyer@calendar.test")
-                    || guests(&saved()).contains("lawyer@other.test"),
-                "ineligible assigned guest stays: {:?}",
-                guests(&saved())
-            );
+            let invited = guests(&saved());
+            assert!(invited.contains("lawyer@calendar.test"), "{invited:?}");
 
             remove_participant(&db, project_id, assignment.id, DriActor::System)
                 .await
@@ -2805,11 +2801,10 @@ mod tests {
             };
 
             // The event may begin ahead of the appointment; a move keeps that lead.
-            let shown = match event.in_google().map(|edit| edit.start) {
-                Some(cloud::calendar::EventStart::Time(at)) => at,
-                other => panic!("an appointment is a timed event: {other:?}"),
-            };
-            let lead = due_at().await - shown;
+            let shown = event.in_google().map(|edit| edit.start);
+            let lead = chrono::Duration::minutes(15);
+            let begins = cloud::calendar::EventStart::Time(due_at().await - lead);
+            assert_eq!(shown, Some(begins));
 
             // Dragged to another hour: the appointment follows the event.
             let later = DateTime::parse_from_rfc3339("2099-11-03T09:30:00-08:00").unwrap();

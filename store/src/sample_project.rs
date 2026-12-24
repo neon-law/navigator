@@ -168,8 +168,8 @@ pub fn staged_source_dir(
 pub fn read_staged_source(root: &Path, expected: &str) -> Result<StagedSource, StagedSourceError> {
     let manifest = read_text(&root.join(MANIFEST_FILE))?;
     project_code_for(&manifest, expected)?;
-    let document: serde_yaml::Value =
-        serde_yaml::from_str(&manifest).map_err(|e| ManifestError::Unparsable(e.to_string()))?;
+    let document: serde_yaml::Value = serde_yaml::from_str(&manifest)
+        .expect("invariant: the Project code was read from this YAML");
     let pages = document
         .as_mapping()
         .map(rules::pages::entries)
@@ -179,22 +179,15 @@ pub fn read_staged_source(root: &Path, expected: &str) -> Result<StagedSource, S
     let mut drafts = Vec::new();
     let drafts_dir = root.join(DRAFTS_DIR);
     if drafts_dir.is_dir() {
-        let entries = std::fs::read_dir(&drafts_dir).map_err(|source| StagedSourceError::Io {
+        let unreadable = |source| StagedSourceError::Io {
             path: drafts_dir.clone(),
             source,
-        })?;
-        for entry in entries {
-            let path = entry
-                .map_err(|source| StagedSourceError::Io {
-                    path: drafts_dir.clone(),
-                    source,
-                })?
-                .path();
+        };
+        for entry in std::fs::read_dir(&drafts_dir).map_err(unreadable)? {
+            let path = entry.map_err(unreadable)?.path();
             let is_markdown = path.extension().and_then(std::ffi::OsStr::to_str) == Some("md");
-            let Some(code) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
-                continue;
-            };
-            if is_markdown && path.is_file() {
+            let code = path.file_stem().and_then(std::ffi::OsStr::to_str);
+            if let Some(code) = code.filter(|_| is_markdown && path.is_file()) {
                 drafts.push((code.to_string(), read_text(&path)?));
             }
         }
@@ -283,12 +276,12 @@ mod tests {
             let mode = |mode| std::fs::Permissions::from_mode(mode);
             std::fs::set_permissions(&drafts, mode(0o000)).unwrap();
             // The superuser reads any directory.
-            if std::fs::read_dir(&drafts).is_err() {
-                assert!(matches!(
-                    read_staged_source(&root, "sample-estate"),
-                    Err(StagedSourceError::Io { path, .. }) if path == drafts
-                ));
-            }
+            let superuser = std::fs::read_dir(&drafts).is_ok();
+            let read = read_staged_source(&root, "sample-estate");
+            assert_eq!(read.is_ok(), superuser);
+            assert!(read.err().is_none_or(
+                |error| matches!(error, StagedSourceError::Io { path, .. } if path == drafts)
+            ));
             std::fs::set_permissions(&drafts, mode(0o755)).unwrap();
         }
 
@@ -357,13 +350,9 @@ mod tests {
             "-x",
             "a--b",
         ] {
-            assert!(
-                matches!(
-                    project_code_from_manifest(&format!("project: \"{bad}\"\n")),
-                    Err(ManifestError::InvalidCode(_))
-                ),
-                "`{bad}` must not validate as a Project code"
-            );
+            let read = project_code_from_manifest(&format!("project: \"{bad}\"\n"));
+            let refused = matches!(read, Err(ManifestError::InvalidCode(_)));
+            assert!(refused, "`{bad}` must not validate as a Project code");
         }
     }
 

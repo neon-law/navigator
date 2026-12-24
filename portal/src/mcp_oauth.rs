@@ -658,10 +658,7 @@ pub(crate) async fn firm_endpoint_metadata(
     let mut metadata = oauth.protected_resource(true);
     let issuers = oauth.app.auth.mcp_issuer();
     let local = resource.trim_end_matches(FIRM_PATH);
-    metadata["authorization_servers"] = match issuers {
-        Some(firm) => json!([firm, local]),
-        None => json!([local]),
-    };
+    metadata["authorization_servers"] = issuers.into_iter().chain([local]).collect();
     metadata["resource"] = json!(resource);
     Json(metadata).into_response()
 }
@@ -942,11 +939,8 @@ mod door_tests {
             .route(
                 "/app/mcp",
                 any(|request: Request| async move {
-                    if request.extensions().get::<SessionData>().is_some() {
-                        "signed in"
-                    } else {
-                        "anonymous"
-                    }
+                    let session = request.extensions().get::<SessionData>();
+                    session.map_or("anonymous", |_| "signed in")
                 }),
             )
             .layer(axum::middleware::from_fn_with_state(
@@ -1332,6 +1326,17 @@ mod door_tests {
     #[tokio::test]
     async fn every_discovery_document_is_absent_on_an_unknown_host() {
         let o = oauth().await;
+        // A request no router nested still names its own path in the challenge.
+        let direct = Request::builder()
+            .uri(FIRM_PATH)
+            .header(header::HOST, HOST)
+            .body(Body::empty())
+            .unwrap();
+        let challenge = resource_challenge(&o, &direct);
+        assert!(challenge
+            .to_str()
+            .unwrap()
+            .ends_with(&format!("{FIRM_PATH}\"")));
         let documents = o
             .routes()
             .merge(

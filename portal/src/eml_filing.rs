@@ -201,9 +201,7 @@ fn address_text(address: Option<mail_parser::AddressList<'_>>) -> String {
 fn mailbox_text(mailbox: mail_parser::Mailbox<'_>) -> String {
     match (mailbox.name(), mailbox.address()) {
         (Some(name), Some(address)) => format!("{name} <{address}>"),
-        (Some(name), None) => name.to_string(),
-        (None, Some(address)) => address.to_string(),
-        (None, None) => String::new(),
+        (name, address) => name.or(address).unwrap_or_default().to_string(),
     }
 }
 

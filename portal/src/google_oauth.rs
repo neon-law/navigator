@@ -673,7 +673,6 @@ mod tests {
     /// role, and never satisfies a required domain.
     #[tokio::test]
     async fn a_token_without_an_email_is_a_client_and_fails_a_domain_check() {
-        crate::test_tracing::ensure_callsite_interest();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/tokeninfo"))

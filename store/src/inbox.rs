@@ -1231,7 +1231,7 @@ pub async fn ingest_attachment(
 ) -> Result<IngestAttachment, InboxError> {
     let pg = inbox_authority().await?;
     ingest_attachment_on(
-        Some(&pg),
+        &pg,
         db,
         storage,
         firm_id,
@@ -1245,7 +1245,7 @@ pub async fn ingest_attachment(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ingest_attachment_on(
-    pg: Option<&crate::postgres::PostgresDb>,
+    pg: &crate::postgres::PostgresDb,
     db: &ApplicationStore,
     storage: &Arc<dyn cloud::StorageService>,
     firm_id: Uuid,
@@ -1314,11 +1314,9 @@ pub(crate) async fn ingest_attachment_on(
             .await
             .map_err(|error| InboxError::Db(error.to_string()))?
     };
-    if let Some(pg) = pg {
-        if project_id.is_none() {
-            crate::postgres::inbox::record_attachment_receipt_on(pg, firm_id, asset_id, &sha256)
-                .await?;
-        }
+    if project_id.is_none() {
+        crate::postgres::inbox::record_attachment_receipt_on(pg, firm_id, asset_id, &sha256)
+            .await?;
     }
     Ok(IngestAttachment {
         asset_id,
@@ -1769,10 +1767,10 @@ pub(crate) async fn triage_reviewer_may_assign(
             let Some(project) = projects::find_by_id(db, project_id).await? else {
                 return Ok(false);
             };
-            match project.firm_id {
-                Some(firm_id) => triage_reviewer_may_resolve(db, actor, firm_id).await,
-                None => Ok(false),
-            }
+            let Some(firm_id) = project.firm_id else {
+                return Ok(false);
+            };
+            triage_reviewer_may_resolve(db, actor, firm_id).await
         }
         Role::Lawyer | Role::Clerk => sees_project(db, actor.id, actor.role, project_id).await,
         Role::Client => Ok(false),
@@ -2526,10 +2524,8 @@ pub async fn mark_processed(
     if !route::is_valid(route) {
         return Err(InboxError::InvalidRoute(route.to_owned()));
     }
-    if let Some(spelling) = outcome {
-        if !crate::inbox::nef_outcome::ALL.contains(&spelling) {
-            return Err(InboxError::InvalidRoute(spelling.to_owned()));
-        }
+    if let Some(unknown) = outcome.filter(|spelling| !nef_outcome::ALL.contains(spelling)) {
+        return Err(InboxError::InvalidRoute(unknown.to_owned()));
     }
     let pg = inbox_authority().await?;
     crate::postgres::inbox::mark_processed_on(&pg, message_id, route, processed_at, outcome).await
@@ -3238,17 +3234,15 @@ mod tests {
             InboxError::from(crate::email_conversations::EmailConversationError::TokenTaken),
             InboxError::from(ProjectStoreError::LifecycleUnavailable),
         ];
-        let messages: Vec<_> = errors
-            .iter()
-            .map(|error| match error {
-                InboxError::Db(message) => message.as_str(),
-                other => panic!("expected a store error, got {other:?}"),
-            })
-            .collect();
-        assert!(messages[0].contains("synthetic people"));
-        assert_eq!(messages[1], "synthetic call");
-        assert!(messages[2].contains("already in use"));
-        assert!(messages[3].contains("unavailable"));
+        let expected = [
+            "synthetic people",
+            "synthetic call",
+            "already in use",
+            "unavailable",
+        ];
+        for (error, expected) in errors.iter().zip(expected) {
+            assert!(matches!(error, InboxError::Db(message) if message.contains(expected)));
+        }
     }
 
     #[tokio::test]
@@ -3599,6 +3593,10 @@ let world = world(&db).await;
         let admin = load_person(&db, world.admin).await.unwrap();
         assert!(triage_reviewer_may_assign(&db, &admin, world.project).await.unwrap());
         assert!(!triage_reviewer_may_assign(&db, &admin, gone).await.unwrap());
+        // A Project no Firm owns is outside every Admin's Firm.
+        let unowned = crate::test_support::seed_project_on_firm(&db, None, "Synthetic Unowned").await;
+        assert_eq!(unowned.firm_id, None);
+        assert!(!triage_reviewer_may_assign(&db, &admin, unowned.id).await.unwrap());
 
         let message = inbound(world.firm, channel::EMAIL, "fixture-account", "authority-1", "client@example.com");
         let ingested = ingest_inbound(&db, &message).await.unwrap();
@@ -6412,7 +6410,8 @@ let world = world(&db).await;
         let message = inbound(world.firm, channel::EMAIL, "fixture-account", "<filing-status@example.test>", "client@example.com");
         let ingested = ingest_inbound(&db, &message).await.unwrap();
         let detail = intake_detail(&db, world.lawyer, ingested.conversation_id).await.unwrap();
-        let (conversation, inbox_message) = (detail.conversation, detail.messages[0].clone());
+        let (mut conversation, inbox_message) = (detail.conversation, detail.messages[0].clone());
+        conversation.project_id = Some(world.project);
         let status = || async {
             let found = filing::message_filing(&db, world.lawyer, Role::Lawyer, &conversation, &inbox_message).await.unwrap();
             (found.status, found.evidence.map(|evidence| (evidence.project.id, evidence.original.is_some(), evidence.attachments.len())))
@@ -6436,9 +6435,16 @@ let world = world(&db).await;
             .unwrap();
         file(world.project, "eml:<filing-status@example.test>".into(), Some(elsewhere)).await;
         assert_eq!(status().await, (FilingStatus::NotFiled, None));
-        sqlx::query("UPDATE communication SET retired_at = now(), retired_by = $2, retirement_reason = 'Synthetic refiling' WHERE project_id = $1")
+
+        // A receipt that names the provider message and holds no original proves nothing.
+        sqlx::query("UPDATE communication SET asset_id = NULL WHERE project_id = $1")
             .bind(world.project)
-            .bind(world.lawyer)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(status().await, (FilingStatus::NotFiled, None));
+        sqlx::query("DELETE FROM communication WHERE project_id = $1")
+            .bind(world.project)
             .execute(pg.pool())
             .await
             .unwrap();
@@ -6612,6 +6618,9 @@ let world = world(&db).await;
         let foreign = asset(world.foreign_project, "sha-original", None).await;
         file(world.foreign_project, foreign).await;
         suggest(world.foreign_project).await;
+        projects::add_participation(&db, world.foreign_project, world.owner, projects::participation_for_role(Role::Owner))
+            .await
+            .unwrap();
         assert_eq!(status(world.owner, Role::Owner).await, (FilingStatus::NotFiled, None));
 
         // The suggestion locates the filed original; its attachment is still missing.
@@ -6628,6 +6637,12 @@ let world = world(&db).await;
         sqlx::query("UPDATE message SET gmail_archived_at = now() WHERE id = $1")
             .bind(ingested.message_id).execute(pg.pool()).await.unwrap();
         assert_eq!(lawyer().await.0, FilingStatus::Archived);
+
+        crate::test_support::hide_table(&pg, "asset").await;
+        let message = message_by_id(&db, ingested.message_id).await.unwrap().unwrap();
+        let read = filing::message_filing(&db, world.lawyer, Role::Lawyer, &conversation, &message).await;
+        assert!(matches!(read, Err(InboxError::Db(_))));
+        crate::test_support::restore_table(&pg, "asset").await;
 
         // Deleting the attachment, then the original, takes the evidence away again.
         for (asset, expected) in [(filed, FilingStatus::AwaitingAttachments), (original, FilingStatus::NotFiled)] {

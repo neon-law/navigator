@@ -19,7 +19,9 @@ use webapp::record_citation_review::{ReviewPage, ReviewRow, SourcePage};
 use crate::{admin::AdminState, session::SessionData};
 
 const REVIEW_KIND: &str = "record_citation_review";
-static PARSER: LazyLock<Option<CitationParser>> = LazyLock::new(|| CitationParser::compile().ok());
+static PARSER: LazyLock<CitationParser> = LazyLock::new(|| {
+    CitationParser::compile().expect("invariant: the fixed citation patterns compile")
+});
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -114,10 +116,7 @@ async fn load_draft(
         .map(|asset| (asset.id, asset))
         .collect();
     let aliases = aliases(&assets, sources.record_sources);
-    let parser = PARSER
-        .as_ref()
-        .ok_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
-    let citations = parser.parse(&body, &aliases);
+    let citations = PARSER.parse(&body, &aliases);
     Ok(DraftReview {
         notation,
         project_code: project.code,

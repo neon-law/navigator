@@ -87,6 +87,13 @@ async fn a_receipt_is_analyzed_once_and_redeliveries_reuse_the_row() {
         .await
         .expect("journal the verified push");
 
+    let mut unjournaled = receipt.clone();
+    unjournaled.event_key = "synthetic-missing".into();
+    assert!(matches!(
+        consume_receipt(&pg, &forge, &unjournaled).await,
+        Err(super::forgejo_push_analysis::ConsumptionError::MissingReceipt)
+    ));
+
     let first = consume_receipt(&pg, &forge, &receipt)
         .await
         .expect("consume the fresh receipt")

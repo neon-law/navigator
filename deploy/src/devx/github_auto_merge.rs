@@ -719,6 +719,16 @@ mod tests {
             .all(|request| request.method == wiremock::http::Method::GET));
     }
 
+    /// A sleep that records each step instead of waiting for it.
+    fn recording(
+        slept: &std::sync::Mutex<Vec<Duration>>,
+    ) -> impl Fn(Duration) -> BoxFuture<'static, ()> + '_ {
+        |step| {
+            slept.lock().unwrap().push(step);
+            Box::pin(async {})
+        }
+    }
+
     /// When the window closes unarmed, the verb looks at the `automerge` run
     /// for the head commit and then arms as the caller: the manual step is the
     /// fallback, taken loudly, not the default.
@@ -742,10 +752,7 @@ mod tests {
             7,
             Duration::from_secs(12),
             Duration::from_secs(5),
-            &|step| {
-                slept.lock().unwrap().push(step);
-                Box::pin(async {})
-            },
+            &recording(&slept),
         )
         .await
         .unwrap();
@@ -778,13 +785,18 @@ mod tests {
         mount_pull(&server, pull(&serde_json::json!({}))).await;
         mount_graphql(&server, &[]).await;
         let client = GitHubClient::for_test(&server.uri(), REPO);
-        let outcome =
-            await_then_auto_merge(&client, 7, Duration::ZERO, Duration::from_secs(5), &|_| {
-                panic!("a zero window never sleeps")
-            })
-            .await
-            .unwrap();
+        let slept = std::sync::Mutex::new(Vec::new());
+        let outcome = await_then_auto_merge(
+            &client,
+            7,
+            Duration::ZERO,
+            Duration::from_secs(5),
+            &recording(&slept),
+        )
+        .await
+        .unwrap();
         assert_eq!(outcome, Outcome::Armed);
+        assert!(slept.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -824,6 +836,7 @@ mod tests {
                 (2, serde_json::json!({ "draft": true })),
                 (3, serde_json::json!({ "auto_merge": { "enabled_by": { "login": "example-app" } } })),
                 (4, serde_json::json!({ "auto_merge": {} })),
+                (5, serde_json::json!({})),
             ] {
                 Mock::given(method("GET"))
                     .and(path(format!("/repos/{slug}/pulls/{number}")))
@@ -831,6 +844,7 @@ mod tests {
                     .mount(&server)
                     .await;
             }
+            mount_graphql(&server, &[]).await;
             server
         });
         std::env::set_var("NAVIGATOR_GITHUB_API_BASE", server.uri());
@@ -839,6 +853,10 @@ mod tests {
         for number in 1..=4 {
             run(&target, number, 0).unwrap();
         }
+        // An open one the App never arms is armed here once the window closes.
+        run(&target, 5, 1).unwrap();
+        // A pull request GitHub does not serve is an error.
+        assert!(run(&target, 6, 0).is_err());
         std::env::remove_var("GITHUB_TOKEN");
         assert!(run(&target, 1, 0).is_err());
         std::env::remove_var("NAVIGATOR_GITHUB_API_BASE");

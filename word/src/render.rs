@@ -397,20 +397,19 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
         }
         match event {
             Event::FootnoteReference(label) => {
-                if let Some(paragraph) = cell.as_mut().or(current.as_mut()) {
-                    if let Some(&id) = note_ids.get(label.as_ref()) {
-                        let first = seen_notes.insert(id);
-                        paragraph
-                            .fields
-                            .push((paragraph.text.len(), InlineField::Footnote { id, first }));
-                    } else {
-                        append_text(
-                            paragraph,
-                            &markdown[range],
-                            italic_depth > 0,
-                            bold_depth > 0,
-                        );
-                    }
+                let paragraph = open_text(&mut cell, &mut current);
+                if let Some(&id) = note_ids.get(label.as_ref()) {
+                    let first = seen_notes.insert(id);
+                    paragraph
+                        .fields
+                        .push((paragraph.text.len(), InlineField::Footnote { id, first }));
+                } else {
+                    append_text(
+                        paragraph,
+                        &markdown[range],
+                        italic_depth > 0,
+                        bold_depth > 0,
+                    );
                 }
             }
             Event::Start(Tag::Link { title, .. })
@@ -532,17 +531,17 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                 }
             }
             Event::End(TagEnd::Table) => {
-                if let Some(mut finished) = table.take() {
+                result.extend(table.take().map(|mut finished| {
                     let width = finished.rows.first().map_or(0, Vec::len);
                     for row in &mut finished.rows {
                         row.resize_with(width, Paragraph::default);
                     }
-                    result.push(SourcePair {
+                    SourcePair {
                         kind: SourceBlockKind::Table,
                         source: table_start..range.end,
                         block: Block::Table(finished),
-                    });
-                }
+                    }
+                }));
             }
             Event::Text(text) | Event::Code(text) => {
                 append_text(
@@ -600,13 +599,12 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                         .push(SIGNER_BOX_RUN);
                 }
             }
-            // A signer's signing line (LAW-344): on its own line, a ruled
-            // paragraph holding the provider's anchor invisibly, then its
-            // caption; inside a paragraph, a Signer Box rule and the anchor.
-            Event::Html(html) | Event::InlineHtml(html)
-                if crate::paper::signing_line(&html).is_some() =>
-            {
+            Event::Html(html) | Event::InlineHtml(html) => {
                 if let Some(line) = crate::paper::signing_line(&html) {
+                    // A signer's signing line (LAW-344): on its own line, a
+                    // ruled paragraph holding the provider's anchor invisibly,
+                    // then its caption; inside a paragraph, a Signer Box rule
+                    // and the anchor.
                     if let Some(paragraph) = cell.as_mut().or(current.as_mut()) {
                         paragraph.text.push(SIGNER_BOX_RUN);
                         append_anchor(paragraph, &line.anchor);
@@ -630,14 +628,10 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                             });
                         }
                     }
-                }
-            }
-            // A counsel signature: italic `/s/` and the name on a signature
-            // rule, `DRAFT` highlighted until a final render names counsel.
-            Event::Html(html) | Event::InlineHtml(html)
-                if crate::paper::counsel_signature(&html).is_some() =>
-            {
-                if let Some(signature) = crate::paper::counsel_signature(&html) {
+                } else if let Some(signature) = crate::paper::counsel_signature(&html) {
+                    // A counsel signature: italic `/s/` and the name on a
+                    // signature rule, `DRAFT` highlighted until a final render
+                    // names counsel.
                     if let Some(paragraph) = cell.as_mut().or(current.as_mut()) {
                         append_counsel_signature(paragraph, &signature);
                     } else {
@@ -654,16 +648,17 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                             block: Block::Paragraph(paragraph),
                         });
                     }
+                } else {
+                    match crate::paper::keep_marker(&html) {
+                        Some(crate::paper::Keep::Open) if quote_depth == 0 && lists.is_empty() => {
+                            groups += 1;
+                            group = Some(groups);
+                        }
+                        Some(crate::paper::Keep::Close) => group = None,
+                        _ => {}
+                    }
                 }
             }
-            Event::Html(html) | Event::InlineHtml(html) => match crate::paper::keep_marker(&html) {
-                Some(crate::paper::Keep::Open) if quote_depth == 0 && lists.is_empty() => {
-                    groups += 1;
-                    group = Some(groups);
-                }
-                Some(crate::paper::Keep::Close) => group = None,
-                _ => {}
-            },
             Event::End(TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item) => {
                 if let Some(mut paragraph) = current.take() {
                     if quote_depth > 0 {
@@ -1119,12 +1114,9 @@ fn runs_xml(text: &str, style: RunStyle) -> String {
 /// table, and it keeps adjacent tables apart.
 fn table_xml(table: &Table, text_width: u32) -> String {
     let columns = table.rows.first().map_or(0, Vec::len);
-    let Ok(count) = u32::try_from(columns) else {
+    let Some(count) = u32::try_from(columns).ok().filter(|count| *count > 0) else {
         return String::new();
     };
-    if count == 0 {
-        return String::new();
-    }
     let width = text_width / count;
     let mut borders = String::new();
     for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
@@ -1863,6 +1855,16 @@ mod tests {
             .collect()
     }
 
+    fn tables(markdown: &str) -> Vec<super::Table> {
+        blocks(markdown)
+            .into_iter()
+            .filter_map(|block| match block {
+                super::Block::Table(table) => Some(table),
+                super::Block::Paragraph(_) => None,
+            })
+            .collect()
+    }
+
     fn part(bytes: &[u8], name: &str) -> String {
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let mut xml = String::new();
@@ -1878,7 +1880,8 @@ mod tests {
     fn california_ordinary_paragraphs_inherit_a_first_line_indent_in_word() {
         let source = "```caption\ncalifornia: true\n```\n\n# Complaint\n\n\
                       ## Allegations\n\nOrdinary body text.\n\n\
-                      1. Numbered evidence.\n\n> Quoted text.\n";
+                      1. Numbered evidence.\n\n> Quoted text.\n\n\
+                      | Term | Note |\n| --- | --- |\n| Fee | Flat |\n";
         let bytes = render_notation(
             source,
             None,
@@ -2347,11 +2350,8 @@ mod tests {
         let document = part(&bytes, "word/document.xml");
         assert!(document.contains(r#"w:right="720""#) && document.contains(r#"w:left="2160""#));
         assert_eq!(rail_numbers(&part(&bytes, "word/header1.xml")).len(), 28);
-        // No run sets a size below the body's 14.5pt outside the footer.
-        for size in document.split(r#"<w:sz w:val=""#).skip(1) {
-            let half: u32 = size.split('"').next().unwrap().parse().unwrap();
-            assert!(half >= 24, "body text below 12pt: {half}");
-        }
+        // No run sets its own size, so all of it is the body's 14.5pt.
+        assert!(!document.contains("<w:sz "), "{document}");
     }
 
     fn render() -> Vec<u8> {
@@ -2920,14 +2920,7 @@ mod tests {
     fn table_cells_keep_code_and_line_breaks_and_quotes_shift_their_runs() {
         let markdown = "| Term | Note |\n| --- | --- |\n| `fee` | one<br>two |\n\n\
                         > A *quoted* claim.[^1]\n\nAn unknown[^missing] reference.\n\n[^1]: The note.\n";
-        let blocks = blocks(markdown);
-        let table = blocks
-            .iter()
-            .find_map(|block| match block {
-                super::Block::Table(table) => Some(table),
-                super::Block::Paragraph(_) => None,
-            })
-            .expect("the pipe table is a table block");
+        let table = tables(markdown).remove(0);
         assert_eq!(table.rows[1][0].text, "fee");
         assert_eq!(table.rows[1][1].text, "one\ntwo");
         let quoted = paragraphs(markdown)
@@ -3065,5 +3058,40 @@ mod tests {
             super::table_xml(&super::Table { rows: Vec::new() }, 9360),
             ""
         );
+    }
+
+    /// A tight list item holds no paragraph of its own, so a note after its
+    /// heading opens one.
+    #[test]
+    fn a_footnote_with_no_open_paragraph_opens_one() {
+        let found = paragraphs("- # Heading\n  [^1]\n\n[^1]: The note.\n");
+        assert_eq!(
+            found.len(),
+            2,
+            "one paragraph for the heading, one for its note"
+        );
+        assert!(matches!(
+            found[1].fields[..],
+            [(0, super::InlineField::Footnote { id: 1, first: true })]
+        ));
+    }
+
+    #[test]
+    fn links_loose_items_and_empty_headings_keep_only_their_text() {
+        let text = |markdown: &str| {
+            paragraphs(markdown)
+                .into_iter()
+                .map(|paragraph| paragraph.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            text("See [the site](https://example.com).\n"),
+            ["See the site."]
+        );
+        assert_eq!(text("- one\n\n- two\n"), ["• one", "• two"]);
+        assert_eq!(text("#\n\nBody.\n"), ["Body."]);
+        let mut paragraph = super::Paragraph::default();
+        super::append_text(&mut paragraph, "", true, true);
+        assert!(paragraph.italics.is_empty() && paragraph.bold.is_empty());
     }
 }

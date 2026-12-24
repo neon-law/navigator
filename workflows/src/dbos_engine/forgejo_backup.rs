@@ -82,7 +82,7 @@ impl Context {
                 &app,
                 Some(firm),
                 &cloud::NoRuntimeKms,
-                |key| std::env::var(key).ok(),
+                environment,
             ),
         )
         .await??)
@@ -559,42 +559,49 @@ async fn store_manifest(
     Ok(())
 }
 
-async fn capture(context: &Context, selected_slot: DateTime<Utc>) -> dbos::Result<(), BackupError> {
-    capture_into(context, selected_slot, || async {
-        let (writer, reader) = git_bundle::archive_clients().await?;
-        cloud::archives_project::verify_archives_project(&reader, |key| std::env::var(key).ok())
-            .await?;
-        Ok((writer, reader))
-    })
-    .await
+fn environment(key: &str) -> Option<String> {
+    std::env::var(key).ok()
 }
 
-async fn capture_into<Open, Opened>(
+async fn capture(context: &Context, selected_slot: DateTime<Utc>) -> dbos::Result<(), BackupError> {
+    let archive = verified_archive(git_bundle::archive_clients(), environment);
+    capture_into(context, selected_slot, archive).await
+}
+
+/// The archive's writer and reader, once its bucket is in the expected project.
+async fn verified_archive(
+    clients: impl std::future::Future<Output = anyhow::Result<(GcsStorage, GcsStorage)>>,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<(GcsStorage, GcsStorage)> {
+    let (writer, reader) = clients.await?;
+    cloud::archives_project::verify_archives_project(&reader, lookup).await?;
+    Ok((writer, reader))
+}
+
+async fn capture_into(
     context: &Context,
     selected_slot: DateTime<Utc>,
-    open_archive: Open,
-) -> dbos::Result<(), BackupError>
-where
-    Open: FnOnce() -> Opened,
-    Opened: std::future::Future<Output = anyhow::Result<(GcsStorage, GcsStorage)>>,
-{
+    archive: impl std::future::Future<Output = anyhow::Result<(GcsStorage, GcsStorage)>>,
+) -> dbos::Result<(), BackupError> {
     let inventory = dbos::step_with("read-forgejo-backup-inventory", retries(), || async {
         inventory(context)
             .await
             .map_err(|_| dbos::Error::Application(BackupError::Inventory))
     })
     .await?;
-    let (writer, reader) = open_archive()
+    let (writer, reader) = archive
         .await
         .map_err(|_| dbos::Error::Application(BackupError::Archive))?;
     let manifest = capture_inventory(inventory, selected_slot, &writer, &reader, |source| {
         prepare(context, source)
     })
     .await?;
+    let (verified, failed) = (manifest.verified.len(), manifest.failed.len());
+    let eligible = manifest.inventory.eligible.len();
     tracing::info!(
-        eligible = manifest.inventory.eligible.len(),
-        verified = manifest.verified.len(),
-        failed = manifest.failed.len(),
+        eligible,
+        verified,
+        failed,
         empty = manifest.inventory.empty,
         github_source = manifest.inventory.github_source,
         unprovisioned = manifest.inventory.unprovisioned,
@@ -694,10 +701,10 @@ async fn load_manifest(
 async fn check_coverage(
     context: &Context,
     checked_at: DateTime<Utc>,
+    reader: impl std::future::Future<Output = anyhow::Result<GcsStorage>>,
 ) -> anyhow::Result<Option<String>> {
     let inventory = inventory(context).await?;
-    let reader = git_bundle::archive_storage().await?;
-    verify_coverage(&inventory, &reader, checked_at).await
+    verify_coverage(&inventory, &reader.await?, checked_at).await
 }
 
 async fn verify_coverage(
@@ -795,7 +802,7 @@ async fn verify_coverage(
 
 async fn monitor(context: &Context, checked_at: DateTime<Utc>) -> dbos::Result<(), BackupError> {
     monitor_coverage(context.slack.as_ref(), &context.channel, checked_at, || {
-        check_coverage(context, checked_at)
+        check_coverage(context, checked_at, git_bundle::archive_storage())
     })
     .await
 }
@@ -854,17 +861,23 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<ScheduleStarter> 
     })?;
     let dbos = dbos.clone();
     Ok(Box::new(move |stop| {
-        tokio::spawn(schedule(dbos, capture, monitor, stop))
+        tokio::spawn(schedule(dbos, capture, monitor, TICK, stop))
     }))
 }
 
-fn slot(now: DateTime<Utc>) -> DateTime<Utc> {
+pub(super) fn slot(now: DateTime<Utc>) -> DateTime<Utc> {
     const OFFSET: i64 = 3 * 3600;
     let elapsed = (now.timestamp() - OFFSET).rem_euclid(86400);
     DateTime::from_timestamp(now.timestamp() - elapsed, 0).unwrap_or(now)
 }
 
-async fn schedule(dbos: DBOS, capture: Scheduled, monitor: Scheduled, stop: CancellationToken) {
+async fn schedule(
+    dbos: DBOS,
+    capture: Scheduled,
+    monitor: Scheduled,
+    tick: Duration,
+    stop: CancellationToken,
+) {
     let mut queued = false;
     let mut last_capture = None;
     let mut last_monitor = None;
@@ -925,7 +938,7 @@ async fn schedule(dbos: DBOS, capture: Scheduled, monitor: Scheduled, stop: Canc
         }
         tokio::select! {
             () = stop.cancelled() => return,
-            () = tokio::time::sleep(TICK) => {},
+            () = tokio::time::sleep(tick) => {},
         }
     }
 }
@@ -1077,12 +1090,10 @@ mod tests {
             ("true", Some("false"), Some(false)),
             ("true", Some("perhaps"), None),
         ] {
-            let lookup = |key: &str| match key {
-                ENABLED_ENV => value.map(str::to_owned),
-                "NAVIGATOR_STAGING" => Some(staging.to_owned()),
-                _ => None,
-            };
-            assert_eq!(enabled(lookup).ok(), expected, "{staging} {value:?}");
+            let mut settings = vec![("NAVIGATOR_STAGING", staging)];
+            settings.extend(value.map(|value| (ENABLED_ENV, value)));
+            let admitted = enabled(crate::test_lookup::lookup(&settings)).ok();
+            assert_eq!(admitted, expected, "{staging} {value:?}");
         }
     }
 
@@ -1382,12 +1393,10 @@ mod tests {
             settled(Ok(None)).unwrap().err(),
             Some(FailureReason::BundleChanged)
         );
-        assert!(
-            matches!(
-                settled(Err(dbos::Error::Application(BackupError::Archive))),
-                Err(dbos::Error::Application(BackupError::Archive))
-            ),
-            "any other error ends the run"
-        );
+        let ended = settled(Err(dbos::Error::Application(BackupError::Archive)));
+        assert!(matches!(
+            ended,
+            Err(dbos::Error::Application(BackupError::Archive))
+        ));
     }
 }

@@ -2805,6 +2805,32 @@ mod tests {
         assert!(out.contains("just $1 a day"), "{out}");
     }
 
+    /// One photograph stands alone, several are captioned, and a video names itself to every reader.
+    #[test]
+    fn photos_are_captioned_only_beside_another_and_a_video_is_labelled() {
+        let bands = |items: Vec<Band>| dioxus_ssr::render_element(rsx! { Bands { items } });
+        let photo = |alt: &str| StepImage {
+            src: "/public/img/example.jpg".to_string(),
+            alt: alt.to_string(),
+        };
+        let one = bands(vec![Band::Photos(vec![photo("A courthouse")])]);
+        assert!(one.contains(r#"alt="A courthouse""#) && !one.contains("figcaption"));
+        let two = bands(vec![Band::Photos(vec![
+            photo("A courthouse"),
+            photo("A library"),
+        ])]);
+        assert!(two.contains("<figcaption>A library</figcaption>"), "{two}");
+        let video = bands(vec![Band::Video {
+            anchor: "tour".to_string(),
+            overline: String::new(),
+            heading: "A tour".to_string(),
+            description: None,
+            label: "Synthetic tour".to_string(),
+            src: "/public/tour.mp4".to_string(),
+        }]);
+        assert!(video.contains(r#"aria-label="Synthetic tour""#), "{video}");
+    }
+
     /// A home that already dials from its own button shows no second call.
     #[test]
     fn a_home_hero_that_already_dials_is_not_given_a_second_call() {
@@ -2816,6 +2842,28 @@ mod tests {
                     label: "Reach us".to_string(),
                     href: href.to_string(),
                 }),
+                bands: vec![Band::Cards {
+                    anchor: "plan".to_string(),
+                    overline: String::new(),
+                    heading: "One flat fee".to_string(),
+                    description: None,
+                    items: vec![Card {
+                        title: "Sample plan".to_string(),
+                        chips: Vec::new(),
+                        body: Vec::new(),
+                        href: None,
+                        href_label: None,
+                        cadence: None,
+                        features: Vec::new(),
+                        logo_href: None,
+                        day_rate: Some(DayRateBadge {
+                            amount: 1,
+                            image_src: "/public/img/one-dollar-bill/one-dollar-bill.jpg"
+                                .to_string(),
+                        }),
+                    }],
+                    pricing_style: true,
+                }],
                 ..PageContent::default()
             };
             let mut dom = VirtualDom::new_with_props(

@@ -607,4 +607,14 @@ mod tests {
             super::BlueprintDirectory::Templates
         ));
     }
+
+    #[test]
+    fn a_project_with_neither_draft_folder_has_no_blueprint_root() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("navigator.yaml"), "project: sample\n").unwrap();
+        assert!(!super::is_repository_blueprint_root(
+            &root.path().join("drafts"),
+            super::BlueprintDirectory::Drafts
+        ));
+    }
 }

@@ -685,6 +685,16 @@ mod tests {
     }
 
     #[test]
+    fn a_questionnaire_that_is_missing_or_not_a_state_map_is_refused_as_yaml() {
+        for yaml in ["questionnaire: 3", "title: A letter without questions"] {
+            assert!(matches!(
+                questionnaire_spec_from_yaml(yaml),
+                Err(crate::WorkflowSpecError::Yaml(_))
+            ));
+        }
+    }
+
+    #[test]
     fn seeded_catalog_template_codes_resolve_to_walkable_questionnaires() {
         let codes = store::seed::seeded_template_codes().expect("seeded template codes");
         // A floor, not a comparison against `BUNDLED_SPEC_YAML`: the product-letter
@@ -693,10 +703,8 @@ mod tests {
         // is the real assertion — every seeded code resolves to a walkable spec.
         assert!(codes.len() >= 10);
         for code in codes {
-            let yaml = catalog_spec_yaml(&code)
-                .unwrap_or_else(|| panic!("seeded template `{code}` has no catalog spec"));
-            questionnaire_spec_from_yaml(yaml)
-                .unwrap_or_else(|e| panic!("catalog spec for `{code}` must parse: {e}"));
+            let yaml = catalog_spec_yaml(&code).expect(&code);
+            questionnaire_spec_from_yaml(yaml).expect(&code);
         }
     }
 

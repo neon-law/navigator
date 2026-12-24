@@ -103,8 +103,7 @@ pub async fn trigger_certificate(
         .start_ephemeral(MachineKind::Workflow, key, &spec)
         .await?;
 
-    let payload_json = serde_json::to_string(payload)
-        .map_err(|e| WorkflowRuntimeError::Transport(format!("payload encode: {e}")))?;
+    let payload_json = serde_json::json!(payload).to_string();
 
     runtime
         .signal_ephemeral(MachineKind::Workflow, key, "requested", Some(&payload_json))

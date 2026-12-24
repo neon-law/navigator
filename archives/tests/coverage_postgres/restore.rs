@@ -10,6 +10,15 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+pub fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut output, byte| {
+            write!(output, "{byte:02x}").unwrap();
+            output
+        })
+}
+
 pub(super) async fn restore_pair(
     paired: &PairedManifest,
     storage: &dyn StorageService,
@@ -50,13 +59,7 @@ async fn restore_database(
     ordered.sort_by_key(|((_, schema), _)| restore_order(&schema.relation.name));
     for ((entry, schema), metadata_key) in ordered {
         let object = storage.get(&entry.key).await.unwrap();
-        let hash = Sha256::digest(&object.bytes)
-            .iter()
-            .fold(String::new(), |mut output, byte| {
-                write!(output, "{byte:02x}").unwrap();
-                output
-            });
-        assert_eq!(entry.sha256, hash);
+        assert_eq!(entry.sha256, sha256(&object.bytes));
         let batches = read_batches(io, base, metadata_key).await;
         assert_eq!(
             batches.iter().map(RecordBatch::num_rows).sum::<usize>(),

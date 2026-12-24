@@ -131,8 +131,8 @@ fn render(
     if let Some(command) = forms::project_review_command(&code) {
         return Err(format!("use `{command}`"));
     }
-    let form =
-        forms::get(&code).map_err(|e| format!("loading the vendored forms registry: {e}"))?;
+    let form = forms::get(&code)
+        .expect("invariant: the compiled-in forms registry pins every vendored blank");
     let blank = match form.as_ref() {
         Some(form) => resolve_blank(file, form, &origin_url, ci)?,
         None => project_blank(file, frontmatter, &code, &origin_url)?,
@@ -151,10 +151,12 @@ fn render(
     // result to parse as an AcroForm. Unreadable bytes refuse loudly —
     // the canonical fill lives in the server-side walk, and the CLI
     // never guesses at what a form's fields are.
-    let blank =
-        pdf::strip_static_xfa(&blank).map_err(|e| format!("verifying the `{code}` blank: {e}"))?;
-    let names = pdf::field_names(&blank)
-        .map_err(|error| format!("verifying the `{code}` AcroForm: {error}"))?;
+    let (blank, names) = pdf::strip_static_xfa(&blank)
+        .and_then(|blank| {
+            let names = pdf::field_names(&blank)?;
+            Ok((blank, names))
+        })
+        .map_err(|error| format!("verifying the `{code}` blank: {error}"))?;
 
     // A form field consumes raw answers, independent of the notation’s
     // Markdown presentation.
@@ -286,13 +288,8 @@ fn resolve_from(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| form.pinned_sha256().to_string());
 
-    if let Some(copy) = &working_copy {
-        if let Ok(bytes) = std::fs::read(copy) {
-            return verify_pin(&pin, &bytes, form).map(|()| bytes);
-        }
-    }
-
-    if let Some(bytes) = cache_get(origin_url, &pin) {
+    let vendored = working_copy.and_then(|copy| std::fs::read(copy).ok());
+    if let Some(bytes) = vendored.or_else(|| cache_get(origin_url, &pin)) {
         return verify_pin(&pin, &bytes, form).map(|()| bytes);
     }
 
@@ -351,14 +348,14 @@ fn author_pinned_source(
 
 fn fetch_official_blank(url: &str) -> Result<Vec<u8>, String> {
     const MAX_OFFICIAL_BYTES: usize = 32 * 1024 * 1024;
-    let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
+    let runtime = tokio::runtime::Runtime::new().map_err(text)?;
     runtime.block_on(async {
         let client = reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .map_err(|error| error.to_string())?;
+            .map_err(text)?;
         read_official_blank(&client, url, MAX_OFFICIAL_BYTES).await
     })
 }
@@ -380,7 +377,7 @@ async fn read_official_blank(
         ));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+    while let Some(chunk) = response.chunk().await.map_err(text)? {
         if bytes.len() + chunk.len() > limit {
             return Err("official blank exceeds the 32 MiB limit".into());
         }
@@ -442,11 +439,15 @@ fn cache_put(origin_url: &str, pin: &str, bytes: &[u8]) -> Result<(), String> {
 /// Pull the blank from the assets lane — the same bucket `forms sync`
 /// vendors to — and leave verification to the caller.
 fn fetch_from_assets(code: &str) -> Result<Vec<u8>, String> {
-    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-    let (base, token) = crate::remote::resolve(None).map_err(|error| error.to_string())?;
+    let runtime = tokio::runtime::Runtime::new().map_err(text)?;
+    let (base, token) = crate::remote::resolve(None).map_err(text)?;
     runtime
         .block_on(fetch_from_site(code, &base, &token))
-        .map_err(|error| error.to_string())
+        .map_err(text)
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
 }
 
 pub(crate) async fn fetch_from_site(
@@ -855,6 +856,14 @@ rect = [40.0, 550.0, 200.0, 560.0]
         let source = workspace.path().join("form.md");
         let occupied = workspace.path().join("occupied.pdf");
         std::fs::create_dir(&occupied).unwrap();
+        let answered = |question: &str, answer: &str| {
+            let answers = [(question.to_owned(), answer.to_owned())];
+            render(&source, W9, &occupied, &answers, "pdf", true).unwrap_err()
+        };
+        let error = answered("custom_single_choice__llc_classification", "Q");
+        assert!(error.starts_with("mapping answers onto"), "{error}");
+        let error = answered("custom_single_choice__llc_classification", "C");
+        assert!(error.starts_with("filling the `us__form_w9`"), "{error}");
         let error = render(&source, W9, &occupied, &[], "pdf", true).unwrap_err();
         assert!(
             error.starts_with("write ") && error.contains("occupied.pdf"),

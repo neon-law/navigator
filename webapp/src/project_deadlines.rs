@@ -804,6 +804,18 @@ mod tests {
         }
 
         #[test]
+        fn a_timed_court_hearing_links_to_its_page() {
+            let mut hearing = deadline("2026-12-01T17:00:00-08:00", "open", None);
+            hearing.calendar_role = "hearing".into();
+            hearing.category = Some("hearing".into());
+            let rows = deadline_rows(&[hearing.clone()], now(), false, None);
+            assert_eq!(
+                rows[0].hearing_href,
+                Some(model::hearing_coverage::hearing_href(hearing.id))
+            );
+        }
+
+        #[test]
         fn a_filing_record_reads_as_system_code_and_skill() {
             let mut row = deadline("2026-10-24T17:00:00-07:00", "open", None);
             row.filing = Some(store::project_deadlines::FilingRecord {

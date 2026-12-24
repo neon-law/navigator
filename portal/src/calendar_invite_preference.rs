@@ -205,6 +205,47 @@ mod tests {
         .await;
     }
 
+    /// A refresh shares the matter's calendar with its lawyer, and shares nothing once the store is gone.
+    #[tokio::test]
+    async fn a_refresh_shares_the_calendar_only_while_the_store_answers() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let providers = crate::integrations::FakeIntegrations::new();
+            let calendar = providers.calendar.clone();
+            let (project, attorney) =
+                crate::deadline_scheduling::tests::calendared_attorney(&db, &providers).await;
+            store::persons::set_email_confirmed(&db, attorney, true)
+                .await
+                .unwrap();
+            let id = store::projects::find_by_id(&db, project)
+                .await
+                .unwrap()
+                .unwrap()
+                .calendar_id
+                .unwrap();
+            let mut state = crate::expense_forms::tests::api_state(db).await;
+            state.integration_providers = std::sync::Arc::new(providers);
+            let unshared = calendar.sharing(&id);
+            // Deadlines that cannot be read end the mirror, not the refresh. Without its roster it shares nothing.
+            for table in ["project_deadlines", "person_project_role"] {
+                store::test_support::hide_table(&pg, table).await;
+            }
+            let cut_off = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                Box::pin(async {
+                    super::refresh(state.clone(), vec![project]).await;
+                    calendar.sharing(&id) == unshared
+                })
+            })
+            .await;
+            for table in ["project_deadlines", "person_project_role"] {
+                store::test_support::restore_table(&pg, table).await;
+            }
+            assert!(cut_off.iter().all(|kept| *kept));
+            super::refresh(state.clone(), vec![project]).await;
+            assert_ne!(calendar.sharing(&id), unshared);
+        })
+        .await;
+    }
+
     /// On a simulated-matters site the form also carries the demo choice, and
     /// the answer names whether it changed. Without a reachable store the save
     /// reports the profile card as unavailable. Nextest runs each test in its
@@ -315,11 +356,8 @@ mod tests {
             let state = crate::expense_forms::tests::api_state(db).await;
             let mut session = crate::SessionData::fresh("synthetic-subject", Role::Lawyer);
             session.person_id = Some(person.id);
-            let form = if before {
-                std::collections::HashMap::new()
-            } else {
-                std::collections::HashMap::from([("invites".to_owned(), "on".to_owned())])
-            };
+            assert!(!before, "invitations start off");
+            let form = std::collections::HashMap::from([("invites".to_owned(), "on".to_owned())]);
             store::test_support::refuse_writes(&pg, "person").await;
             let refused = super::save(
                 axum::extract::State(state),

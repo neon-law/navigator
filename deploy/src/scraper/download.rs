@@ -121,11 +121,8 @@ impl DownloadLedger {
 
     /// Persist the ledger atomically (write beside, rename into place).
     fn save(&self) -> Result<(), DownloadError> {
-        let bytes =
-            serde_json::to_vec_pretty(&self.completed).map_err(|error| DownloadError::Ledger {
-                path: self.path.clone(),
-                detail: error.to_string(),
-            })?;
+        let bytes = serde_json::to_vec_pretty(&self.completed)
+            .expect("invariant: a string-keyed map of plain entries serializes");
         crate::scraper::fs::atomic_write(&self.path, &bytes).map_err(|source| DownloadError::Io {
             path: self.path.clone(),
             source,

@@ -260,3 +260,33 @@ async fn a_scheduled_capture_is_admitted_once_per_slot_and_queues_one_slack_deli
         .unwrap()
         .is_none());
 }
+
+/// Two workers that ask for one slot at once can collide on the open-attempt
+/// index before the attempt number. A slot already open under another attempt
+/// meets that index alone.
+#[tokio::test]
+async fn a_scheduled_capture_leaves_a_slot_that_is_already_open_alone() {
+    let (pg, _) = database().await;
+    let slot = Utc::now() - Duration::hours(1);
+    let rollout = format!("scheduled-archive-staging-{}", slot.timestamp());
+    let open = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO archive_receipt (id, environment, release, rollout_id, phase, attempt, state, requested_at) \
+         VALUES ($1, 'staging', '26.12.9', $2, 'scheduled', 2, 'pending', now())",
+    )
+    .bind(open)
+    .bind(&rollout)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    receipts::request_scheduled(&pg, "staging", "26.12.9", slot)
+        .await
+        .unwrap();
+    let held: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM archive_receipt WHERE rollout_id = $1")
+            .bind(&rollout)
+            .fetch_all(pg.pool())
+            .await
+            .unwrap();
+    assert_eq!(held, [open]);
+}

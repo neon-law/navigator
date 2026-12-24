@@ -437,7 +437,8 @@ spec:
         assert_eq!(
             pinned_image(
                 "images:\n- name: postgres\n  newName: registry.example/postgres\n  digest: sha256:abc\n"
-            )?,
+            )
+            .unwrap(),
             "registry.example/postgres@sha256:abc"
         );
         let pinned = pinned_image(include_str!("../../../../k8s/postgres/kustomization.yaml"))?;
@@ -467,6 +468,10 @@ spec:
             "grep -q '\"gke\":true' \"$dir/input.json\"",
         )
     }
+
+    /// A verdict that admits only the two releases written beside the stand-in.
+    const ADMITS_THE_GOOD_RELEASES: &str = "cmp -s \"$dir/true.json\" \"$dir/input.json\" || \
+                                            cmp -s \"$dir/false.json\" \"$dir/input.json\"";
 
     /// The pinned version of `cue`, which accepts an input when `verdict` does.
     fn judging_cue(dir: &std::path::Path, verdict: &str) -> String {
@@ -534,10 +539,33 @@ esac
         Ok(())
     }
 
+    /// The CUE that `scripts/kind-release.sh` names in `NAVIGATOR_TEST_CUE`, or the stand-in without that setting. A
+    /// named CUE that is missing or of another version fails the proof.
+    fn proof_cue(named: Option<std::ffi::OsString>, stand_in: String) -> Result<String> {
+        let cue = named.map_or(Ok(stand_in), std::ffi::OsString::into_string);
+        let cue = cue.ok().context("NAVIGATOR_TEST_CUE is not UTF-8")?;
+        eprintln!("release policy proof: {cue}");
+        Ok(cue)
+    }
+
     #[test]
-    #[ignore = "requires pinned CUE; run the KIND release proof"]
     fn cue_policy_fixtures() -> Result<()> {
-        check_policy("cue")
+        let dir = tempfile::tempdir()?;
+        let good = valid_release()?;
+        std::fs::write(dir.path().join("true.json"), good.to_string())?;
+        let native = native_release(good).to_string();
+        std::fs::write(dir.path().join("false.json"), native)?;
+        let stand_in = judging_cue(dir.path(), ADMITS_THE_GOOD_RELEASES);
+        let named = std::env::var_os("NAVIGATOR_TEST_CUE");
+        let cue = proof_cue(named, stand_in.clone())?;
+        check_policy(&cue)?;
+
+        let absent = proof_cue(Some("/nonexistent/navigator-test-cue".into()), stand_in)?;
+        assert_eq!(
+            check_policy(&absent).unwrap_err().to_string(),
+            "run pinned CUE CLI"
+        );
+        Ok(())
     }
 
     /// The release proof fails on a policy that lets one bad release through
@@ -554,10 +582,7 @@ esac
             std::fs::write(dir.path().join(format!("{gke}.json")), release.to_string())?;
             Ok(())
         };
-        let cue = judging_cue(
-            dir.path(),
-            "cmp -s \"$dir/true.json\" \"$dir/input.json\" || cmp -s \"$dir/false.json\" \"$dir/input.json\"",
-        );
+        let cue = judging_cue(dir.path(), ADMITS_THE_GOOD_RELEASES);
         assert!(check_policy(&cue).is_err(), "nothing is admitted yet");
         good(true)?;
         assert!(check_policy(&cue).is_err(), "the native release is refused");

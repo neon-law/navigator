@@ -234,15 +234,22 @@ mod tests {
 
     #[tokio::test]
     async fn project_and_firm_fail_before_a_session_is_required() {
-        if let Err(error) = crate::projects::project_target(None, None) {
-            assert!(
-                error
-                    .to_string()
-                    .contains("run in a Project checkout or provide --project"),
-                "{error}"
-            );
-            assert_eq!(project(None, None, listed()).await, ExitCode::FAILURE);
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::project_and_firm_fail_before_a_session_is_required"
+        )) {
+            return;
         }
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(elsewhere.path()).unwrap();
+        let error = crate::projects::project_target(None, None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("run in a Project checkout or provide --project"),
+            "{error}"
+        );
+        assert_eq!(project(None, None, listed()).await, ExitCode::FAILURE);
 
         let server = MockServer::start().await;
         let _login = crate::projects::test_login::signed_in(&server.uri()).await;

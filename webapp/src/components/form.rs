@@ -1292,6 +1292,17 @@ mod tests {
         dioxus_ssr::render(&dom)
     }
 
+    /// A prefixed input keeps its length limit, and only an input field draws an input.
+    #[test]
+    fn a_prefixed_input_is_length_limited_and_a_select_draws_none() {
+        let amount = Field::text("Amount", "amount", "").prefix("$").maxlength(7);
+        let html = dioxus_ssr::render_element(amount.render());
+        assert!(html.contains(r#"maxlength="7""#), "{html}");
+        let select = Field::select("Type", "kind", vec![Choice::new("a", "A")], None);
+        let drawn = dioxus_ssr::render_element(select.render_input(None, rsx! {}));
+        assert!(!drawn.contains("<input"), "{drawn}");
+    }
+
     /// A control laid out outside its form names that form, so it posts with it; a control without one names none.
     #[test]
     fn a_field_can_post_with_a_form_it_sits_outside() {

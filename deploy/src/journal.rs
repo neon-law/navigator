@@ -319,17 +319,7 @@ async fn execute_at(firm: Uuid, base: &str, token: &str, action: JournalCmd) -> 
                     cursor = cursor
                         .max(request.signal_cursor)
                         .max(audits.first().map_or(0, |a| a.signal_cursor));
-                    let signals: Vec<store::firm_journal::ReconciliationSignal> =
-                        serde_json::from_value(
-                            call(
-                                base,
-                                token,
-                                reqwest::Method::GET,
-                                &format!("{route}/signals?after={cursor}"),
-                                None,
-                            )
-                            .await?,
-                        )?;
+                    let signals = signals_after(base, token, &route, cursor).await?;
                     advance_signals(&signals, &request.scope.sources, &mut cursor);
                     request.signal_cursor = cursor;
                 }
@@ -389,31 +379,31 @@ async fn execute_at(firm: Uuid, base: &str, token: &str, action: JournalCmd) -> 
                 };
                 let deadline =
                     tokio::time::Instant::now() + std::time::Duration::from_secs(interval);
-                loop {
+                let mut woken = false;
+                while !woken {
                     tokio::select! {
                         ()=tokio::time::sleep_until(deadline)=>break,
                         ()=portal::hosting::shutdown_signal()=>return Ok(()),
                         ()=tokio::time::sleep(std::time::Duration::from_secs(5))=>{}
                     }
-                    let signals: Vec<store::firm_journal::ReconciliationSignal> =
-                        serde_json::from_value(
-                            call(
-                                base,
-                                token,
-                                reqwest::Method::GET,
-                                &format!("{route}/signals?after={cursor}"),
-                                None,
-                            )
-                            .await?,
-                        )?;
-                    if advance_signals(&signals, &request.scope.sources, &mut cursor) {
-                        break;
-                    }
+                    let signals = signals_after(base, token, &route, cursor).await?;
+                    woken = advance_signals(&signals, &request.scope.sources, &mut cursor);
                 }
             }
         }
     }
     Ok(())
+}
+
+async fn signals_after(
+    base: &str,
+    token: &str,
+    route: &str,
+    cursor: i64,
+) -> Result<Vec<store::firm_journal::ReconciliationSignal>> {
+    let path = format!("{route}/signals?after={cursor}");
+    let signals = call(base, token, reqwest::Method::GET, &path, None).await?;
+    Ok(serde_json::from_value(signals)?)
 }
 
 async fn refresh_sources(
@@ -511,9 +501,8 @@ mod tests {
 
     #[tokio::test]
     async fn migrate_without_a_configured_database_fails_the_command() {
-        if std::env::var_os("NAVIGATOR_POSTGRES_HOST").is_some() {
-            return;
-        }
+        let _restore = crate::test_env::RestoreEnv::of(["NAVIGATOR_POSTGRES_HOST"]);
+        std::env::remove_var("NAVIGATOR_POSTGRES_HOST");
         assert_eq!(
             run(Uuid::nil(), None, JournalCmd::Migrate).await,
             ExitCode::FAILURE
@@ -813,10 +802,10 @@ mod tests {
     async fn refresh_reads_only_selected_sources_and_retains_reviewed_account_mapping() {
         let server = MockServer::start().await;
         let project = Uuid::now_v7();
-        for (provider, kind) in [
-            ("mercury", "transaction"),
-            ("solana", "transfer"),
-            ("solana", "network_fee"),
+        for (provider, kind, key) in [
+            ("mercury", "transaction", "transaction_id"),
+            ("solana", "transfer", "signature"),
+            ("solana", "network_fee", "signature"),
         ] {
             server.reset().await;
             let mut snapshot = store::firm_journal::SourceSnapshot::synthetic("USD", 2, "10000");
@@ -855,13 +844,6 @@ mod tests {
             let requests = server.received_requests().await.unwrap();
             let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
             assert_eq!(sent["project_id"], project.to_string());
-            let key = if provider == "mercury" {
-                "transaction_id"
-            } else if provider == "solana" {
-                "signature"
-            } else {
-                "object_id"
-            };
             assert_eq!(sent[key], snapshot.source.external_id);
             server.verify().await;
         }
@@ -1191,6 +1173,20 @@ mod tests {
         .unwrap();
         assert!(result.unwrap_err().to_string().contains("403"));
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn a_migration_asks_nothing_of_the_site() {
+        let server = MockServer::start().await;
+        execute_at(
+            Uuid::nil(),
+            &server.uri(),
+            "synthetic-token",
+            JournalCmd::Migrate,
+        )
+        .await
+        .unwrap();
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[test]

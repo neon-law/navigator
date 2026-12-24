@@ -388,6 +388,42 @@ mod tests {
         .id
     }
 
+    /// Another run drafts the same instrument between this run's read and its insert.
+    #[tokio::test]
+    async fn a_draft_that_loses_the_race_answers_with_the_winning_row() {
+        use crate::faulty_postgres::{discard_inserts, refused_after_interleaving};
+        crate::test_support::with_native_application_fixture(|db, pg| async move {
+            let notation_id = seed_notation(&db).await;
+            let winner = uuid::Uuid::now_v7();
+            let rival = format!(
+                "INSERT INTO review_document (id,notation_id,kind,title,body_html,status,inserted_at,updated_at)
+                 VALUES ('{winner}','{notation_id}','will','Rival draft','<p>Rival</p>','draft',now(),now())"
+            );
+            let draft = move |kind| NewReviewDocument {
+                notation_id,
+                kind,
+                title: "Synthetic draft",
+                body_html: "<p>Synthetic</p>",
+            };
+            let before = "INSERT INTO review_document";
+            let refused = refused_after_interleaving(&pg, before, &rival, &mut |db, _| {
+                Box::pin(async move {
+                    let id = review_documents::upsert_draft(&db, &draft("will")).await;
+                    assert_eq!(id.unwrap(), winner);
+                    false
+                })
+            })
+            .await;
+            assert!(!refused);
+            discard_inserts(&pg, "review_document").await;
+            assert!(matches!(
+                review_documents::create(&db, &draft("trust")).await,
+                Err(review_documents::ReviewDocumentError::WriteReturnedNothing)
+            ));
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn create_inserts_an_unresolved_comment_readable_by_document() {
         crate::test_support::with_required_postgres(async {

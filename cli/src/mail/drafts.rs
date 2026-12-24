@@ -538,6 +538,24 @@ mod tests {
         assert_eq!(bytes, std::fs::read(direct).unwrap());
         assert_eq!(provenance[0].sha256, model::documents::sha256_hex(&bytes));
         assert!(!provenance[0].commit.is_empty());
+
+        // A letter names its Firm, which a notation outside a Project cannot.
+        let letter = temporary.path().join("sample-letter.md");
+        std::fs::write(&letter, "---\nkind: letter\n---\n\nSynthetic.\n").unwrap();
+        let error = prepare_paths(vec![], &[letter]).err().unwrap();
+        assert!(error.to_string().contains("cannot render notation"));
+    }
+
+    /// A replaced header goes with its folded lines, and the other headers
+    /// keep theirs.
+    #[test]
+    fn a_replaced_header_takes_its_folded_lines_with_it() {
+        let raw = b"Subject: Old\r\n subject\r\nX-Note: One\r\n two\r\n\r\nBody";
+        let headers = copy_root_headers(raw, raw.len(), &[("Subject", "New".into())], false);
+        assert_eq!(
+            String::from_utf8(headers).unwrap(),
+            "X-Note: One\r\n two\r\nSubject: New\r\n"
+        );
     }
 }
 

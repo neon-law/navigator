@@ -310,13 +310,7 @@ pub fn locate(pdf: &[u8], quote: &str, ordinal: usize) -> Result<PassageLocation
     if needle.is_empty() {
         return Err(PassageError::EmptyQuote);
     }
-    let doc = extract(&load(pdf)?);
-    // Positions downstream of an unmeasurable font are approximations,
-    // and a highlight asserting one is a lie. Text-only search
-    // ([`occurrence_count`]) can still count matches; this cannot.
-    if let Some(font) = doc.unmeasurable_fonts.first() {
-        return Err(PassageError::UnmeasurableFont { font: font.clone() });
-    }
+    let doc = extract_measurable(&load(pdf)?)?;
     let hits = doc.matches(&needle);
     let occurrences = hits.len();
     if occurrences == 0 {
@@ -366,25 +360,21 @@ pub fn record_passage(
 ) -> Result<Option<RecordPassage>, PassageError> {
     let document = load(pdf)?;
     let pages = document.get_pages();
-    if let RecordPosition::Page(page) = position {
-        return Ok(pages.contains_key(&page).then(|| RecordPassage {
-            page,
-            rectangles: vec![NormalisedRect {
-                x: 0.0,
-                y: 0.0,
-                width: 1.0,
-                height: 1.0,
-            }],
-            excerpt: String::new(),
-        }));
-    }
-    let extracted = extract(&document);
-    if let Some(font) = extracted.unmeasurable_fonts.first() {
-        return Err(PassageError::UnmeasurableFont { font: font.clone() });
-    }
     let located = match position {
-        RecordPosition::Page(_) => unreachable!(),
+        RecordPosition::Page(page) => {
+            return Ok(pages.contains_key(&page).then(|| RecordPassage {
+                page,
+                rectangles: vec![NormalisedRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                }],
+                excerpt: String::new(),
+            }))
+        }
         RecordPosition::Lines { page, first, last } => {
+            let extracted = extract_measurable(&document)?;
             let Some(index) = page
                 .checked_sub(1)
                 .and_then(|index| usize::try_from(index).ok())
@@ -393,7 +383,9 @@ pub fn record_passage(
             };
             rail_passage(&extracted, index, first, last)
         }
-        RecordPosition::Paragraphs { first, last } => paragraphs(&extracted, first, last),
+        RecordPosition::Paragraphs { first, last } => {
+            paragraphs(&extract_measurable(&document)?, first, last)
+        }
     };
     Ok(located.filter(|passage| {
         pages
@@ -404,12 +396,11 @@ pub fn record_passage(
 
 /// Rectangles use the unrotated `MediaBox`. Decline geometry PDF.js could display in a different frame.
 fn standard_overlay_box(document: &Document, id: ObjectId) -> bool {
-    let mut node = document.get_dictionary(id).ok();
     let media = media_box(document, id);
     let mut crop = None;
     let mut rotate = None;
-    let mut visited = std::collections::HashSet::new();
-    while let Some(dictionary) = node {
+    let page = document.get_dictionary(id).ok();
+    for dictionary in page.into_iter().flat_map(|page| lineage(document, page)) {
         crop = crop.or_else(|| {
             dictionary
                 .get(b"CropBox")
@@ -417,12 +408,6 @@ fn standard_overlay_box(document: &Document, id: ObjectId) -> bool {
                 .and_then(|value| numbers(document, value))
         });
         rotate = rotate.or_else(|| dictionary.get(b"Rotate").ok().and_then(integer));
-        node = dictionary
-            .get(b"Parent")
-            .and_then(Object::as_reference)
-            .ok()
-            .filter(|id| visited.insert(*id))
-            .and_then(|parent| document.get_dictionary(parent).ok());
     }
     crop.is_none_or(|array| array == [media.x0, media.y0, media.x1, media.y1])
         && rotate.is_none_or(|rotation| rotation % 360 == 0)
@@ -612,6 +597,19 @@ pub fn page_render(pdf: &[u8], page_index: usize) -> Result<Vec<u8>, PassageErro
         pages: pages.len(),
     })?;
     extract_single_page(&doc, page_id)
+}
+
+/// The text layer, when every font in it declares its widths.
+///
+/// Positions downstream of an unmeasurable font are approximations, and a
+/// highlight asserting one is a lie. Text-only search ([`occurrence_count`])
+/// can still count matches; a located passage cannot.
+fn extract_measurable(document: &Document) -> Result<ExtractedText, PassageError> {
+    let extracted = extract(document);
+    match extracted.unmeasurable_fonts.first() {
+        Some(font) => Err(PassageError::UnmeasurableFont { font: font.clone() }),
+        None => Ok(extracted),
+    }
 }
 
 fn load(pdf: &[u8]) -> Result<Document, PassageError> {
@@ -846,9 +844,25 @@ fn into_lines(mut runs: Vec<Run>) -> Vec<Vec<Glyph>> {
         .collect()
 }
 
+/// A page and its ancestors, nearest first. A malformed tree can name a
+/// node as its own ancestor, so the walk visits each parent once.
+fn lineage<'a>(
+    doc: &'a Document,
+    page: &'a Dictionary,
+) -> impl Iterator<Item = &'a Dictionary> + 'a {
+    let mut visited = std::collections::HashSet::new();
+    std::iter::successors(Some(page), move |node| {
+        node.get(b"Parent")
+            .and_then(Object::as_reference)
+            .ok()
+            .filter(|parent| visited.insert(*parent))
+            .and_then(|parent| doc.get_dictionary(parent).ok())
+    })
+}
+
 fn media_box(doc: &Document, page_id: ObjectId) -> PageBox {
-    let mut node = doc.get_dictionary(page_id).ok().cloned();
-    while let Some(dict) = node {
+    let page = doc.get_dictionary(page_id).ok();
+    for dict in page.into_iter().flat_map(|page| lineage(doc, page)) {
         if let Some(vals) = dict.get(b"MediaBox").ok().and_then(|o| numbers(doc, o)) {
             if vals.len() >= 4 {
                 return PageBox {
@@ -859,11 +873,6 @@ fn media_box(doc: &Document, page_id: ObjectId) -> PageBox {
                 };
             }
         }
-        node = dict
-            .get(b"Parent")
-            .and_then(Object::as_reference)
-            .ok()
-            .and_then(|id| doc.get_dictionary(id).ok().cloned());
     }
     // US Letter, the paper this workspace's own renderer cuts to.
     PageBox {
@@ -1749,7 +1758,8 @@ fn extract_single_page(doc: &Document, page_id: ObjectId) -> Result<Vec<u8>, Pas
     let pages_id = out.new_object_id();
     let mut mapping: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
 
-    let new_page_id = crate::merge::copy_page(doc, page_id, &mut out, pages_id, &mut mapping)?;
+    let page = doc.get_dictionary(page_id)?;
+    let new_page_id = crate::merge::copy_page(doc, page, &mut out, pages_id, &mut mapping);
     let mut pages = Dictionary::new();
     pages.set("Type", Object::Name(b"Pages".to_vec()));
     pages.set("Kids", vec![Object::Reference(new_page_id)]);
@@ -1768,18 +1778,7 @@ fn extract_single_page(doc: &Document, page_id: ObjectId) -> Result<Vec<u8>, Pas
 /// A page attribute, taken from the page or inherited from its
 /// ancestors in the original tree.
 pub(crate) fn inherited(doc: &Document, page: &Dictionary, key: &[u8]) -> Option<Object> {
-    let mut node = Some(page.clone());
-    while let Some(dict) = node {
-        if let Ok(value) = dict.get(key) {
-            return Some(value.clone());
-        }
-        node = dict
-            .get(b"Parent")
-            .and_then(Object::as_reference)
-            .ok()
-            .and_then(|id| doc.get_dictionary(id).ok().cloned());
-    }
-    None
+    lineage(doc, page).find_map(|node| node.get(key).ok().cloned())
 }
 
 /// Deep-copy an object into `out`, remapping every reference it reaches
@@ -2318,7 +2317,9 @@ endbfrange";
             "#place(top + left, dy: 50pt)[1. First example paragraph.]\n\
              #place(top + left, dy: 72pt)[¶ 2 Second example paragraph.]\n\
              #place(top + left, dy: 94pt)[3.Not a marker.]\n\
-             #place(top + left, dy: 116pt)[4) Fourth example paragraph.]\n",
+             #place(top + left, dy: 116pt)[4) Fourth example paragraph.]\n\
+             #place(top + left, dy: 138pt)[5. Fifth example paragraph.]\n\
+             #place(top + left, dy: 160pt)[5. Another fifth paragraph.]\n",
         )
         .unwrap();
         let passage = record_passage(&bytes, RecordPosition::Paragraphs { first: 1, last: 2 })
@@ -2339,7 +2340,8 @@ endbfrange";
             .unwrap()
             .unwrap();
         assert!(fourth.excerpt.contains("Fourth example paragraph."));
-        for (first, last) in [(0, 1), (2, 1), (1, 40), (3, 3)] {
+        // Two paragraphs numbered 5 name neither.
+        for (first, last) in [(0, 1), (2, 1), (1, 40), (3, 3), (5, 5)] {
             assert!(
                 record_passage(&bytes, RecordPosition::Paragraphs { first, last })
                     .unwrap()
@@ -2508,5 +2510,30 @@ endcmap";
             &dictionary! {},
         );
         assert!(record_passage(&bytes, lines(1, 12, 12)).unwrap().is_none());
+    }
+
+    /// A page whose `/Parent` chain loops back on itself states no inherited
+    /// attribute. The walk ends, on a thread so a hang fails instead of
+    /// stopping the suite.
+    #[test]
+    fn a_page_tree_that_loops_ends_the_walk_to_its_ancestors() {
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut doc = lopdf::Document::with_version("1.5");
+            let (page, parent) = (doc.new_object_id(), doc.new_object_id());
+            let node = |kind: &str, parent: lopdf::ObjectId| {
+                lopdf::dictionary! { "Type" => kind, "Parent" => parent }
+            };
+            doc.objects.insert(page, node("Page", parent).into());
+            doc.objects.insert(parent, node("Pages", page).into());
+            let media = super::media_box(&doc, page);
+            let resources = super::inherited(&doc, doc.get_dictionary(page).unwrap(), b"Resources");
+            sent.send(((media.x1, media.y1), resources)).unwrap();
+        });
+        let (size, resources) = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the walk to a page's ancestors must end");
+        assert_eq!(size, (612.0, 792.0));
+        assert_eq!(resources, None);
     }
 }

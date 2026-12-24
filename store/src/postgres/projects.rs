@@ -666,8 +666,8 @@ pub(crate) async fn restore_on(
     project: &Project,
 ) -> Result<crate::assets::RowRestore, ProjectError> {
     use crate::assets::RowRestore;
-    let values = serde_json::to_value(project)
-        .map_err(|error| ProjectError::Query(sqlx::Error::Encode(Box::new(error))))?;
+    let values =
+        serde_json::to_value(project).expect("invariant: a Project has only string field names");
     let inserted = sqlx::query(
         "INSERT INTO project (id, code, name, status, brand, entity_id, firm_id, jurisdiction_id, description,
         drive_folder_id, repository_url, git_initialized_at, forge_provisioned_at, closed_at,

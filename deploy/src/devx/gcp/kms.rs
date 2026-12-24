@@ -185,18 +185,15 @@ mod tests {
             .respond_with(ResponseTemplate::new(403))
             .mount(&server)
             .await;
-        match ensure_crypto_key(&client(&server), "example-test", "us-west4").await {
-            Err(SetupError::BadStatus {
-                operation, status, ..
-            }) => {
-                assert_eq!(status, 403);
-                assert!(
-                    operation.ends_with("in example-test/us-west4"),
-                    "{operation}"
-                );
-            }
-            other => panic!("expected a status refusal, got {other:?}"),
-        }
+        let error = ensure_crypto_key(&client(&server), "example-test", "us-west4")
+            .await
+            .unwrap_err();
+        let (operation, status) = error.refused().unwrap();
+        assert_eq!(status, 403);
+        assert!(
+            operation.ends_with("in example-test/us-west4"),
+            "{operation}"
+        );
     }
 
     #[tokio::test]

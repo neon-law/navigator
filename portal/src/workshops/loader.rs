@@ -1021,9 +1021,7 @@ mod tests {
             "/../server/content/workshops/navigator/RUST_IN_PEACE.md"
         ));
         let workspace_root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-        if let Err(problem) = verify_cited_snippets(TALK, workspace_root) {
-            panic!("{problem}");
-        }
+        assert_eq!(verify_cited_snippets(TALK, workspace_root).err(), None);
     }
 
     /// A snippet that matches its cited source is grounded, and one that has
@@ -1282,10 +1280,8 @@ mod tests {
                 .as_slice(),
             ),
         ] {
-            let entry = NAVIGATOR_MANIFEST
-                .iter()
-                .find(|entry| entry.slug == slug)
-                .unwrap_or_else(|| panic!("missing manifest entry for {slug}"));
+            let mut manifest = NAVIGATOR_MANIFEST.iter();
+            let entry = manifest.find(|entry| entry.slug == slug).expect(slug);
             assert_eq!(entry.category, "workshops", "{slug} category");
             assert_eq!(entry.audience, audience, "{slug} audience");
             assert!(

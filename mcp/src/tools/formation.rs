@@ -170,22 +170,24 @@ pub async fn call(
     let _lane = store::notation_machine_state::acquire_lane(&pg, draft.id)
         .await
         .map_err(unavailable)?;
+    let row = store::notations::find_by_id(db, draft.id)
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(|| ToolError::NotFound("formation".into()))?;
     let step = || notation_session::formation_step(db, storage, draft.id, requested.is_some());
     let mut current = step().await.map_err(unavailable)?;
     if let Some(input) = answer {
-        let row = store::notations::find_by_id(db, draft.id)
-            .await
-            .map_err(unavailable)?
-            .ok_or_else(|| ToolError::NotFound("formation".into()))?;
-        if row.state != "BEGIN"
-            || !matches!(&current, ClientIntakeStep::NeedsAnswer { question, .. } if question.code == input.question_code)
-        {
-            return Err(ToolError::Conflict(
-                "Resume the formation to see its current question.".into(),
-            ));
-        }
-        let ClientIntakeStep::NeedsAnswer { question, .. } = &current else {
-            return Err(ToolError::Conflict("This draft is complete.".into()));
+        let question = match &current {
+            ClientIntakeStep::NeedsAnswer { question, .. }
+                if row.state == "BEGIN" && question.code == input.question_code =>
+            {
+                question
+            }
+            _ => {
+                return Err(ToolError::Conflict(
+                    "Resume the formation to see its current question.".into(),
+                ));
+            }
         };
         validate_answer(question, &input.value)?;
         notation_session::record_intake_answer(
@@ -239,11 +241,10 @@ async fn formation_response(
                 .filter_map(|a| Some((a.state_name?, store::answers::display_value(&a.value))))
                 .collect();
             let site = &state.site_origin;
-            let path = if requested.is_some() {
-                format!("/app/lawyer/notations/{}/formation-draft.pdf", draft.id)
-            } else {
-                format!("{}/draft.pdf", draft.intake_path())
-            };
+            let path = requested.map_or_else(
+                || format!("{}/draft.pdf", draft.intake_path()),
+                |_| format!("/app/lawyer/notations/{}/formation-draft.pdf", draft.id),
+            );
             json!({"status":"draft","notation_id":draft.id,"answers":answers,"draft_pdf":format!("{site}{path}"), "review_url":format!("{site}/contact"),"notice":"Download the draft for self-filing. Legal advice requires an active retainer for this matter. Lawyer review is optional and you pay only after final fee approval."})
         }
     };
@@ -479,6 +480,20 @@ mod tests {
         .await;
     }
 
+    async fn represent(matter: &crate::test_fixtures::FirmMatter, client: Uuid) {
+        store::participation::add_participant(
+            &matter.db,
+            &store::participation::AddParticipantCommand {
+                project_id: matter.project,
+                person_id: client,
+                dri: store::participation::DriRequest::Designate(store::projects::DriSide::Client),
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
     async fn admitted(matter: &crate::test_fixtures::FirmMatter) -> McpState {
         crate::test_fixtures::wear_published_brand(matter).await;
         McpState::new(
@@ -523,19 +538,7 @@ mod tests {
             .await
             .unwrap()
             .id;
-            store::participation::add_participant(
-                &m.db,
-                &store::participation::AddParticipantCommand {
-                    project_id: m.project,
-                    person_id: client,
-                    dri: store::participation::DriRequest::Designate(
-                        store::projects::DriSide::Client,
-                    ),
-                    actor: store::participation::DriActor::System,
-                },
-            )
-            .await
-            .unwrap();
+            represent(&m, client).await;
             assert_eq!(
                 draft(m.lawyer, m.project, Some(Uuid::now_v7())).await,
                 missing("formation")
@@ -608,6 +611,14 @@ mod tests {
             };
             let seen = drafts().await[0].id;
             assert_eq!(first["structuredContent"]["notation_id"], json!(seen));
+            let asked = &first["structuredContent"];
+            let answer = json!({
+                "notation_id": seen,
+                "question_code": asked["question_code"],
+                "value": acceptable(asked),
+            });
+            let next = call(&state, owner, None, ANSWER, &answer).await.unwrap();
+            assert_eq!(next["structuredContent"]["position"], json!(2));
             let template = store::templates::resolve(&db, None, FORMATION)
                 .await
                 .unwrap()
@@ -630,6 +641,131 @@ mod tests {
                 .clone();
             assert_eq!(choices.len(), 2);
             assert_eq!(drafts().await.len(), 2, "asking opens no third draft");
+        })
+        .await;
+    }
+
+    /// An answer the question accepts.
+    fn acceptable(next: &Value) -> String {
+        if let Some(choice) = next["choices"].get(0) {
+            return choice["value"].as_str().unwrap().to_owned();
+        }
+        match next["answer_type"].as_str().unwrap() {
+            "datetime" => "2027-01-04".into(),
+            "people_list" => r#"[{"name":"Pat Example","title":"Manager"}]"#.into(),
+            _ => "Sample Works LLC".into(),
+        }
+    }
+
+    /// A lawyer drafts for the client Project they approved, one current
+    /// question at a time, until the draft can be downloaded.
+    #[tokio::test]
+    async fn a_lawyer_walks_a_client_formation_to_its_draft() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(store::test_support::MemoryStorage::default());
+            store::seed::seed_canonical(&m.db, &storage).await.unwrap();
+            let mut state = admitted(&m).await;
+            state.storage = Some(storage);
+            let client = store::persons::create(
+                &m.db,
+                &store::persons::NewPerson::new("Sample Client", crate::test_fixtures::email()),
+            )
+            .await
+            .unwrap()
+            .id;
+            represent(&m, client).await;
+            let ask = async |permitted, name, mut arguments: Value| {
+                arguments["project_id"] = json!(m.project);
+                call(&state, m.lawyer, permitted, name, &arguments)
+                    .await
+                    .map(|answer| answer["structuredContent"].clone())
+            };
+            assert!(matches!(
+                ask(None, START, json!({})).await,
+                Err(ToolError::NotFound(_))
+            ));
+            let approved = Principal {
+                formation_project: Some(m.project),
+                ..Principal::new("sample-lawyer@example.test")
+            };
+            let approved = Some(&approved);
+            let mut current = ask(approved, START, json!({})).await.unwrap();
+            let notation = current["notation_id"].clone();
+            let outdated = ask(
+                approved,
+                ANSWER,
+                json!({"notation_id": notation, "question_code": "stale", "value": "Sample"}),
+            )
+            .await;
+            assert!(
+                matches!(outdated, Err(ToolError::Conflict(_))),
+                "{outdated:?}"
+            );
+            let mut answered = 0;
+            while current["status"] != "draft" {
+                assert_eq!(current["position"], json!(answered + 1), "{current}");
+                current = ask(
+                    approved,
+                    ANSWER,
+                    json!({"notation_id": notation, "question_code": current["question_code"],
+                        "value": acceptable(&current)}),
+                )
+                .await
+                .unwrap();
+                answered += 1;
+            }
+            assert_eq!(current["answers"].as_object().unwrap().len(), answered);
+            let draft = current["draft_pdf"].as_str().unwrap();
+            let id = notation.as_str().unwrap();
+            assert!(
+                draft.ends_with(&format!("/app/lawyer/notations/{id}/formation-draft.pdf")),
+                "{draft}"
+            );
+            let complete = ask(
+                approved,
+                ANSWER,
+                json!({"notation_id": notation, "question_code": "stale", "value": "Sample"}),
+            )
+            .await;
+            assert!(matches!(complete, Err(ToolError::Conflict(_))));
+        })
+        .await;
+    }
+
+    /// A draft removed after it was chosen is reported as missing.
+    #[tokio::test]
+    async fn a_draft_removed_by_another_writer_is_not_found() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(store::test_support::MemoryStorage::default());
+            store::seed::seed_canonical(&db, &storage).await.unwrap();
+            let owner = store::persons::create(
+                &db,
+                &store::persons::NewPerson::new("Sample Client", crate::test_fixtures::email()),
+            )
+            .await
+            .unwrap()
+            .id;
+            let pg = db.postgres().await.unwrap();
+            let missing = store::faulty_postgres::refused_after_interleaving(
+                &pg,
+                "FROM notation n WHERE id=$1",
+                "BEGIN; SET LOCAL session_replication_role=replica; DELETE FROM notation; COMMIT",
+                &mut |db, _| {
+                    let runtime = std::sync::Arc::new(workflows::InMemoryRuntime::new());
+                    let mut state = McpState::new(db, runtime);
+                    state.storage = Some(storage.clone());
+                    Box::pin(async move {
+                        let started = call(&state, owner, None, START, &Value::Null).await;
+                        matches!(started, Err(ToolError::NotFound(what)) if what == "formation")
+                    })
+                },
+            )
+            .await;
+            assert!(missing);
         })
         .await;
     }

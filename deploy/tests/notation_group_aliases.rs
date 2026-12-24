@@ -213,28 +213,34 @@ async fn preview_pushes_the_draft_to_the_manifest_project_and_opens_its_page() {
     let server = MockServer::start().await;
     let host = server.uri();
     let draft = "00000000-0000-0000-0000-0000000000e5";
-    for (run, opener_status, said) in [
+    let opened_run = serde_json::json!("00000000-0000-0000-0000-0000000000f6");
+    for (file, run, opener_status, said) in [
+        ("demand.md", opened_run.clone(), 0, "opened in your browser"),
         (
-            serde_json::json!("00000000-0000-0000-0000-0000000000f6"),
-            0,
-            "opened in your browser",
-        ),
-        (
+            "demand.md",
             serde_json::Value::Null,
             1,
             "open that URL in a browser to see the draft",
         ),
+        (
+            "divorce_filing_checklist__new_york",
+            opened_run,
+            0,
+            "(bundled in this binary)",
+        ),
     ] {
+        let code = file.trim_end_matches(".md");
+        let slug = code.replace('_', "-");
         server.reset().await;
         Mock::given(method("POST"))
             .and(path("/app/projects/acme/notations/draft"))
             .and(header("authorization", "Bearer test-token"))
             .and(body_partial_json(
-                serde_json::json!({"slug": "demand", "code": "demand"}),
+                serde_json::json!({"slug": slug, "code": code}),
             ))
             .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
                 "id": draft,
-                "path": "/app/projects/acme/notations/drafts/demand",
+                "path": format!("/app/projects/acme/notations/drafts/{slug}"),
                 "notation_id": run,
             })))
             .expect(1)
@@ -255,23 +261,17 @@ async fn preview_pushes_the_draft_to_the_manifest_project_and_opens_its_page() {
             }}})
             .to_string(),
         );
-        let src = write(&work, "demand.md", VALID);
+        write(&work, "demand.md", VALID);
         let output = Command::new(cargo_bin("hudson"))
             .current_dir(work.path())
             .env("NAVIGATOR_CREDENTIALS_FILE", credentials)
             .env("PATH", recording_opener(&work, opener_status))
-            .args([
-                "notation",
-                "preview",
-                src.to_str().unwrap(),
-                "--host",
-                &host,
-            ])
+            .args(["notation", "preview", file, "--host", &host])
             .output()
             .expect("run hudson");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
-        let page = format!("{host}/app/projects/acme/notations/drafts/demand");
+        let page = format!("{host}/app/projects/acme/notations/drafts/{slug}");
         assert!(stderr.contains(&format!("==> {page}")), "{stderr}");
         assert!(stderr.contains(said), "{stderr}");
         assert_eq!(
@@ -280,6 +280,17 @@ async fn preview_pushes_the_draft_to_the_manifest_project_and_opens_its_page() {
         );
         server.verify().await;
     }
+}
+
+#[test]
+fn an_offline_lint_prints_each_blocking_violation_and_serves_nothing() {
+    let work = TempDir::new().unwrap();
+    let src = write(&work, "demand.md", &VALID.replace("kind: letter\n", ""));
+    let output = navigator(&["notation", "preview", "--offline", src.to_str().unwrap()]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("blocking rule violation(s)"), "{stderr}");
+    assert!(!output.stdout.is_empty(), "{stderr}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -335,9 +346,18 @@ async fn draft_only_offline_lint_serves_the_template_page_until_interrupted() {
     );
     fs::create_dir(work.path().join("draft-only")).unwrap();
     let src = write(&work, "draft-only/demand.md", VALID);
+    let bundle = TempDir::new().unwrap();
+    write(
+        &bundle,
+        "index.html",
+        "<!DOCTYPE html><html><head></head><body><div id=\"main\"></div></body></html>",
+    );
+    for part in ["wasm", "assets"] {
+        fs::create_dir(bundle.path().join(part)).unwrap();
+    }
     let mut child = Command::new(cargo_bin("hudson"))
         .current_dir(work.path())
-        .env("DIOXUS_PUBLIC_PATH", work.path())
+        .env("DIOXUS_PUBLIC_PATH", bundle.path())
         .args(["drafts", "preview", "--offline", src.to_str().unwrap()])
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -353,7 +373,8 @@ async fn draft_only_offline_lint_serves_the_template_page_until_interrupted() {
         }
     };
     assert!(printed.contains("no blocking rule violations"), "{printed}");
-    assert!(printed.contains("client bundle: none"), "{printed}");
+    let served = format!("client bundle: {}", bundle.path().display());
+    assert!(printed.contains(&served), "{printed}");
     assert!(url.ends_with("/notations/demand"), "{url}");
     let page = reqwest::get(&url).await.unwrap();
     assert!(page.status().is_success());

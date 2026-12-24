@@ -1579,7 +1579,7 @@ mod tests {
             .map(|v| v.code)
             .collect();
         assert!(
-            !codes.iter().any(|c| c.starts_with('C')),
+            codes.is_empty(),
             "prose markdown must not trip C-family rules: {codes:?}"
         );
     }
@@ -1672,7 +1672,7 @@ mod tests {
             .map(|v| v.code)
             .collect();
         assert!(
-            codes.iter().all(|code| !code.starts_with('N')),
+            codes.is_empty(),
             "code-only content frontmatter must stay prose markdown, got {codes:?}",
         );
     }
@@ -1781,12 +1781,7 @@ Settlor: {{person__client.name}}
         // The trust template's `lawyer_review` gate is a mandatory human
         // step (StepStatus::Human), not deferred automation, so it earns
         // no advisory — the report is strictly clean.
-        assert!(!report.has_errors(), "{:?}", report.violations);
-        assert!(
-            report.violations.iter().all(|v| v.code == "N112"),
-            "only the not-built advisory is expected, got {:?}",
-            report.violations,
-        );
+        assert!(report.violations.is_empty(), "{:?}", report.violations);
     }
 
     #[test]
@@ -1971,5 +1966,57 @@ Settlor: {{person__client.name}}
         assert_eq!(found(dir.path()), 0);
         write(dir.path(), "c/letter.md", template);
         assert_eq!(found(dir.path()), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_whose_name_is_not_utf_8_matches_no_exclusion() {
+        use std::os::unix::ffi::OsStrExt;
+        let filter = DefaultFileFilter {
+            excluded_directories: vec!["vendored".to_string()],
+            ..DefaultFileFilter::default()
+        };
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"\xff\xfe"));
+        assert!(filter.include_file(&odd.join("note.md")));
+        assert!(!filter.include_file(&odd.join("vendored/note.md")));
+    }
+
+    /// APFS refuses such a name, so only Linux can hold the file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_template_whose_name_is_not_utf_8_claims_no_code() {
+        use std::os::unix::ffi::OsStrExt;
+
+        struct EveryFile;
+        impl FileFilter for EveryFile {
+            fn include_dir(&self, _: &Path) -> bool {
+                true
+            }
+            fn include_file(&self, path: &Path) -> bool {
+                path.extension().is_some_and(|ext| ext == "md")
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let template = "---\nkind: letter\ntitle: T\n---\nBody.\n";
+        write(dir.path(), "templates/notations/named.md", template);
+        for lane in ["templates/notations/a", "templates/notations/b"] {
+            fs::create_dir_all(dir.path().join(lane)).unwrap();
+            // The filter reads names as text, so `include_file` skips this
+            // one; a filter that admits every file still finds no code.
+            let name = std::ffi::OsStr::from_bytes(b"\xff\xfe.md");
+            fs::write(dir.path().join(lane).join(name), template).unwrap();
+        }
+        write(
+            dir.path(),
+            "services-catalog.yaml",
+            "services:\n  - id: known\n    template: named\n  - id: dangling\n    template: missing\n",
+        );
+        assert!(super::code_uniqueness_violations(dir.path(), &EveryFile)
+            .unwrap()
+            .is_empty());
+        let found = super::service_template_violations(dir.path(), &EveryFile).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("missing"), "{found:?}");
     }
 }

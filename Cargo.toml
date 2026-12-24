@@ -68,6 +68,8 @@ dioxus = { version = "0.7.9", features = ["fullstack"] }
 dioxus-core = "0.7.9"
 dioxus-server = "0.7.9"
 dioxus-ssr = "0.7.9"
+# The event payload types, with the serialized form a remote renderer posts. Component tests send events in it.
+dioxus-html = { version = "0.7.9", default-features = false, features = ["serialize"] }
 # The fullstack core exposes `extract` (read axum extractors inside a server
 # function); `dioxus::fullstack::extract` resolves to axum's module instead.
 dioxus-fullstack-core = "0.7.9"

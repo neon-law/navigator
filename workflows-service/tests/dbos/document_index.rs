@@ -463,3 +463,125 @@ async fn emailed_files_are_transcribed_indexed_and_found_by_meaning() {
     sweeps.await.unwrap();
     dbos.shutdown().await;
 }
+
+/// Storage that asks for a document again as the reader fetches it. Each turn
+/// names a stored object by its bytes and the documents asked for again.
+struct AskedAgain {
+    stored: MemoryStorage,
+    pg: PostgresDb,
+    turns: std::sync::Mutex<Vec<(Vec<u8>, &'static str)>>,
+}
+
+#[async_trait::async_trait]
+impl StorageService for AskedAgain {
+    async fn put(&self, key: &str, bytes: &[u8], kind: &str) -> Result<(), cloud::StorageError> {
+        self.stored.put(key, bytes, kind).await
+    }
+
+    async fn get(&self, key: &str) -> Result<cloud::StoredObject, cloud::StorageError> {
+        let object = self.stored.get(key).await?;
+        let turn = {
+            let mut turns = self.turns.lock().unwrap();
+            let next = turns.iter().position(|(bytes, _)| *bytes == object.bytes);
+            next.map(|index| turns.remove(index).1)
+        };
+        if let Some(slugs) = turn {
+            sqlx::query(
+                "UPDATE document_index SET refresh_requested_at = clock_timestamp() WHERE slug LIKE $1",
+            )
+            .bind(slugs)
+            .execute(self.pg.pool())
+            .await
+            .unwrap();
+        }
+        Ok(object)
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), cloud::StorageError> {
+        self.stored.delete(key).await
+    }
+
+    async fn signed_url(
+        &self,
+        key: &str,
+        valid: std::time::Duration,
+    ) -> Result<String, cloud::StorageError> {
+        self.stored.signed_url(key, valid).await
+    }
+}
+
+/// A document asked for again at any point of its run is left to the newer
+/// request, and nothing the older run read is stored.
+#[tokio::test]
+async fn a_newer_request_supersedes_the_run_that_is_reading_the_document() {
+    let Some(db) = database().await else {
+        return;
+    };
+    let pg = PostgresDb::application().await.unwrap();
+    let store = ApplicationStore::uninitialized();
+    let (firm, _) = seed_firm_with_new_brand(&store, "neon").await;
+    let project = seed_project_on_firm(&store, Some(firm), "Synthetic rereading").await;
+    let photo = photos(&text_pdf(&["Receipt for the garage remote control"])).remove(0);
+    let letter = text_pdf(&["The home inspection found nothing that needs repair."]);
+    let storage: Arc<dyn StorageService> = Arc::new(AskedAgain {
+        stored: MemoryStorage::default(),
+        pg: pg.clone(),
+        turns: std::sync::Mutex::new(vec![
+            (photo.clone(), "%"),
+            (letter.clone(), "letter.pdf"),
+            (letter.clone(), "none"),
+            (letter.clone(), "letter.pdf"),
+        ]),
+    });
+    let matter = Matter {
+        pg: pg.clone(),
+        store: store.clone(),
+        storage: storage.clone(),
+        project: project.id,
+    };
+    matter
+        .file("photo.jpg", "image/jpeg", "internal", &photo)
+        .await;
+    matter
+        .file("letter.pdf", "application/pdf", "internal", &letter)
+        .await;
+    let dbos = dbos::DBOS::new(workflows::dbos_engine::config(&db.url, APP_VERSION));
+    let _schedule = register(&dbos, Reader::new(store, storage, None)).unwrap();
+    dbos.launch().await.unwrap();
+    dbos.register_queue(
+        "document-index-test",
+        dbos::QueueOptions::default(),
+        dbos::QueueConflict::UpdateIfLatestVersion,
+    )
+    .await
+    .unwrap();
+    for run in 0..5 {
+        let id = format!("synthetic-sweep-{run}");
+        let sweep = dbos.enqueue_with::<_, (), dbos::EngineOnly>(
+            "DocumentIndexSweep",
+            chrono::Utc::now(),
+            dbos::EnqueueOptions {
+                workflow_id: Some(&id),
+                ..dbos::EnqueueOptions::new("document-index-test")
+            },
+        );
+        let sweep = sweep.await.unwrap();
+        tokio::time::timeout(DEADLINE, sweep.result())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let outcomes: Vec<String> = sqlx::query_scalar(
+        "SELECT o.output FROM dbos.workflow_output o \
+         JOIN dbos.workflow_status s USING (workflow_uuid) \
+         WHERE s.name = 'DocumentIndexRead' ORDER BY s.created_at",
+    )
+    .fetch_all(pg.pool())
+    .await
+    .unwrap();
+    let superseded = outcomes.iter().filter(|text| text.contains("Superseded"));
+    assert_eq!(superseded.count(), 4, "{outcomes:?}");
+    let rows = matter.settled().await;
+    assert!(rows.iter().all(|row| !row.stale), "{rows:#?}");
+    assert!(find(&rows, "letter.pdf").has_text);
+}

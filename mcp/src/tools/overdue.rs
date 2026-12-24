@@ -791,4 +791,88 @@ mod tests {
         })
         .await;
     }
+
+    /// Work whose database goes away between two reads is named as unread, and
+    /// nothing is completed.
+    #[tokio::test]
+    async fn work_cut_off_between_reads_is_named_as_unread() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            let started = task(&m, "Started", "2026-11-01", tasks::TaskState::InProgress).await;
+            let zone = json!({"timezone": "America/Los_Angeles"});
+            let unread = store::faulty_postgres::answers_as_the_pool_closes(&m.pg, &|| {
+                Box::pin(async {
+                    list(&m.db, m.actor, m.firm, &zone).await.is_ok_and(|read| {
+                        read["structuredContent"]["read_failures"] == json!(["tasks", "deadlines"])
+                    })
+                })
+            })
+            .await;
+            assert!(unread.contains(&true), "{unread:?}");
+            let arguments = json!({"preview": false, "items": [item(&m, started, "task")]});
+            let refused = store::faulty_postgres::answers_as_the_pool_closes(&m.pg, &|| {
+                Box::pin(async {
+                    matches!(
+                        complete(&m.db, m.actor, m.firm, &arguments).await,
+                        Err(ToolError::Database(m)) if m == "Work records unavailable"
+                    )
+                })
+            })
+            .await;
+            assert!(refused.contains(&true), "{refused:?}");
+        })
+        .await;
+    }
+
+    /// Another writer finishing the Task first is not a failure.
+    #[tokio::test]
+    async fn a_task_finished_by_another_writer_is_already_complete() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            let started = task(&m, "Started", "2026-11-01", tasks::TaskState::InProgress).await;
+            let finish = format!(
+                "BEGIN; SET LOCAL session_replication_role=replica; \
+                 UPDATE project_task SET state='done' WHERE id='{started}'; COMMIT"
+            );
+            let arguments = json!({"preview": false, "items": [item(&m, started, "task")]});
+            let (actor, firm) = (m.actor, m.firm);
+            let refused = store::faulty_postgres::refused_after_interleaving(
+                &m.pg,
+                "FOR UPDATE",
+                &finish,
+                &mut |db, _| {
+                    let arguments = arguments.clone();
+                    Box::pin(async move {
+                        let read = complete(&db, actor, firm, &arguments).await.unwrap();
+                        read["structuredContent"]["items"][0]["outcome"] != "already_complete"
+                    })
+                },
+            )
+            .await;
+            assert!(!refused);
+        })
+        .await;
+    }
+
+    /// A Deadline recorded to the fraction of a second is a machine record
+    /// with no civil date, so its instant decides.
+    #[tokio::test]
+    async fn a_deadline_with_no_civil_date_is_overdue_by_its_instant() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            deadline(&m, "2026-11-02T17:00:00.500-08:00", "statute").await;
+            for (cutoff, expected) in [("2026-11-03", 1), ("2026-11-02", 0)] {
+                let read = list(
+                    &m.db,
+                    m.actor,
+                    m.firm,
+                    &json!({"timezone": "America/Los_Angeles", "cutoff": cutoff}),
+                )
+                .await
+                .unwrap();
+                assert_eq!(read["structuredContent"]["total"], expected);
+            }
+        })
+        .await;
+    }
 }

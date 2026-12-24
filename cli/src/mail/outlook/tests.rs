@@ -19,12 +19,12 @@ fn binding(firm: u128, mail: &str) -> Binding {
 }
 
 fn client(mock: &MockServer) -> Client {
-    Client {
-        http: outlook_auth::http_client().unwrap(),
-        base: Url::parse(&format!("{}/v1.0", mock.uri())).unwrap(),
-        access: "synthetic-access".into(),
-        binding: binding(1, "owner@example.test"),
-    }
+    let http = outlook_auth::http_client().unwrap();
+    let binding = binding(1, "owner@example.test");
+    let mut client = Client::authorized(binding, http, Ok("synthetic-access".into())).unwrap();
+    assert_eq!(client.base.as_str(), GRAPH_API);
+    client.base = Url::parse(&format!("{}/v1.0", mock.uri())).unwrap();
+    client
 }
 
 const MIME: &[u8] = b"From: Sender <sender@example.test>\r\nTo: owner@example.test\r\nSubject: Example\r\nDate: Thu, 09 Oct 2025 00:03:00 +0100\r\nMessage-ID: <synthetic@example.test>\r\n\r\nExample body\r\n";
@@ -115,10 +115,31 @@ async fn outlook_archive_moves_the_immutable_message_into_archive_once() {
         .archive_message("message-one", "synthetic@example.test")
         .await
         .unwrap();
-    client
-        .archive_message("message-one", "synthetic@example.test")
-        .await
-        .unwrap();
+    // The Project's Firm names the mailbox a filed message is archived in.
+    let site = MockServer::start().await;
+    let project = Uuid::from_u128(4);
+    serve(
+        &site,
+        "/app/api/mail-provider",
+        json!({
+            "firm_id":Uuid::from_u128(1), "mailbox":"owner@example.test", "project":project,
+            "mail":{
+                "provider":"outlook", "tenant_id":Uuid::from_u128(2), "client_id":Uuid::from_u128(3)
+            }
+        }),
+    )
+    .await;
+    archive_through(
+        |bound| async move {
+            assert_eq!(bound.mailbox, "owner@example.test");
+            Ok(client)
+        },
+        (&site.uri(), "synthetic-navigator", project),
+        "message-one",
+        "synthetic@example.test",
+    )
+    .await
+    .unwrap();
     server.verify().await;
     assert_eq!(server.received_requests().await.unwrap().len(), 5);
 }
@@ -276,7 +297,7 @@ async fn file_and_parse_reuse_the_project_scoped_outlook_communication() {
         token: "synthetic-navigator".into(),
         id: project_id,
     };
-    let doc = document_client(&project).unwrap();
+    let doc = project.document_client().unwrap();
     for _ in 0..2 {
         let message: Message = serde_json::from_value(record("message-one")).unwrap();
         let item = prepared_message(&client, &message).await.unwrap();
@@ -900,6 +921,20 @@ async fn attachments_writes_each_mime_attachment_to_the_folder() {
     .await
     .unwrap();
     assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+    let escaping = String::from_utf8_lossy(WITH_FILE).replace("=notes.txt", "=\"../notes.txt\"");
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/message-two/$value"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(escaping))
+        .mount(&server)
+        .await;
+    let line = [
+        "attachments",
+        "message-two",
+        "--dir",
+        empty.path().to_str().unwrap(),
+    ];
+    let error = dispatched(&server, &line).await.unwrap_err();
+    assert!(error.to_string().contains("path separator"), "{error:#}");
 }
 
 #[tokio::test]
@@ -1054,6 +1089,12 @@ async fn filing_doors(server: &MockServer, project_id: Uuid) {
 /// refuse `--land` without the Project's checkout.
 #[tokio::test]
 async fn parse_and_file_commands_file_into_a_project_of_the_outlook_firm() {
+    if crate::test_paths::run_in_subprocess(concat!(
+        module_path!(),
+        "::parse_and_file_commands_file_into_a_project_of_the_outlook_firm"
+    )) {
+        return;
+    }
     let project_id = Uuid::from_u128(4);
     let (server, _login) = crate::projects::test_login::site(json!([
         {"id":project_id, "code":"example", "firm_id":Uuid::from_u128(1)},
@@ -1125,6 +1166,7 @@ async fn parse_and_file_commands_file_into_a_project_of_the_outlook_firm() {
         "--no-attachments",
     ];
     dispatched_on_site(&server, &parse).await.unwrap();
+    dispatched_on_site(&server, &parse[..4]).await.unwrap();
     dispatched_on_site(&server, &["file", "message-one", "--project", "example"])
         .await
         .unwrap();
@@ -1135,7 +1177,12 @@ async fn parse_and_file_commands_file_into_a_project_of_the_outlook_firm() {
         .iter()
         .filter(|request| request.url.path().ends_with("/mail/eml"))
         .count();
-    assert_eq!(filed, 2, "one filing per command");
+    assert_eq!(filed, 3, "one filing per command");
+    // The body becomes a receipt only where a browser can print it.
+    std::env::set_var("CHROME_BINARY", "/nonexistent/navigator-test-chrome");
+    let receipt = [&parse[..], &["--body-as", "receipt"]].concat();
+    let error = dispatched_on_site(&server, &receipt).await.unwrap_err();
+    assert!(format!("{error:#}").contains("CHROME_BINARY"), "{error:#}");
 }
 
 /// A reply recorded against a Project is listed under that Project's
@@ -1404,6 +1451,23 @@ async fn a_subject_or_recipient_edit_patches_only_that_field_and_checks_the_read
         .await
         .unwrap();
     assert_eq!(draft.subject.as_deref(), Some("Example"));
+
+    // A draft with no subject or body yet has neither to keep.
+    let bare = "/v1.0/me/messages/bare-draft";
+    let mut unwritten = unsent("bare-draft");
+    unwritten["subject"] = json!(null);
+    unwritten["body"] = json!(null);
+    unwritten["toRecipients"] = json!([{"emailAddress":{"address":"colleague@example.test"}}]);
+    serve(&graph, bare, unwritten).await;
+    Mock::given(method("PATCH"))
+        .and(path(bare))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&graph)
+        .await;
+    let to = ["colleague@example.test".into()];
+    let changes = drafts::DraftChanges::prepare(None, None, &to, &[], &[], &[]).unwrap();
+    let draft = client.update_draft("bare-draft", changes).await.unwrap();
+    assert_eq!(draft.subject, None);
     Mock::given(method("PATCH"))
         .and(path(route))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
@@ -1575,6 +1639,9 @@ async fn the_draft_command_creates_a_new_draft_and_edits_it_by_id() {
     )
     .await
     .unwrap();
+    let nobody = ["draft", "--body-file", body, "--to", "nobody"];
+    let line = [&nobody[..], &["--no-signature"]].concat();
+    assert!(dispatched(&graph, &line).await.is_err());
     graph.verify().await;
 }
 
@@ -1736,6 +1803,11 @@ async fn a_signed_body_uses_the_stored_signature_then_the_environment_fallback()
         .await
         .unwrap()
         .unwrap();
+    // A signature that is only its delimiter names no lawyer.
+    std::env::set_var("NAVIGATOR_OUTLOOK_SIGNATURE", "--");
+    assert!(drafts::signed_body(Some(&body), mailbox, elsewhere, false)
+        .await
+        .is_err());
     std::env::remove_var("NAVIGATOR_OUTLOOK_SIGNATURE");
     assert!(fallback.ends_with("Fallback Lawyer"), "{fallback}");
 }
@@ -1781,6 +1853,12 @@ async fn a_checkout_files_only_against_the_host_its_manifest_names() {
         .await
         .unwrap();
     assert_eq!(checkout(&filed), Some(Path::new(".")));
+    // The checkout is no Git repository, so nothing could land from it.
+    let line = ["parse", "message-one", "--project", "example", "--land"];
+    let error = dispatched_for(&server, &line, Some(&base))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("git"), "{error:#}");
     declare("http://127.0.0.1:1");
     let error = filing_project(Some("example"), Some(&base), firm)
         .await

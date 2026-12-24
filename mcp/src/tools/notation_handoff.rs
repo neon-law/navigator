@@ -287,12 +287,11 @@ mod tests {
                     Err(ToolError::NotFound(_))
                 ));
             }
+            let unpublished = h
+                .open(h.lawyer(), json!({"template_code": "sample__handoff"}))
+                .await;
             assert!(
-                matches!(
-                    h.open(h.lawyer(), json!({"template_code": "sample__handoff"}))
-                        .await,
-                    Err(ToolError::NotFound(_))
-                ),
+                matches!(unpublished, Err(ToolError::NotFound(_))),
                 "a Template with no published document cannot start a Notation"
             );
         })
@@ -316,6 +315,74 @@ mod tests {
                 ));
                 store::test_support::restore_table(&h.matter.pg, table).await;
             }
+        })
+        .await;
+    }
+
+    /// A Firm member who is the client on their own matter continues the
+    /// intake in the workspace they sign in to.
+    #[tokio::test]
+    async fn a_lawyer_who_is_the_client_continues_in_the_app() {
+        store::test_support::with_postgres(async {
+            let h = handoff().await;
+            let theirs = h.notation(h.matter.lawyer).await;
+            sqlx::query(
+                "UPDATE person_project_role SET participation='client' \
+                 WHERE project_id=$1 AND person_id=$2",
+            )
+            .bind(h.matter.project)
+            .bind(h.matter.lawyer)
+            .execute(h.matter.pg.pool())
+            .await
+            .unwrap();
+            let intake = h
+                .open(h.lawyer(), json!({"notation_id": theirs}))
+                .await
+                .unwrap();
+            assert!(intake.starts_with("/app/projects/"), "{intake}");
+            assert!(intake.ends_with(&format!("/intake/{theirs}")), "{intake}");
+        })
+        .await;
+    }
+
+    /// Only the selected Project, or the caller's own self-serve one, opens.
+    #[tokio::test]
+    async fn an_unselected_project_must_be_the_callers_own() {
+        store::test_support::with_postgres(async {
+            let h = handoff().await;
+            let arguments = json!({"project_id": h.matter.project,
+                "target": {"template_code": "sample__handoff"}});
+            let open = async || call(&h.state, h.lawyer(), None, &arguments).await;
+            assert!(matches!(open().await, Err(ToolError::NotFound(_))));
+            store::test_support::hide_table(&h.matter.pg, "project").await;
+            assert!(matches!(open().await, Err(ToolError::Database(_))));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_link_needs_a_site_address_and_a_routable_code() {
+        store::test_support::with_postgres(async {
+            let mut h = handoff().await;
+            let notation = h.notation(h.client.person_id).await;
+            let target = json!({"notation_id": notation});
+            h.state.site_origin = "not an address".into();
+            assert!(matches!(
+                h.open(h.lawyer(), target.clone()).await,
+                Err(ToolError::Internal(_))
+            ));
+            let mut tx = h.matter.pg.pool().begin().await.unwrap();
+            for statement in [
+                "SET LOCAL session_replication_role=replica",
+                "UPDATE project SET code='Not A Code'",
+            ] {
+                sqlx::query(statement).execute(&mut *tx).await.unwrap();
+            }
+            tx.commit().await.unwrap();
+            assert!(matches!(
+                h.open(h.lawyer(), target).await,
+                Err(ToolError::NotFound(_))
+            ));
         })
         .await;
     }

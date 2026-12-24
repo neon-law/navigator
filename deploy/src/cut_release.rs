@@ -69,16 +69,13 @@ pub fn run(
             }
         }
         Ok(Decision::AlreadyCovered { today, published }) => {
-            match published {
-                Some(published) => eprintln!(
-                    "navigator: cut-release: today's UTC date names {today}, which is not a new \
-                     release — {published} is already published"
-                ),
-                None => eprintln!(
-                    "navigator: cut-release: today's UTC date names {today}, which is not a new \
-                     release"
-                ),
-            }
+            let newest = published.map_or_else(String::new, |published| {
+                format!(" — {published} is already published")
+            });
+            eprintln!(
+                "navigator: cut-release: today's UTC date names {today}, which is not a new \
+                 release{newest}"
+            );
             ExitCode::from(2)
         }
         Err(error) => {

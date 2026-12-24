@@ -288,6 +288,16 @@ mod tests {
     /// A ledger file that exists but cannot be read stops the release: it is
     /// never taken for a rollout with no saved progress.
     #[test]
+    fn a_release_already_in_progress_keeps_its_ledger() {
+        let home = tempfile::tempdir().unwrap();
+        let held = Ledger::open(home.path(), "2.0.0").unwrap();
+        let error = Ledger::open(home.path(), "2.0.0").err().unwrap();
+        assert!(error.to_string().contains("lock the release ledger"));
+        drop(held);
+        Ledger::open(home.path(), "2.0.0").unwrap();
+    }
+
+    #[test]
     fn an_unreadable_ledger_is_never_taken_for_a_fresh_one() {
         let home = tempfile::tempdir().unwrap();
         let ledger = Ledger::open(home.path(), "26.1.1").unwrap();

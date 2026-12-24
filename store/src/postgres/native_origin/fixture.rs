@@ -134,6 +134,93 @@ mod tests {
         .await;
     }
 
+    /// A new fixture another session has restamped or emptied is refused. It is dropped, or named when it cannot be.
+    #[tokio::test]
+    async fn a_fixture_changed_while_it_is_prepared_is_refused_and_dropped_or_named() {
+        use std::sync::{Arc, Mutex};
+        use tokio::net::{TcpListener, TcpStream};
+        crate::test_support::with_postgres(async {
+            let direct = PostgresDb::application().await.unwrap();
+            let options = direct.pool().connect_options().as_ref().clone();
+            let tier = || TierBinding {
+                tier_id: uuid::Uuid::new_v4(),
+                namespace_uid: uuid::Uuid::new_v4(),
+                cluster_name: "synthetic-native-fixture".into(),
+            };
+
+            let restamped = uuid::Uuid::now_v7();
+            let name = super::database_name(restamped).unwrap();
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let route = options
+                .clone()
+                .host("127.0.0.1")
+                .port(listener.local_addr().unwrap().port());
+            let writer = direct.clone();
+            let upstream = (options.get_host().to_owned(), options.get_port());
+            let restamp = format!("COMMENT ON DATABASE \"{name}\" IS 'synthetic restamp'");
+            let relay = tokio::spawn(async move {
+                let (mut inbound, _) = listener.accept().await.unwrap();
+                sqlx::query(sqlx::AssertSqlSafe(restamp))
+                    .execute(writer.pool())
+                    .await
+                    .unwrap();
+                let mut database = TcpStream::connect(upstream).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut inbound, &mut database).await;
+            });
+            let refused = super::create(&direct, options.clone(), route, restamped, tier());
+            let error = refused.await.map(drop).unwrap_err();
+            relay.await.unwrap();
+            assert!(matches!(
+                error.downcast_ref::<OriginError>(),
+                Some(OriginError::Identity)
+            ));
+            let exists = "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname=$1)";
+            let kept: bool = sqlx::query_scalar(exists)
+                .bind(&name)
+                .fetch_one(direct.pool())
+                .await
+                .unwrap();
+            assert!(!kept);
+
+            let emptied = uuid::Uuid::now_v7();
+            let name = super::database_name(emptied).unwrap();
+            let writer = PostgresDb::from_pool(
+                sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_lazy_with(options.clone().database(&name)),
+            );
+            let reported = Arc::new(Mutex::new(String::new()));
+            let refused = crate::faulty_postgres::refused_after_interleaving_by(
+                &direct,
+                writer.clone(),
+                "to_regclass('public.database_recovery')",
+                "SET session_replication_role=replica; DELETE FROM database_origin",
+                &mut |_, relayed| {
+                    let (admin, options, tier) = (direct.clone(), options.clone(), tier());
+                    let reported = reported.clone();
+                    Box::pin(async move {
+                        let route = relayed.pool().connect_options().as_ref().clone();
+                        let made = super::create(&admin, options, route, emptied, tier).await;
+                        *reported.lock().unwrap() = format!("{:#}", made.map(drop).unwrap_err());
+                        true
+                    })
+                },
+            )
+            .await;
+            assert!(refused);
+            assert!(reported
+                .lock()
+                .unwrap()
+                .contains("owned fixture cleanup also failed"));
+            writer.pool().close().await;
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
+                .execute(direct.pool())
+                .await
+                .unwrap();
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn duplicate_existing_native_fixture_never_adopts_or_drops_the_database() {
         crate::test_support::with_postgres(async {
@@ -151,12 +238,10 @@ mod tests {
                 "INSERT INTO person(id,name,email,role) VALUES($1,'Synthetic fixture sentinel','fixture-collision@example.test','client') RETURNING id,to_jsonb(person)",
             ).bind(uuid::Uuid::now_v7()).fetch_one(pg.pool()).await.unwrap();
 
-            let Err(error) = super::create(
+            let error = super::create(
                 &pg, options.clone(), options, operation,
                 TierBinding { tier_id, namespace_uid, cluster_name },
-            ).await else {
-                panic!("duplicate creation must never adopt the existing native fixture");
-            };
+            ).await.map(drop).expect_err("duplicate creation must never adopt the existing native fixture");
             assert!(matches!(error.downcast_ref::<OriginError>(), Some(OriginError::Creation)));
             assert_eq!(identity(&pg).await.unwrap(), before, "the actual database OID and creation marker stay unchanged");
             let retained: serde_json::Value = sqlx::query_scalar(

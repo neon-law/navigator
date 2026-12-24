@@ -417,7 +417,8 @@ async fn ensure_named_network_with_retry(
         "autoCreateSubnetworks": false,
         "routingConfig": { "routingMode": "REGIONAL" }
     });
-    for attempt in 1..=max_attempts.max(1) {
+    let mut attempt = 1;
+    loop {
         let resp = client
             .post_json(
                 GcpService::Compute,
@@ -447,17 +448,14 @@ async fn ensure_named_network_with_retry(
             403 if services::activation_is_propagating(
                 &response_body,
                 "compute.googleapis.com",
-            ) && attempt < max_attempts.max(1) =>
+            ) && attempt < max_attempts =>
             {
                 eprintln!(
                     "gcp api [compute.googleapis.com] activation is still propagating for \
                      {project_id}; retrying VPC {network_name} ({attempt}/{max_attempts})"
                 );
-                if retry_interval.is_zero() {
-                    tokio::task::yield_now().await;
-                } else {
-                    tokio::time::sleep(retry_interval).await;
-                }
+                tokio::time::sleep(retry_interval).await;
+                attempt += 1;
             }
             other => {
                 return Err(SetupError::BadStatus {
@@ -468,7 +466,6 @@ async fn ensure_named_network_with_retry(
             }
         }
     }
-    unreachable!("the retry loop always executes at least once")
 }
 
 /// Ensure the regional subnet a custom-mode VPC needs before GKE can select
@@ -1262,12 +1259,10 @@ mod tests {
             let error = ensure_router_and_nat(&client_for(&server), "p", &config)
                 .await
                 .unwrap_err();
-            match error {
-                SetupError::BadStatus {
-                    operation, status, ..
-                } => assert_eq!(format!("{operation} ({status})"), expected),
-                other => panic!("{expected}: {other}"),
-            }
+            let refused = error
+                .refused()
+                .map(|(what, status)| format!("{what} ({status})"));
+            assert_eq!(refused, Some(expected), "{error}");
         }
 
         let server = MockServer::start().await;

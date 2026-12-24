@@ -105,15 +105,18 @@ fn result_path(scope: Scope<'_>) -> String {
     )
 }
 
+/// The caller's own Gmail thread and the mailbox that holds it.
 async fn target(
     state: &AdminState,
     actor: Uuid,
     conversation: Uuid,
-) -> Result<GmailPersonalTarget, DraftError> {
+) -> Result<(GmailPersonalTarget, Uuid), DraftError> {
     gmail_personal_target(&state.application_store, actor, conversation)
         .await
         .ok()
         .filter(|target| target.conversation.channel == "email")
+        .and_then(|target| Some((target.conversation.mailbox_id?, target)))
+        .map(|(mailbox, target)| (target, mailbox))
         .ok_or(DraftError::Account)
 }
 
@@ -134,12 +137,9 @@ pub async fn start(
         return StatusCode::NOT_FOUND.into_response();
     };
     let back = inbox(conversation);
-    let target = match target(&state, actor, conversation).await {
+    let (target, mailbox) = match target(&state, actor, conversation).await {
         Ok(target) => target,
         Err(error) => return crate::inbox::redirect_error(&back, &error.to_string()),
-    };
-    let Some(mailbox) = target.conversation.mailbox_id else {
-        return StatusCode::NOT_FOUND.into_response();
     };
     if source_message(&target, form.message).is_err() {
         return crate::inbox::redirect_error(&back, &DraftError::Original.to_string());
@@ -253,10 +253,8 @@ async fn create(
     config: &Config,
     code: &str,
 ) -> Result<(), DraftError> {
-    let initial = target(state, consent.actor, consent.conversation).await?;
-    if initial.conversation.mailbox_id != Some(consent.mailbox)
-        || initial.thread_id != consent.thread
-    {
+    let (initial, mailbox) = target(state, consent.actor, consent.conversation).await?;
+    if mailbox != consent.mailbox || initial.thread_id != consent.thread {
         return Err(DraftError::Account);
     }
     let gmail = Gmail::exchange(config, &consent.verifier, code, &SCOPES)
@@ -290,8 +288,8 @@ async fn create_verified(
     }
     let source = source_message(initial, scope.message)?;
     let headers = reply_headers(gmail, initial, source).await?;
-    let current = target(state, scope.actor, scope.conversation).await?;
-    if current.conversation.mailbox_id != Some(scope.mailbox)
+    let (current, mailbox) = target(state, scope.actor, scope.conversation).await?;
+    if mailbox != scope.mailbox
         || current.mailbox != initial.mailbox
         || current.thread_id != scope.thread
     {
@@ -564,10 +562,7 @@ pub async fn result(
     let Some(actor) = crate::inbox::actor_id(session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(target) = target(&state, actor, conversation).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Some(mailbox) = target.conversation.mailbox_id else {
+    let Ok((target, mailbox)) = target(&state, actor, conversation).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let scope = Scope {

@@ -325,43 +325,18 @@ mod tests {
             .mount(&server)
             .await;
         let client = client(&server);
-        let refusal = |error: SetupError| match error {
-            SetupError::BadStatus {
-                operation, status, ..
-            } => (operation, status),
-            other => panic!("expected a status refusal, got {other}"),
-        };
+        let created = ensure_secret(&client, "example-test", "SESSION_SECRET").await;
         assert_eq!(
-            refusal(
-                ensure_secret(&client, "example-test", "SESSION_SECRET")
-                    .await
-                    .unwrap_err()
-            ),
-            (
-                "create secret SESSION_SECRET in example-test".to_owned(),
-                403
-            )
+            created.unwrap_err().refused(),
+            Some(("create secret SESSION_SECRET in example-test", 403))
         );
+        let pruned = prune_versions(&client, "example-test", "SESSION_SECRET").await;
         assert_eq!(
-            refusal(
-                prune_versions(&client, "example-test", "SESSION_SECRET")
-                    .await
-                    .unwrap_err()
-            ),
-            (
-                "list versions of SESSION_SECRET in example-test".to_owned(),
-                500
-            )
+            pruned.unwrap_err().refused(),
+            Some(("list versions of SESSION_SECRET in example-test", 500))
         );
-        assert_eq!(
-            refusal(
-                version_state(&client, "example-test", "SESSION_SECRET", "latest")
-                    .await
-                    .unwrap_err()
-            )
-            .1,
-            503
-        );
+        let state = version_state(&client, "example-test", "SESSION_SECRET", "latest").await;
+        assert_eq!(state.unwrap_err().refused().unwrap().1, 503);
     }
 
     #[tokio::test]
@@ -395,18 +370,13 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        match prune_versions(&client(&server), "example-test", "SESSION_SECRET").await {
-            Err(SetupError::BadStatus {
-                operation, status, ..
-            }) => {
-                assert_eq!(
-                    operation,
-                    "destroy SESSION_SECRET/versions/3 in example-test"
-                );
-                assert_eq!(status, 412);
-            }
-            other => panic!("expected a refused destroy, got {other:?}"),
-        }
+        let error = prune_versions(&client(&server), "example-test", "SESSION_SECRET")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.refused(),
+            Some(("destroy SESSION_SECRET/versions/3 in example-test", 412))
+        );
     }
 
     #[tokio::test]

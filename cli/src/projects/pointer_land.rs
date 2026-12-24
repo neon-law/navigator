@@ -216,9 +216,7 @@ async fn land_isolated(checkout: &Path, pointers: &[SelectedPointer]) -> Result<
         let path = checkout.join(&pointer.relative);
         crate::document_sync::ensure_documents_tree_is_safe(&checkout.join("blobs"))?;
         if let Some(bytes) = &pointer.bytes {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
+            crate::files::create_parent(&path)?;
             crate::document_sync::ensure_document_path_is_safe(checkout, &path, true, true)?;
             std::fs::write(path, bytes)?;
         } else {
@@ -937,6 +935,86 @@ mod tests {
         std::fs::remove_dir_all(Path::new(retained).parent().unwrap()).unwrap();
     }
 
+    fn hook(name: &str, script: &str) -> tempfile::TempDir {
+        let hooks = tempfile::tempdir().unwrap();
+        crate::media_transcribe::tests::fake_tool(hooks.path(), name, script);
+        hooks
+    }
+
+    /// After the merge, a source checkout that cannot take origin/main says so.
+    #[tokio::test]
+    async fn a_merge_the_source_checkout_cannot_fetch_is_an_error() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_merge_the_source_checkout_cannot_fetch_is_an_error"
+        )) {
+            return;
+        }
+        let bound = bound().await;
+        let root = &bound.root;
+        generate(root).await;
+        let hooks = hook(
+            "reference-transaction",
+            r#"case "$GIT_DIR" in *worktrees*) exit 0 ;; esac
+[ "$1" = prepared ] || exit 0
+! grep -q refs/remotes/origin/main"#,
+        );
+        let hooks = hooks.path().to_str().unwrap();
+        git_text(root, &["config", "core.hooksPath", hooks]).unwrap();
+        let head = git_text(root, &["rev-parse", "HEAD"]).unwrap();
+        let error = land(root, &[PathBuf::from("blobs/memo.pdf.yaml")])
+            .await
+            .unwrap_err();
+        assert!(
+            !format!("{error:#}").contains("Pointer files remain"),
+            "{error:#}"
+        );
+        let main = bound.forge.main();
+        assert!(test_forge::holds(
+            &bound.forge.bare,
+            &main,
+            "blobs/memo.pdf.yaml"
+        ));
+        assert_eq!(git_text(root, &["rev-parse", "HEAD"]).unwrap(), head);
+    }
+
+    /// A refused fast-forward whose backup cannot be put back names the stash.
+    #[test]
+    fn a_backup_that_cannot_be_restored_is_named() {
+        let fixture = setup();
+        let root = fixture.path();
+        git_text(root, &["switch", "-c", "reviewed"]).unwrap();
+        std::fs::write(root.join("other.txt"), "reviewed\n").unwrap();
+        git_text(root, &["add", "other.txt"]).unwrap();
+        git_text(root, &["commit", "-m", "merged"]).unwrap();
+        git_text(root, &["update-ref", MAIN, "HEAD"]).unwrap();
+        git_text(root, &["switch", "main"]).unwrap();
+        // The refused branch update leaves the merged file in the way.
+        let hooks = hook(
+            "reference-transaction",
+            r#"[ "$1" = prepared ] || exit 0
+while read -r old new name; do
+  [ "$name" = refs/heads/main ] && [ "$old" != "$new" ] && exit 1
+done
+exit 0"#,
+        );
+        let hooks = hooks.path().to_str().unwrap();
+        git_text(root, &["config", "core.hooksPath", hooks]).unwrap();
+        std::fs::write(root.join("other.txt"), "reviewed\n").unwrap();
+        let error = format!("{:#}", finish_checkout(root).unwrap_err());
+        assert!(error.contains("Restore from stash"), "{error}");
+        let backup = git_text(root, &["rev-parse", "refs/stash"]).unwrap();
+        assert!(error.contains(&backup), "{error}");
+    }
+
+    #[test]
+    fn a_path_below_a_file_never_matches_upstream() {
+        let fixture = setup();
+        let root = fixture.path();
+        std::fs::write(root.join("plain"), "file").unwrap();
+        assert!(!all_match_upstream(root, &["plain/below".into()]));
+    }
+
     /// A fast-forward Git refuses puts the backed-up local work back.
     #[test]
     fn a_refused_fast_forward_restores_the_local_work_it_backed_up() {
@@ -951,6 +1029,13 @@ mod tests {
         git_text(root, &["switch", "main"]).unwrap();
         // This checkout takes only signed commits, and the fixture's is unsigned.
         git_text(root, &["config", "merge.verifySignatures", "true"]).unwrap();
+        let error = finish_checkout(root).unwrap_err();
+        assert!(error.to_string().contains("could not fast-forward"));
+        let stash = ["rev-parse", "--verify", "refs/stash"];
+        assert!(
+            git_text(root, &stash).is_err(),
+            "nothing local was backed up"
+        );
         std::fs::write(root.join("other.txt"), "reviewed\n").unwrap();
         let error = finish_checkout(root).unwrap_err();
         assert!(error.to_string().contains("could not fast-forward"));

@@ -1009,6 +1009,10 @@ mod tests {
             "people__absent.0.name",
             "people__trustees.0.title",
             "people__other.0.title",
+            "people__trustees.4.name",
+            "people__trustees.first.name",
+            "people__trustees.0.unlisted",
+            "custom_text__unanswered",
         ]
         .map(String::from);
         let answers = BTreeMap::from(

@@ -332,13 +332,16 @@ mod tests {
             defaults.metadata_endpoint,
             IdentityAdminConfig::DEFAULT_METADATA_ENDPOINT
         );
-        let overridden = IdentityAdminConfig::from_lookup(|key| match key {
-            "NAVIGATOR_GCP_PROJECT_ID" => Some("demo-project".into()),
-            "NAVIGATOR_IDENTITY_PLATFORM_ENDPOINT" => Some("http://127.0.0.1:9099".into()),
-            "NAVIGATOR_GCP_METADATA_ENDPOINT" => Some("http://127.0.0.1:9100".into()),
-            _ => None,
-        })
-        .unwrap();
+        let settings = std::collections::HashMap::from([
+            ("NAVIGATOR_GCP_PROJECT_ID", "demo-project"),
+            (
+                "NAVIGATOR_IDENTITY_PLATFORM_ENDPOINT",
+                "http://127.0.0.1:9099",
+            ),
+            ("NAVIGATOR_GCP_METADATA_ENDPOINT", "http://127.0.0.1:9100"),
+        ]);
+        let overridden =
+            IdentityAdminConfig::from_lookup(|key| settings.get(key).map(|v| (*v).into())).unwrap();
         assert_eq!(overridden.endpoint, "http://127.0.0.1:9099");
         assert_eq!(overridden.metadata_endpoint, "http://127.0.0.1:9100");
     }
@@ -417,6 +420,7 @@ mod tests {
                     "localId": "uid-123",
                     "email": "libra@example.com",
                     "emailVerified": false,
+                    "passwordHash": "",
                     "providerUserInfo": [{ "providerId": "password" }],
                 }],
             })))
@@ -548,10 +552,9 @@ mod tests {
         assert!(matches!(err, super::IdentityAdminError::Upstream));
 
         let logged = logs.text();
-        let line = logged
-            .lines()
-            .find(|l| l.contains("idp-admin: lookup non-2xx"))
-            .unwrap_or_else(|| panic!("expected the non-2xx warning in: {logged}"));
+        let mut lines = logged.lines();
+        let line = lines.find(|l| l.contains("idp-admin: lookup non-2xx"));
+        let line = line.expect("the non-2xx warning is logged");
         assert!(
             line.contains("\"status\":400"),
             "status must be a JSON number, got: {line}"

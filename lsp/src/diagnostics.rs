@@ -67,11 +67,8 @@ mod tests {
             std::path::PathBuf::from("t.md"),
             "ok\n\thard tab\n".to_string(),
         );
-        assert!(
-            violations.iter().any(|v| v.code == "M010"),
-            "expected M010 violation, got: {:?}",
-            violations.iter().map(|v| v.code).collect::<Vec<_>>(),
-        );
+        let codes: Vec<_> = violations.iter().map(|v| v.code).collect();
+        assert!(codes.contains(&"M010"), "expected M010, got: {codes:?}");
     }
 
     #[test]
@@ -81,7 +78,7 @@ mod tests {
             "---\ntitle: Service\ncode: sample\n---\n\nBody.\n".to_string(),
         );
         assert!(
-            violations.iter().all(|v| !v.code.starts_with('N')),
+            violations.is_empty(),
             "code-only content frontmatter should not trigger notation diagnostics: {violations:?}",
         );
     }
@@ -95,10 +92,10 @@ mod tests {
             "---\nkind: onboarding\ntitle: Draft\ncode: stale_code\nworkflow:\n  BEGIN:\n    created: END\n---\n"
                 .to_string(),
         );
+        let codes: Vec<_> = violations.iter().map(|v| v.code).collect();
         assert!(
-            violations.iter().any(|v| v.code == "N108"),
-            "notation template should report stale legacy code, got {:?}",
-            violations.iter().map(|v| v.code).collect::<Vec<_>>(),
+            codes.contains(&"N108"),
+            "notation template should report stale legacy code, got {codes:?}",
         );
     }
 

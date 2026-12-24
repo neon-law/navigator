@@ -190,7 +190,7 @@ pub fn parse_schema(sql: &str) -> Result<BTreeMap<String, Table>, Error> {
             let name = rest
                 .split_whitespace()
                 .next()
-                .ok_or_else(|| Error::UnsupportedSql(line.to_string()))?
+                .expect("invariant: a trimmed line that goes on after TABLE ends in a word")
                 .trim_matches('(')
                 .trim_matches('"')
                 .to_string();
@@ -420,9 +420,12 @@ pub fn parse_schema(sql: &str) -> Result<BTreeMap<String, Table>, Error> {
         if let Some(table) = current.as_mut() {
             let normalized = line.trim_end_matches(',');
             let words = normalized.split_whitespace().collect::<Vec<_>>();
-            let Some(first) = words.first().copied() else {
-                continue;
-            };
+            // Blank lines are skipped above, and `declarations::lines` drops
+            // every separating comma, so a table line always holds a word.
+            let first = words
+                .first()
+                .copied()
+                .expect("invariant: a line inside a table names something");
             if matches!(
                 first,
                 "CONSTRAINT" | "PRIMARY" | "UNIQUE" | "CHECK" | "FOREIGN"
@@ -614,18 +617,16 @@ pub fn seed_schema_differences(
         }
         for (record_index, record) in records.iter().enumerate() {
             if let Some(fields) = record.as_mapping() {
-                for key in fields.keys().filter_map(Value::as_str) {
+                for (key, value) in fields {
+                    let Some(key) = key.as_str() else { continue };
                     if user_role_seed && key == "person" {
-                        if let Some(person) = fields.get(Value::String(key.to_string())) {
-                            if let Some(person_fields) = person.as_mapping() {
-                                for nested_key in person_fields.keys().filter_map(Value::as_str) {
-                                    if !table.columns.contains_key(nested_key) {
-                                        missing.insert(format!(
-                                            "{path}: record {} uses person.{nested_key}, absent from PostgreSQL",
-                                            record_index + 1
-                                        ));
-                                    }
-                                }
+                        let person = value.as_mapping().into_iter();
+                        for nested_key in person.flatten().filter_map(|(key, _)| key.as_str()) {
+                            if !table.columns.contains_key(nested_key) {
+                                missing.insert(format!(
+                                    "{path}: record {} uses person.{nested_key}, absent from PostgreSQL",
+                                    record_index + 1
+                                ));
                             }
                         }
                         continue;
@@ -828,7 +829,8 @@ mod tests {
 
     #[test]
     fn a_stray_separator_is_skipped_and_a_reference_without_a_table_is_refused() {
-        let schema = parse_schema("CREATE TABLE sample (\n,\n id UUID PRIMARY KEY\n);\n").unwrap();
+        let schema =
+            parse_schema("CREATE TABLE sample (\n,\n ,\n id UUID PRIMARY KEY\n);\n").unwrap();
         assert_eq!(schema["sample"].columns.len(), 1);
         let dangling = "CREATE TABLE sample (\n id UUID PRIMARY KEY\n);\nALTER TABLE sample ADD COLUMN owner UUID REFERENCES;\n";
         assert!(matches!(
@@ -1906,6 +1908,10 @@ mod tests {
         let seeds = [("Person.yaml", "lookup_fields:\n  - email\nrecords:\n  - email: synthetic@example.test\n    name: Synthetic Person\n")];
         let differences = seed_schema_differences(&seeds, &postgres).expect("seeds parse");
         assert!(differences.is_empty());
+        // A record that is not a mapping names no column.
+        let unnamed = [("Person.yaml", "records:\n  - synthetic\n")];
+        let differences = seed_schema_differences(&unnamed, &postgres).expect("seeds parse");
+        assert!(differences.is_empty());
     }
 
     #[test]
@@ -1971,10 +1977,8 @@ mod tests {
         let base = "CREATE TABLE person (\n id UUID PRIMARY KEY\n);\n\
                     CREATE TABLE item (\n id UUID PRIMARY KEY,\n ,\n owner UUID REFERENCES person(id),\n editor UUID REFERENCES person(id)\n);\n";
         let refused = |tail: &str| {
-            matches!(
-                parse_schema(&format!("{base}{tail}\n")),
-                Err(Error::UnsupportedSql(_))
-            )
+            let parsed = parse_schema(&format!("{base}{tail}\n"));
+            matches!(parsed, Err(Error::UnsupportedSql(_)))
         };
         for malformed in [
             "CREATE TABLE note (\n id UUID PRIMARY KEY,\nCREATE TABLE other (",

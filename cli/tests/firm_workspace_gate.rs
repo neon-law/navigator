@@ -54,6 +54,10 @@ fn firm_workspace_uses_its_own_offline_gate() {
         assert!(result.status.success(), "{}", diagnostic(&result));
         assert!(String::from_utf8_lossy(&result.stdout).contains("Firm workspace"));
     }
+    // A Firm with no authored retainer names none.
+    fs::write(dir.path().join("workspace.yaml"), "kind: firm_workspace\n").unwrap();
+    let result = gate(dir.path(), &[]);
+    assert!(result.status.success(), "{}", diagnostic(&result));
 }
 
 #[test]

@@ -122,7 +122,7 @@ pub enum EventError {
     #[error("malformed event payload: {0}")]
     Payload(String),
     #[error("parquet encode failed: {0}")]
-    Encode(String),
+    Encode(#[from] anyhow::Error),
     #[error("storage write failed: {0}")]
     Storage(String),
 }
@@ -302,7 +302,7 @@ pub async fn webhook(
         return Ok(StatusCode::NO_CONTENT);
     }
     let key = storage_key(&body, &events);
-    let parquet = encode_parquet(&events).map_err(|e| EventError::Encode(e.to_string()))?;
+    let parquet = encode_parquet(&events)?;
     state
         .storage
         .put(&key, &parquet, "application/vnd.apache.parquet")
@@ -524,7 +524,7 @@ mod tests {
     #[test]
     fn storage_and_encoding_failures_are_server_errors() {
         for error in [
-            super::EventError::Encode("schema".into()),
+            anyhow::anyhow!("schema").into(),
             super::EventError::Storage("bucket".into()),
         ] {
             let response = axum::response::IntoResponse::into_response(error);

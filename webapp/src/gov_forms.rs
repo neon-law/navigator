@@ -600,6 +600,9 @@ mod tests {
                 ("blank", "w-9", "us")
             );
             assert_eq!(page.templates.len(), rows.len());
+            let role = ViewerRole::Admin;
+            let first = serve(role, Some(lawyer), "", db.clone(), list_gov_forms());
+            assert_eq!(first.await.unwrap().view, "notations");
             let client = serve(
                 ViewerRole::Client,
                 Some(lawyer),
@@ -655,6 +658,21 @@ mod tests {
                 );
             }
             assert_eq!(rows[0].matters, std::slice::from_ref(&matter.code));
+            // A run withdrawn while the page loads is left out of it.
+            let withdrawn = store::faulty_postgres::refused_after_interleaving(
+                &pg,
+                "FROM template t WHERE id=ANY",
+                "SET session_replication_role = replica; DELETE FROM template; \
+                 SET session_replication_role = DEFAULT",
+                &mut |db, _| {
+                    Box::pin(async move {
+                        let rows = serve(ViewerRole::Admin, Some(lawyer), "", db, template_rows());
+                        rows.await.unwrap().iter().any(|row| row.latest.is_some())
+                    })
+                },
+            )
+            .await;
+            assert!(!withdrawn);
         })
         .await;
     }

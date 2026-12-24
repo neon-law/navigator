@@ -34,9 +34,18 @@ pub(crate) struct ExpenseFields {
     pub receipt_document: String,
 }
 
+/// The receipt behind a checked entry.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Receipt<'a> {
+    /// Already filed on the matter.
+    Filed(Uuid),
+    /// The attached file's bytes, content type and filename.
+    Attached(&'a (Vec<u8>, String, String)),
+}
+
 /// A checked entry, ready to post.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Expense {
+pub(crate) struct Expense<'a> {
     pub key: Uuid,
     pub project: String,
     pub day: NaiveDate,
@@ -44,7 +53,7 @@ pub(crate) struct Expense {
     pub payee: String,
     pub category: ExpenseCategory,
     pub description: String,
-    pub receipt_document: Option<Uuid>,
+    pub receipt: Receipt<'a>,
 }
 
 /// Dollars as a lawyer types them: `270`, `270.5`, `$1,270.00`.
@@ -61,7 +70,7 @@ fn cents(raw: &str) -> Option<i64> {
 }
 
 /// Check the drawer's fields. The error is the sentence the lawyer sees.
-pub(crate) fn check(fields: &ExpenseFields, today: NaiveDate) -> Result<Expense, &'static str> {
+pub(crate) fn check(fields: &ExpenseFields, today: NaiveDate) -> Result<Expense<'_>, &'static str> {
     let key = fields
         .key
         .parse::<Uuid>()
@@ -89,21 +98,19 @@ pub(crate) fn check(fields: &ExpenseFields, today: NaiveDate) -> Result<Expense,
     .ok()
     .filter(|c| *c != ExpenseCategory::AiModelUsage)
     .ok_or("Choose a category.")?;
-    let receipt_document = match fields.receipt_document.trim() {
-        "" => None,
-        id => Some(
+    let receipt = match fields.receipt_document.trim() {
+        "" => Receipt::Attached(
+            fields
+                .receipt
+                .as_ref()
+                .filter(|(bytes, _, _)| !bytes.is_empty())
+                .ok_or("Attach the receipt.")?,
+        ),
+        id => Receipt::Filed(
             id.parse::<Uuid>()
                 .map_err(|_| "The receipt was not found. Open Record expense again.")?,
         ),
     };
-    if receipt_document.is_none()
-        && fields
-            .receipt
-            .as_ref()
-            .is_none_or(|(bytes, _, _)| bytes.is_empty())
-    {
-        return Err("Attach the receipt.");
-    }
     Ok(Expense {
         key,
         project: fields.project.trim().to_string(),
@@ -112,7 +119,7 @@ pub(crate) fn check(fields: &ExpenseFields, today: NaiveDate) -> Result<Expense,
         payee: payee.to_string(),
         category,
         description: description.to_string(),
-        receipt_document,
+        receipt,
     })
 }
 
@@ -170,7 +177,7 @@ async fn record_filed(
     pg: &store::postgres::PostgresDb,
     project: &store::projects::Project,
     actor: Uuid,
-    expense: &Expense,
+    expense: &Expense<'_>,
     receipt_document_id: Uuid,
     back: &str,
 ) -> Response {
@@ -254,20 +261,11 @@ pub(crate) async fn create(
     let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    if let Some(receipt_document_id) = expense.receipt_document {
-        return record_filed(
-            &state,
-            &pg,
-            project,
-            actor,
-            &expense,
-            receipt_document_id,
-            &back,
-        )
-        .await;
-    }
-    let Some((bytes, content_type, filename)) = fields.receipt.as_ref() else {
-        return back_to_page(&back, None, Some("Attach the receipt."));
+    let (bytes, content_type, filename) = match expense.receipt {
+        Receipt::Attached(receipt) => receipt,
+        Receipt::Filed(id) => {
+            return record_filed(&state, &pg, project, actor, &expense, id, &back).await
+        }
     };
     let hand = store::project_costs::HandExpense {
         key: expense.key,
@@ -329,14 +327,18 @@ pub(crate) mod tests {
             receipt_document: id.to_string(),
             ..filled()
         };
-        assert_eq!(check(&fields, today()).unwrap().receipt_document, Some(id));
+        assert_eq!(check(&fields, today()).unwrap().receipt, Receipt::Filed(id));
         let garbled = ExpenseFields {
             receipt: None,
             receipt_document: "not-a-receipt".into(),
             ..filled()
         };
         assert!(check(&garbled, today()).is_err());
-        assert_eq!(check(&filled(), today()).unwrap().receipt_document, None);
+        let attached = filled();
+        assert_eq!(
+            check(&attached, today()).unwrap().receipt,
+            Receipt::Attached(attached.receipt.as_ref().unwrap())
+        );
     }
 
     fn today() -> NaiveDate {
@@ -345,7 +347,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_filled_drawer_becomes_an_expense_in_cents() {
-        let expense = check(&filled(), today()).unwrap();
+        let fields = filled();
+        let expense = check(&fields, today()).unwrap();
         assert_eq!(expense.amount_cents, 127_050);
         assert_eq!(expense.payee, "Clark County Clerk");
         assert_eq!(expense.category, ExpenseCategory::CourtFilingFee);
@@ -779,6 +782,10 @@ pub(crate) mod tests {
             let refused = post(csrf.clone()).await;
             store::test_support::accept_writes(&pg, "project_costs").await;
             assert!(location(&refused).contains("error=The%20expense%20was%20not%20saved"));
+            let store_away = post(csrf.clone());
+            let away =
+                Box::pin(async { store_away.await.status() == StatusCode::SERVICE_UNAVAILABLE });
+            assert!(store::faulty_postgres::refused_while_unconfigured(&pg, away).await);
             store::test_support::hide_table(&pg, "project_list").await;
             let unread = post(csrf).await;
             store::test_support::restore_table(&pg, "project_list").await;

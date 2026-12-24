@@ -425,4 +425,107 @@ mod server_tests {
         })
         .await;
     }
+
+    /// The matter page answers each reader by their own row on the matter, and a section their page lacks is missing.
+    #[tokio::test]
+    async fn each_reader_gets_the_rendering_their_row_on_the_matter_names() {
+        use super::{matter_viewer_kind, MatterViewerKind};
+        use crate::workspace_agenda::server_harness::serve_route;
+        use store::persons::Role;
+        use store::projects::DriSide;
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "matter-readers").await;
+            let matter =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Readers matter").await;
+            let mut people = Vec::<uuid::Uuid>::new();
+            for (name, role) in [
+                ("lead", Role::Lawyer),
+                ("second", Role::Lawyer),
+                ("clerk", Role::Clerk),
+                ("client-lead", Role::Client),
+                ("client-second", Role::Client),
+                ("stranger", Role::Lawyer),
+            ] {
+                let person = store::persons::NewPerson::with_role(
+                    format!("Synthetic {name}"),
+                    format!("readers-{name}@example.com"),
+                    role,
+                );
+                people.push(store::persons::create(&db, &person).await.unwrap().id);
+            }
+            let [lead, second, clerk, client_lead, client_second, stranger] =
+                people.try_into().unwrap();
+            for (person, side) in [(lead, DriSide::Lawyer), (client_lead, DriSide::Client)] {
+                store::projects::designate_dri(&db, matter.id, person, side)
+                    .await
+                    .unwrap();
+            }
+            for (person, participation) in [
+                (second, "lawyer"),
+                (clerk, "clerk"),
+                (client_second, "client"),
+            ] {
+                store::projects::add_participation(&db, matter.id, person, participation)
+                    .await
+                    .unwrap();
+            }
+            for (person, role, section, expected) in [
+                (lead, ViewerRole::Lawyer, "", MatterViewerKind::LawyerDri),
+                (second, ViewerRole::Lawyer, "", MatterViewerKind::Lawyer),
+                (clerk, ViewerRole::Clerk, "", MatterViewerKind::Clerk),
+                (
+                    client_lead,
+                    ViewerRole::Client,
+                    "",
+                    MatterViewerKind::ClientDri,
+                ),
+                (
+                    client_second,
+                    ViewerRole::Client,
+                    "",
+                    MatterViewerKind::Client,
+                ),
+                (
+                    admin,
+                    ViewerRole::Admin,
+                    "",
+                    MatterViewerKind::AdminUnassigned,
+                ),
+                (stranger, ViewerRole::Lawyer, "", MatterViewerKind::None),
+                (
+                    client_second,
+                    ViewerRole::Client,
+                    "/testimonial",
+                    MatterViewerKind::None,
+                ),
+            ] {
+                let uri = format!("/app/projects/{}{section}", matter.code);
+                let route = format!("/app/projects/{{code}}{section}");
+                let read = matter_viewer_kind();
+                let kind = serve_route((&route, &uri), role, Some(person), db.clone(), read);
+                assert_eq!(kind.await.unwrap(), expected, "{role:?} {section}");
+            }
+            // The portal landing previews a matter only on the matter's own Brand; this request is on another.
+            let query = format!("as=client&of={}", matter.code);
+            let own_page = format!("/app/projects/{}", matter.code);
+            for (path, expected) in [
+                ("/portal", MatterViewerKind::None),
+                (own_page.as_str(), MatterViewerKind::Client),
+            ] {
+                let uri = format!("{path}?{query}");
+                let route = path.replace(&matter.code, "{code}");
+                let read = matter_viewer_kind();
+                let kind = serve_route(
+                    (&route, &uri),
+                    ViewerRole::Lawyer,
+                    Some(lead),
+                    db.clone(),
+                    read,
+                );
+                assert_eq!(kind.await.unwrap(), expected, "{path}");
+            }
+        })
+        .await;
+    }
 }

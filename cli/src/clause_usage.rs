@@ -1,15 +1,12 @@
 //! Read the Clause provenance report from the signed-in Navigator site.
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::process::ExitCode;
 
 async fn read(code: &str, host: Option<&str>) -> Result<serde_json::Value> {
     let (base, token) = crate::remote::resolve(host)?;
-    let mut url = reqwest::Url::parse(&base)?;
-    url.path_segments_mut()
-        .map_err(|()| anyhow!("cannot build the Clause usage URL"))?
-        .pop_if_empty()
-        .extend(["app", "api", "clauses", code, "usage"]);
+    let segments = ["app", "api", "clauses", code, "usage"];
+    let url = crate::remote::url_below(&reqwest::Url::parse(&base)?, segments)?;
     let data = crate::remote::authenticated_client_builder(&base)?
         .build()?
         .get(url)

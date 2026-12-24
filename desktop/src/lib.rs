@@ -199,6 +199,23 @@ mod tests {
         ]);
         assert_eq!(status.headline(), "1 Project up to date");
         assert!(!status.projects.contains_key("two"));
+        let project = |code: &str, state: &str| {
+            format!(r#"{{"event":"project","code":"{code}","state":"{state}"}}"#)
+        };
+        for (state, headline) in [
+            ("synced", "2 Projects up to date"),
+            ("later", "2 Projects need attention"),
+        ] {
+            let lines = [
+                project("one", state),
+                project("two", state),
+                r#"{"event":"pass","projects":2}"#.into(),
+            ];
+            assert_eq!(
+                after(&lines.each_ref().map(String::as_str)).headline(),
+                headline
+            );
+        }
         let none = after(&[r#"{"event":"pass","projects":0}"#]);
         assert_eq!(none.headline(), "No open Projects");
     }

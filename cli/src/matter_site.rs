@@ -778,7 +778,7 @@ fn describe_bundled_drafts(requested: Option<&str>) -> anyhow::Result<String> {
     let mut output = String::new();
     for (code, markdown) in drafts {
         let frontmatter = rules::frontmatter::extract(markdown)
-            .ok_or_else(|| anyhow::anyhow!("bundled Draft {code} has no frontmatter"))?;
+            .expect("invariant: every bundled Draft carries frontmatter");
         let title = rules::frontmatter::field(frontmatter, "title").unwrap_or_default();
         let kind = rules::frontmatter::field(frontmatter, "kind").unwrap_or_default();
         writeln!(output, "{code}  {title}  {kind}")?;
@@ -908,11 +908,12 @@ pub async fn run_notation(action: NotationAction) -> ExitCode {
             host,
             json,
             save_answers,
-        } => {
-            if let Some(project) = project {
+        } => match (project, notation_id) {
+            (Some(project), _) => {
                 remote::project_notation_answers(host.host.as_deref(), &project, notation, json)
                     .await
-            } else if let Some(notation_id) = notation_id {
+            }
+            (None, Some(notation_id)) => {
                 remote::notation_answers(
                     host.host.as_deref(),
                     notation_id,
@@ -920,10 +921,9 @@ pub async fn run_notation(action: NotationAction) -> ExitCode {
                     save_answers.as_deref(),
                 )
                 .await
-            } else {
-                ExitCode::from(2)
             }
-        }
+            (None, None) => ExitCode::from(2),
+        },
         NotationAction::Approve { notation_id, host } => {
             remote::notation_approve(host.host.as_deref(), notation_id).await
         }
@@ -1469,6 +1469,22 @@ mod tests {
             },
             NotationAction::Answers {
                 notation_id: Some(id),
+                project: None,
+                notation: None,
+                host: host(),
+                json: true,
+                save_answers: None,
+            },
+            NotationAction::Answers {
+                notation_id: None,
+                project: Some(project()),
+                notation: None,
+                host: host(),
+                json: true,
+                save_answers: None,
+            },
+            NotationAction::Answers {
+                notation_id: None,
                 project: None,
                 notation: None,
                 host: host(),

@@ -60,20 +60,25 @@ fn schedule(state: &AppState, project_id: Uuid) {
     {
         return;
     }
-    let mirror = crate::calendar_mirror::ScheduledMirror {
+    tokio::spawn(settle(mirror(state), project_id));
+}
+
+fn mirror(state: &AppState) -> crate::calendar_mirror::ScheduledMirror {
+    crate::calendar_mirror::ScheduledMirror {
         application_store: state.application_store.clone(),
         providers: Arc::clone(&state.integration_providers),
         base_url: state.canonical_host.host().map(str::to_string),
-    };
-    tokio::spawn(async move {
-        tokio::time::sleep(SETTLE).await;
-        if let Ok(mut pending) = PENDING.lock() {
-            pending.remove(&project_id);
-        }
-        if let Err(error) = mirror.reconcile(project_id, false, Utc::now()).await {
-            tracing::warn!(%project_id, %error, "Google Calendar change notification: reconcile failed");
-        }
-    });
+    }
+}
+
+async fn settle(mirror: crate::calendar_mirror::ScheduledMirror, project_id: Uuid) {
+    tokio::time::sleep(SETTLE).await;
+    if let Ok(mut pending) = PENDING.lock() {
+        pending.remove(&project_id);
+    }
+    if let Err(error) = mirror.reconcile(project_id, false, Utc::now()).await {
+        tracing::warn!(%project_id, %error, "Google Calendar change notification: reconcile failed");
+    }
 }
 
 /// Open a push channel on a matter's calendar when it has none, or its channel is on another calendar or expiring
@@ -216,6 +221,7 @@ mod tests {
             assert_eq!(calendar.channels(), open);
             // Google's notices on that channel reach the matter: the first
             // only confirms it, a change schedules one settled reconcile.
+            let logs = crate::test_tracing::capture_text();
             let state = crate::test_support::app_state(db.clone()).await;
             let mut headers = HeaderMap::new();
             headers.insert("x-goog-channel-id", id.to_string().parse().unwrap());
@@ -234,13 +240,19 @@ mod tests {
                 );
             }
             assert!(PENDING.lock().unwrap().contains(&project_id));
-            for _ in 0..200 {
-                if !PENDING.lock().unwrap().contains(&project_id) {
-                    break;
-                }
-                tokio::time::sleep(SETTLE / 20).await;
-            }
+            // The settled reconcile cannot reach the calendar, and says so.
+            settle(mirror(&state), project_id).await;
             assert!(!PENDING.lock().unwrap().contains(&project_id));
+            assert!(logs.text().contains("reconcile failed"));
+            drop(logs);
+            // One that reaches it settles without a warning.
+            let mut providers = crate::integrations::FakeIntegrations::new();
+            providers.calendar = calendar.clone();
+            let mut reached = mirror(&state);
+            reached.providers = Arc::new(providers);
+            let logs = crate::test_tracing::capture_text();
+            settle(reached, project_id).await;
+            assert!(!logs.text().contains("reconcile failed"));
             // One expiring soon is replaced and stopped.
             sqlx::query("UPDATE calendar_watch_channels SET expires_at=now()+interval '1 day'")
                 .execute(pg.pool())
@@ -300,13 +312,7 @@ mod tests {
             );
             headers.insert("x-goog-channel-token", "synthetic-token".parse().unwrap());
             let unknown = webhook(State(state), headers).await;
-            assert!(
-                matches!(
-                    unknown,
-                    StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
-                ),
-                "{unknown}"
-            );
+            assert_eq!(unknown, StatusCode::NOT_FOUND);
         })
         .await;
     }
@@ -360,6 +366,42 @@ mod tests {
             let unread = webhook(State(state), headers).await;
             store::test_support::restore_table(&pg, "calendar_watch_channels").await;
             assert_eq!(unread, StatusCode::SERVICE_UNAVAILABLE);
+        })
+        .await;
+    }
+
+    /// A replaced channel Google cannot be told to stop is forgotten anyway, and the live one stays.
+    #[tokio::test]
+    async fn a_replaced_channel_google_cannot_stop_is_forgotten() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, _) = store::test_support::seed_calendar_project().await;
+            store::projects::set_calendar_id(&db, project, "synthetic-calendar")
+                .await
+                .unwrap();
+            let now = Utc::now();
+            let live = Uuid::now_v7();
+            for (id, days) in [(live, 6), (Uuid::now_v7(), 1)] {
+                let channel = calendar_watch::Channel {
+                    id,
+                    project_id: project,
+                    calendar_id: "synthetic-calendar".into(),
+                    resource_id: "synthetic-resource".into(),
+                    expires_at: now + chrono::Duration::days(days),
+                };
+                calendar_watch::record(&pg, &channel, "synthetic")
+                    .await
+                    .unwrap();
+            }
+            let logs = crate::test_tracing::capture_text();
+            let (_identity, google) = crate::deadline_scheduling::tests::cut_off_google().await;
+            ensure_channel(&db, &google, project, Some("navigator.example.com"))
+                .await
+                .unwrap();
+            assert!(logs
+                .text()
+                .contains("stopping a replaced Google Calendar channel"));
+            let kept = calendar_watch::for_project(&pg, project).await.unwrap();
+            assert_eq!(kept.iter().map(|row| row.id).collect::<Vec<_>>(), [live]);
         })
         .await;
     }

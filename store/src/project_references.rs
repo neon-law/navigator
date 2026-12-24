@@ -112,8 +112,6 @@ pub enum ReferenceChangeError {
     NotFound,
     #[error("the Project already references this party with that reason")]
     Duplicate,
-    #[error("an Entity with that name and type already exists")]
-    EntityTypeConflict,
     #[error("only an Entity may have its Entity type corrected")]
     PersonHasNoEntityType,
     #[error("the Entity is shared outside the Project's Firm or is a Firm anchor")]
@@ -270,20 +268,11 @@ async fn correct_entity_type(
     if new_id == old_id {
         return Ok(None);
     }
-    let updated =
-        sqlx::query("UPDATE entity SET entity_type_id = $2, updated_at = now() WHERE id = $1")
-            .bind(party.id)
-            .bind(new_id)
-            .execute(&mut **tx)
-            .await;
-    match updated {
-        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-            return Err(ReferenceChangeError::EntityTypeConflict);
-        }
-        result => {
-            result?;
-        }
-    }
+    sqlx::query("UPDATE entity SET entity_type_id = $2, updated_at = now() WHERE id = $1")
+        .bind(party.id)
+        .bind(new_id)
+        .execute(&mut **tx)
+        .await?;
     Ok(Some(format!("{old_name} to {entity_type}")))
 }
 
@@ -758,7 +747,7 @@ mod tests {
         for reason in REASONS {
             reference(&application_store, project.id, party, reason)
                 .await
-                .unwrap_or_else(|error| panic!("{reason}: {error}"));
+                .expect(reason);
         }
         let refused = reference(&application_store, project.id, party, "co_counsel")
             .await
@@ -766,6 +755,20 @@ mod tests {
         assert!(
             matches!(refused, ProjectReferenceError::UnknownReason(word) if word == "co_counsel")
         );
+        // A row naming two parties is not read as either one.
+        let pg = super::authority().await.unwrap();
+        let agent = counterparty(&application_store).await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE project_reference DROP CONSTRAINT project_reference_check; \
+             UPDATE project_reference SET person_id='{agent}'"
+        )))
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert!(matches!(
+            for_project(&application_store, project.id).await,
+            Err(ProjectReferenceError::WriteReturnedNothing)
+        ));
             }).await;
     }
 

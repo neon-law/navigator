@@ -853,9 +853,19 @@ pub mod derive {
                 .href
                 .ends_with("/outline#section-ii-p1"));
             assert_eq!(lawyer[0].blockers[1].text, "Confirm the gifting power.");
+            let signed = instrument_cards(&[will("END")], "sample-estate", true);
+            assert!(signed[0].status != "Blocked" && signed[0].blockers.is_empty());
             let client = instrument_cards(&[blocked], "sample-estate", false);
             assert!(!format!("{client:?}").contains("gifting power"));
             assert_eq!(client[0].blockers.len(), 2);
+            let mut termless = will("generate_pdf");
+            termless.open_terms.push(OpenTerm {
+                question: "person__successor_agent".into(),
+                label: "Who is the successor agent?".into(),
+                fragment: "section-ii-p1".into(),
+            });
+            let client = instrument_cards(&[termless], "sample-estate", false);
+            assert_eq!(client[0].blockers.len(), 1, "no hold, no drafting point");
         }
 
         #[test]

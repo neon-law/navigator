@@ -244,7 +244,7 @@ pub(crate) async fn restore_history(
     restore_inner(parents.database(), archived, Some(parents)).await
 }
 
-async fn restore_inner(
+pub(crate) async fn restore_inner(
     pg: &PostgresDb,
     archived: &Asset,
     parents: Option<&crate::project_archives::restore_parents::RestoreParents<'_>>,
@@ -262,13 +262,9 @@ async fn restore_inner(
         *field = field.map(|at| at.trunc_subsecs(6));
     }
     let mut row = serde_json::to_value(&expected).map_err(matter::MatterAuthorityError::from)?;
-    for field in ["signing", "evidence"] {
-        if row.get(field).is_some_and(Value::is_null) {
-            row.as_object_mut()
-                .ok_or(AssetError::WriteReturnedNothing)?
-                .remove(field);
-        }
-    }
+    row.as_object_mut()
+        .ok_or(AssetError::WriteReturnedNothing)?
+        .retain(|field, value| !(value.is_null() && ["signing", "evidence"].contains(&&**field)));
     let mut tx = pg.pool().begin().await?;
     let sql = format!(
         "SELECT {} AS row FROM asset r WHERE id=$1 FOR UPDATE",
@@ -591,6 +587,84 @@ mod tests {
         }
     }
 
+    fn live_head(filed: Result<Filed, RevisionError>) -> Option<ExpectedHead> {
+        match filed {
+            Err(RevisionError::HeadConflict { current, .. }) => current,
+            _ => None,
+        }
+    }
+
+    fn revision(filed: Filed) -> Option<crate::documents::IngestedDocument> {
+        match filed {
+            Filed::Revision(document) => Some(document),
+            Filed::Unchanged { .. } => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retried_onboarding_letter_keeps_its_envelope_and_takes_the_new_receipt() {
+        crate::test_support::with_native_application_fixture(|db, pg| async move {
+            let project = crate::test_support::seed_project(&db, "Synthetic onboarding matter")
+                .await
+                .id;
+            let storage: Arc<dyn cloud::StorageService> =
+                Arc::new(crate::test_support::MemoryStorage::default());
+            let envelope = Uuid::new_v4();
+            let metadata = |receipt: &str| {
+                serde_json::json!({
+                    crate::assets::VERIFIED_ONBOARDING_ENVELOPE_KEY: envelope,
+                    crate::document_pointers::DOCUSIGN_ENVELOPE_METADATA_KEY: envelope,
+                    "receipt": receipt,
+                })
+            };
+            let file = async |receipt: &str| {
+                let identity = DocumentIdentity {
+                    slug: Some("letter.pdf"),
+                    metadata: Some(metadata(receipt)),
+                    ..DocumentIdentity::default()
+                };
+                let args = args(project, "onboarding", "letter.pdf");
+                crate::assets::file_revision(&db, &storage, &args, &identity, b"%PDF-letter")
+                    .await
+                    .unwrap()
+            };
+            let found = metadata("first");
+            let found = crate::assets::verified_onboarding_envelope(Some(&found));
+            assert_eq!(found, Some(envelope));
+            let first = revision(file("first").await).unwrap().asset_id;
+            for receipt in ["first", "second"] {
+                let again = file(receipt).await;
+                assert!(matches!(again, Filed::Unchanged { asset_id } if asset_id == first));
+                assert!(revision(again).is_none());
+            }
+            let receipt: String =
+                sqlx::query_scalar("SELECT metadata->>'receipt' FROM asset WHERE id=$1")
+                    .bind(first)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(receipt, "second");
+
+            // A new row never replaces the one that already holds its id.
+            let mut row: serde_json::Value =
+                sqlx::query_scalar("SELECT to_jsonb(a) FROM asset a WHERE id=$1")
+                    .bind(first)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            row["filename"] = "replacement.pdf".into();
+            let mut tx = pg.pool().begin().await.unwrap();
+            let refused = super::insert_on(&mut tx, row).await;
+            assert!(matches!(
+                refused,
+                Err(crate::assets::AssetError::Authority(
+                    crate::postgres::matter::MatterAuthorityError::Conflict(_)
+                ))
+            ));
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn a_revision_refuses_foreign_kinds_missing_projects_and_a_stale_head() {
         crate::test_support::with_native_application_fixture(|db, pg| async move {
@@ -624,16 +698,15 @@ mod tests {
                 .await
                 .is_err());
 
-            let Ok(Filed::Revision(first)) =
-                file(args(project, "letter", "engagement.pdf"), slugged.clone(), b"%PDF-3").await
-            else {
-                panic!("the first revision files");
-            };
+            let filed = file(args(project, "letter", "engagement.pdf"), slugged.clone(), b"%PDF-3");
+            let first = revision(filed.await.unwrap()).expect("the first revision files");
+            let renamed = file(args(project, "memo", "engagement.pdf"), slugged.clone(), b"%PDF-4").await;
             assert!(matches!(
-                file(args(project, "memo", "engagement.pdf"), slugged.clone(), b"%PDF-4").await,
+                &renamed,
                 Err(RevisionError::KindChanged { existing, attempted, .. })
                     if existing == "letter" && attempted == "memo"
             ));
+            assert!(live_head(renamed).is_none());
             let stale = ExpectedHead {
                 asset_id: Uuid::now_v7(),
                 version: 1,
@@ -648,9 +721,7 @@ mod tests {
                 b"%PDF-5",
             )
             .await;
-            let Err(RevisionError::HeadConflict { current: Some(current), .. }) = conflict else {
-                panic!("a stale head is refused with the live one");
-            };
+            let current = live_head(conflict).expect("a stale head is refused with the live one");
             assert_eq!(current.asset_id, first.asset_id);
             assert_eq!(current.version, 1);
             assert!(matches!(

@@ -225,16 +225,8 @@ pub(crate) async fn load(
                             }
                         }
                         if let Some(row) = calendar_row(project, &event, zone) {
-                            let proposal_index = proposed_row(
-                                &mut proposed_invites,
-                                event.ical_uid.as_deref(),
-                                row.starts_at.to_utc(),
-                            );
-                            if let Some(index) = proposal_index {
-                                rows[index].linked_calendar_event = true;
-                            } else {
-                                rows.push(row);
-                            }
+                            let uid = event.ical_uid.as_deref();
+                            add_calendar_row(&mut rows, &mut proposed_invites, uid, row);
                         }
                     }
                 }
@@ -333,6 +325,20 @@ pub(crate) fn deadline_row(project: &Project, deadline: &Deadline, zone: Tz) -> 
         details: deadline.hearing.clone(),
         ..Row::default()
     })
+}
+
+/// List a calendar event, unless it is the invitation a listed proposal was made from.
+fn add_calendar_row(
+    rows: &mut Vec<Row>,
+    proposed: &mut HashMap<&str, HashMap<DateTime<Utc>, Option<usize>>>,
+    uid: Option<&str>,
+    row: Row,
+) {
+    if let Some(index) = proposed_row(proposed, uid, row.starts_at.to_utc()) {
+        rows[index].linked_calendar_event = true;
+    } else {
+        rows.push(row);
+    }
 }
 
 /// Take the one proposed row that an invitation's occurrence belongs to.
@@ -1086,6 +1092,30 @@ mod tests {
         assert_eq!(proposed_row(&mut proposed, uid, at), None);
     }
 
+    /// The event of a proposal's own invitation marks that proposal; any other event is its own row.
+    #[test]
+    fn a_calendar_event_marks_the_proposal_made_from_its_invitation() {
+        let zone = chrono_tz::America::Los_Angeles;
+        let row = || {
+            calendar_row(
+                &synthetic_project(),
+                &synthetic_event("Hearing", None),
+                zone,
+            )
+            .unwrap()
+        };
+        let mut rows = vec![Row::default()];
+        let uid = "sample@example.test";
+        let occurrence = HashMap::from([(row().starts_at.to_utc(), Some(0))]);
+        let mut proposed = HashMap::from([(uid, occurrence)]);
+        add_calendar_row(&mut rows, &mut proposed, Some(uid), row());
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].linked_calendar_event);
+        add_calendar_row(&mut rows, &mut proposed, None, row());
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[1].linked_calendar_event);
+    }
+
     fn synthetic_project() -> Project {
         serde_json::from_value(serde_json::json!({
             "id": Uuid::from_u128(1), "code": "synthetic-matter", "name": "Synthetic matter",
@@ -1372,10 +1402,10 @@ mod tests {
         }
 
         fn section<'a>(page: &'a Page, title: &str) -> &'a webapp::hearing_coverage::Section {
-            page.sections
-                .iter()
+            let mut sections = page.sections.iter();
+            sections
                 .find(|section| section.title == title)
-                .unwrap_or_else(|| panic!("no {title} section"))
+                .expect(title)
         }
 
         fn value(section: &webapp::hearing_coverage::Section, label: &str) -> Option<String> {
@@ -1806,10 +1836,7 @@ mod tests {
                     .is_none());
 
                 let clerk = person(Some(s.project.id), "Synthetic Clerk", Role::Clerk).await;
-                if let Some(page) = s.page(clerk, ViewerRole::Clerk, shared.id).await {
-                    assert!(page.forms.is_none());
-                    assert!(page.sections.iter().all(|s| s.title != "Objectives"));
-                }
+                assert!(s.page(clerk, ViewerRole::Clerk, shared.id).await.is_none());
             })
             .await;
         }
@@ -1936,8 +1963,16 @@ mod tests {
                     summary: "Draft the hearing brief".into(),
                     ..event.clone()
                 };
+                // An event whose recorded deadline is gone is listed for what it is.
+                let mut stray = event.clone();
+                stray.summary = "Status hearing".into();
+                stray.private_properties.insert(
+                    store::deadline_calendar::DEADLINE_ID_KEY.into(),
+                    Uuid::now_v7().to_string(),
+                );
                 let linked = event.clone();
                 for (id, event) in [
+                    ("stray", stray),
                     ("court", event),
                     ("mirror", mirror),
                     ("filing", filing),
@@ -1958,16 +1993,19 @@ mod tests {
 
                 let board = s.board(s.lawyer, Role::Lawyer, Filter::default()).await;
                 assert!(board.unreadable_calendars.is_empty());
-                assert_eq!(board.rows.len(), 2, "{:?}", board.rows);
+                assert_eq!(board.rows.len(), 3, "{:?}", board.rows);
+                assert!(board.rows.iter().any(|row| row.title == "Status hearing"));
                 let unrecorded = board
                     .rows
                     .iter()
-                    .find(|row| row.deadline_id.is_none())
+                    .find(|row| row.deadline_id.is_none() && row.title != "Status hearing")
                     .unwrap();
                 assert_eq!(unrecorded.title, "Evidentiary hearing");
                 assert_eq!(unrecorded.duration_minutes, Some(90));
 
-                store::matter_pages::replace_for_project(db, s.project.id, &[console_page()])
+                let mut undrafted = console_page();
+                undrafted.draft = None;
+                store::matter_pages::replace_for_project(db, s.project.id, &[undrafted])
                     .await
                     .unwrap();
                 let page = s
@@ -2658,6 +2696,28 @@ mod tests {
                 store::test_support::restore_table(&s.pg, "project_deadlines").await;
                 let page = (reader.page)(s.viewer(s.lawyer, ViewerRole::Lawyer), hearing.id).await;
                 assert!(page.unwrap().is_some());
+
+                // A matter purged while its page is read shows nothing.
+                let purge = format!(
+                    "BEGIN; SET LOCAL session_replication_role=replica; \
+                     DELETE FROM project WHERE id='{}'; COMMIT",
+                    s.project.id
+                );
+                let gone = store::faulty_postgres::refused_after_interleaving(
+                    &s.pg,
+                    "SELECT * FROM project WHERE id=$1",
+                    &purge,
+                    &mut |db, _| {
+                        let mut state = s.state.clone();
+                        state.application_store = db;
+                        let viewer = s.viewer(s.lawyer, ViewerRole::Lawyer);
+                        Box::pin(async move {
+                            show(&state, viewer, hearing.id).await.unwrap().is_none()
+                        })
+                    },
+                )
+                .await;
+                assert!(gone);
             })
             .await;
         }

@@ -169,9 +169,12 @@ mod tests {
     #[test]
     fn every_form_fills_through_a_reauthored_manifest() {
         for form in crate::registry().expect("registry") {
-            let manifest = crate::reauthor::manifest(form.code)
-                .unwrap_or_else(|| panic!("{}: no .fields manifest", form.code));
-            assert!(!manifest.is_empty());
+            let manifest = crate::reauthor::manifest(form.code);
+            assert!(
+                manifest.is_some_and(|fields| !fields.is_empty()),
+                "{}: no .fields manifest",
+                form.code
+            );
         }
     }
 

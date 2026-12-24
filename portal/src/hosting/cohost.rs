@@ -208,15 +208,15 @@ mod tests {
         let app = Arc::new(AtomicBool::new(false));
         let worker = Arc::new(AtomicBool::new(false));
         let (app_drained, worker_drained) = (app.clone(), worker.clone());
+        // Chosen before the race: `serve` polls its hosts in no fixed order.
+        let signal: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = match ends {
+            Ends::SignalBeforeReadiness => Box::pin(std::future::ready(())),
+            Ends::Signal => Box::pin(async move { signalled.notified().await }),
+            _ => Box::pin(std::future::pending()),
+        };
         let result = serve(
             stop,
-            async move {
-                match ends {
-                    Ends::SignalBeforeReadiness => {}
-                    Ends::Signal => signalled.notified().await,
-                    _ => std::future::pending().await,
-                }
-            },
+            signal,
             move |_| async move {
                 serving.notify_one();
                 if ends == Ends::Application {

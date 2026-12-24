@@ -634,17 +634,16 @@ async fn matter_clocks(
         if zones.contains_key(&d.project_id) {
             continue;
         }
-        if let Some(p) = by_id.get(&d.project_id) {
-            let rows: Vec<_> = deadlines
-                .iter()
-                .filter(|row| row.project_id == d.project_id)
-                .cloned()
-                .collect();
-            let clocks = store::deadline_clocks::DeadlineClocks::for_matter(db, p, &rows)
-                .await
-                .map_err(server_error)?;
-            zones.insert(d.project_id, clocks);
-        }
+        let rows: Vec<_> = deadlines
+            .iter()
+            .filter(|row| row.project_id == d.project_id)
+            .cloned()
+            .collect();
+        let matter = by_id[&d.project_id];
+        let clocks = store::deadline_clocks::DeadlineClocks::for_matter(db, matter, &rows)
+            .await
+            .map_err(server_error)?;
+        zones.insert(d.project_id, clocks);
     }
     Ok(zones)
 }
@@ -770,9 +769,7 @@ async fn recorded_agenda_entries(
     let zones = matter_clocks(db, &deadlines, by_id).await?;
     let mut entries = Vec::new();
     for d in deadlines {
-        let Some(p) = by_id.get(&d.project_id) else {
-            continue;
-        };
+        let p = by_id[&d.project_id];
         let offer = coverage.get(&d.id).copied();
         let clocks = zones.get(&d.project_id);
         entries.push(recorded_deadline_entry(
@@ -989,28 +986,13 @@ async fn load_selected_calendar(
                 options = events
                     .iter()
                     .filter(|event| event.can_choose_guests(&local_now))
-                    .map(|event| {
-                        let title = if matches!(
-                            event.visibility.as_deref(),
-                            Some("private" | "confidential")
-                        ) {
-                            "Busy"
-                        } else {
-                            event.summary.as_deref().unwrap_or("Calendar event")
-                        };
-                        let start = event
-                            .start
-                            .date_time
-                            .as_ref()
-                            .or(event.start.date.as_ref())
-                            .map_or("", String::as_str);
-                        (event.id.clone(), format!("{title} · {start}"))
-                    })
+                    .map(|event| (event.id.clone(), guest_choice_label(event)))
                     .collect();
                 let released = entries
                     .iter()
                     .filter(|entry| entry.slot.coverage_released)
-                    .filter_map(|entry| entry.slot.item.as_deref()?.strip_prefix("deadline:"))
+                    .filter_map(|entry| entry.slot.item.as_deref())
+                    .filter_map(|item| item.strip_prefix("deadline:"))
                     .collect();
                 let calendar = calendar_rows(&project.code, &project.name, events, &released);
                 entries.extend(calendar);
@@ -1037,6 +1019,26 @@ async fn load_selected_calendar(
             participants,
         }),
     ))
+}
+
+/// An event as the invitation form lists it. A private event's title stays private.
+#[cfg(feature = "server")]
+fn guest_choice_label(event: &cloud::calendar::ProjectCalendarEvent) -> String {
+    let title = if matches!(
+        event.visibility.as_deref(),
+        Some("private" | "confidential")
+    ) {
+        "Busy"
+    } else {
+        event.summary.as_deref().unwrap_or("Calendar event")
+    };
+    let start = event
+        .start
+        .date_time
+        .as_ref()
+        .or(event.start.date.as_ref())
+        .map_or("", String::as_str);
+    format!("{title} · {start}")
 }
 
 #[cfg(feature = "server")]
@@ -2630,6 +2632,17 @@ pub(super) mod tests {
             )
             .await
             .unwrap();
+            // An offer made for an earlier revision of a hearing covers nothing.
+            sqlx::query(
+                "UPDATE project_deadlines SET hearing_work = (SELECT jsonb_set(hearing_work, \
+                 '{coverage,0,calendar_sequence}', '99') FROM project_deadlines \
+                 WHERE project_id = $1 AND hearing_work ? 'coverage') \
+                 WHERE project_id = $1 AND due_at = '2099-06-06T15:00:00Z'",
+            )
+            .bind(matter.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
             sqlx::query("UPDATE project SET booking_url = 'https://calendar.example.com/book' WHERE id = $1")
                 .bind(matter.id)
                 .execute(pg.pool())
@@ -2663,11 +2676,9 @@ pub(super) mod tests {
             )
             .await
             .unwrap();
-            let covered = staged
-                .entries
-                .iter()
-                .find(|e| e.slot.coverage.is_some())
-                .unwrap();
+            let mut held = staged.entries.iter().filter(|e| e.slot.coverage.is_some());
+            let covered = held.next().unwrap();
+            assert!(held.next().is_none());
             assert!(covered.slot.coverage_released && !covered.mine);
             assert!(covered.slot.coverage.as_deref().unwrap().contains("Accepted coverage"));
             assert_eq!(staged.bookings.len(), 1);
@@ -2676,6 +2687,56 @@ pub(super) mod tests {
             assert_eq!(row.stage.as_deref(), Some("Discovery"));
             let (step, of) = row.stage_step.unwrap();
             assert!(step + 1 == of && of >= 2);
+
+            // A hearing another lawyer covers no longer holds this lawyer's time on the matter's own calendar.
+            let fake = cloud::calendar::FakeCalendar::default();
+            let calendar =
+                cloud::CalendarService::create_calendar(&fake, &matter.code, "America/Los_Angeles")
+                    .await
+                    .unwrap();
+            sqlx::query("UPDATE project SET calendar_id = $2 WHERE id = $1")
+                .bind(matter.id)
+                .bind(&calendar.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let service: std::sync::Arc<dyn cloud::CalendarService> =
+                std::sync::Arc::new(fake);
+            let provider: CalendarProvider = std::sync::Arc::new(move |_| {
+                let service = service.clone();
+                Box::pin(async move { Some(service) })
+            });
+            let on_calendar = |code: String| {
+                server_harness::serve_with(
+                    provider.clone(),
+                    ViewerRole::Admin,
+                    Some(lawyer),
+                    Box::leak(format!("calendar={code}&day=2099-05-01").into_boxed_str()),
+                    db.clone(),
+                    load_agenda_data(),
+                )
+            };
+            let own = on_calendar(matter.code.clone()).await.unwrap();
+            assert!(!own.calendar_unavailable);
+            assert!(own.entries.iter().any(|entry| entry.slot.coverage_released));
+            assert!(own.invitations.is_some());
+            let unknown = on_calendar("no-such-matter".into()).await.unwrap();
+            assert!(unknown.entries.is_empty() && unknown.invitations.is_none());
+            sqlx::query("UPDATE project SET status = 'closed' WHERE id = $1")
+                .bind(matter.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let closed = on_calendar(matter.code.clone()).await.unwrap();
+            assert!(closed.invitations.is_none(), "a closed matter invites no one");
+
+            // PostgreSQL holds a day without end, which no reader can place on a calendar.
+            sqlx::query("UPDATE project_deadlines SET due_at = 'infinity', due_on = NULL WHERE project_id = $1")
+                .bind(matter.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(on_calendar(matter.code.clone()).await.is_err());
         })
         .await;
     }
@@ -2763,6 +2824,14 @@ pub(super) mod tests {
                 .events
                 .iter()
                 .all(|(_, label)| label.starts_with("Client consultation")));
+            let html = dioxus_ssr::render_element(agenda_body(
+                &Agenda {
+                    invitations: Some(invitations),
+                    ..view
+                },
+                Surface::Calendar,
+            ));
+            assert!(html.contains("Staff invitations"), "{html}");
 
             let unreachable: CalendarProvider = std::sync::Arc::new(|_| Box::pin(async { None }));
             let down = server_harness::serve_with(
@@ -2792,6 +2861,13 @@ pub(super) mod tests {
             .unwrap()
         };
         let start = "2026-12-01T15:00:00Z";
+        for (visibility, label) in [
+            ("default", "Consultation · 2026-12-01T15:00:00Z"),
+            ("confidential", "Busy · 2026-12-01T15:00:00Z"),
+        ] {
+            let event = event("choice", visibility, "Consultation".into(), start);
+            assert_eq!(guest_choice_label(&event), label);
+        }
         let rows = calendar_rows(
             "synthetic",
             "Synthetic matter",
@@ -3007,6 +3083,23 @@ pub(crate) mod server_harness {
         serve_at(&format!("/?{query}"), extension, role, person, db, future).await
     }
 
+    /// `page` as the portal streams it to `person`: suspended while its loader reads, then whole.
+    pub(crate) async fn render_page(
+        page: fn() -> Element,
+        role: crate::people::ViewerRole,
+        person: Uuid,
+        db: store::application_store::ApplicationStore,
+    ) -> String {
+        let mut dom = VirtualDom::new(page);
+        dom.provide_root_context(db.clone());
+        let rendered = async {
+            dom.rebuild_in_place();
+            dom.wait_for_suspense().await;
+            dioxus_ssr::render(&dom)
+        };
+        serve(role, Some(person), "", db, rendered).await
+    }
+
     /// [`serve_with`], at an explicit request path and query.
     pub(crate) async fn serve_at<E: Clone + Send + Sync + 'static, T>(
         uri: &str,
@@ -3021,8 +3114,44 @@ pub(crate) mod server_harness {
             .body(())
             .unwrap()
             .into_parts();
-        parts.extensions.insert(role);
         parts.extensions.insert(extension);
+        serve_parts(parts, role, person, db, future).await
+    }
+
+    /// [`serve`], at `uri` as the portal mounts it on `route`, so the page reads its path parameters.
+    pub(crate) async fn serve_route<T>(
+        (route, uri): (&str, &str),
+        role: crate::people::ViewerRole,
+        person: Option<Uuid>,
+        db: store::application_store::ApplicationStore,
+        future: impl Future<Output = T>,
+    ) -> T {
+        use tower::ServiceExt as _;
+        let (send, matched) = std::sync::mpsc::channel();
+        let capture = move |request: axum::extract::Request| async move {
+            send.send(request.into_parts().0).unwrap();
+        };
+        let request = axum::http::Request::builder()
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        axum::Router::new()
+            .route(route, axum::routing::get(capture))
+            .oneshot(request)
+            .await
+            .unwrap();
+        let parts = matched.recv().unwrap();
+        serve_parts(parts, role, person, db, future).await
+    }
+
+    async fn serve_parts<T>(
+        mut parts: axum::http::request::Parts,
+        role: crate::people::ViewerRole,
+        person: Option<Uuid>,
+        db: store::application_store::ApplicationStore,
+        future: impl Future<Output = T>,
+    ) -> T {
+        parts.extensions.insert(role);
         parts
             .extensions
             .insert(crate::portal_project_list::PersonId(

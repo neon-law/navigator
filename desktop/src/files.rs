@@ -1,6 +1,6 @@
 //! Read-only access to one local workspace.
 
-use std::ffi::OsStr;
+use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -49,6 +49,19 @@ fn outside_view() -> io::Error {
         io::ErrorKind::InvalidInput,
         "This path is outside the current view",
     )
+}
+
+/// The type the directory listing `reported`, or the file's own when the filesystem reports none.
+/// `None` once the file is gone.
+fn file_kind(folder: &OwnedFd, name: &CStr, reported: FileType) -> io::Result<Option<FileType>> {
+    if reported != FileType::Unknown {
+        return Ok(Some(reported));
+    }
+    match fs::statat(folder, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(FileType::from_raw_mode(stat.st_mode))),
+        Err(rustix::io::Errno::NOENT) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,16 +155,8 @@ impl Workspace {
             ) {
                 continue;
             }
-            let kind = match entry.file_type() {
-                FileType::Unknown => match fs::statat(&folder, name, fs::AtFlags::SYMLINK_NOFOLLOW)
-                {
-                    Ok(stat) => FileType::from_raw_mode(stat.st_mode),
-                    Err(rustix::io::Errno::NOENT) => continue,
-                    Err(error) => return Err(error.into()),
-                },
-                kind => kind,
-            };
-            if matches!(kind, FileType::Directory | FileType::RegularFile) {
+            let kind = file_kind(&folder, name, entry.file_type())?;
+            if let Some(kind @ (FileType::Directory | FileType::RegularFile)) = kind {
                 let file = OsStr::from_bytes(name.to_bytes());
                 entries.push(Entry {
                     path: path.join(file),
@@ -311,6 +316,11 @@ mod tests {
         assert!(workspace
             .preview(view, &outside.path().join("outside.txt"))
             .is_err());
+        let nameless = workspace.preview(view, Path::new("sample/documents/.."));
+        assert_eq!(
+            nameless.unwrap_err().to_string(),
+            "Expected a file in the workspace"
+        );
 
         let entries = workspace.entries(view, Path::new("sample")).unwrap();
         fs::remove_dir(sample.join("documents")).unwrap();
@@ -323,6 +333,37 @@ mod tests {
             .is_err());
         assert!(workspace.preview(view, &entries[1].path).is_err());
         assert!(workspace.entries(view, Path::new("")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_workspace_equals_its_clones_only() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(root.path()).unwrap();
+        assert!(workspace == workspace.clone());
+        assert!(workspace != Workspace::open(root.path()).unwrap());
+    }
+
+    #[test]
+    fn a_filesystem_that_reports_no_type_is_asked_for_each_file() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("folder")).unwrap();
+        fs::write(root.path().join("file"), "text").unwrap();
+        symlink("file", root.path().join("link")).unwrap();
+        let folder = Workspace::open(root.path())
+            .unwrap()
+            .directory(Path::new(""))
+            .unwrap();
+        for (name, kind) in [
+            (c"folder", Some(FileType::Directory)),
+            (c"file", Some(FileType::RegularFile)),
+            (c"link", Some(FileType::Symlink)),
+            (c"removed", None),
+        ] {
+            assert_eq!(file_kind(&folder, name, FileType::Unknown).unwrap(), kind);
+        }
+        let long = std::ffi::CString::new("a".repeat(5000)).unwrap();
+        let error = file_kind(&folder, &long, FileType::Unknown).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidFilename);
     }
 
     #[test]

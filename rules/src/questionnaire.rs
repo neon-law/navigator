@@ -41,13 +41,13 @@ pub(crate) fn normalize_fields(doc: &mut Value) -> Result<(), String> {
     let Some(questionnaire) = doc.get("questionnaire").cloned() else {
         return Ok(());
     };
-    let mut prompts = doc
-        .get("prompts")
-        .cloned()
-        .unwrap_or(Value::Mapping(Mapping::new()));
-    if !prompts.is_mapping() {
-        return Err("`prompts:` must be a map of role to wording".to_string());
-    }
+    let mut prompts = match doc.get("prompts") {
+        Some(prompts) => prompts
+            .as_mapping()
+            .cloned()
+            .ok_or("`prompts:` must be a map of role to wording")?,
+        None => Mapping::new(),
+    };
     let mut groups = Vec::new();
     // A document compiled twice — a Clause snapshot's frontmatter
     // re-normalized by a preview or validator — already carries the lifted
@@ -68,12 +68,13 @@ pub(crate) fn normalize_fields(doc: &mut Value) -> Result<(), String> {
         Value::Mapping(map) => compile_mapping(&map, &mut prompts, &mut columns, &mut boxes)?,
         _ => return Err("`questionnaire:` must be a list or a state map".to_string()),
     };
-    let Some(root) = doc.as_mapping_mut() else {
-        return Err("frontmatter must be a map".to_string());
-    };
+    let root = doc.as_mapping_mut().ok_or("frontmatter must be a map")?;
     root.insert(Value::String("questionnaire".to_string()), states);
-    if prompts.as_mapping().is_some_and(|map| !map.is_empty()) {
-        root.insert(Value::String("prompts".to_string()), prompts);
+    if !prompts.is_empty() {
+        root.insert(
+            Value::String("prompts".to_string()),
+            Value::Mapping(prompts),
+        );
     }
     if !groups.is_empty() {
         root.insert(
@@ -171,7 +172,7 @@ pub fn deserialize_frontmatter<T: DeserializeOwned>(yaml: &str) -> Result<T, Str
 
 fn compile_sequence(
     items: &[Value],
-    prompts: &mut Value,
+    prompts: &mut Mapping,
     groups: &mut Vec<Value>,
     columns: &mut Mapping,
     boxes: &mut Vec<String>,
@@ -217,7 +218,7 @@ fn compile_sequence(
 
 fn compile_mapping(
     map: &Mapping,
-    prompts: &mut Value,
+    prompts: &mut Mapping,
     columns: &mut Mapping,
     boxes: &mut Vec<String>,
 ) -> Result<Value, String> {
@@ -234,7 +235,7 @@ fn compile_mapping(
 
 fn compile_question(
     value: &Value,
-    prompts: &mut Value,
+    prompts: &mut Mapping,
     columns: &mut Mapping,
     boxes: &mut Vec<String>,
 ) -> Result<String, String> {
@@ -250,7 +251,7 @@ fn compile_question(
                 let prompt = prompt
                     .as_str()
                     .ok_or_else(|| format!("`{state}` prompt must be a string"))?;
-                set_prompt(prompts, &role_of(&state), prompt)?;
+                set_prompt(prompts, &role_of(&state), prompt);
             }
             if let Some(raw) = mapping_get(map, "columns") {
                 let parsed = parse_columns(&state, raw)?;
@@ -266,7 +267,7 @@ fn compile_question(
 fn strip_authoring(
     state: &str,
     value: &Value,
-    prompts: &mut Value,
+    prompts: &mut Mapping,
     columns: &mut Mapping,
     boxes: &mut Vec<String>,
 ) -> Result<Value, String> {
@@ -282,7 +283,7 @@ fn strip_authoring(
             .as_str()
             .ok_or_else(|| format!("`{state}` prompt must be a string"))?;
         if state != "BEGIN" && state != "END" {
-            set_prompt(prompts, &role_of(state), prompt)?;
+            set_prompt(prompts, &role_of(state), prompt);
         }
     }
     if let Some(raw) = mapping_get(map, "columns") {
@@ -380,15 +381,11 @@ fn role_of(state: &str) -> String {
         .to_string()
 }
 
-fn set_prompt(prompts: &mut Value, role: &str, prompt: &str) -> Result<(), String> {
-    let Some(map) = prompts.as_mapping_mut() else {
-        return Err("`prompts:` must be a map of role to wording".to_string());
-    };
-    map.insert(
+fn set_prompt(prompts: &mut Mapping, role: &str, prompt: &str) {
+    prompts.insert(
         Value::String(role.to_string()),
         Value::String(prompt.to_string()),
     );
-    Ok(())
 }
 
 fn push_state(order: &mut Vec<String>, state: &str) -> Result<(), String> {
@@ -453,7 +450,7 @@ mod tests {
 
     fn normalized(yaml: &str) -> Value {
         let mut value: Value = serde_yaml::from_str(yaml).expect("yaml");
-        normalize_value(&mut value).unwrap_or_else(|error| panic!("{error}"));
+        normalize_value(&mut value).unwrap();
         value
     }
 
@@ -761,5 +758,20 @@ mod tests {
     fn signer_boxes_refuse_unreadable_frontmatter() {
         assert!(super::signer_boxes("questionnaire: [").is_err());
         assert_eq!(super::signer_boxes("title: T"), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn wording_on_the_chain_ends_is_dropped_and_prompts_must_be_a_map() {
+        let doc: Doc = deserialize_frontmatter(
+            "questionnaire:\n  BEGIN: {prompt: Start here., _: END}\n  END: {}\n",
+        )
+        .unwrap();
+        assert_eq!(doc.questionnaire["BEGIN"]["_"], "END");
+        assert!(doc.prompts.is_empty(), "{doc:?}");
+        let error = deserialize_frontmatter::<Doc>(
+            "prompts: wording\nquestionnaire:\n  - person__client\n",
+        )
+        .unwrap_err();
+        assert_eq!(error, "`prompts:` must be a map of role to wording");
     }
 }

@@ -314,13 +314,20 @@ mod tests {
         assert!(local_mp4(&input).unwrap_err().to_string().contains("2 GiB"));
     }
 
+    /// For a media change, set `NAVIGATOR_TEST_FFMPEG_DIR` to the folder that holds `ffmpeg` and `ffprobe`. Without
+    /// it, stand-ins report the portrait's size.
     #[tokio::test]
-    #[ignore = "requires ffmpeg and ffprobe; run explicitly for media changes"]
-    async fn prepares_real_portrait_video_without_changing_original() {
+    async fn prepares_portrait_video_without_changing_original() {
         let dir = tempfile::tempdir().unwrap();
+        let stand_ins = fake_ffmpeg(dir.path(), PREPARED, PREPARED, 0);
+        let tools = crate::media_transcribe::tests::named_tool(
+            std::env::var_os("NAVIGATOR_TEST_FFMPEG_DIR"),
+            &stand_ins,
+        );
+        let tools = Path::new(&tools);
         let input = dir.path().join("original.mp4");
         let output = dir.path().join("ready.mp4");
-        let mut fixture = Command::new("ffmpeg");
+        let mut fixture = Command::new(tools.join("ffmpeg"));
         fixture
             .args([
                 "-nostdin",
@@ -358,10 +365,10 @@ mod tests {
         drop(file);
         assert!(input.metadata().unwrap().len() > MAX_BYTES);
         let original = std::fs::read(&input).unwrap();
-        prepare(&input, &output, Path::new("")).await.unwrap();
+        prepare(&input, &output, tools).await.unwrap();
         assert_eq!(std::fs::read(&input).unwrap(), original);
         assert!(output.metadata().unwrap().len() <= MAX_BYTES);
-        let checked = probe(Path::new(""), &output).await.unwrap();
+        let checked = probe(tools, &output).await.unwrap();
         assert_eq!(
             (checked.streams[0].width, checked.streams[0].height),
             (1080, 1920)
@@ -479,7 +486,7 @@ case "$last" in *.navigator-video-*) printf '%s' '{prepared}' ;; *) printf '%s' 
             &format!(
                 r#"for last; do :; done
 test "$last" = - && exit {decode}
-printf 'prepared video bytes' > "$last""#
+printf '\000\000\000\030ftypisomprepared video bytes' > "$last""#
             ),
         );
         tools
@@ -497,7 +504,10 @@ printf 'prepared video bytes' > "$last""#
         mp4_header_only(&input);
         let tools = fake_ffmpeg(dir.path(), SOURCE, PREPARED, 0);
         prepare(&input, &output, &tools).await.unwrap();
-        assert_eq!(std::fs::read(&output).unwrap(), b"prepared video bytes");
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            b"\0\0\0\x18ftypisomprepared video bytes"
+        );
         assert!(prepare(&input, &output, &tools)
             .await
             .unwrap_err()

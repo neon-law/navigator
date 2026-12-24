@@ -649,8 +649,7 @@ mod tests {
         // more (e.g. not-yet-built prefixes) than the engine knows.
         let doc_path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/notation-authoring.md");
-        let doc = std::fs::read_to_string(&doc_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", doc_path.display()));
+        let doc = std::fs::read_to_string(&doc_path).expect("read docs/notation-authoring.md");
         for (prefix, _) in super::STEP_PREFIXES {
             assert!(
                 doc.contains(*prefix),
@@ -672,8 +671,7 @@ mod tests {
             ]);
 
         for (code, yaml) in specs {
-            let spec = workflow_spec_from_yaml(yaml)
-                .unwrap_or_else(|error| panic!("bundled spec {code:?} must parse: {error}"));
+            let spec = workflow_spec_from_yaml(yaml).expect(code);
             for (state, transitions) in &spec.states {
                 for state in std::iter::once(state).chain(transitions.0.values()) {
                     let phrase = client_phrase_for(state.as_str());

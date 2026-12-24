@@ -1144,6 +1144,39 @@ mod tests {
             let worked: Vec<_> = ranked.attorneys.iter().map(|row| row.worked).collect();
             assert_eq!(worked, [60_000, 20_000]);
             assert_eq!(ranked.matters.len(), 2);
+
+            // Time stays on the report after its timekeeper is deleted, and a firm deleted meanwhile is left out.
+            for (before, gone) in [
+                (
+                    "FROM person WHERE id",
+                    format!("DELETE FROM person WHERE id = '{colleague}'"),
+                ),
+                (
+                    "FROM firm WHERE id=$1",
+                    format!("DELETE FROM firm WHERE id = '{firm}'"),
+                ),
+            ] {
+                let gone = format!(
+                    "SET session_replication_role = replica; {gone}; \
+                     SET session_replication_role = DEFAULT"
+                );
+                let absent = store::faulty_postgres::refused_after_interleaving(
+                    &pg,
+                    before,
+                    &gone,
+                    &mut |db, _| {
+                        let projects = [matter.clone(), busier.clone()];
+                        Box::pin(async move {
+                            let role = ViewerRole::Owner;
+                            let read = load(&db, &projects, role, Some(lawyer), 4).await.unwrap();
+                            let unknown = |row: &FinRow| row.label == "Unknown timekeeper";
+                            read.finances.is_empty() || read.attorneys.iter().any(unknown)
+                        })
+                    },
+                )
+                .await;
+                assert!(absent, "{before}");
+            }
         })
         .await;
     }

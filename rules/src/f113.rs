@@ -332,4 +332,18 @@ questionnaire:
         assert_eq!(super::describe_question_type("not_a_type"), None);
         assert!(super::describe_question_type("schedule").is_some());
     }
+
+    #[test]
+    fn only_a_registered_type_has_a_description() {
+        assert_eq!(super::describe_question_type("trustee_name"), None);
+        for (token, shape) in [
+            ("person", "singular typed answer"),
+            ("people", "aggregate"),
+            ("custom_text", "custom primitive"),
+        ] {
+            assert!(super::describe_question_type(token)
+                .unwrap()
+                .contains(shape));
+        }
+    }
 }

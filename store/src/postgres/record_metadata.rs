@@ -469,6 +469,12 @@ pub(crate) fn columns(name: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn a_table_outside_the_record_contract_has_no_columns() {
+    assert!(columns("synthetic_table").is_none());
+}
+
 pub(crate) const PERSON_LINKS: &[(&str, &str)] = &[
     ("document_comment", "person_id"),
     ("expunge_record", "authorized_by_person_id"),

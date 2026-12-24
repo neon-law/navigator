@@ -128,3 +128,73 @@ pub async fn read(pg: &PostgresDb, project: Uuid, firm: Uuid) -> Result<Status, 
     status.delivered = status.missing.is_empty();
     Ok(status)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::{self, DocumentIdentity, IngestArgs};
+    use crate::test_support::{seed_firm_with_new_brand, seed_project_on_firm, MemoryStorage};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn only_the_sent_copy_and_its_dated_evidence_show_delivery() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = PostgresDb::application().await.unwrap();
+            let (firm, _) = seed_firm_with_new_brand(&db, "synthetic-letter").await;
+            let project = seed_project_on_firm(&db, Some(firm), "Synthetic Letter")
+                .await
+                .id;
+            let storage: Arc<dyn cloud::StorageService> = Arc::new(MemoryStorage::default());
+            let file = async |filename: &str, block: serde_json::Value| {
+                let args = IngestArgs {
+                    project_id: project,
+                    source: documents::source::UPLOAD,
+                    filename,
+                    kind: "letter",
+                    content_type: "application/pdf",
+                    description: None,
+                    visibility: documents::visibility::INTERNAL,
+                    secondary_storage_key: None,
+                };
+                let identity = DocumentIdentity {
+                    metadata: Some(serde_json::json!({ METADATA_KEY: block })),
+                    ..DocumentIdentity::default()
+                };
+                documents::ingest_bytes_exactly_once_as(
+                    &db,
+                    &storage,
+                    &args,
+                    &identity,
+                    filename.as_bytes(),
+                )
+                .await
+                .unwrap();
+            };
+            assert!(matches!(
+                read(&pg, project, Uuid::new_v4()).await,
+                Err(ClaimError::NotFound)
+            ));
+
+            // A draft carries the block without being a sent copy or its evidence.
+            file("draft.pdf", serde_json::json!({"role": "draft"})).await;
+            let unsent = read(&pg, project, firm).await.unwrap();
+            assert!(unsent.sent_letter.is_none() && unsent.delivery_evidence.is_none());
+            assert_eq!(unsent.missing.len(), 2);
+            assert!(!unsent.delivered);
+
+            let sent = serde_json::json!({"role": SENT_LETTER, "sent_message_id": "sample"});
+            file("sent.pdf", sent).await;
+            let evidence =
+                serde_json::json!({"role": DELIVERY_EVIDENCE, "delivered_on": "2026-12-01"});
+            file("evidence.pdf", evidence).await;
+            let delivered = read(&pg, project, firm).await.unwrap();
+            assert!(delivered.delivered && delivered.missing.is_empty());
+            assert_eq!(delivered.sent_message_id.as_deref(), Some("sample"));
+            assert_eq!(delivered.sent_letter.unwrap().filename, "sent.pdf");
+            assert_eq!(delivered.delivered_on, "2026-12-01".parse().ok());
+            assert!(delivered.claims.is_empty());
+        })
+        .await;
+    }
+}

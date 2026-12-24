@@ -108,6 +108,25 @@ fn convert_to_typst(
         if in_definition {
             continue;
         }
+        let brief_table = match &event {
+            Event::Html(html) if container_depth == 0 => BriefTable::from_comment(html),
+            _ => None,
+        };
+        if let Some(table) = brief_table {
+            let _ = writeln!(out, "\n#align(center)[*{}*]", table.title());
+            out.push_str(match table {
+                BriefTable::Contents => "#outline(title: none)\n\n",
+                BriefTable::Authorities => AUTHORITIES,
+            });
+            if front_matter_end == Some(range.end) {
+                out.push_str("#pagebreak(weak: true)\n#counter(page).update(1)\n#metadata(none)<navigator-pleading-body-start>\n");
+            }
+            continue;
+        }
+        let keep = match &event {
+            Event::Html(html) | Event::InlineHtml(html) => word::paper::keep_marker(html),
+            _ => None,
+        };
         match event {
             Event::Start(Tag::Heading {
                 level: HeadingLevel::H1,
@@ -209,20 +228,6 @@ fn convert_to_typst(
             Event::SoftBreak => out.push(' '),
             Event::HardBreak => out.push_str(" \\\n"),
             Event::Rule => out.push_str("\n#line(length: 100%)\n\n"),
-            Event::Html(html)
-                if container_depth == 0 && BriefTable::from_comment(&html).is_some() =>
-            {
-                if let Some(table) = BriefTable::from_comment(&html) {
-                    let _ = writeln!(out, "\n#align(center)[*{}*]", table.title());
-                    out.push_str(match table {
-                        BriefTable::Contents => "#outline(title: none)\n\n",
-                        BriefTable::Authorities => AUTHORITIES,
-                    });
-                    if front_matter_end == Some(range.end) {
-                        out.push_str("#pagebreak(weak: true)\n#counter(page).update(1)\n#metadata(none)<navigator-pleading-body-start>\n");
-                    }
-                }
-            }
             Event::Html(html) | Event::InlineHtml(html)
                 if word::paper::is_html_line_break(&html) =>
             {
@@ -262,8 +267,6 @@ fn convert_to_typst(
             // block on its own page). Inside a container (table cell, block
             // quote, …) a `#pagebreak()` is illegal and would fail the whole
             // render, so there the sentinel is dropped like any other HTML.
-            // Every other raw/inline HTML token — plus math and
-            // task markers — is dropped rather than leaked as literal tags.
             Event::Html(html) | Event::InlineHtml(html)
                 if container_depth == 0 && is_pagebreak_comment(&html) =>
             {
@@ -279,20 +282,19 @@ fn convert_to_typst(
             // signature block with its date). Like the pagebreak, it is
             // honored only at the top level; a group is a container, so a
             // pagebreak inside one is dropped rather than fatal.
-            Event::Html(html) | Event::InlineHtml(html) => match word::paper::keep_marker(&html) {
-                Some(word::paper::Keep::Open) if container_depth == 0 => {
-                    keep_open = true;
-                    keep_used = true;
-                    container_depth += 1;
-                    out.push_str("\n#keep[\n");
-                }
-                Some(word::paper::Keep::Close) if keep_open => {
-                    keep_open = false;
-                    container_depth = container_depth.saturating_sub(1);
-                    out.push_str("\n]\n\n");
-                }
-                _ => {}
-            },
+            _ if keep == Some(word::paper::Keep::Open) && container_depth == 0 => {
+                keep_open = true;
+                keep_used = true;
+                container_depth += 1;
+                out.push_str("\n#keep[\n");
+            }
+            _ if keep == Some(word::paper::Keep::Close) && keep_open => {
+                keep_open = false;
+                container_depth = container_depth.saturating_sub(1);
+                out.push_str("\n]\n\n");
+            }
+            // Every other raw/inline HTML token — plus math and
+            // task markers — is dropped rather than leaked as literal tags.
             _ => {}
         }
     }
@@ -1168,17 +1170,17 @@ mod tests {
         // rest of the paragraph or fail to compile.
         for value in ["A*B", "under_score", "**already bold**", "50% * 2"] {
             let typ = to_typst(&format!("Value: {}.", super::bold_answer(value)));
-            crate::render(&typ).unwrap_or_else(|e| panic!("`{value}` broke rendering: {e}"));
+            let rendered = crate::render(&typ);
+            assert!(rendered.is_ok(), "`{value}` broke rendering: {rendered:?}");
             // Typst strong is `*…*`; the run must open right where the
             // answer starts and close before the trailing period, with the
             // value's own sigils escaped inside rather than ending it early.
             let inner = typ
                 .strip_prefix("Value: *")
-                .and_then(|t| t.strip_suffix("*."))
-                .unwrap_or_else(|| panic!("`{value}` did not open one strong run: {typ}"));
+                .and_then(|t| t.strip_suffix("*."));
             assert!(
-                !inner.is_empty() && !inner.contains("*."),
-                "`{value}` closed its strong run early: {typ}"
+                inner.is_some_and(|inner| !inner.is_empty() && !inner.contains("*.")),
+                "`{value}` is not one strong run: {typ}"
             );
         }
     }
@@ -1309,6 +1311,29 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_reference_points_at_its_first_note() {
+        let out = to_typst("One[^a] and two[^a].\n\n[^a]: Record.\n");
+        assert_eq!(out.matches("#footnote[Record.]").count(), 1, "{out}");
+        assert!(out.contains("two#footnote(<navigator-note-1>)"), "{out}");
+    }
+
+    #[test]
+    fn a_reference_in_another_case_than_its_definition_prints_as_written() {
+        let out = to_typst("See the record.[^Note]\n\n[^note]: Record.\n");
+        assert!(out.contains("\\[^Note\\]"), "{out}");
+    }
+
+    #[test]
+    fn a_california_paragraph_indents_its_first_line_and_a_list_does_not() {
+        let out = convert_to_typst("Opening words.\n\n- Item\n", true, true, None);
+        let points = f64::from(word::paper::CALIFORNIA_FIRST_LINE_TWIPS) / 20.0;
+        let indented =
+            format!("#par(first-line-indent: (amount: {points}pt, all: true))[Opening words.]");
+        assert!(out.contains(&indented), "{out}");
+        assert_eq!(out.matches("#par(").count(), 1, "{out}");
+    }
+
+    #[test]
     fn an_undefined_footnote_reference_stays_literal() {
         let out = to_typst("See the record.[^missing]");
         assert!(out.contains("\\[^missing\\]") && !out.contains("#footnote"));
@@ -1414,5 +1439,25 @@ mod tests {
             "<!-- table-of-authorities -->\n\nSee [`Example`](https://example.com \"authority\").\n",
         );
         assert!(cited.contains("#raw("), "{cited}");
+    }
+
+    #[test]
+    fn rules_unknown_notes_code_citations_and_an_open_keep_group_all_render() {
+        let rule = to_typst("Before.\n\n---\n\nAfter.\n");
+        assert!(rule.contains("#line(length: 100%)"), "{rule}");
+        let unknown = to_typst("An unknown[^missing] reference.\n");
+        assert!(unknown.contains("missing"), "{unknown}");
+        assert!(!unknown.contains("#footnote"), "{unknown}");
+        let cited = to_typst(&format!(
+            "<!-- table-of-authorities -->\n\n[`Cruller` v. Prine](https://example.com \"{}\")\n",
+            super::AUTHORITY_LINK_TITLE
+        ));
+        assert!(
+            cited.contains("#metadata(\"Cruller v. Prine\") <navigator-authority>"),
+            "{cited}"
+        );
+        let open = to_typst("<!-- keep -->\n\nKept together.\n");
+        assert!(open.contains("#keep["), "{open}");
+        crate::render(&open).unwrap();
     }
 }

@@ -346,8 +346,44 @@ fn render_with_options_and_assets(
     options: &RenderOptions,
     assets: &[(&str, &[u8])],
 ) -> Result<Vec<u8>, PdfError> {
+    let doc = compile(source, assets)?;
+    let timestamp = options.creation_timestamp;
+    // A clock field Typst cannot hold becomes one no calendar has, so the refusal below covers it.
+    let [month, day, hour, minute, second] = [
+        timestamp.month(),
+        timestamp.day(),
+        timestamp.hour(),
+        timestamp.minute(),
+        timestamp.second(),
+    ]
+    .map(|value| u8::try_from(value).unwrap_or(u8::MAX));
+    let datetime = typst::foundations::Datetime::from_ymd_hms(
+        timestamp.year(),
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    );
+    let Some(datetime) = datetime else {
+        return Err(PdfError::Export(
+            "creation timestamp cannot be represented by Typst".into(),
+        ));
+    };
+    let timestamp = Some(typst_pdf::Timestamp::new_utc(datetime));
+    let pdf_options = typst_pdf::PdfOptions {
+        timestamp,
+        ..Default::default()
+    };
+    export(&doc, &pdf_options)
+}
+
+/// Lay out Typst `source` with the firm's fonts and marks at hand.
+fn compile(
+    source: &str,
+    assets: &[(&str, &[u8])],
+) -> Result<typst_layout::PagedDocument, PdfError> {
     use typst_as_lib::TypstEngine;
-    use typst_layout::PagedDocument;
 
     // Prepend the font set-rule so the firm stack is the default family
     // for whatever `source` renders. The embedded Noto Serif masters are
@@ -382,40 +418,18 @@ fn render_with_options_and_assets(
         .search_fonts_with(font_search_options())
         .build();
 
-    let doc: PagedDocument = engine
+    engine
         .compile()
         .output
-        .map_err(|diags| PdfError::Compile(format_diagnostics(&diags)))?;
+        .map_err(|diags| PdfError::Compile(format_diagnostics(&diags)))
+}
 
-    let timestamp = options.creation_timestamp;
-    // A clock field Typst cannot hold becomes one no calendar has, so the refusal below covers it.
-    let [month, day, hour, minute, second] = [
-        timestamp.month(),
-        timestamp.day(),
-        timestamp.hour(),
-        timestamp.minute(),
-        timestamp.second(),
-    ]
-    .map(|value| u8::try_from(value).unwrap_or(u8::MAX));
-    let datetime = typst::foundations::Datetime::from_ymd_hms(
-        timestamp.year(),
-        month,
-        day,
-        hour,
-        minute,
-        second,
-    );
-    let Some(datetime) = datetime else {
-        return Err(PdfError::Export(
-            "creation timestamp cannot be represented by Typst".into(),
-        ));
-    };
-    let timestamp = Some(typst_pdf::Timestamp::new_utc(datetime));
-    let pdf_options = typst_pdf::PdfOptions {
-        timestamp,
-        ..Default::default()
-    };
-    typst_pdf::pdf(&doc, &pdf_options).map_err(|diags| PdfError::Export(format_diagnostics(&diags)))
+/// Write a laid-out document as PDF bytes.
+fn export(
+    doc: &typst_layout::PagedDocument,
+    options: &typst_pdf::PdfOptions,
+) -> Result<Vec<u8>, PdfError> {
+    typst_pdf::pdf(doc, options).map_err(|diags| PdfError::Export(format_diagnostics(&diags)))
 }
 
 /// Render a Typst document where one passage has been wrapped in the
@@ -658,5 +672,18 @@ mod tests {
         let pdf = render_with_redactions(template, "John Doe", RedactionStyle::Block)
             .expect("render with redactions");
         assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    /// A standard the laid-out document cannot meet is an export refusal.
+    #[test]
+    fn a_document_the_pdf_standard_refuses_names_the_export() {
+        let untitled = super::compile("Body.", &[]).unwrap();
+        let options = typst_pdf::PdfOptions {
+            standards: typst_pdf::PdfStandards::new(&[typst_pdf::PdfStandard::Ua_1]).unwrap(),
+            ..Default::default()
+        };
+        let error = super::export(&untitled, &options).unwrap_err();
+        assert!(matches!(error, PdfError::Export(_)), "{error}");
+        assert!(super::export(&untitled, &typst_pdf::PdfOptions::default()).is_ok());
     }
 }

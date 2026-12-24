@@ -587,12 +587,11 @@ fn reconcile_wif_condition(
             .strip_prefix("assertion.repository=='")
             .and_then(|value| value.split_once("'&&"))
             .map(|(repo, _)| repo);
-        if let Some(repo) = covered_repo {
-            if repo.split_once('/').map(|(owner, _)| owner) == Some(repository_owner)
+        if covered_repo.is_some_and(|repo| {
+            repo.split_once('/').map(|(owner, _)| owner) == Some(repository_owner)
                 && normalized == main_clause(repo)
-            {
-                continue;
-            }
+        }) {
+            continue;
         }
         return refuse_wif_condition("provider condition contains an unknown or uncovered grant");
     }
@@ -1001,10 +1000,9 @@ pub(super) fn upsert_member(policy: &mut Value, role: &str, member: &str) {
     if !policy.is_object() {
         *policy = json!({});
     }
-    let Some(obj) = policy.as_object_mut() else {
-        return;
-    };
-    let bindings = obj
+    let bindings = policy
+        .as_object_mut()
+        .expect("invariant: a policy that is not an object was replaced above")
         .entry("bindings".to_string())
         .or_insert_with(|| json!([]));
     let Some(arr) = bindings.as_array_mut() else {

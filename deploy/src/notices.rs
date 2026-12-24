@@ -820,13 +820,32 @@ source = "git+https://example.invalid/repo"
         let house = DEFAULT_BRANDING.firm.legal_entity;
         let paragraph = out
             .split("\n\n")
-            .find(|paragraph| paragraph.starts_with(&format!("{house} brands.")))
-            .unwrap_or_else(|| panic!("no paragraph for {house}: {out}"));
+            .find(|paragraph| paragraph.starts_with(&format!("{house} brands.")));
+        assert!(paragraph.is_some(), "no paragraph for {house}: {out}");
+        let paragraph = paragraph.unwrap_or_default();
         let flat = paragraph.replace('\n', " ");
         assert!(flat.contains("these names: "), "{flat}");
         assert!(flat.contains("Vesta Estate Planning"), "{flat}");
         assert!(flat.contains("NEON LAW is addressed in NOTICE."), "{flat}");
         assert!(!flat.contains("Permission must come from"), "{flat}");
+    }
+
+    /// Cargo's own home comes first, then the default one under `HOME`; a machine with neither has no sources.
+    #[test]
+    fn registry_sources_come_from_cargo_home_then_home() {
+        let _restore = crate::test_env::RestoreEnv::of(["CARGO_HOME", "HOME"]);
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own/registry/src/index-own");
+        let default = dir.path().join("home/.cargo/registry/src/index-default");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&default).unwrap();
+        std::env::set_var("CARGO_HOME", dir.path().join("own"));
+        std::env::set_var("HOME", dir.path().join("home"));
+        assert_eq!(registry_src_roots(), [own]);
+        std::env::remove_var("CARGO_HOME");
+        assert_eq!(registry_src_roots(), [default]);
+        std::env::remove_var("HOME");
+        assert!(registry_src_roots().is_empty());
     }
 
     /// Generated paragraphs wrap like the hand-written ones, so the file keeps
@@ -836,11 +855,8 @@ source = "git+https://example.invalid/repo"
         let out = render(&collect(&[], &[]));
         let header = out.split("----").next().unwrap_or_default();
         for line in header.lines() {
-            assert!(
-                line.chars().count() <= WRAP_WIDTH,
-                "{} columns: {line}",
-                line.chars().count()
-            );
+            let columns = line.chars().count();
+            assert!(columns <= WRAP_WIDTH, "{columns} columns: {line}");
         }
         assert_eq!(wrap(""), "");
         assert_eq!(wrap("one  two"), "one two");

@@ -362,10 +362,8 @@ pub async fn ensure_bucket(
         },
         retention_policy: None,
     };
-    let body_json = serde_json::to_value(&body).map_err(|source| SetupError::Json {
-        what: "create bucket request body",
-        source,
-    })?;
+    let body_json =
+        serde_json::to_value(&body).expect("invariant: a struct of strings and flags serializes");
     let resp = client
         .post_json(
             GcpService::Storage,
@@ -559,10 +557,8 @@ async fn create_locked_bucket(
             retention_period: lane.retention_seconds().to_string(),
         }),
     };
-    let body_json = serde_json::to_value(&body).map_err(|source| SetupError::Json {
-        what: "create locked archive bucket request body",
-        source,
-    })?;
+    let body_json =
+        serde_json::to_value(&body).expect("invariant: a struct of strings and flags serializes");
     let resp = client
         .post_json(
             GcpService::Storage,
@@ -2193,13 +2189,9 @@ mod tests {
             })
         };
         let locked = || json!({"retentionPolicy": {"isLocked": true}});
-        let operation = |error: super::SetupError| match error {
-            super::SetupError::BadStatus {
-                operation, status, ..
-            } => format!("{operation} ({status})"),
-            super::SetupError::AmbiguousLiveState { detail, .. } => detail,
-            super::SetupError::Malformed(detail) => detail.to_owned(),
-            other => format!("other: {other}"),
+        let operation = |error: super::SetupError| match error.refused() {
+            Some((operation, status)) => format!("{operation} ({status})"),
+            None => error.to_string(),
         };
 
         let refused =
@@ -2230,12 +2222,13 @@ mod tests {
         public["iamConfiguration"]["publicAccessPrevention"] = json!("inherited");
         let refused = locked_archive_refusal(409, None, 200, (200, public), (200, locked())).await;
         assert!(operation(refused)
-            .starts_with("public access prevention is Some(String(\"inherited\"))"),);
+            .contains(" refused: public access prevention is Some(String(\"inherited\"))"));
         let mut fine_grained = verified();
         fine_grained["iamConfiguration"]["uniformBucketLevelAccess"]["enabled"] = json!(false);
         let refused =
             locked_archive_refusal(409, None, 200, (200, fine_grained), (200, locked())).await;
-        assert!(operation(refused).starts_with("uniform bucket-level access is Some(Bool(false))"));
+        assert!(operation(refused)
+            .contains(" refused: uniform bucket-level access is Some(Bool(false))"));
         let refused =
             locked_archive_refusal(409, None, 200, (200, verified()), (412, json!({}))).await;
         assert_eq!(
@@ -2252,7 +2245,8 @@ mod tests {
         .await;
         assert_eq!(
             operation(refused),
-            "lock retention policy response does not report the policy as locked"
+            "malformed GCP response: \
+             lock retention policy response does not report the policy as locked"
         );
     }
 

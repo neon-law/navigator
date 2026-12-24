@@ -237,10 +237,8 @@ pub async fn read(
         None => (None, None),
     };
     let lines = invoice_lines(pg, project, &claim, rate).await?;
-    let minutes = claim
-        .work
-        .attorney_minutes
-        .or_else(|| (!lines.is_empty()).then(|| lines.iter().map(|line| line.minutes).sum()));
+    let recorded = lines.iter().map(|line| line.minutes).reduce(|a, b| a + b);
+    let minutes = claim.work.attorney_minutes.or(recorded);
     let total = match (rate, fixed) {
         (Some(rate), _) => {
             minutes.map(|minutes| crate::time_entries::entry_amount_cents(minutes, rate))

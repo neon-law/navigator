@@ -342,6 +342,8 @@ mod tests {
             assert!(matches!(broke, Step::Done(message) if message == OUT_OF_CREDIT));
             let unopened = metered(Payer::Client(None)).next_step(&ask, &[]).await;
             assert!(matches!(unopened, Ok(Step::Done(message)) if message == OUT_OF_CREDIT));
+            let no_ledger = metered(Payer::Client(None)).reserve(1).await.unwrap();
+            assert!(no_ledger.is_none());
             let answered = metered(Payer::Firm(person)).next_step(&ask, &[]).await;
             assert!(matches!(answered, Ok(Step::Call(_))));
 
@@ -372,6 +374,11 @@ mod tests {
                 store::test_support::restore_table(&pg, table).await;
                 assert!(unsettled.is_err());
             }
+            // The unpriced model would answer, so only the missing rate withholds it.
+            assert!(matches!(
+                Unpriced.next_step(&ask, &[]).await,
+                Ok(Step::Done(_))
+            ));
             let unpriced = MeteredRouter::new(&Unpriced, &db, &pg, client, firm, "")
                 .next_step(&ask, &[])
                 .await;
@@ -382,6 +389,7 @@ mod tests {
             let invented =
                 crate::agent_router::RoutedCall::named("invented", serde_json::json!({}));
             meter.record(&Step::Call(invented), TokenUsage::default(), 0);
+            meter.record(&Step::Done("Answered.".into()), TokenUsage::default(), 0);
             let totals = meter.totals.lock().unwrap();
             assert_eq!(totals.tools.iter().collect::<Vec<_>>(), ["unknown"]);
         })

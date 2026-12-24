@@ -168,12 +168,20 @@ async fn page_context() -> Result<(LeadCaptureContext, Vec<ChromeNavLink>), Serv
 pub fn WebsiteEntry(site: Arc<Website>, page: Page, phone: String, consent: String) -> Element {
     let context = use_server_future(page_context)?;
     let context = context.read();
-    let Some(Ok((lead, utility))) = context.as_ref() else {
-        return rsx! {};
-    };
-    rsx! {
+    entry(context.as_ref(), site, page, phone, consent)
+}
+
+/// The page once its request context is known; nothing without one.
+fn entry(
+    context: Option<&Result<(LeadCaptureContext, Vec<ChromeNavLink>), ServerFnError>>,
+    site: Arc<Website>,
+    page: Page,
+    phone: String,
+    consent: String,
+) -> Element {
+    context.and_then(|context| context.as_ref().ok()).map_or_else(|| rsx! {}, |(lead, utility)| rsx! {
         WebsitePage { site, page, phone, consent, lead: lead.clone(), utility: utility.clone() }
-    }
+    })
 }
 
 #[component]
@@ -828,10 +836,7 @@ mod tests {
         assert!(grid.contains("Example Client"));
     }
 
-    /// The menu links each home-page section by its own address, as the static site does: no `#` in the address
-    /// bar. Contact scrolls to the home page's contact section; Contact Us is the contact page.
-    #[test]
-    fn the_menu_links_sections_by_address_without_a_hash() {
+    fn published_website() -> Arc<Website> {
         #[derive(Deserialize)]
         struct Catalog {
             website: Website,
@@ -839,10 +844,17 @@ mod tests {
         let Catalog { website } =
             serde_yaml::from_str(include_str!("../../neon/locales/en/guieb-shook/home.yaml"))
                 .unwrap();
+        Arc::new(website)
+    }
+
+    /// The menu links each home-page section by its own address, as the static site does: no `#` in the address
+    /// bar. Contact scrolls to the home page's contact section; Contact Us is the contact page.
+    #[test]
+    fn the_menu_links_sections_by_address_without_a_hash() {
         let mut dom = VirtualDom::new_with_props(
             Header,
             HeaderProps {
-                site: Arc::new(website),
+                site: published_website(),
                 home: true,
                 utility: Vec::new(),
             },
@@ -875,6 +887,18 @@ mod tests {
             !html.contains("<button class=\"nav-menu-toggle\""),
             "{html}"
         );
+    }
+
+    /// A page waits for its request's lead context; without one it renders nothing.
+    #[test]
+    fn a_page_without_its_request_context_renders_nothing() {
+        let website = published_website();
+        let refused = Err(ServerFnError::new("unreachable"));
+        for context in [None, Some(&refused)] {
+            let site = website.clone();
+            let page = entry(context, site, Page::Story, String::new(), String::new());
+            assert_eq!(dioxus_ssr::render_element(page), "");
+        }
     }
 
     /// The gallery reads the published testimonials of the firm that owns the Brand, and shows nothing without one.
@@ -913,6 +937,14 @@ mod tests {
             let cards = firm_testimonials().await.unwrap();
             assert_eq!(cards.len(), 1);
             assert_eq!(cards[0].quote, "Synthetic quote");
+            let mut page = VirtualDom::new(
+                || rsx! { FirmTestimonials { previous: "Previous", next: "Next" } },
+            );
+            page.provide_root_context(db);
+            page.rebuild_in_place();
+            page.wait_for_suspense().await;
+            let html = dioxus_ssr::render(&page);
+            assert!(html.contains("Synthetic quote"), "{html}");
         })
         .await;
         let mut empty = VirtualDom::new(|| {

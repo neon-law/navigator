@@ -12,6 +12,7 @@ use crate::site::{Ran, Site};
 
 const FIRM: &str = "0192f0a0-0000-7000-8000-000000000003";
 const CLAIM: &str = "0192f0a0-0000-7000-8000-000000000004";
+const GROUP_SHARE: &str = "0192f0a0-0000-7000-8000-000000000004=4000";
 
 /// Run `navigator` in `dir` with its home, session file, and render caches
 /// all below `dir`, and `env` applied last.
@@ -200,6 +201,31 @@ async fn legal_plan_verbs_call_the_firm_and_project_doors() {
 }
 
 #[tokio::test]
+async fn billable_missing_terms_lists_only_the_matters_still_to_verify() {
+    let site = Site::start().await;
+    let billable = format!("/app/api/firms/{FIRM}/legal-plan-billable");
+    let matter = |code: &str, status: &str| json!({ "code": code, "status": status });
+    let plan = |matters: Vec<Value>| json!({ "plans": { "Sample Plan": { "matters": matters } } });
+    let (ready, open) = (
+        matter("matter-a", "ready_to_claim"),
+        matter("matter-b", "missing_terms"),
+    );
+    let report = plan(vec![ready, open.clone()]);
+    site.answer("GET", &billable, 200, report).await;
+    let args = [
+        "legal-plans",
+        "--firm",
+        FIRM,
+        "billable",
+        "--missing-terms",
+        "--json",
+    ];
+    let ran = site.navigator(&args).await;
+    let shown: Value = serde_json::from_str(ran.succeeded()).unwrap();
+    assert_eq!(shown, plan(vec![open]));
+}
+
+#[tokio::test]
 async fn filing_review_prints_each_carriers_unfiled_claims() {
     let site = Site::start().await;
     let collections = format!("/app/api/firms/{FIRM}/legal-plan-collections");
@@ -329,6 +355,21 @@ async fn claim_verbs_post_one_lawyer_confirmed_event_each() {
                 "4000",
             ],
             amount("approval", "sample-decision"),
+        ),
+        (
+            vec![
+                "group",
+                "--provider-reference",
+                "sample-group",
+                "--claimed-cents",
+                "4000",
+                "--allocation",
+                GROUP_SHARE,
+            ],
+            json!({
+                "type": "group_submission", "provider_reference": "sample-group",
+                "claimed_cents": 4000, "allocations": { CLAIM: 4000 },
+            }),
         ),
         (
             vec!["deny", "--reference", "sample-decision"],
@@ -1483,4 +1524,84 @@ async fn project_rename_updates_the_matching_manifest_only_after_the_site_accept
         original.replace("name: sample", "name: revised-sample")
     );
     site.server.verify().await;
+}
+
+/// The deployment's own mark frames the letter. One that is not an image
+/// stops the render, and a preview opens only what rendered.
+#[tokio::test]
+async fn the_deployments_letterhead_frames_a_preview_or_stops_it() {
+    use wiremock::{matchers::path, Mock, ResponseTemplate};
+    let dir = letter_in_project();
+    let server = letterhead_door(&json!({
+        "brand_key": "vesta", "wordmark": "Sample Estate Planning", "mark": "logo",
+        "logo_object_key": "brands/vesta/mark.png",
+    }))
+    .await;
+    let mark = pdf::firm_logo_png();
+    for bytes in [mark.to_vec(), mark[..64].to_vec()] {
+        Mock::given(path("/assets/brands/vesta/mark.png"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+    }
+    let opened = dir.path().join("opened");
+    for opener in ["open", "xdg-open"] {
+        let script = format!("#!/bin/sh\necho \"$@\" > '{}'\n", opened.display());
+        std::fs::write(dir.path().join(opener), script).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(dir.path().join(opener), mode).unwrap();
+    }
+    std::fs::write(dir.path().join("answers.yaml"), "amount: $1\n").unwrap();
+    let args = ["notation", "preview", "demand.md", "--out", "demand.pdf"];
+    let args = [&args[..], &["--answers-file", "answers.yaml"]].concat();
+    let (uri, bin) = (server.uri(), dir.path().display().to_string());
+    let env = [(DOOR, uri.as_str()), ("PATH", bin.as_str())];
+    let ran = navigator_in(dir.path(), &args, &env).await;
+    ran.succeeded();
+    for _ in 0..200 {
+        if opened.is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let shown = std::fs::read_to_string(&opened).unwrap();
+    assert!(shown.contains("demand.pdf"), "{shown}");
+    let ran = navigator_in(dir.path(), &args, &env).await;
+    ran.refused(2, "render failed");
+}
+
+/// A pleading previews with the service recorded on the document it names, and
+/// stops where that document has no committed Pointer.
+#[tokio::test]
+async fn a_pleading_preview_carries_its_certificate_of_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = include_str!("../fixtures/synthetic_washington_matter/navigator.yaml");
+    std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+    let notice = "---\nkind: pleading\ntitle: Notice\njurisdiction: WA\ncaption_title: NOTICE OF APPEARANCE\n\
+                  served_document: blobs/pleadings/motion.pdf\nrespondent_type: person\nconfidential: false\n---\n\n\
+                  # NOTICE\n\n## 1. Appearance\n\nCounsel appears.\n";
+    std::fs::write(dir.path().join("notice.md"), notice).unwrap();
+    let pointer = dir.path().join("blobs/pleadings/motion.pdf.yaml");
+    std::fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+    let served = format!(
+        "kind: pleading\nvisibility: internal\ncurrent_version:\n  version: 1\n  \
+         created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 1\n  \
+         asset_id: 00000000-0000-0000-0000-000000000001\nservice:\n- recipient: Example Counsel\n  \
+         counsel_for: Petitioner\n  method: mail\n  served_on: 2026-03-05\n  \
+         address: 200 Sample Street, Sampleton\n  declarant: Pat Sample\n",
+        "a".repeat(64)
+    );
+    std::fs::write(&pointer, served).unwrap();
+    let args = ["notation", "preview", "notice.md", "--no-open", "--out"];
+    let args = [&args[..], &["notice.pdf"]].concat();
+    let env = [(DOOR, "http://127.0.0.1:1")];
+    navigator_in(dir.path(), &args, &env).await.succeeded();
+    let printed =
+        pdf_extract::extract_text_from_mem(&std::fs::read(dir.path().join("notice.pdf")).unwrap())
+            .unwrap();
+    assert!(printed.contains("Example Counsel"), "{printed}");
+    std::fs::remove_file(pointer).unwrap();
+    let ran = navigator_in(dir.path(), &args, &env).await;
+    ran.refused(2, "names no committed pointer");
 }

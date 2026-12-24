@@ -151,10 +151,10 @@ mod tests {
             "light time {tau} s vs closed form {expected_tau} s"
         );
         let distance = norm(solution.geometric_km);
+        let expected = C_KM_S * expected_tau;
         assert!(
-            (distance - C_KM_S * expected_tau).abs() <= 1e-6,
-            "geometric distance {distance} vs c·τ {}",
-            C_KM_S * expected_tau
+            (distance - expected).abs() <= 1e-6,
+            "geometric distance {distance} vs c·τ {expected}"
         );
     }
 

@@ -454,6 +454,10 @@ mod tests {
         );
         let runtime = dbos::DBOS::new(config);
         let work = register(&runtime, db.clone()).unwrap();
+        assert!(
+            register(&runtime, db.clone()).is_err(),
+            "one workflow holds the name"
+        );
         runtime.launch().await.unwrap();
         work.start_queue().await.unwrap();
         let unmounted = mounted_api(db).await;

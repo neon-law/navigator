@@ -367,6 +367,11 @@ printf '{"streams":[{"time_base":"1/24000","duration_ts":%s}]}' "$frames""#,
             .to_string()
             .contains("installed voice"));
         tool(temp.path(), "say", "exit 0");
+        tool(temp.path(), "ffprobe", "exit 1");
+        assert!(export(&input, "Synthetic Voice", &output, temp.path())
+            .unwrap_err()
+            .to_string()
+            .contains("FFprobe could not read"));
         tool(
             temp.path(),
             "ffprobe",

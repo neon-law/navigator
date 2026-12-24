@@ -129,6 +129,36 @@ mod tests {
                 )
                 .mount(&server)
                 .await;
+            let mut governed = cloud::forgejo_governance::Policy::repository();
+            governed["private"] = true.into();
+            let required = cloud::forgejo_governance::Policy::new("ci").unwrap();
+            let ready = serde_json::json!({
+                "number": 8, "state": "open", "merged": false, "draft": false,
+                "title": "Synthetic change", "base": {"ref": "main"}, "head": {"sha": "example-head"},
+            });
+            for (at, answer) in [
+                ("", governed),
+                ("/branch_protections", serde_json::json!([required.branch()])),
+                ("/branch_protections/main", required.branch()),
+                ("/pulls/8", ready),
+                ("/pulls/8/reviews", serde_json::json!([])),
+                ("/commits/example-head/status", serde_json::json!({"statuses": []})),
+            ] {
+                let answer = ResponseTemplate::new(200)
+                    .insert_header("x-total-count", "0")
+                    .set_body_json(answer);
+                Mock::given(method("GET"))
+                    .and(path(format!("/api/v1/repos/example/governed{at}")))
+                    .respond_with(answer)
+                    .mount(&server)
+                    .await;
+            }
+            Mock::given(method("POST"))
+                .and(path("/api/v1/repos/example/governed/pulls/8/merge"))
+                .respond_with(ResponseTemplate::new(201))
+                .expect(1)
+                .mount(&server)
+                .await;
             server
         });
         let bin = tempfile::tempdir().unwrap();
@@ -141,12 +171,14 @@ mod tests {
 
         let drift = super::run(&root, "example/sample", "ci", true, None);
         let schedule = super::run(&root, "example/sample", "ci", true, Some(7));
+        let accepted = super::run(&root, "example/governed", "ci", false, Some(8));
         let open = super::scheduler::run(&root, "example/sample", "ci");
         let unknown = super::scheduler::run(&root, "example/absent", "ci");
         drop(previous);
 
         drift.expect("a dry run only reads");
         assert!(schedule.is_err(), "the merge request was never accepted");
+        accepted.expect("a ready pull request under the policy is scheduled");
         open.expect("a draft is skipped, not actionable");
         assert!(unknown.is_err(), "an unreadable repository is refused");
         let requests = server_runtime

@@ -3697,6 +3697,7 @@ pub trait AttorneyCalendars: Send + Sync {
 pub struct GoogleAttorneyCalendars {
     service_account: String,
     base_url: String,
+    identity: crate::delegation::Endpoints,
 }
 
 impl GoogleAttorneyCalendars {
@@ -3713,6 +3714,7 @@ impl GoogleAttorneyCalendars {
         Ok(Self {
             service_account,
             base_url: CALENDAR_BASE_URL.to_owned(),
+            identity: crate::delegation::Endpoints::google(),
         })
     }
 
@@ -3722,7 +3724,7 @@ impl GoogleAttorneyCalendars {
             delegated_user: attorney_email.to_string(),
         };
         let source = delegation
-            .token_source(&[scope])
+            .token_source_at(&[scope], &self.identity)
             .await
             .map_err(|_| CalendarError::Authentication)?;
         let raw = source
@@ -4144,7 +4146,7 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use wiremock::matchers::{body_json, body_partial_json, method, path, query_param};
+    use wiremock::matchers::{body_json, body_partial_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
@@ -6020,10 +6022,7 @@ mod tests {
 
     fn put_env_back(saved: Vec<(String, Option<String>)>) {
         for (key, value) in saved {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
+            crate::test_http::restore_env(&key, value);
         }
     }
 
@@ -6466,13 +6465,9 @@ mod tests {
             Err(CalendarError::Api { status: 403, .. })
         ));
         for refused in [foreign.as_str(), unmarked.as_str(), "owner@calendar.test"] {
-            assert!(
-                matches!(
-                    google.verify_booking_calendar(refused).await,
-                    Err(CalendarError::UnverifiedCalendarMetadata)
-                ),
-                "{refused}"
-            );
+            let error = google.verify_booking_calendar(refused).await.unwrap_err();
+            let unverified = CalendarError::UnverifiedCalendarMetadata;
+            assert_eq!(error.to_string(), unverified.to_string(), "{refused}");
         }
     }
 
@@ -7013,6 +7008,163 @@ mod tests {
         let named = named.unwrap();
         assert_eq!(named.delegated_user, "lawyer@example.test");
         assert_eq!(named.namespace, Some("staging"));
+    }
+
+    #[tokio::test]
+    async fn only_a_complete_configuration_selects_a_calendar_namespace() {
+        use crate::test_http::lookup;
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let [owner_key, account_key] = super::CALENDAR_CONFIGURATION_KEYS;
+        let owner = (owner_key, "owner@example.test");
+        let account = "example-calendar@example-project.iam.gserviceaccount.com";
+        let account = (account_key, account);
+        let simulated = ("NAVIGATOR_SIMULATED_MATTERS", "true");
+        let partial = GoogleCalendar::from_lookup(lookup(&[owner])).await;
+        let production = GoogleCalendar::from_lookup(lookup(&[owner, account])).await;
+        let staging = GoogleCalendar::from_lookup(lookup(&[owner, account, simulated])).await;
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        let missing = partial.err().unwrap().to_string();
+        assert!(missing.contains(account_key) && !missing.contains(owner_key));
+        assert_eq!(production.unwrap().namespace, Some("production"));
+        assert_eq!(staging.unwrap().namespace, Some("staging"));
+    }
+
+    /// An event the calendar does not hold cannot be edited, and an answer that is not an event has its own
+    /// fingerprint.
+    #[test]
+    fn only_a_held_event_is_edited_and_an_absent_one_is_not_mistaken_for_empty() {
+        let calendar = FakeCalendar::default();
+        let start = super::EventStart::Date(chrono::NaiveDate::from_ymd_opt(2026, 11, 3).unwrap());
+        calendar.edit_event("cal", "missing", start, Some("Moved"));
+        assert!(calendar.state.lock().unwrap().touched.is_empty());
+        calendar.put_event("primary", "held", event());
+        calendar.edit_event("primary", "held", start, Some("Moved"));
+        let held = || calendar.state.lock().unwrap().events["primary"]["held"].clone();
+        assert_eq!(held().summary, "Moved");
+        assert!(matches!(held().timing, super::EventTiming::AllDay(_)));
+        let at = event().start;
+        calendar.edit_event("primary", "held", super::EventStart::Time(at), None);
+        assert_eq!((held().summary.as_str(), held().start), ("Moved", at));
+        assert!(matches!(held().timing, super::EventTiming::Due));
+        let absent = super::event_fingerprint(&serde_json::Value::Null);
+        assert_ne!(absent, super::event_fingerprint(&serde_json::json!({})));
+    }
+
+    /// Attorney calendars whose delegated identity and API both live on `server`.
+    async fn attorney_calendars(server: &MockServer) -> super::GoogleAttorneyCalendars {
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path_regex(":signJwt$"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"signedJwt": "synthetic-assertion"})),
+            )
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "synthetic-delegated", "expires_in": 3600
+            })))
+            .mount(server)
+            .await;
+        super::GoogleAttorneyCalendars {
+            service_account: "example-calendar@example-project.iam.gserviceaccount.com".into(),
+            base_url: server.uri(),
+            identity: crate::delegation::Endpoints {
+                iam_credentials: server.uri(),
+                oauth_token: format!("{}/token", server.uri()),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delegated_attorney_read_asks_for_the_named_calendars_only() {
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let start = DateTime::parse_from_rfc3339("2026-11-01T15:00:00Z").unwrap();
+        let end = DateTime::parse_from_rfc3339("2026-11-01T16:00:00Z").unwrap();
+        let member = "lawyer@example.test";
+        let server = MockServer::start().await;
+        let calendars = attorney_calendars(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/freeBusy"))
+            .and(header("authorization", "Bearer synthetic-delegated"))
+            .and(body_partial_json(
+                serde_json::json!({"items": [{"id": "cal"}]}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "calendars": {"cal": {"busy": [
+                    {"start": "2026-11-01T15:10:00Z", "end": "2026-11-01T15:20:00Z"}
+                ]}}
+            })))
+            .mount(&server)
+            .await;
+        let event = |id: &str| {
+            serde_json::json!({
+                "id": id, "summary": "Hearing",
+                "start": {"dateTime": "2026-11-01T15:00:00Z"},
+                "end": {"dateTime": "2026-11-01T15:30:00Z"}
+            })
+        };
+        Mock::given(method("GET"))
+            .and(path("/calendars/cal/events"))
+            .and(query_param("pageToken", "second"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"items": [event("two")]})),
+            )
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/calendars/cal/events"))
+            .and(header("authorization", "Bearer synthetic-delegated"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "items": [event("one")], "nextPageToken": "second",
+                "defaultReminders": [{"method": "popup", "minutes": 10}]
+            })))
+            .mount(&server)
+            .await;
+        let windows = calendars
+            .free_busy(member, &["cal".into()], start, end)
+            .await
+            .unwrap();
+        assert_eq!((windows[0].busy.len(), windows[0].gap), (1, None));
+        let read = calendars.events(member, "cal", start, end).await.unwrap();
+        assert!(
+            matches!(&read, super::EventRead::Events(events) if events.len() == 2),
+            "{read:?}"
+        );
+    }
+
+    /// What Google refuses is a gap in the picture. What it fails to answer is an error.
+    #[tokio::test]
+    async fn a_refused_attorney_read_is_a_gap_and_a_failed_one_an_error() {
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let start = DateTime::parse_from_rfc3339("2026-11-01T15:00:00Z").unwrap();
+        let end = DateTime::parse_from_rfc3339("2026-11-01T16:00:00Z").unwrap();
+        let member = "lawyer@example.test";
+        for (status, gap) in [
+            (403, Some(super::CalendarGap::Scope)),
+            (404, Some(super::CalendarGap::Share)),
+            (500, None),
+        ] {
+            let server = MockServer::start().await;
+            let calendars = attorney_calendars(&server).await;
+            for route in ["/freeBusy", "/calendars/cal/events"] {
+                Mock::given(path(route))
+                    .respond_with(ResponseTemplate::new(status))
+                    .mount(&server)
+                    .await;
+            }
+            let events = calendars.events(member, "cal", start, end).await;
+            let busy = calendars
+                .free_busy(member, &["cal".into()], start, end)
+                .await;
+            let seen = events.ok().map(|read| format!("{read:?}"));
+            let expected = gap.map(|gap| format!("{:?}", super::EventRead::Gap(gap)));
+            assert_eq!(seen, expected, "{status}");
+            assert_eq!(busy.is_ok(), status == 403, "{status}");
+        }
     }
 
     #[tokio::test]

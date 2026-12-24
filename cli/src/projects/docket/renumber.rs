@@ -1410,6 +1410,9 @@ mod tests {
         // Outside its checkout the document is renamed and refiled on the site alone.
         let (server, login, c) =
             docket_site(document(json!("order.pdf"), json!(null)), json!([])).await;
+        let unnumbered =
+            json!({"entry_number": "II", "title": "Order", "document_asset_id": asset});
+        assert!(name_linked_document(&c, &unnumbered, root).await.is_err());
         let route = format!("/app/api/projects/{}/documents/{asset}", c.project_id);
         answer(&server, "PATCH", &route, 200, json!({"slug": target})).await;
         name_linked_document(&c, &row, root).await.unwrap();

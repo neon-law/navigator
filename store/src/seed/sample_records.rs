@@ -537,15 +537,13 @@ async fn discovery(
     for rog in OUTBOUND_INTERROGATORIES {
         let item =
             crate::cases::add_item(application_store, outbound.id, rog.number, rog.asked).await?;
-        if rog.answer.is_some() || rog.objections.is_some() {
-            crate::cases::answer_item(
-                application_store,
-                item.id,
-                rog.answer.unwrap_or_default(),
-                rog.objections,
-            )
-            .await?;
-        }
+        crate::cases::answer_item(
+            application_store,
+            item.id,
+            rog.answer.unwrap_or_default(),
+            rog.objections,
+        )
+        .await?;
     }
     let inbound = crate::cases::serve_discovery(
         application_store,
@@ -952,6 +950,37 @@ mod tests {
         (application_store, litigation, estate, divorce, blobs)
     }
 
+    /// A stage that carries another matter's source stops the seed and names the matter.
+    #[tokio::test]
+    async fn a_stage_holding_another_matters_source_is_refused() {
+        crate::test_support::with_postgres(async {
+            let store = ApplicationStore::uninitialized();
+            let (firm, _) =
+                crate::test_support::seed_firm_with_new_brand(&store, "sample-brand").await;
+            let project =
+                crate::test_support::seed_project_on_firm(&store, Some(firm), "Sample matter")
+                    .await;
+            let stage = tempfile::tempdir().unwrap();
+            let root = stage.path().join(&project.code);
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("navigator.yaml"), "project: another-matter\n").unwrap();
+            let storage: Arc<dyn cloud::StorageService> =
+                Arc::new(crate::test_support::MemoryStorage::default());
+            let id = Uuid::nil();
+            let get = |_: &str| Some(stage.path().display().to_string());
+            let error = seed(&store, &storage, &project, id, id, get)
+                .await
+                .unwrap_err();
+            let error = format!("{error:#}");
+            assert!(
+                error.contains(&format!("staged source for `{}`", project.code)),
+                "{error}"
+            );
+            assert!(error.contains("another-matter"), "{error}");
+        })
+        .await;
+    }
+
     /// Two passes over the sample matters write each row once: the litigation
     /// docket mirrors the case timeline, both interrogatory sets carry their
     /// items, the Deadlines and filings and Authorities are there, and the
@@ -1163,11 +1192,8 @@ mod tests {
             EntryKind::Trial,
             EntryKind::Subpoena,
         ] {
-            assert!(
-                docket.iter().any(|e| e.kind == kind.as_str()),
-                "the case history records a {}",
-                kind.as_str()
-            );
+            let kind = kind.as_str();
+            assert!(docket.iter().any(|e| e.kind == kind), "no {kind} on record");
         }
         let case = &crate::cases::for_project(application_store, divorce.id)
             .await

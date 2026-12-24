@@ -24,11 +24,7 @@ pub async fn run(host: Option<&str>, roots: &[PathBuf], apply: bool) -> ExitCode
             }
         }
     }
-    if successful {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    crate::commands::passed(successful)
 }
 
 async fn reconcile(host: Option<&str>, root: &Path, apply: bool) -> Result<Value> {
@@ -38,9 +34,9 @@ async fn reconcile(host: Option<&str>, root: &Path, apply: bool) -> Result<Value
     let declaration = project
         .esignature_retainer
         .ok_or_else(|| anyhow!("Declare project.esignature_retainer in navigator.yaml"))?;
-    let code = project
-        .project
-        .ok_or_else(|| anyhow!("navigator.yaml has no Project code"))?;
+    let code = project.project.expect(
+        "invariant: a manifest that declares project.esignature_retainer names its Project",
+    );
     let pointer_path =
         crate::document_sync::pointer_path_for_slug(root, Path::new(&declaration.signed_document));
     let pointer = crate::document_sync::read_pointer(&pointer_path)?

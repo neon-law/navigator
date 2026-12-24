@@ -247,33 +247,29 @@ pub(crate) async fn queue_new(
     application: &mut TrademarkApplication,
     desk: &Desk,
 ) -> Result<Vec<deadlines::Proposal>> {
-    let already = application
-        .filed
-        .as_ref()
-        .map(|filed| filed.proposed_deadlines.clone())
-        .unwrap_or_default();
-    let fresh: Vec<_> = deadlines::proposals(application)
+    let proposed = deadlines::proposals(application);
+    // Only a filed application has Deadlines to propose.
+    let Some(filed) = application.filed.as_mut() else {
+        return Ok(Vec::new());
+    };
+    let fresh: Vec<_> = proposed
         .into_iter()
-        .filter(|proposal| !already.contains(&proposal.replay_key))
+        .filter(|proposal| !filed.proposed_deadlines.contains(&proposal.replay_key))
         .collect();
     if fresh.is_empty() {
         return Ok(fresh);
     }
     desk.queue_deadlines(fresh.iter().map(deadlines::Proposal::submission).collect())
         .await?;
-    if let Some(filed) = application.filed.as_mut() {
-        filed
-            .proposed_deadlines
-            .extend(fresh.iter().map(|proposal| proposal.replay_key.clone()));
-    }
+    filed
+        .proposed_deadlines
+        .extend(fresh.iter().map(|proposal| proposal.replay_key.clone()));
     Ok(fresh)
 }
 
 /// Write an application file.
 pub(crate) fn write_application(path: &Path, application: &TrademarkApplication) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    crate::files::create_parent(path)?;
     std::fs::write(path, serde_yaml::to_string(application)?)
         .with_context(|| format!("write {}", path.display()))
 }
@@ -487,10 +483,11 @@ pub async fn file(
             .with_context(|| format!("{} is not a Trademark Application", path.display()))
     };
     let mut application = read()?;
-    let slug = path.file_stem().map_or_else(
-        || "application".into(),
-        |stem| stem.to_string_lossy().into_owned(),
-    );
+    let slug = path
+        .file_stem()
+        .expect("invariant: a file that was just read has a name")
+        .to_string_lossy()
+        .into_owned();
     let mut run = application.filing.clone().unwrap_or_default();
     if run.firm_fee_per_class.is_none() {
         run.firm_fee_per_class = firm_fee;
@@ -717,6 +714,24 @@ mod tests {
         std::env::set_var(super::TSDR_KEY_ENV, " ");
         let error = desk.tsdr("99000001").await.unwrap_err();
         assert!(error.to_string().contains(super::TSDR_KEY_ENV));
+        // A refusing local proxy stands between the desk and the USPTO.
+        for name in ["NO_PROXY", "no_proxy", "https_proxy"] {
+            std::env::remove_var(name);
+        }
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:1");
+        std::env::set_var(super::TSDR_KEY_ENV, "synthetic-key");
+        let error = desk.tsdr("99000001").await.unwrap_err();
+        assert_eq!(error.to_string(), "read the TSDR record");
+    }
+
+    #[tokio::test]
+    async fn an_application_not_yet_filed_proposes_no_deadline() {
+        let mut unfiled = application();
+        unfiled.filed = None;
+        let desk = super::Desk::new(Some("absent".into()), None);
+        let queued = super::queue_new(&mut unfiled, &desk).await.unwrap();
+        assert!(queued.is_empty());
+        assert!(unfiled.filed.is_none());
     }
 
     #[tokio::test]
@@ -1002,6 +1017,15 @@ classes:
             .unwrap_err();
         assert!(error.to_string().contains("ID Manual"), "{error:#}");
         id_manual(root).await;
+
+        // An application the checks refuse stops before anything is staged.
+        let unlicensed = root.join("trademarks/unlicensed.yaml");
+        let (bare, _) = licensed.split_once("license:\n").unwrap();
+        std::fs::write(&unlicensed, bare).unwrap();
+        let error = super::file(root, &unlicensed, &desk, day, None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("`check` reports errors"));
 
         // Stop at the signature screen, then wait for the lawyer.
         for _ in 0..2 {

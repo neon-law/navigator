@@ -62,6 +62,22 @@ pub(crate) async fn postgres_person(pg: &PostgresDb, email: &str) -> Uuid {
     id
 }
 
+/// A whole-record write that stores nothing is not reported as saved.
+#[tokio::test]
+async fn a_write_the_database_drops_is_an_error() {
+    crate::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        crate::faulty_postgres::discard_inserts(&pg, "mailroom").await;
+        let row = serde_json::json!({"id": Uuid::now_v7(), "name": "Synthetic Mailroom"});
+        let written = super::upsert::<serde_json::Value>(&pg, "mailroom", &row).await;
+        assert!(matches!(
+            written,
+            Err(super::MatterAuthorityError::Query(sqlx::Error::RowNotFound))
+        ));
+    })
+    .await;
+}
+
 #[test]
 fn every_authoritative_table_is_a_registered_record_table() {
     for table in TABLES {

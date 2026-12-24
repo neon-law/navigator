@@ -37,6 +37,20 @@ impl Drop for Override {
 
 /// Reenter one test in a fresh process before it changes Git's environment.
 pub(crate) fn run_in_subprocess(name: &str) -> bool {
+    run_with_input(name, std::process::Stdio::null())
+}
+
+/// Reenter one test in a fresh process whose standard input is a terminal
+/// that already holds `answers`.
+pub(crate) fn run_on_terminal(name: &str, answers: &str) -> bool {
+    use std::io::Write as _;
+    let terminal = nix::pty::openpty(None, None).unwrap();
+    let mut lawyer = std::fs::File::from(terminal.master);
+    lawyer.write_all(answers.as_bytes()).unwrap();
+    run_with_input(name, terminal.slave.into())
+}
+
+fn run_with_input(name: &str, input: std::process::Stdio) -> bool {
     const SELECTED: &str = "NAVIGATOR_ISOLATED_TEST";
     let (_, name) = name.split_once("::").expect("crate and test name");
     if std::env::var(SELECTED).as_deref() == Ok(name) {
@@ -45,6 +59,7 @@ pub(crate) fn run_in_subprocess(name: &str) -> bool {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name])
         .env(SELECTED, name)
+        .stdin(input)
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);

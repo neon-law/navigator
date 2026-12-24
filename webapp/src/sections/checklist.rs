@@ -253,6 +253,10 @@ mod tests {
             ("No punctuation".into(), None)
         );
         assert_eq!(first_sentence("Ends here."), ("Ends here.".into(), None));
+        assert_eq!(
+            first_sentence("Pay 2.5 percent. Then file."),
+            ("Pay 2.5 percent.".into(), Some("Then file.".into()))
+        );
     }
 
     #[test]

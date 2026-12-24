@@ -45,9 +45,7 @@ pub(crate) async fn replace(
         .execute(&mut *tx)
         .await?;
     let now = chrono::Utc::now();
-    for (position, page) in pages.iter().enumerate() {
-        let position = i64::try_from(position)
-            .map_err(|_| MatterPageError::Invalid(vec!["Too many Matter Pages".into()]))?;
+    for (position, page) in (0_i64..).zip(pages) {
         let lens = |lens: Lens| page.lenses.get(lens.as_str()).cloned();
         sqlx::query("INSERT INTO matter_page(id,project_id,firm_id,slug,kind,title,draft,document_revision,media,position,client_sections,lawyer_sections,clerk_sections,synced_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)")
             .bind(Uuid::now_v7()).bind(project).bind(firm).bind(&page.slug).bind(&page.kind).bind(&page.title).bind(&page.draft).bind(&page.document_revision).bind(sqlx::types::Json(&page.media)).bind(position).bind(lens(Lens::Client)).bind(lens(Lens::Lawyer)).bind(lens(Lens::Clerk)).bind(now).execute(&mut *tx).await?;

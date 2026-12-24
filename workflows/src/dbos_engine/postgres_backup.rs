@@ -27,6 +27,7 @@ const ALERT: &str = "PostgresBackupAlert";
 const BASE_CRONJOB: &str = "navigator-postgres-base-backup";
 const WAL_ARCHIVE_APP: &str = "navigator-postgres-wal-archive";
 const HEALTH_APP: &str = "navigator-postgres-backup-health";
+const TICK: Duration = Duration::from_secs(60);
 const INTERVAL_SECONDS: i64 = 10 * 60;
 const BASE_MAX_AGE: TimeDelta = TimeDelta::hours(26);
 const DRILL_CRONJOB: &str = "navigator-postgres-restore-drill-weekly";
@@ -221,8 +222,13 @@ fn workloads(pods: &Value, jobs: &Value, now: DateTime<Utc>) -> Workloads {
     }
 }
 
-async fn read_workloads(namespace: &str, now: DateTime<Utc>) -> anyhow::Result<Workloads> {
-    ClusterApi::from_pod(&|key| std::env::var(key).ok(), Path::new(SERVICE_ACCOUNT))
+async fn read_workloads(
+    env: &(dyn Fn(&str) -> Option<String> + Sync),
+    mount: &Path,
+    namespace: &str,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Workloads> {
+    ClusterApi::from_pod(env, mount)
         .await?
         .workloads(namespace, now)
         .await
@@ -285,7 +291,12 @@ impl ClusterApi {
 async fn observe(context: &Context, now: DateTime<Utc>) -> Observation {
     let (slot, workloads) = tokio::join!(
         store::wal_archive::archive_slot(&context.postgres),
-        read_workloads(&context.namespace, now)
+        read_workloads(
+            &|key| std::env::var(key).ok(),
+            Path::new(SERVICE_ACCOUNT),
+            &context.namespace,
+            now
+        )
     );
     Observation {
         slot: slot.map_err(|_| Unreadable),
@@ -393,10 +404,12 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<ScheduleStarter> 
         let delivery = delivery.clone();
         async move { monitor(&context, &delivery, checked_at).await }
     })?;
-    Ok(Box::new(move |stop| tokio::spawn(schedule(monitor, stop))))
+    Ok(Box::new(move |stop| {
+        tokio::spawn(schedule(monitor, TICK, stop))
+    }))
 }
 
-async fn schedule(monitor: Scheduled, stop: CancellationToken) {
+async fn schedule(monitor: Scheduled, tick: Duration, stop: CancellationToken) {
     let mut last = None;
     loop {
         let now = Utc::now();
@@ -419,7 +432,7 @@ async fn schedule(monitor: Scheduled, stop: CancellationToken) {
         }
         tokio::select! {
             () = stop.cancelled() => return,
-            () = tokio::time::sleep(Duration::from_secs(60)) => {},
+            () = tokio::time::sleep(tick) => {},
         }
     }
 }
@@ -643,7 +656,7 @@ mod tests {
         let monitor: Scheduled = crate::dbos_engine::schedule_loop_tests::stub(&dbos, MONITOR);
         let stop = CancellationToken::new();
         stop.cancel();
-        tokio::time::timeout(Duration::from_secs(5), schedule(monitor, stop))
+        tokio::time::timeout(Duration::from_secs(5), schedule(monitor, TICK, stop))
             .await
             .unwrap();
     }
@@ -749,7 +762,7 @@ mod tests {
         ));
         let monitor: Scheduled = crate::dbos_engine::schedule_loop_tests::stub(&dbos, MONITOR);
         let stop = CancellationToken::new();
-        let task = tokio::spawn(schedule(monitor, stop.clone()));
+        let task = tokio::spawn(schedule(monitor, TICK, stop.clone()));
         for _ in 0..200 {
             tokio::task::yield_now().await;
         }
@@ -832,6 +845,18 @@ mod tests {
         std::fs::write(mount.path().join("ca.crt"), SAMPLE_CA).unwrap();
         let api = ClusterApi::from_pod(&pod, mount.path()).await.unwrap();
         assert_eq!(api.base, "https://cluster.example.test:443");
+        let unreachable = |key: &str| {
+            Some(
+                if key == "KUBERNETES_SERVICE_PORT" {
+                    "1"
+                } else {
+                    "127.0.0.1"
+                }
+                .to_owned(),
+            )
+        };
+        let read = super::read_workloads(&unreachable, mount.path(), "sample", now()).await;
+        assert!(read.is_err(), "an unanswered cluster is not a healthy one");
     }
 
     /// A self-signed certificate for `sample.example.test`; its private key
@@ -851,4 +876,36 @@ twMIj8YrQxGzeDA+AxFvAJy2L9ciAiAuxnATii4YBDAKK1H2IWjVaa2hbanrniWK
 /PwZ48ELTA==
 -----END CERTIFICATE-----
 ";
+
+    /// Later turns of the loop leave a started slot alone.
+    #[tokio::test]
+    async fn a_started_check_is_not_started_again() {
+        use sqlx::ConnectOptions;
+        store::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "backup-turns"));
+            let (checks, mut checked) = tokio::sync::mpsc::unbounded_channel();
+            let monitor: Scheduled = dbos
+                .register_workflow(MONITOR, move |checked_at: DateTime<Utc>| {
+                    let checks = checks.clone();
+                    async move {
+                        checks.send(checked_at).unwrap();
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            dbos.launch().await.unwrap();
+            let stop = CancellationToken::new();
+            let tick = Duration::from_millis(5);
+            let running = tokio::spawn(schedule(monitor, tick, stop.clone()));
+            let first = checked.recv().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stop.cancel();
+            running.await.unwrap();
+            dbos.shutdown().await;
+            assert_ne!(checked.try_recv().ok(), Some(first));
+        })
+        .await;
+    }
 }

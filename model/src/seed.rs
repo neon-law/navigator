@@ -771,6 +771,8 @@ mod refusal_tests {
     fn an_attorney_rate_names_a_person_and_no_seed_names_two_parties() {
         let rate = "lookup_fields: [person.email, effective_on]\nrecords:\n  - {person: {email: ' '}, effective_on: 2030-01-02, hourly_rate_cents: 100}\n";
         assert!(refusal(SeedModel::AttorneyRate, rate).contains("Person email"));
+        let undated = rate.replace(", effective_on: 2030-01-02", "");
+        assert!(refusal(SeedModel::AttorneyRate, &undated).contains("effective_on"));
         let both = "lookup_fields: [project_id, holder_id, share_class]\nrecords:\n  - {share_class: common, shares: 5, person: {email: sample@example.com}, entity: {name: sample}}\n";
         assert!(refusal(SeedModel::CapTableHolding, both).contains("both a person and an entity"));
     }
@@ -809,6 +811,16 @@ mod refusal_tests {
                 SeedModel::RelationshipLog,
                 "subject_id, action, detail",
                 "subject: {email: sample@example.com}, action: called, detail: Sample detail",
+            ),
+            (
+                SeedModel::ProjectReference,
+                "project_id, reason",
+                "reason: signatory, person: {email: sample@example.com, name: Sample}",
+            ),
+            (
+                SeedModel::EstateAsset,
+                "project_id, category, description",
+                "category: account, description: Sample account, passes_by: trust, funding_state: in_progress",
             ),
             (
                 SeedModel::FiduciaryRole,

@@ -156,10 +156,8 @@ impl EphemerisReferenceTable {
             serde_json::from_str(include_str!("../manifest.json"))
                 .map_err(|_| ReferenceTableError::InvalidSource)?;
         manifest.files.retain(|file| file.name == "de440.bsp");
+        // An empty or repeated selection does not validate, so exactly one file remains.
         manifest.validate()?;
-        if manifest.files.len() != 1 {
-            return Err(ReferenceTableError::InvalidSource);
-        }
         Self::from_source(store, &manifest, from, to_exclusive)
     }
 
@@ -462,6 +460,23 @@ mod tests {
                 "1700-01-02".parse().unwrap(),
             ),
             Err(ReferenceTableError::Calculation(_))
+        ));
+    }
+
+    #[test]
+    fn a_source_without_every_body_returns_no_partial_table() {
+        let (store, mut manifest) = crate::chart_provider::tests::synthetic_source();
+        manifest.files.retain(|file| file.name != "body-301.bsp");
+        assert!(matches!(
+            EphemerisReferenceTable::from_source(
+                &store,
+                &manifest,
+                "2000-01-01".parse().unwrap(),
+                "2000-01-02".parse().unwrap(),
+            ),
+            Err(ReferenceTableError::Calculation(
+                ChartError::CalculationFailed
+            ))
         ));
     }
 }

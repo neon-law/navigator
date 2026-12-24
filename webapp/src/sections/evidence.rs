@@ -450,12 +450,7 @@ mod render_tests {
     #[test]
     fn the_lawyer_view_renders_claims_dates_provenance_and_gaps() {
         let html = render(SectionView::EvidenceIndex(lawyer_view()));
-        // Visual-evidence fixture: running with EVIDENCE_RENDER_DUMP=<path>
-        // writes the section's SSR output beside the assertions, so PR review
-        // sees exactly what the lawyer's matter page shows.
-        if let Ok(path) = std::env::var("EVIDENCE_RENDER_DUMP") {
-            std::fs::write(&path, &html).expect("writes the render dump");
-        }
+
         assert!(html.contains("Evidence index"), "{html}");
         assert!(html.contains("Count II — Conversion"), "{html}");
         assert!(html.contains("letter.pdf"), "{html}");

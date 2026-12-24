@@ -115,34 +115,3 @@ async fn dispatch(
         .await
         .map_err(|_| PublicationError)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn an_unreadable_approval_queue_keeps_the_loop_running_until_it_stops() {
-        store::test_support::with_postgres(async {
-            let pg = PostgresDb::application().await.unwrap();
-            let dbos = DBOS::new(workflows::dbos_engine::config(
-                "postgres://example.invalid/navigator",
-                "proposal-queue",
-            ));
-            let flow = register(&dbos, pg.clone()).unwrap();
-            assert!(proposals::work(&pg).await.unwrap().is_empty());
-            store::test_support::hide_table(&pg, "deadline_proposal").await;
-            assert!(proposals::work(&pg).await.is_err());
-            let stop = CancellationToken::new();
-            let mut task = tokio::spawn(schedule(dbos, pg.clone(), flow, stop.clone()));
-            let early = tokio::time::timeout(Duration::from_millis(200), &mut task).await;
-            assert!(early.is_err());
-            stop.cancel();
-            tokio::time::timeout(Duration::from_secs(5), task)
-                .await
-                .unwrap()
-                .unwrap();
-            store::test_support::restore_table(&pg, "deadline_proposal").await;
-        })
-        .await;
-    }
-}

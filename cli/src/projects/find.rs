@@ -136,9 +136,12 @@ pub async fn run(query: &str, host: Option<&str>, dir: &Path, json: bool) -> Exi
         }
     };
     let checkouts = local_checkouts(dir);
-    let matches = rank(query, merge(site, checkouts));
+    print_matches(query, &rank(query, merge(site, checkouts)), json)
+}
+
+fn print_matches(query: &str, matches: &[Match], json: bool) -> ExitCode {
     if json {
-        match serde_json::to_string_pretty(&matches) {
+        match serde_json::to_string_pretty(matches) {
             Ok(body) => println!("{body}"),
             Err(error) => {
                 eprintln!("navigator: project find: {error}");
@@ -146,7 +149,7 @@ pub async fn run(query: &str, host: Option<&str>, dir: &Path, json: bool) -> Exi
             }
         }
     } else {
-        for found in &matches {
+        for found in matches {
             let project = &found.project;
             let line: Vec<String> = [
                 Some(project.code.clone()),
@@ -352,6 +355,19 @@ mod tests {
         assert_eq!(codes(&rank("estate", merged)), ["sample-estate"]);
     }
 
+    /// JSON cannot carry a checkout path that is not UTF-8, so the search fails
+    /// rather than print a path that names another folder.
+    #[test]
+    fn a_checkout_path_that_is_not_utf8_is_refused_in_json() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let mut found = site("sample-matter", "Sample");
+        found.checkout = Some(std::ffi::OsString::from_vec(vec![b'/', 0xff]).into());
+        let matches = super::rank("sample", vec![found]);
+        let print = |json| super::print_matches("sample", &matches, json);
+        assert_eq!(print(true), ExitCode::FAILURE);
+        assert_eq!(print(false), ExitCode::SUCCESS);
+    }
+
     #[tokio::test]
     async fn find_searches_the_site_and_checkouts_and_list_filters_site_rows() {
         let (server, login) = crate::projects::test_login::site(serde_json::json!([
@@ -429,6 +445,10 @@ mod tests {
         );
         assert_eq!(
             run("acme", Some("signed-out.example.test"), &file, true).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            run("probate", Some(&host), &file, true).await,
             ExitCode::FAILURE
         );
     }

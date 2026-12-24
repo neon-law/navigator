@@ -306,15 +306,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_outage_is_logged_when_it_starts_and_when_it_ends() {
         let logs = crate::test_logs::capture();
-        let mut samples = ["ok", "stopped", "stopped", "ok"].into_iter();
-        let readiness =
-            DbosReadiness::monitor_samples(move || std::future::ready(samples.next().unwrap()));
+        let samples = ["ok", "stopped", "stopped", "ok"].into_iter();
+        let samples = Arc::new(std::sync::Mutex::new(samples));
+        let sampling = Arc::downgrade(&samples);
+        let readiness = DbosReadiness::monitor_samples(move || {
+            std::future::ready(samples.lock().unwrap().next().unwrap())
+        });
         let mut health = readiness.snapshot.clone().unwrap();
         for expected in ["ok", "stopped", "stopped", "ok"] {
             health.changed().await.unwrap();
             assert_eq!(health.borrow_and_update().status, expected);
         }
         drop((health, readiness));
+        while sampling.upgrade().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
         let logs = logs.text();
         assert_eq!(logs.matches("readyz: degraded").count(), 1);
         assert_eq!(logs.matches("readyz: recovered").count(), 1);
@@ -356,6 +362,25 @@ mod tests {
                 }
             };
             sampled("ok").await;
+
+            // A system database that holds the read past the limit, or that
+            // refuses it, is not ready.
+            let mut held = pg.pool().begin().await.unwrap();
+            sqlx::query("LOCK TABLE dbos.workflow_status IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            sampled("system-database-timeout").await;
+            held.rollback().await.unwrap();
+            sqlx::query("ALTER TABLE dbos.workflow_status RENAME TO hidden_status")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            sampled("system-database-unreachable").await;
+            sqlx::query("ALTER TABLE dbos.hidden_status RENAME TO workflow_status")
+                .execute(pg.pool())
+                .await
+                .unwrap();
             executor.shutdown().await;
             sampled("stopped").await;
         })

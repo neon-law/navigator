@@ -365,11 +365,9 @@ fn sha256_reader(mut reader: impl Read) -> Result<String> {
 /// lawyer's Downloads is flat.
 fn scan_dir(dir: &Path, since: Option<chrono::NaiveDate>) -> Result<Vec<Candidate>> {
     let mut candidates = Vec::new();
-    let entries = std::fs::read_dir(dir).with_context(|| format!("sweep {}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.with_context(|| format!("sweep {}", dir.display()))?;
-        let path = entry.path();
-        let metadata = match entry.metadata() {
+    let paths = crate::files::list(dir).with_context(|| format!("sweep {}", dir.display()))?;
+    for path in paths {
+        let metadata = match path.symlink_metadata() {
             Ok(metadata) if metadata.is_file() => metadata,
             // A vanished download, a symlink, a socket: nothing to
             // intake. The next sweep sees what remains.
@@ -546,12 +544,10 @@ fn match_project(
             evidence.push(format!("the filename names matter code `{code}`"));
             return Some(code.clone());
         }
-        if let Some(where_froms) = &candidate.where_froms {
-            let provenance = where_froms.join(" ");
-            if names_token(&provenance, code) {
-                evidence.push(format!("the provenance names matter code `{code}`"));
-                return Some(code.clone());
-            }
+        let provenance = candidate.where_froms.as_deref().unwrap_or_default();
+        if names_token(&provenance.join(" "), code) {
+            evidence.push(format!("the provenance names matter code `{code}`"));
+            return Some(code.clone());
         }
     }
     if projects.is_empty() {
@@ -1556,6 +1552,11 @@ mod tests {
         assert!(super::checked_cleanup_move(&original, &candidate, &to_trash).is_err());
         assert_eq!(std::fs::read(&original).unwrap(), b"filed");
         assert!(std::fs::read_dir(trash.path()).unwrap().next().is_none());
+
+        // The replacement moves once a sweep has read it.
+        let rescanned = super::scan_dir(downloads.path(), None).unwrap();
+        super::checked_cleanup_move(&original, &rescanned[0], &to_trash).unwrap();
+        assert!(!original.exists() && trash.path().join("filed.pdf").is_file());
     }
 
     #[tokio::test]
@@ -1710,6 +1711,14 @@ mod tests {
         })
         .await;
         assert_eq!(code, std::process::ExitCode::FAILURE);
+
+        // Without a home there is no Trash, and the original stays.
+        std::env::remove_var("HOME");
+        let original = home.path().join("notice.pdf");
+        std::fs::write(&original, b"synthetic").unwrap();
+        let error = move_to_trash(&original, None).unwrap_err();
+        assert!(error.to_string().contains("$HOME is unset"), "{error}");
+        assert!(original.is_file());
     }
 
     #[test]

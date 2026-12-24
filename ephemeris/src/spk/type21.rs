@@ -346,6 +346,14 @@ mod tests {
             .barycentric_position_id(20_002_060, crate::time::TdbSeconds(DAY / 2.0))
     }
 
+    fn assert_malformed_segment(error: &crate::error::EphemerisError, problem: &str) {
+        assert!(
+            matches!(error, crate::error::EphemerisError::MalformedSegment { .. }),
+            "unexpected {error:?}"
+        );
+        assert!(error.to_string().contains(problem), "{error}");
+    }
+
     #[test]
     fn a_segment_whose_words_do_not_match_its_line_count_is_refused() {
         let file = synthetic_type21(
@@ -356,14 +364,10 @@ mod tests {
             &[DAY, 2.0 * DAY],
             0.0,
         );
-        match crate::spk::Ephemeris::new(vec![file])
+        let error = crate::spk::Ephemeris::new(vec![file])
             .barycentric_position_id(20_002_060, crate::time::TdbSeconds(DAY / 2.0))
-        {
-            Err(crate::error::EphemerisError::MalformedSegment { problem, .. }) => {
-                assert!(problem.contains("type-21 line count 1"), "{problem}");
-            }
-            other => panic!("unexpected {other:?}"),
-        }
+            .unwrap_err();
+        assert_malformed_segment(&error, "type-21 line count 1");
     }
 
     #[test]
@@ -378,11 +382,7 @@ mod tests {
             evaluate(15, line_with(15, 4.0, 4.0)),
             Err(crate::error::EphemerisError::MalformedDifferenceLine { .. })
         ));
-        match evaluate(26, line_with(26, 4.0, 3.0)) {
-            Err(crate::error::EphemerisError::MalformedSegment { problem, .. }) => {
-                assert!(problem.contains("control words"), "{problem}");
-            }
-            other => panic!("unexpected {other:?}"),
-        }
+        let error = evaluate(26, line_with(26, 4.0, 3.0)).unwrap_err();
+        assert_malformed_segment(&error, "control words");
     }
 }

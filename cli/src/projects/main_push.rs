@@ -638,6 +638,11 @@ mod tests {
             refused,
             crate::remote::AttemptOutcome::Terminal(error) if error.to_string() == "list the Project"
         ));
+        let dropped = client.get(crate::test_paths::hangs_up_mid_body().await);
+        assert!(matches!(
+            attempt_notify(dropped, "list the Project").await,
+            crate::remote::AttemptOutcome::Terminal(error) if error.to_string() == "list the Project"
+        ));
     }
 
     /// The whole notice: the runner's token is exchanged, the bound Project is

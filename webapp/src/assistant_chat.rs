@@ -390,6 +390,106 @@ mod tests {
         .await;
     }
 
+    /// A client reads their own chat with its transcript; a chat that is not theirs is missing, and a refused message
+    /// says so.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_client_reads_their_own_chat_and_workspace_credit() {
+        use crate::people::ViewerRole;
+        use crate::workspace_agenda::server_harness::{serve, serve_route};
+        use store::assistant_turns::{NewTurn, TurnKind};
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let client = store::persons::NewPerson::with_role(
+                "Synthetic client",
+                "chat-client@example.com",
+                store::persons::Role::Client,
+            );
+            let client = store::persons::create(&db, &client).await.unwrap().id;
+            let open = |query: &'static str| {
+                let load = load_assistant_chat();
+                serve(ViewerRole::Client, Some(client), query, db.clone(), load)
+            };
+            let view = open("").await.unwrap();
+            assert!(view.found && !view.invalid_prompt && view.active.is_none());
+            assert_eq!(view.panel.workspace_credit_cents, Some(0));
+            // Credit is held at a Firm, so a Brand no Firm wears shows none.
+            let mut panel = ChatPanelData::default();
+            let load = panel.load(&pg, client, None, &[]);
+            crate::public_chrome::in_public_request(|_| {}, load)
+                .await
+                .unwrap();
+            assert_eq!(panel.workspace_credit_cents, Some(0));
+
+            let brand = views::brand::BrandKey::default();
+            let firm = store::firms::firm_id_for_brand_key(&db, brand.as_str())
+                .await
+                .unwrap()
+                .expect("the fixture's Firm wears the default Brand");
+            store::entity_types::find_or_create(&db, "Human")
+                .await
+                .unwrap();
+            for (name, code, kind) in [
+                ("United States", "US", "country"),
+                ("Nevada", "NV", "state"),
+            ] {
+                let place = store::jurisdictions::NewJurisdiction::new(name, code, kind);
+                store::jurisdictions::create(&db, &place).await.unwrap();
+            }
+            store::personal_projects::ensure_credit_project(&pg, client, firm, brand.as_str())
+                .await
+                .unwrap();
+            let chat = store::assistant_chat::create(&pg, client).await.unwrap();
+            let turn = |kind, content: &str, tool_name: Option<&str>| NewTurn {
+                person_id: client,
+                kind,
+                content: content.into(),
+                tool_name: tool_name.map(str::to_owned),
+                input_tokens: None,
+                output_tokens: None,
+            };
+            let turns = [
+                turn(TurnKind::Prompt, "What is due?", None),
+                turn(TurnKind::ToolCall, "{}", Some("list_deadlines")),
+                turn(TurnKind::ToolResult, "[]", Some("list_deadlines")),
+                turn(TurnKind::Reply, "Nothing is due.", None),
+            ];
+            store::assistant_chat::append_turns(&pg, client, chat.id, &turns)
+                .await
+                .unwrap()
+                .unwrap();
+            let view = open("invalid=1").await.unwrap();
+            assert!(view.found && view.invalid_prompt);
+            assert_eq!(view.panel.chats.len(), 1);
+
+            for (id, found) in [
+                (chat.id.to_string(), true),
+                (uuid::Uuid::now_v7().to_string(), false),
+                ("not-an-id".to_owned(), false),
+            ] {
+                let uri = format!("{PATH}/{id}");
+                let load = load_assistant_chat();
+                let person = Some(client);
+                let view = serve_route(
+                    (CHAT_PATH, &uri),
+                    ViewerRole::Client,
+                    person,
+                    db.clone(),
+                    load,
+                )
+                .await
+                .unwrap();
+                assert_eq!(view.found, found, "{id}");
+                assert_eq!(view.active.is_some(), found, "{id}");
+                assert_eq!(view.turns.len(), if found { 3 } else { 0 }, "{id}");
+                assert_eq!(
+                    view.read_only, found,
+                    "a chat outside any Firm is read only"
+                );
+            }
+        })
+        .await;
+    }
+
     /// Debug output of the panel names it and leaves the session token out.
     #[test]
     fn the_panels_debug_output_carries_no_session_value() {

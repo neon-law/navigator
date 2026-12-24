@@ -750,9 +750,10 @@ mod tests {
 
     #[test]
     fn a_span_that_names_no_key_renders_as_written() {
-        let rendered = super::render_assumptions("Kept {{ not a key }} and {{}}.", |_| {
-            Some("unused".to_string())
-        });
-        assert_eq!(rendered, "Kept {{ not a key }} and {{}}.");
+        let rendered = super::render_assumptions(
+            "Kept {{ not a key }} and {{}}, not {{ fee }}; {{open",
+            |key| Some(format!("<{key}>")),
+        );
+        assert_eq!(rendered, "Kept {{ not a key }} and {{}}, not <fee>; {{open");
     }
 }

@@ -151,6 +151,13 @@ fn validate_requests(rows: &[EncryptedChange], now: chrono::DateTime<chrono::Utc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A writer that stages an encrypted value without SOPS.
+    fn stage_synthetic(path: &Path, _: &str, _: &str) -> Result<()> {
+        std::fs::write(path, "CHANGED: ENC[STAGED]\n")?;
+        Ok(())
+    }
+
     fn row() -> EncryptedChange {
         EncryptedChange {
             request_id: uuid::Uuid::now_v7().to_string(),
@@ -210,8 +217,8 @@ mod tests {
         assert!(stage_values(
             dir.path(),
             &[(&key, "synthetic-secret".into())],
-            &mut |path, _, _| {
-                std::fs::write(path, "CHANGED: ENC[STAGED]\n")?;
+            &mut |path, key, value| {
+                stage_synthetic(path, key, value)?;
                 bail!("Synthetic provider failure")
             }
         )
@@ -239,8 +246,8 @@ mod tests {
         let refused = stage_values(
             dir.path(),
             &[(&key, "synthetic".into())],
-            &mut |path, _, _| {
-                std::fs::write(path, "CHANGED: ENC[STAGED]\n")?;
+            &mut |path, key, value| {
+                stage_synthetic(path, key, value)?;
                 // A directory in the way refuses the final rename.
                 std::fs::remove_file(&config)?;
                 std::fs::create_dir(&config)?;
@@ -415,7 +422,7 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         std::fs::write(dir.path().join(SECRETS_FILE), original_secret).unwrap();
         let key = "SESSION_SECRET".to_string();
         let error =
-            stage_values(dir.path(), &[(&key, "value".into())], &mut |_, _, _| Ok(())).unwrap_err();
+            stage_values(dir.path(), &[(&key, "value".into())], &mut stage_synthetic).unwrap_err();
         assert!(error.to_string().contains("Unsupported key"), "{error}");
         assert_eq!(
             std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
@@ -433,7 +440,7 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         assert!(stage_values(
             bare.path(),
             &[(&id, "synthetic-id".into())],
-            &mut |_, _, _| { Ok(()) }
+            &mut stage_synthetic
         )
         .is_err());
         assert_eq!(
@@ -447,7 +454,7 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         assert!(stage_values(
             bare.path(),
             &[(&id, "synthetic-id".into())],
-            &mut |_, _, _| { Ok(()) }
+            &mut stage_synthetic
         )
         .is_err());
         assert_eq!(
@@ -469,12 +476,12 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         std::fs::write(&path, original).unwrap();
         let error = set_secret(&path, "NAVIGATOR_META_APP_SECRET", "synthetic").unwrap_err();
         let text = error.to_string();
-        assert!(
-            text.contains("Could not start SOPS")
-                || text.contains("SOPS update failed")
-                || text.contains("SOPS stdin unavailable"),
-            "{text}"
-        );
+        let known = [
+            "Could not start SOPS",
+            "SOPS update failed",
+            "SOPS stdin unavailable",
+        ];
+        assert!(known.iter().any(|step| text.contains(step)), "{text}");
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 
@@ -567,8 +574,8 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         let refused = stage_values(
             dir.path(),
             &[(&key, "synthetic-secret".into())],
-            &mut |path, _, _| {
-                std::fs::write(path, "CHANGED: ENC[STAGED]\n")?;
+            &mut |path, key, value| {
+                stage_synthetic(path, key, value)?;
                 std::fs::rename(&config, &moved)?;
                 std::fs::create_dir(&config)?;
                 Ok(())

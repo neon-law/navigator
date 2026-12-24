@@ -554,20 +554,18 @@ pub struct OutlineNode {
 /// unit before it.
 #[must_use]
 pub fn outline_tree(doc: &OutlineDocument) -> OutlineTree {
-    fn close(stack: &mut Vec<(u8, OutlineNode)>, roots: &mut Vec<OutlineNode>) {
-        if let Some((_, node)) = stack.pop() {
-            match stack.last_mut() {
-                Some((_, parent)) => parent.children.push(node),
-                None => roots.push(node),
-            }
+    fn attach(node: OutlineNode, open: &mut [(u8, OutlineNode)], roots: &mut Vec<OutlineNode>) {
+        match open.last_mut() {
+            Some((_, parent)) => parent.children.push(node),
+            None => roots.push(node),
         }
     }
     let mut tree = OutlineTree::default();
     let mut stack: Vec<(u8, OutlineNode)> = Vec::new();
     for (index, unit) in doc.units.iter().enumerate() {
         if unit.kind.is_outline() {
-            while stack.last().is_some_and(|(depth, _)| *depth >= unit.depth) {
-                close(&mut stack, &mut tree.sections);
+            while let Some((_, node)) = stack.pop_if(|(depth, _)| *depth >= unit.depth) {
+                attach(node, &mut stack, &mut tree.sections);
             }
             stack.push((
                 unit.depth,
@@ -583,8 +581,8 @@ pub fn outline_tree(doc: &OutlineDocument) -> OutlineTree {
             tree.preamble.push(index);
         }
     }
-    while !stack.is_empty() {
-        close(&mut stack, &mut tree.sections);
+    while let Some((_, node)) = stack.pop() {
+        attach(node, &mut stack, &mut tree.sections);
     }
     tree
 }

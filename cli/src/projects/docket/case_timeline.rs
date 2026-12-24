@@ -95,7 +95,7 @@ pub fn render(row: &Value) -> Result<Record, String> {
         document: text(row, "document_slug"),
         document_asset_id: pending.then(|| text(row, "document_asset_id")).flatten(),
     };
-    let yaml = serde_yaml::to_string(&fields).map_err(|error| error.to_string())?;
+    let yaml = serde_yaml::to_string(&fields).expect("invariant: text fields serialize");
     Ok(Record { file_name, yaml })
 }
 

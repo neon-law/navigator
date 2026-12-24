@@ -41,14 +41,7 @@ pub fn verify_hmac_sha256_b64(key: &[u8], body: &[u8], provided_b64: &str) -> bo
     let Ok(provided) = base64::engine::general_purpose::STANDARD.decode(provided_b64.trim()) else {
         return false;
     };
-    // `new_from_slice` only errors on a zero-length key for some MAC
-    // backends; HMAC accepts any key length, so this never fails in
-    // practice — treat an error as "cannot verify" = untrusted.
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else {
-        return false;
-    };
-    mac.update(body);
-    mac.verify_slice(&provided).is_ok()
+    verify(key, body, &provided)
 }
 
 /// Verify a hex-encoded HMAC-SHA256 digest over `body` keyed by `key`.
@@ -61,14 +54,14 @@ pub fn verify_hmac_sha256_hex(key: &[u8], body: &[u8], provided_hex: &str) -> bo
     let Ok(provided) = hex::decode(provided_hex.trim()) else {
         return false;
     };
-    // `new_from_slice` only errors on a zero-length key for some MAC
-    // backends; HMAC accepts any key length, so this never fails in
-    // practice — treat an error as "cannot verify" = untrusted.
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else {
-        return false;
-    };
+    verify(key, body, &provided)
+}
+
+fn verify(key: &[u8], body: &[u8], provided: &[u8]) -> bool {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)
+        .expect("invariant: HMAC hashes or pads a key of any length to its block size");
     mac.update(body);
-    mac.verify_slice(&provided).is_ok()
+    mac.verify_slice(provided).is_ok()
 }
 
 /// Compute the base64-encoded HMAC-SHA256 digest of `body` keyed by

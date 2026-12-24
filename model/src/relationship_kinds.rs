@@ -167,7 +167,7 @@ mod tests {
         GLOSSARY
             .get_file(name)
             .and_then(|file| file.contents_utf8())
-            .unwrap_or_else(|| panic!("docs/glossary/{name} is missing"))
+            .expect(name)
     }
 
     /// The backticked word that opens each top-level `- ` bullet, in order.

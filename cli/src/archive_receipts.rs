@@ -73,11 +73,7 @@ pub(crate) async fn run(action: ArchiveReceiptCmd) -> ExitCode {
             let verified = receipt
                 .as_ref()
                 .is_some_and(|receipt| receipt.state == receipts::State::Verified);
-            if requested || verified {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            crate::commands::passed(requested || verified)
         }
         Err(error) => {
             eprintln!("navigator release archive-receipt: {error:#}");

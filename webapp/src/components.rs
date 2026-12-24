@@ -332,7 +332,7 @@ mod leaf_contract {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let gallery = code_of(&root.join("src/design.rs"));
 
-        let missing: Vec<String> = public_theme_components()
+        let missing: Vec<(PathBuf, String)> = public_theme_components()
             .into_iter()
             .filter(|(_, name)| {
                 // Word-boundary match: `Card` must not be satisfied by
@@ -342,18 +342,11 @@ mod leaf_contract {
                     .split(|c: char| !c.is_alphanumeric() && c != '_')
                     .any(|token| token == name)
             })
-            .map(|(path, name)| {
-                format!(
-                    "{name} ({})",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                )
-            })
             .collect();
 
-        let listed = missing.join("\n  ");
         assert!(
             missing.is_empty(),
-            "these public components are not rendered in `/design`:\n  {listed}\n\
+            "these public components are not rendered in `/design`:\n{missing:#?}\n\
              The gallery is what the accessibility gate audits, so a component \
              missing here is a component no browser test ever renders. Show it \
              in `webapp/src/design.rs` (or make it private, if it only ever \
@@ -422,20 +415,19 @@ mod leaf_contract {
             readers.push((path.display().to_string(), code));
         }
 
-        let missing: Vec<String> = readers
+        let missing: Vec<_> = readers
             .iter()
-            .flat_map(|(file, source)| {
-                nav_names(source, "var(", None)
-                    .into_iter()
-                    .filter(|name| !declared.contains(name))
-                    .map(move |name| format!("{name} (read by {file})"))
+            .map(|(file, source)| {
+                let mut names = nav_names(source, "var(", None);
+                names.retain(|name| !declared.contains(name));
+                (file, names)
             })
+            .filter(|(_, names)| !names.is_empty())
             .collect();
-        let listed = missing.join("\n  ");
         assert!(
             missing.is_empty(),
-            "these `--nav-*` tokens are read but `server/public/css/tokens.css` does not \
-             declare them:\n  {listed}\nDeclare each in tokens.css, with a dark value when it differs.",
+            "these files read `--nav-*` tokens that `server/public/css/tokens.css` does not \
+             declare:\n{missing:#?}\nDeclare each in tokens.css, with a dark value when it differs.",
         );
     }
 
@@ -472,6 +464,12 @@ mod leaf_contract {
                             .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
                 })
         };
+        for literal in ["#06b6d4", "fill: #fff;", "rgb(1 2 3)", "hsl(1 2% 3%)"] {
+            assert!(literal_color(literal), "{literal}");
+        }
+        for plain in ["#section", "#abc_id", "#abcd", "var(--nav-color-text)"] {
+            assert!(!literal_color(plain), "{plain}");
+        }
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let gallery = root.join("src/design.rs");
@@ -557,12 +555,10 @@ mod control_contract {
     }
 
     fn collect_page_sources(directory: &Path, files: &mut Vec<PathBuf>) {
-        let entries = std::fs::read_dir(directory)
-            .unwrap_or_else(|error| panic!("read {}: {error}", directory.display()));
-        for entry in entries {
-            let path = entry
-                .unwrap_or_else(|error| panic!("read entry in {}: {error}", directory.display()))
-                .path();
+        let entries = std::fs::read_dir(directory);
+        assert!(entries.is_ok(), "read {directory:?}: {entries:?}");
+        for entry in entries.unwrap() {
+            let path = entry.expect("read a source directory entry").path();
             if path.is_dir() {
                 if path.file_name().is_none_or(|name| name != "components") {
                     collect_page_sources(&path, files);
@@ -620,10 +616,8 @@ mod control_contract {
                     continue;
                 }
                 let opener = prefix_len + tag_start + tag.len();
-                let Some(open_brace) = source[opener..].find('{').map(|offset| opener + offset)
-                else {
-                    continue;
-                };
+                let brace = source[opener..].find('{');
+                let open_brace = opener + brace.expect("invariant: the opener ends in a brace");
                 let mut depth = 0usize;
                 let mut end = open_brace;
                 for (offset, character) in source[open_brace..].char_indices() {

@@ -423,11 +423,7 @@ pub async fn run(host: Option<&str>, project: Option<&str>, action: TaskCmd) -> 
     {
         Ok((value, complete)) => {
             println!("{value}");
-            if complete {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            crate::commands::passed(complete)
         }
         Err(error) => {
             eprintln!("navigator project task: {error:#}");

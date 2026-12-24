@@ -63,6 +63,12 @@ pub enum CreditError {
     Sql(#[from] sqlx::Error),
 }
 
+impl From<Box<trust::TrustLedgerError>> for CreditError {
+    fn from(error: Box<trust::TrustLedgerError>) -> Self {
+        Self::Trust(error.to_string())
+    }
+}
+
 /// A Project's Workspace Credit at one moment, in micros.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Balance {
@@ -233,7 +239,7 @@ async fn write_settled(
     let trust_posting = if personal && trust_cents > 0 {
         Some(
             serde_json::to_value(trust_movement(project_id, kind, id, trust_cents))
-                .map_err(|error| CreditError::Trust(error.to_string()))?,
+                .expect("invariant: a movement has only string field names"),
         )
     } else {
         None
@@ -678,13 +684,11 @@ pub async fn transfer_to_personal_project(
         (destination, micros, trust::MovementKind::TransferIn),
     ] {
         movement.kind = kind;
-        movement
-            .validate_for_project(project)
-            .map_err(|error| CreditError::Trust(error.to_string()))?;
-        let posting = (cents > 0)
-            .then(|| serde_json::to_value(&movement))
-            .transpose()
-            .map_err(|error| CreditError::Trust(error.to_string()))?;
+        movement.validate_for_project(project)?;
+        let posting = (cents > 0).then(|| {
+            serde_json::to_value(&movement)
+                .expect("invariant: a movement has only string field names")
+        });
         sqlx::query(
             "INSERT INTO workspace_credit_movement
             (id, project_id, kind, amount_micros, idempotency_key, trust_cents, trust_posting)
@@ -763,7 +767,7 @@ pub async fn trust_position(
         .into_iter()
         .filter(|movement| movement.phase.as_deref() == Some(TRUST_PHASE))
         .collect();
-    trust::position(&movements).map_err(|error| CreditError::Trust(error.to_string()))
+    Ok(trust::position(&movements)?)
 }
 
 #[cfg(test)]

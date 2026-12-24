@@ -186,6 +186,29 @@ mod tests {
     }
 
     #[test]
+    fn placidus_refuses_a_cusp_it_cannot_settle() {
+        let cusps = |armc, latitude, obliquity| placidus(armc, latitude, obliquity, 0.0, 0.0).err();
+        // An obliquity that is not a number leaves every ecliptic point undefined.
+        let polar = ChartError::UnsupportedSetting("Placidus houses inside a polar circle");
+        assert_eq!(
+            cusps(10.0, 45.0, f64::NAN).unwrap().to_string(),
+            polar.to_string()
+        );
+        // Just outside the polar circle the second cusp grazes the horizon, and
+        // rounding keeps the iteration for some meridians from ever settling.
+        let unsettled: Vec<_> = (0..1000_i32)
+            .filter_map(|step| {
+                let armc = 209.9 + f64::from(step) * 1e-4;
+                cusps(armc, 90.0 - 23.4 - 1e-9, 23.4)
+            })
+            .collect();
+        assert!(!unsettled.is_empty());
+        assert!(unsettled
+            .iter()
+            .all(|error| matches!(error, ChartError::InvalidGeometry)));
+    }
+
+    #[test]
     fn geometry_matches_independent_swiss_vectors_with_identical_inputs() {
         let table: Table =
             serde_json::from_str(include_str!("../fixtures/swisseph_house_reference.json"))
@@ -197,8 +220,10 @@ mod tests {
         for (index, row) in table.rows.iter().enumerate() {
             let system = match row.house_system.as_str() {
                 "equal" => HouseSystem::Equal,
-                "whole_sign" => HouseSystem::WholeSign,
-                _ => panic!("unsupported reference convention"),
+                convention => {
+                    assert_eq!(convention, "whole_sign", "unsupported reference convention");
+                    HouseSystem::WholeSign
+                }
             };
             let computed =
                 chart_angles(row.armc_deg, row.latitude_deg, table.obliquity_deg, &system)

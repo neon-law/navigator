@@ -18,7 +18,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::service::{EmailError, EmailService, OutboundEmail};
+use super::service::{Attachment, EmailError, EmailService, OutboundEmail};
 use super::{certificate, welcome};
 
 /// Recipient payload for an `email_send__*` step. Carried as the
@@ -103,7 +103,7 @@ pub enum DispatchError {
     },
     /// The certificate PDF failed to render.
     #[error("certificate pdf: {0}")]
-    Pdf(String),
+    Pdf(#[from] pdf::PdfError),
 }
 
 /// Resolve `email_send__<slug>` → `<slug>`, render the matching
@@ -120,6 +120,24 @@ pub async fn dispatch_state(
     svc: &dyn EmailService,
     state_name: &str,
     payload: &EmailPayload,
+) -> Result<OutboundEmail, DispatchError> {
+    dispatch_rendering(
+        svc,
+        state_name,
+        payload,
+        certificate::certificate_attachment,
+    )
+    .await
+}
+
+/// Renders a completion certificate from its name, workshop, and issue date.
+type RenderCertificate = fn(&str, &str, &str) -> Result<Attachment, pdf::PdfError>;
+
+async fn dispatch_rendering(
+    svc: &dyn EmailService,
+    state_name: &str,
+    payload: &EmailPayload,
+    render_certificate: RenderCertificate,
 ) -> Result<OutboundEmail, DispatchError> {
     let slug = parse_slug(state_name)?;
     let (subject, body, html) = render_for_slug(slug, payload)?;
@@ -148,8 +166,7 @@ pub async fn dispatch_state(
                 slug: "certificate",
                 field: "issued_date",
             })?;
-        let attachment = certificate::certificate_attachment(&payload.name, workshop, issued)
-            .map_err(|e| DispatchError::Pdf(e.to_string()))?;
+        let attachment = render_certificate(&payload.name, workshop, issued)?;
         email.attachments.push(attachment);
     }
     svc.send(email.clone()).await?;
@@ -215,6 +232,24 @@ mod tests {
     fn parse_slug_rejects_non_email_send_state() {
         let err = parse_slug("signature__signed").unwrap_err();
         assert!(matches!(err, DispatchError::NotAnEmailSendState(_)));
+    }
+
+    /// A completion email never goes out without the certificate it announces.
+    #[tokio::test]
+    async fn a_certificate_that_cannot_be_rendered_is_not_sent() {
+        let svc = CapturingEmail::new();
+        let mut payload = EmailPayload::new("Aries", "aries@example.com");
+        payload.workshop_title = Some("Synthetic Workshop".into());
+        payload.issued_date = Some("January 1, 2030".into());
+        let refused =
+            super::dispatch_rendering(&svc, "email_send__certificate", &payload, |_, _, _| {
+                Err(pdf::PdfError::Export("synthetic".into()))
+            });
+        assert_eq!(
+            refused.await.unwrap_err().to_string(),
+            "certificate pdf: typst export: synthetic"
+        );
+        assert!(svc.captured().is_empty());
     }
 
     #[tokio::test]

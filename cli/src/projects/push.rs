@@ -165,24 +165,28 @@ async fn prepare_selected_pointers(
         let path = root.join(document);
         let before =
             std::fs::read(&path).with_context(|| format!("read {}", document.display()))?;
-        let digest = model::documents::sha256_hex(&before);
-        let length = i64::try_from(before.len())?;
         crate::document_sync::file_selected_for_review(root, &client, document).await?;
         let slug = crate::document_read::slug_from_pointer(root, document)?;
         let pointer_location = super::document_check::pointer_relative(&slug);
         let pointer_file = root.join(&pointer_location);
         crate::document_sync::ensure_document_path_is_safe(root, &pointer_file, false, true)?;
         let raw = std::fs::read(&pointer_file)?;
-        let pointer =
-            model::document_pointers::DocumentPointer::from_yaml(std::str::from_utf8(&raw)?)?;
-        anyhow::ensure!(
-            pointer.current_version.sha256 == digest && pointer.current_version.size_bytes == length,
-            "{} was not filed with the selected bytes; resolve the document's revisions before retrying",
-            document.display()
-        );
-        pointers.push((pointer_location, raw));
+        pointers.push((pointer_location, filed_as_selected(document, raw, &before)?));
     }
     Ok(pointers)
+}
+
+/// The Pointer `raw`, once it names exactly the bytes selected for review.
+fn filed_as_selected(document: &Path, raw: Vec<u8>, selected: &[u8]) -> Result<Vec<u8>> {
+    let version = model::document_pointers::DocumentPointer::from_yaml(std::str::from_utf8(&raw)?)?
+        .current_version;
+    anyhow::ensure!(
+        version.sha256 == model::documents::sha256_hex(selected)
+            && version.size_bytes == i64::try_from(selected.len())?,
+        "{} was not filed with the selected bytes; resolve the document's revisions before retrying",
+        document.display()
+    );
+    Ok(raw)
 }
 
 fn verify_review_pointers(root: &Path, merge: &str, pointers: &[(String, Vec<u8>)]) -> Result<()> {
@@ -1552,6 +1556,36 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("ci / ci"), "{error:#}");
+        // A forge that cannot show the failed run leaves only the check's name.
+        let mut forge = MockForge::stuck(CheckVerdict::Failed("ci / ci".to_string()));
+        forge.verification = "broken";
+        let error = watch_check(&forge, &forge.review, instant_sleep)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("ci / ci"), "{error:#}");
+        assert!(forge.explained.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_pointer_must_name_the_selected_bytes() {
+        let digest = model::documents::sha256_hex(b"selected");
+        let pointer = format!(
+            "kind: letter\nvisibility: internal\ncurrent_version:\n  version: 1\n  \
+             asset_id: 01990000-0000-7000-8000-000000000001\n  \
+             created_at: '2026-01-01T00:00:00Z'\n  sha256: {digest}\n  size_bytes: 8\n"
+        );
+        let check = |selected: &[u8]| {
+            super::filed_as_selected(
+                Path::new("documents/letter.txt"),
+                pointer.clone().into_bytes(),
+                selected,
+            )
+        };
+        assert_eq!(check(b"selected").unwrap(), pointer.as_bytes());
+        let error = check(b"replaced").unwrap_err();
+        assert!(error
+            .to_string()
+            .starts_with("documents/letter.txt was not filed with the selected bytes"));
     }
 
     /// A failed check or deployment is explained from the forge's own run:
@@ -2075,6 +2109,13 @@ mod tests {
         assert!(ignored_pointer_paths(dir.path(), &visible)
             .expect("a tracked path is not ignored")
             .is_empty());
+        let outside = [super::super::document_check::CheckFix {
+            path: "../outside.pdf.yaml".into(),
+            action: "write".into(),
+            pointer_sha256: None,
+        }];
+        let error = ignored_pointer_paths(dir.path(), &outside).unwrap_err();
+        assert!(error.to_string().contains("Git ignore rules"), "{error:#}");
         std::fs::write(dir.path().join(".gitignore"), "blobs/\n").expect("gitignore");
         let blobs = dir.path().join("blobs");
         std::fs::create_dir_all(&blobs).expect("blobs");

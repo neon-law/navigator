@@ -76,7 +76,7 @@ fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .expect("invariant: a client with only a redirect policy builds")
 }
 
 /// What a new Authority needs — mirrors `model::authorities::NewAuthority`

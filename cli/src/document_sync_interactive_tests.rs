@@ -250,6 +250,87 @@ async fn selected_review_of_unchanged_recorded_bytes_sends_nothing() {
     );
 }
 
+/// A newer live revision of the selected bytes rewrites the committed Pointer
+/// in place; a retired Pointer beside it stops the review.
+#[tokio::test]
+async fn selected_review_moves_a_recorded_pointer_to_the_live_revision() {
+    let (asset, old) = (Uuid::now_v7(), Uuid::now_v7());
+    let revisions = vec![live(asset, FILED, "doc.pdf"), live(old, FILED, "doc.pdf")];
+    let fixture = world(revisions).await;
+    let root = fixture.root.path();
+    let selected = Path::new("documents/Docket Filings/doc.pdf");
+    put(
+        root,
+        ".gitignore",
+        "documents/
+",
+    );
+    put(root, selected.to_str().unwrap(), FILED);
+    let recorded = pointer(old, FILED, 1, None);
+    put(root, "blobs/doc.pdf.yaml", &recorded);
+    super::file_selected_for_review(root, &fixture.client(), selected)
+        .await
+        .unwrap();
+    let yaml = std::fs::read_to_string(root.join("blobs/doc.pdf.yaml")).unwrap();
+    assert_eq!(parsed(&yaml).current_version.asset_id, asset);
+    assert_eq!(fixture.uploads().await, 0);
+
+    std::fs::remove_file(root.join("blobs/doc.pdf.yaml")).unwrap();
+    put(root, "blobs/doc.pdf.yml", recorded);
+    let error = super::file_selected_for_review(root, &fixture.client(), selected)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("retired pointer suffix"),
+        "{error:#}"
+    );
+}
+
+/// A Pointer that places its own bytes keeps the folder it records when a
+/// new revision is filed, and bytes outside the document trees are refused.
+#[tokio::test]
+async fn an_explicitly_placed_revision_keeps_its_recorded_folder() {
+    let asset = Uuid::now_v7();
+    let fixture = world(vec![]).await;
+    let root = fixture.root.path();
+    put(
+        root,
+        ".gitignore",
+        "documents/
+",
+    );
+    let mut placed = parsed(&pointer(asset, FILED, 1, None));
+    placed.checkout_path = Some("Shared/doc.pdf".into());
+    placed.folder = Some(
+        model::document_pointers::Folder::parse("Work Product").expect("a matter folder name"),
+    );
+    put(root, "blobs/doc.pdf.yaml", placed.to_yaml().unwrap());
+    put(root, "documents/Shared/doc.pdf", EDITED);
+    fixture
+        .accept_uploads(Uuid::now_v7(), EDITED, 2, asset)
+        .await;
+    let upload = |relative: &'static str| {
+        let (client, path, placed) = (fixture.client(), root.join(relative), placed.clone());
+        async move {
+            super::upload_local_revision(&client, root, &path, Some(&placed), Some(&placed), None)
+                .await
+        }
+    };
+    upload("documents/Shared/doc.pdf").await.unwrap();
+    let yaml = std::fs::read_to_string(root.join("blobs/doc.pdf.yaml")).unwrap();
+    let written = parsed(&yaml);
+    assert_eq!(written.current_version.version, 2);
+    assert_eq!(written.folder, placed.folder);
+
+    put(root, "notes/doc.pdf", EDITED);
+    let error = upload("notes/doc.pdf").await.unwrap_err();
+    assert!(
+        error.to_string().contains("outside documents/ and mail/"),
+        "{error:#}"
+    );
+    assert_eq!(fixture.uploads().await, 1);
+}
+
 struct World {
     server: MockServer,
     root: tempfile::TempDir,
@@ -1706,6 +1787,76 @@ async fn the_sync_command_stores_the_jurisdiction_and_keeps_an_unreadable_timeli
     );
     std::fs::remove_file(root.join("navigator.yaml")).unwrap();
     assert_eq!(run(false).await, std::process::ExitCode::from(2));
+}
+
+/// At a terminal the command asks before it deletes, then lands the Pointer
+/// removal the lawyer confirmed; a manifest without a governing jurisdiction
+/// stores none.
+#[test]
+fn a_deletion_confirmed_at_a_terminal_lands_its_pointer_removal() {
+    if crate::test_paths::run_on_terminal(
+        concat!(
+            module_path!(),
+            "::a_deletion_confirmed_at_a_terminal_lands_its_pointer_removal"
+        ),
+        "y
+",
+    ) {
+        return;
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let id = Uuid::now_v7();
+        let w = world(vec![live(id, FILED, "a/one.pdf")]).await;
+        let _login = crate::test_paths::stored_login(&w.server.uri());
+        let root = w.root.path();
+        put(
+            root,
+            ".gitignore",
+            "documents/
+",
+        );
+        put(
+            root,
+            "navigator.yaml",
+            format!(
+                "project:
+  name: acme
+  host: {}
+",
+                w.server.uri()
+            ),
+        );
+        git_in(root, &["add", ".gitignore", "navigator.yaml"]);
+        git_in(root, &["commit", "--quiet", "-m", "scaffold"]);
+        remove_pointer(&w, "a/one.pdf", id, "internal");
+        let origin = root.join(".git/fixture-origin");
+        let origin = origin.to_str().unwrap();
+        git_in(root, &["init", "--quiet", "--bare", origin]);
+        git_in(root, &["remote", "add", "origin", origin]);
+        git_in(root, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+        let projects = serde_json::json!([{"id": w.project_id, "code": "acme"}]);
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(projects))
+            .mount(&w.server)
+            .await;
+        let project = serde_json::json!({
+            "code": "acme", "status": "open", "brand": "neon",
+            "repository_remotes": {"origin": origin}
+        });
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{}", w.project_id)))
+            .respond_with(ResponseTemplate::new(200).set_body_json(project))
+            .mount(&w.server)
+            .await;
+        w.answer("GET", "docket", 403, serde_json::json!({})).await;
+        accept_deletes(&w, &[id]).await;
+        let request = super::SyncRequest::default();
+        let exit = super::run_project_sync(root, request, None).await;
+        assert_eq!(exit, std::process::ExitCode::SUCCESS);
+        assert_eq!(deletes(&w).await, 1);
+        assert!(w.sent("PUT").await.is_empty());
+    });
 }
 
 fn parsed(yaml: &str) -> model::document_pointers::DocumentPointer {

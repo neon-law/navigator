@@ -424,15 +424,14 @@ fn validate_asset_paths(assets: &Assets, directory: &Path, diagnostics: &mut Vec
             diagnostics.push(format!("{field} is missing: {}", resolved.display()));
             continue;
         }
-        let root = directory.canonicalize();
-        let file = resolved.canonicalize();
-        if let (Ok(root), Ok(file)) = (root, file) {
-            if !file.starts_with(&root) {
-                diagnostics.push(format!(
-                    "{field} resolves outside the bundle root: {}",
-                    path.display()
-                ));
-            }
+        let inside = directory
+            .canonicalize()
+            .and_then(|root| Ok(resolved.canonicalize()?.starts_with(root)));
+        if !inside.unwrap_or(false) {
+            diagnostics.push(format!(
+                "{field} resolves outside the bundle root: {}",
+                path.display()
+            ));
         }
     }
 }
@@ -475,6 +474,7 @@ mod tests {
         assert_eq!(refused.0.len(), 1);
         assert!(refused.0[0].starts_with("reading "));
         assert!(load("  ").unwrap().is_none());
+        assert_eq!(BrandBundle::load(empty.path()).unwrap_err().0, refused.0);
     }
 
     #[test]

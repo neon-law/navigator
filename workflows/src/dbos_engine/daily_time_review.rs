@@ -106,6 +106,24 @@ mod tests {
                 .unwrap(),
             Some(0)
         );
+
+        // A review the database refuses is logged and captured on the retry.
+        let logs = crate::test_logs::capture();
+        store::test_support::hide_table(pg, "daily_time_review").await;
+        let next = "2026-11-03T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let mut runs = runtime
+            .backfill_schedule::<(), CaptureError>(SCHEDULE, end.into(), next.into())
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while !logs.text().contains("daily Time Entry review failed") {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            store::test_support::restore_table(pg, "daily_time_review").await;
+            runs.remove(0).result().await.unwrap();
+        })
+        .await
+        .unwrap();
         runtime.shutdown().await;
         fixture.close().await.unwrap();
     }
@@ -131,11 +149,8 @@ mod tests {
         let settings = super::super::config(&url, "synthetic-unregistered-schedule");
         let [retired] = super::super::UNREGISTERED_SCHEDULES;
         let earlier = DBOS::new(settings.clone());
-        let workflow = earlier
-            .register_workflow("Retired", |_: dbos::ScheduledWorkflowInput<()>| async {
-                Ok::<_, dbos::Error<CaptureError>>(())
-            })
-            .unwrap();
+        let workflow: dbos::WorkflowRef<dbos::ScheduledWorkflowInput<()>, (), CaptureError> =
+            crate::dbos_engine::schedule_loop_tests::stub(&earlier, "Retired");
         earlier.launch().await.unwrap();
         earlier
             .apply_schedules(&[

@@ -534,6 +534,13 @@ mod tests {
         (actor, people[1], row)
     }
 
+    fn drafted(outcome: Option<Outcome>) -> Option<(Uuid, String)> {
+        match outcome {
+            Some(Outcome::Draft { id, body, .. }) => Some((id, body)),
+            _ => None,
+        }
+    }
+
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn direct_contact_with_a_match_never_reserves_a_draft_and_a_retry_reuses_the_receipt() {
@@ -584,6 +591,7 @@ mod tests {
                     ..
                 })
             ));
+            assert_eq!(drafted(blocked), None);
             let drafts = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM plan_first_contact")
                 .fetch_one(pg.pool())
                 .await
@@ -596,10 +604,8 @@ mod tests {
                 .execute(pg.pool())
                 .await
                 .unwrap();
-            let saved = prepare(&db, Role::Owner, actor, &row, url).await.unwrap();
-            let Some(Outcome::Draft { id, body, .. }) = saved else {
-                panic!("expected a draft")
-            };
+            let prepared = prepare(&db, Role::Owner, actor, &row, url).await.unwrap();
+            let (id, body) = drafted(prepared).expect("a first contact is drafted");
             assert!(body.contains(url));
             assert!(matches!(
                 prepare(&db, Role::Owner, actor, &row, url).await.unwrap(),
@@ -646,6 +652,21 @@ mod tests {
             .await
             .unwrap();
             assert!(pending(&db, Role::Owner, actor).await.unwrap().is_empty());
+
+            // The Firm already represents this member, so the message is not a first contact.
+            let open = "Synthetic open matter";
+            let open = crate::test_support::seed_project_on_firm(&db, Some(row.firm_id), open).await;
+            sqlx::query(
+                "INSERT INTO person_project_role (project_id,person_id,participation,is_client_dri)
+                 SELECT $1,person_id,'client',true FROM inbox_conversation WHERE id=$2",
+            )
+            .bind(open.id)
+            .bind(row.conversation_id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let represented = prepare(&db, Role::Owner, actor, &row, url).await.unwrap();
+            assert!(represented.is_none());
         })
         .await
         .unwrap();

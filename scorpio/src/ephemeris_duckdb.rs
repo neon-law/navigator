@@ -421,11 +421,7 @@ impl Tool {
         ensure!(pins.schema_version == 1, "unsupported DuckDB pin schema");
         let source = open_regular(path)?;
         let size = source.metadata()?.len();
-        let prefix = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("macos", "aarch64") => "macos-arm64",
-            ("linux", "x86_64") => "linux-amd64-",
-            _ => bail!("no approved DuckDB executable for this host"),
-        };
+        let prefix = approved_prefix(std::env::consts::OS, std::env::consts::ARCH)?;
         let pin = pins
             .binaries
             .iter()
@@ -481,13 +477,7 @@ impl Tool {
             .fields()
             .iter()
             .map(|f| {
-                let ty = match f.data_type() {
-                    DataType::Utf8 => "VARCHAR",
-                    DataType::Int64 => "BIGINT",
-                    DataType::Int32 => "INTEGER",
-                    DataType::Float64 => "DOUBLE",
-                    _ => return Err(anyhow::anyhow!("unsupported reference column type")),
-                };
+                let ty = sql_type(f.data_type())?;
                 Ok(format!(
                     "{} {ty}{}",
                     f.name(),
@@ -784,13 +774,7 @@ impl Tool {
             .fields()
             .iter()
             .map(|field| {
-                let ty = match field.data_type() {
-                    DataType::Utf8 => "VARCHAR",
-                    DataType::Int64 => "BIGINT",
-                    DataType::Int32 => "INTEGER",
-                    DataType::Float64 => "DOUBLE",
-                    _ => return Err(anyhow::anyhow!("unsupported reference column")),
-                };
+                let ty = sql_type(field.data_type())?;
                 Ok((field.name().as_str(), ty, field.is_nullable()))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -848,6 +832,26 @@ impl Tool {
 impl Reference<'_> {
     fn query(&self) -> String {
         format!("SELECT * FROM ephemeris_reference_table WHERE body='moon' AND reference_calendar>={} AND reference_calendar<{} ORDER BY reference_calendar;\n", quote(&self.from.to_string()), quote(&self.to.to_string()))
+    }
+}
+
+/// The `DuckDB` column type that stores a reference column exactly.
+fn sql_type(data_type: &DataType) -> Result<&'static str> {
+    Ok(match data_type {
+        DataType::Utf8 => "VARCHAR",
+        DataType::Int64 => "BIGINT",
+        DataType::Int32 => "INTEGER",
+        DataType::Float64 => "DOUBLE",
+        _ => bail!("unsupported reference column type"),
+    })
+}
+
+/// The pinned platform prefix an executable must match on this host.
+fn approved_prefix(os: &str, arch: &str) -> Result<&'static str> {
+    match (os, arch) {
+        ("macos", "aarch64") => Ok("macos-arm64"),
+        ("linux", "x86_64") => Ok("linux-amd64-"),
+        _ => bail!("no approved DuckDB executable for this host"),
     }
 }
 
@@ -989,17 +993,87 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    fn tool() -> Option<Tool> {
-        let Some(path) = std::env::var_os("NAVIGATOR_TEST_DUCKDB_BIN") else {
-            assert_ne!(
-                std::env::var("NAVIGATOR_REQUIRE_DUCKDB").as_deref(),
-                Ok("1"),
-                "required real DuckDB fixture missing"
-            );
-            eprintln!("real DuckDB fixture unavailable: set NAVIGATOR_TEST_DUCKDB_BIN");
-            return None;
+    /// Runs `check` against the real engine named by `NAVIGATOR_TEST_DUCKDB_BIN`. Without it the
+    /// check is skipped, unless `NAVIGATOR_REQUIRE_DUCKDB` makes the fixture mandatory.
+    async fn with_tool<F: std::future::Future<Output = ()>>(check: impl FnOnce(Tool) -> F) {
+        let path = std::env::var_os("NAVIGATOR_TEST_DUCKDB_BIN");
+        let required = std::env::var("NAVIGATOR_REQUIRE_DUCKDB").as_deref() == Ok("1");
+        let present = path.is_some();
+        assert!(present || !required, "required real DuckDB fixture missing");
+        eprintln!("real DuckDB fixture from NAVIGATOR_TEST_DUCKDB_BIN: {path:?}");
+        let tool = path.map(|path| Tool::verified(Path::new(&path)).unwrap());
+        futures::future::OptionFuture::from(tool.map(check)).await;
+    }
+
+    #[test]
+    fn only_a_pinned_host_and_the_reference_column_types_are_accepted() {
+        assert_eq!(approved_prefix("macos", "aarch64").unwrap(), "macos-arm64");
+        assert_eq!(approved_prefix("linux", "x86_64").unwrap(), "linux-amd64-");
+        assert_eq!(
+            approved_prefix("linux", "riscv64").unwrap_err().to_string(),
+            "no approved DuckDB executable for this host"
+        );
+        for (data_type, sql) in [
+            (DataType::Utf8, "VARCHAR"),
+            (DataType::Int64, "BIGINT"),
+            (DataType::Int32, "INTEGER"),
+            (DataType::Float64, "DOUBLE"),
+        ] {
+            assert_eq!(sql_type(&data_type).unwrap(), sql);
+        }
+        assert_eq!(
+            sql_type(&DataType::Boolean).unwrap_err().to_string(),
+            "unsupported reference column type"
+        );
+    }
+
+    #[test]
+    fn rows_must_match_every_reference_value_type_and_null() {
+        let batch = RecordBatch::try_from_iter_with_nullable([
+            (
+                "body",
+                Arc::new(StringArray::from(vec!["moon"])) as Arc<dyn Array>,
+                false,
+            ),
+            ("ns", Arc::new(Int64Array::from(vec![-7])), false),
+            ("target", Arc::new(Int32Array::from(vec![301])), false),
+            ("km", Arc::new(Float64Array::from(vec![-0.0])), false),
+            ("speed", Arc::new(Float64Array::from(vec![None])), true),
+        ])
+        .unwrap();
+        let exact = r#"{"body":"moon","ns":-7,"target":301,"km":-0.0,"speed":null}"#;
+        let compare = |json: String, batch: &RecordBatch| {
+            let rows: Vec<NativeRow> = serde_json::from_str(&json).unwrap();
+            compare_rows(&rows, batch, &[0]).map_err(|error| error.to_string())
         };
-        Some(Tool::verified(Path::new(&path)).unwrap())
+        assert_eq!(compare(format!("[{exact}]"), &batch), Ok(()));
+        assert_eq!(
+            compare("[]".into(), &batch),
+            Err("DuckDB rows differ".into())
+        );
+        for (from, to, reason) in [
+            (r#","speed":null"#, "", "DuckDB row columns differ"),
+            ("speed", "spin", "DuckDB row column missing"),
+            (":null", ":0.0", "DuckDB null mask differs"),
+            ("moon", "sun", "DuckDB value differs"),
+            ("-7", "-8", "DuckDB value differs"),
+            ("301", "302", "DuckDB value differs"),
+            ("-0.0", "0.0", "DuckDB value differs"),
+        ] {
+            let changed = exact.replace(from, to);
+            assert_eq!(
+                compare(format!("[{changed}]"), &batch),
+                Err(reason.to_owned()),
+                "{changed}"
+            );
+        }
+        let flag = arrow::array::BooleanArray::from(vec![true]);
+        let unsupported =
+            RecordBatch::try_from_iter([("flag", Arc::new(flag) as Arc<dyn Array>)]).unwrap();
+        assert_eq!(
+            compare(r#"[{"flag":true}]"#.into(), &unsupported),
+            Err("DuckDB value differs".into())
+        );
     }
 
     fn batch() -> RecordBatch {
@@ -1014,27 +1088,31 @@ mod tests {
                         "reference_calendar" => vec!["1900-01-01", "1900-01-01"],
                         "reference_scale" => vec!["ut1", "ut1"],
                         "delta_t_kind" => vec!["modeled", "modeled"],
-                        "body" => vec!["moon", "mean_node"],
-                        _ => panic!("fixture string field"),
+                        name => {
+                            assert_eq!(name, "body");
+                            vec!["moon", "mean_node"]
+                        }
                     })),
                     DataType::Int64 => Arc::new(Int64Array::from(vec![
                         -3_155_716_799_999_999_999_i64,
                         9_007_199_254_740_993_i64,
                     ])),
                     DataType::Int32 => Arc::new(Int32Array::from(vec![Some(301), None])),
-                    DataType::Float64 => Arc::new(Float64Array::from(
-                        if matches!(
-                            field.name().as_str(),
-                            "julian_day_utc" | "delta_t_reported_error_seconds"
-                        ) {
-                            vec![None, None]
-                        } else if field.is_nullable() {
-                            vec![Some(123_456.789_012_345_67), None]
-                        } else {
-                            vec![Some(-0.0), Some(f64::from_bits(0x3ff0_0000_0000_0001))]
-                        },
-                    )),
-                    _ => panic!("fixture physical type"),
+                    data_type => {
+                        assert_eq!(*data_type, DataType::Float64);
+                        Arc::new(Float64Array::from(
+                            if matches!(
+                                field.name().as_str(),
+                                "julian_day_utc" | "delta_t_reported_error_seconds"
+                            ) {
+                                vec![None, None]
+                            } else if field.is_nullable() {
+                                vec![Some(123_456.789_012_345_67), None]
+                            } else {
+                                vec![Some(-0.0), Some(f64::from_bits(0x3ff0_0000_0000_0001))]
+                            },
+                        ))
+                    }
                 }
             })
             .collect();
@@ -1074,59 +1152,57 @@ mod tests {
 
     #[tokio::test]
     async fn real_tool_materializes_precise_portable_reference_without_source_files() {
-        let Some(tool) = tool() else {
-            return;
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let batch = batch();
-        let reference = reference(&batch);
-        authored(&tool, dir.path(), &reference).await;
-        std::fs::remove_file(dir.path().join("reference.parquet")).unwrap();
-        let moved = dir.path().join("moved");
-        std::fs::create_dir(&moved).unwrap();
-        let before = [DATABASE, QUERY, RECEIPT].map(|name| {
-            let bytes = std::fs::read(dir.path().join(name)).unwrap();
-            std::fs::rename(dir.path().join(name), moved.join(name)).unwrap();
-            (name, bytes)
-        });
-        tool.verify(&moved, &reference).await.unwrap();
-        for (name, bytes) in before {
-            assert_eq!(std::fs::read(moved.join(name)).unwrap(), bytes);
-        }
+        with_tool(|tool| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let batch = batch();
+            let reference = reference(&batch);
+            authored(&tool, dir.path(), &reference).await;
+            std::fs::remove_file(dir.path().join("reference.parquet")).unwrap();
+            let moved = dir.path().join("moved");
+            std::fs::create_dir(&moved).unwrap();
+            let before = [DATABASE, QUERY, RECEIPT].map(|name| {
+                let bytes = std::fs::read(dir.path().join(name)).unwrap();
+                std::fs::rename(dir.path().join(name), moved.join(name)).unwrap();
+                (name, bytes)
+            });
+            tool.verify(&moved, &reference).await.unwrap();
+            for (name, bytes) in before {
+                assert_eq!(std::fs::read(moved.join(name)).unwrap(), bytes);
+            }
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn approved_foreign_creator_is_portable_but_unknown_creator_is_refused() {
-        let Some(tool) = tool() else {
-            return;
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let batch = batch();
-        let reference = reference(&batch);
-        authored(&tool, dir.path(), &reference).await;
-        // The actual reader is verified independently. Native layout is not tied to its creator's host.
-        let foreign = tool
-            .pins
-            .binaries
-            .iter()
-            .find(|p| p.platform != tool.pin.platform)
-            .unwrap()
-            .clone();
-        rewrite_receipt(dir.path(), |content| content.binary = foreign);
-        tool.verify(dir.path(), &reference)
-            .await
-            .expect("an approved creator does not restrict the verified reader's host");
-        rewrite_receipt(dir.path(), |content| {
-            content.binary.binary_sha256 = "unknown-creator".into();
-        });
-        assert!(tool.verify(dir.path(), &reference).await.is_err());
+        with_tool(|tool| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let batch = batch();
+            let reference = reference(&batch);
+            authored(&tool, dir.path(), &reference).await;
+            // The actual reader is verified independently. Native layout is not tied to its creator's host.
+            let foreign = tool
+                .pins
+                .binaries
+                .iter()
+                .find(|p| p.platform != tool.pin.platform)
+                .unwrap()
+                .clone();
+            rewrite_receipt(dir.path(), |content| content.binary = foreign);
+            tool.verify(dir.path(), &reference)
+                .await
+                .expect("an approved creator does not restrict the verified reader's host");
+            rewrite_receipt(dir.path(), |content| {
+                content.binary.binary_sha256 = "unknown-creator".into();
+            });
+            assert!(tool.verify(dir.path(), &reference).await.is_err());
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn provenance_nullability_mutation_is_refused_even_with_valid_hashes() {
-        let Some(tool) = tool() else {
-            return;
-        };
+        with_tool(|tool| async move {
         let dir = tempfile::tempdir().unwrap();
         let batch = batch();
         let reference = reference(&batch);
@@ -1148,192 +1224,200 @@ mod tests {
             tool.verify(dir.path(), &reference).await.is_err(),
             "unchanged provenance values cannot excuse a changed physical schema"
         );
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn combined_setup_and_query_are_bounded_before_spawn() {
-        let Some(tool) = tool() else {
-            return;
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let setup = format!("--{}\n", "x".repeat(STDIN_CAP));
-        assert!(
-            tool.process(dir.path(), &setup, "SELECT 1;")
-                .await
-                .err()
-                .is_some_and(|error| error.to_string().contains("SQL exceeds its bound")),
-            "setup belongs to the same bounded input as query"
-        );
+        with_tool(|tool| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let setup = format!("--{}\n", "x".repeat(STDIN_CAP));
+            assert!(
+                tool.process(dir.path(), &setup, "SELECT 1;")
+                    .await
+                    .err()
+                    .is_some_and(|error| error.to_string().contains("SQL exceeds its bound")),
+                "setup belongs to the same bounded input as query"
+            );
+        })
+        .await;
     }
 
-    #[test]
-    fn sql_and_staging_paths_never_enter_process_arguments() {
-        let Some(tool) = tool() else {
-            return;
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let command = tool.command(dir.path());
-        assert!(
-            command
-                .as_std()
-                .get_args()
-                .all(|arg| arg != dir.path().as_os_str()
-                    && !arg.to_string_lossy().contains("SQL_PRIVATE_STAGE_SENTINEL")),
-            "SQL must travel through bounded stdin"
-        );
+    #[tokio::test]
+    async fn sql_and_staging_paths_never_enter_process_arguments() {
+        with_tool(|tool| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let command = tool.command(dir.path());
+            assert!(
+                command
+                    .as_std()
+                    .get_args()
+                    .all(|arg| arg != dir.path().as_os_str()
+                        && !arg.to_string_lossy().contains("SQL_PRIVATE_STAGE_SENTINEL")),
+                "SQL must travel through bounded stdin"
+            );
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn deadlines_reap_the_actual_engine_and_output_errors_are_static() {
-        let Some(tool) = tool() else { return };
-        let home = tempfile::tempdir().unwrap();
-        let mut command = tool.command(home.path());
-        let child = command
-            .kill_on_drop(true)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let pid = child.id().unwrap();
-        let error = capture_child(
-            child,
-            "SELECT sum(sin(i)) FROM range(1000000000000) t(i);",
-            Duration::from_millis(25),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "DuckDB operation failed or exceeded its resource bounds"
-        );
-        let status = std::process::Command::new("/bin/kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(
-            !status.success(),
-            "timed-out engine must be reaped before stage cleanup"
-        );
-        let error = tool
-            .process(
-                home.path(),
-                "",
-                "SELECT 'SQL_PRIVATE_VALUE' FROM absent_private_table;",
+        with_tool(|tool| async move {
+            let home = tempfile::tempdir().unwrap();
+            let mut command = tool.command(home.path());
+            let child = command
+                .kill_on_drop(true)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let pid = child.id().unwrap();
+            let error = capture_child(
+                child,
+                "SELECT sum(sin(i)) FROM range(1000000000000) t(i);",
+                Duration::from_millis(25),
             )
             .await
             .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "DuckDB operation failed or exceeded its resource bounds"
-        );
-        let error = tool
-            .process(home.path(), "", "SELECT repeat('x', 5000000);")
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "DuckDB operation failed or exceeded its resource bounds"
-        );
+            assert_eq!(
+                error.to_string(),
+                "DuckDB operation failed or exceeded its resource bounds"
+            );
+            let status = std::process::Command::new("/bin/kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(
+                !status.success(),
+                "timed-out engine must be reaped before stage cleanup"
+            );
+            let error = tool
+                .process(
+                    home.path(),
+                    "",
+                    "SELECT 'SQL_PRIVATE_VALUE' FROM absent_private_table;",
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "DuckDB operation failed or exceeded its resource bounds"
+            );
+            let error = tool
+                .process(home.path(), "", "SELECT repeat('x', 5000000);")
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "DuckDB operation failed or exceeded its resource bounds"
+            );
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn guarded_attach_refuses_external_files_and_self_consistent_extra_views() {
-        let Some(tool) = tool() else { return };
-        let dir = tempfile::tempdir().unwrap();
-        let batch = batch();
-        let reference = reference(&batch);
-        authored(&tool, dir.path(), &reference).await;
-        let outside = tempfile::tempdir().unwrap();
-        let secret = outside.path().join("outside.csv");
-        std::fs::write(&secret, "marker\nSYNTHETIC_OUTSIDE_MARKER\n").unwrap();
-        let database = dir.path().join(DATABASE);
-        let guarded = bootstrap(&database, None, &tool.pins.storage_version).unwrap();
-        let read = format!(
-            "SELECT * FROM read_csv_auto({});",
-            path_literal(&secret).unwrap()
-        );
-        assert!(tool.process(dir.path(), &guarded, &read).await.is_err());
-        assert!(tool
-            .process(dir.path(), &guarded, "INSTALL httpfs;")
-            .await
-            .is_err());
-        assert!(tool
-            .process(dir.path(), &guarded, "LOAD httpfs;")
-            .await
-            .is_err());
-        assert!(tool
-            .process(
+        with_tool(|tool| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let batch = batch();
+            let reference = reference(&batch);
+            authored(&tool, dir.path(), &reference).await;
+            let outside = tempfile::tempdir().unwrap();
+            let secret = outside.path().join("outside.csv");
+            std::fs::write(&secret, "marker\nSYNTHETIC_OUTSIDE_MARKER\n").unwrap();
+            let database = dir.path().join(DATABASE);
+            let guarded = bootstrap(&database, None, &tool.pins.storage_version).unwrap();
+            let read = format!(
+                "SELECT * FROM read_csv_auto({});",
+                path_literal(&secret).unwrap()
+            );
+            assert!(tool.process(dir.path(), &guarded, &read).await.is_err());
+            assert!(tool
+                .process(dir.path(), &guarded, "INSTALL httpfs;")
+                .await
+                .is_err());
+            assert!(tool
+                .process(dir.path(), &guarded, "LOAD httpfs;")
+                .await
+                .is_err());
+            assert!(tool
+                .process(
+                    dir.path(),
+                    &guarded,
+                    "SELECT * FROM read_csv_auto('http://127.0.0.1:9/not-allowed');"
+                )
+                .await
+                .is_err());
+            let setup = bootstrap(
+                &database,
+                Some(&dir.path().join("reference.parquet")),
+                &tool.pins.storage_version,
+            )
+            .unwrap();
+            tool.process(
                 dir.path(),
-                &guarded,
-                "SELECT * FROM read_csv_auto('http://127.0.0.1:9/not-allowed');"
+                &setup,
+                "CREATE VIEW unexpected AS SELECT 1 AS marker;CHECKPOINT;",
             )
             .await
-            .is_err());
-        let setup = bootstrap(
-            &database,
-            Some(&dir.path().join("reference.parquet")),
-            &tool.pins.storage_version,
-        )
-        .unwrap();
-        tool.process(
-            dir.path(),
-            &setup,
-            "CREATE VIEW unexpected AS SELECT 1 AS marker;CHECKPOINT;",
-        )
-        .await
-        .unwrap();
-        let bytes = std::fs::read(&database).unwrap();
-        rewrite_receipt(dir.path(), |content| {
-            content.files[0] = file_identity(DATABASE, &bytes).unwrap();
-        });
-        assert!(
-            tool.verify(dir.path(), &reference).await.is_err(),
-            "matching file hashes do not authorize an external view"
-        );
-        assert_eq!(
-            std::fs::read(&secret).unwrap(),
-            b"marker\nSYNTHETIC_OUTSIDE_MARKER\n"
-        );
+            .unwrap();
+            let bytes = std::fs::read(&database).unwrap();
+            rewrite_receipt(dir.path(), |content| {
+                content.files[0] = file_identity(DATABASE, &bytes).unwrap();
+            });
+            assert!(
+                tool.verify(dir.path(), &reference).await.is_err(),
+                "matching file hashes do not authorize an external view"
+            );
+            assert_eq!(
+                std::fs::read(&secret).unwrap(),
+                b"marker\nSYNTHETIC_OUTSIDE_MARKER\n"
+            );
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn executable_is_private_and_startup_files_are_not_loaded() {
         use std::os::unix::fs::symlink;
-        let Some(original) = tool() else { return };
-        let operator = tempfile::tempdir().unwrap();
-        let path = operator.path().join("operator-tool");
-        std::fs::copy(&original.executable, &path).unwrap();
-        let verified = Tool::verified(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        std::fs::write(&path, b"not an executable").unwrap();
-        let link = operator.path().join("linked-tool");
-        symlink(&original.executable, &link).unwrap();
-        assert!(Tool::verified(&link).is_err());
-        let home = tempfile::tempdir().unwrap();
-        std::fs::write(
-            home.path().join(".duckdbrc"),
-            "SELECT 'SYNTHETIC_INIT_MARKER';",
-        )
-        .unwrap();
-        let bytes = verified
-            .process(home.path(), "", "SELECT version() AS version;")
-            .await
+        with_tool(|original| async move {
+            let operator = tempfile::tempdir().unwrap();
+            let path = operator.path().join("operator-tool");
+            std::fs::copy(&original.executable, &path).unwrap();
+            let verified = Tool::verified(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(&path, b"not an executable").unwrap();
+            let link = operator.path().join("linked-tool");
+            symlink(&original.executable, &link).unwrap();
+            assert!(Tool::verified(&link).is_err());
+            let home = tempfile::tempdir().unwrap();
+            std::fs::write(
+                home.path().join(".duckdbrc"),
+                "SELECT 'SYNTHETIC_INIT_MARKER';",
+            )
             .unwrap();
-        let version: Vec<Version> = decode(&bytes).unwrap();
-        assert_eq!(version.len(), 1);
-        assert_eq!(version[0].version, verified.pins.engine_version);
-        assert!(!String::from_utf8_lossy(&bytes).contains("SYNTHETIC_INIT_MARKER"));
-        assert_eq!(std::fs::read(path).unwrap(), b"not an executable");
-        assert_eq!(
-            std::fs::metadata(verified.directory.path())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
+            let bytes = verified
+                .process(home.path(), "", "SELECT version() AS version;")
+                .await
+                .unwrap();
+            let version: Vec<Version> = decode(&bytes).unwrap();
+            assert_eq!(version.len(), 1);
+            assert_eq!(version[0].version, verified.pins.engine_version);
+            assert!(!String::from_utf8_lossy(&bytes).contains("SYNTHETIC_INIT_MARKER"));
+            assert_eq!(std::fs::read(path).unwrap(), b"not an executable");
+            assert_eq!(
+                std::fs::metadata(verified.directory.path())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        })
+        .await;
     }
 
     #[test]
@@ -1383,84 +1467,86 @@ mod tests {
 
     #[tokio::test]
     async fn actual_measurements_verify_predicates_processes_and_immutable_files() {
-        let Some(tool) = tool() else { return };
-        let base = batch();
-        let from = NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
-        let mut chunks = Vec::new();
-        for day in 0..34 {
-            let date = from + chrono::Duration::days(day);
-            let mut columns = base.columns().to_vec();
-            columns[0] = Arc::new(StringArray::from(vec![date.to_string(); 2]));
-            chunks.push(RecordBatch::try_new(base.schema(), columns).unwrap());
-        }
-        let batch = arrow::compute::concat_batches(&base.schema(), chunks.iter()).unwrap();
-        let mut reference = reference(&batch);
-        reference.to = from + chrono::Duration::days(34);
-        let dir = tempfile::tempdir().unwrap();
-        authored(&tool, dir.path(), &reference).await;
-        let capture = || {
-            std::fs::read_dir(dir.path())
-                .unwrap()
-                .map(|entry| {
-                    let entry = entry.unwrap();
-                    let metadata = entry.metadata().unwrap();
-                    (
-                        entry.file_name(),
+        with_tool(|tool| async move {
+            let base = batch();
+            let from = NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
+            let mut chunks = Vec::new();
+            for day in 0..34 {
+                let date = from + chrono::Duration::days(day);
+                let mut columns = base.columns().to_vec();
+                columns[0] = Arc::new(StringArray::from(vec![date.to_string(); 2]));
+                chunks.push(RecordBatch::try_new(base.schema(), columns).unwrap());
+            }
+            let batch = arrow::compute::concat_batches(&base.schema(), chunks.iter()).unwrap();
+            let mut reference = reference(&batch);
+            reference.to = from + chrono::Duration::days(34);
+            let dir = tempfile::tempdir().unwrap();
+            authored(&tool, dir.path(), &reference).await;
+            let capture = || {
+                std::fs::read_dir(dir.path())
+                    .unwrap()
+                    .map(|entry| {
+                        let entry = entry.unwrap();
+                        let metadata = entry.metadata().unwrap();
                         (
-                            std::fs::read(entry.path()).unwrap(),
-                            metadata.permissions().mode(),
-                            metadata.modified().unwrap(),
-                        ),
-                    )
-                })
-                .collect::<BTreeMap<_, _>>()
-        };
-        let before = capture();
-        let observed = tool.measure(dir.path(), &reference).await.unwrap();
-        assert_eq!(observed.samples_per_phase, 5);
-        assert_eq!(observed.excluded_warmup_samples, 1);
-        assert_eq!(observed.time_predicate_days, 31);
-        assert_eq!(
-            observed
-                .cases
-                .iter()
-                .map(|c| (c.predicate, c.matching_rows))
-                .collect::<Vec<_>>(),
-            [
-                ("all", 68),
-                ("moon", 34),
-                ("first_window", 62),
-                ("moon_first_window", 31)
-            ]
-        );
-        for case in &observed.cases {
-            assert_eq!(case.fresh_process_engine_seconds.samples, 5);
-            assert_eq!(case.fresh_process_driver_seconds.samples, 5);
-            assert_eq!(case.same_process_warm_engine_seconds.samples, 5);
-            assert_eq!(case.fresh_engine_reported_read_bytes.len(), 5);
-            assert_eq!(case.warm_engine_reported_read_bytes.len(), 5);
-            assert!(case.fresh_process_ids.iter().all(Option::is_some));
+                            entry.file_name(),
+                            (
+                                std::fs::read(entry.path()).unwrap(),
+                                metadata.permissions().mode(),
+                                metadata.modified().unwrap(),
+                            ),
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            };
+            let before = capture();
+            let observed = tool.measure(dir.path(), &reference).await.unwrap();
+            assert_eq!(observed.samples_per_phase, 5);
+            assert_eq!(observed.excluded_warmup_samples, 1);
+            assert_eq!(observed.time_predicate_days, 31);
             assert_eq!(
-                case.fresh_process_ids.iter().collect::<BTreeSet<_>>().len(),
-                5
+                observed
+                    .cases
+                    .iter()
+                    .map(|c| (c.predicate, c.matching_rows))
+                    .collect::<Vec<_>>(),
+                [
+                    ("all", 68),
+                    ("moon", 34),
+                    ("first_window", 62),
+                    ("moon_first_window", 31)
+                ]
             );
-            assert!(case.warm_process_id.is_some());
-            assert!(!case.fresh_process_ids.contains(&case.warm_process_id));
-        }
-        let report = serde_json::to_string(&observed).unwrap();
-        for forbidden in [
-            dir.path().to_str().unwrap(),
-            "sql",
-            "operator",
-            "process_id",
-            "PRIVATE_SQL_PATH_SENTINEL",
-        ] {
-            assert!(!report.contains(forbidden));
-        }
-        assert_eq!(
-            capture(),
-            before,
-            "measurement must preserve bytes, modes, modification times and file inventory"
-        );
+            for case in &observed.cases {
+                assert_eq!(case.fresh_process_engine_seconds.samples, 5);
+                assert_eq!(case.fresh_process_driver_seconds.samples, 5);
+                assert_eq!(case.same_process_warm_engine_seconds.samples, 5);
+                assert_eq!(case.fresh_engine_reported_read_bytes.len(), 5);
+                assert_eq!(case.warm_engine_reported_read_bytes.len(), 5);
+                assert!(case.fresh_process_ids.iter().all(Option::is_some));
+                assert_eq!(
+                    case.fresh_process_ids.iter().collect::<BTreeSet<_>>().len(),
+                    5
+                );
+                assert!(case.warm_process_id.is_some());
+                assert!(!case.fresh_process_ids.contains(&case.warm_process_id));
+            }
+            let report = serde_json::to_string(&observed).unwrap();
+            for forbidden in [
+                dir.path().to_str().unwrap(),
+                "sql",
+                "operator",
+                "process_id",
+                "PRIVATE_SQL_PATH_SENTINEL",
+            ] {
+                assert!(!report.contains(forbidden));
+            }
+            assert_eq!(
+                capture(),
+                before,
+                "measurement must preserve bytes, modes, modification times and file inventory"
+            );
+        })
+        .await;
     }
 }

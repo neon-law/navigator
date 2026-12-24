@@ -161,6 +161,16 @@ fn sign_in(slug: &str) -> Response {
 /// letterhead of the Brand this request is served under. An unknown slug
 /// 404s; a field the questionnaire does not declare is ignored.
 async fn download(docs: &[PreviewDoc], slug: &str, answers: Vec<(String, String)>) -> Response {
+    let letterhead = views::brand::letterhead(views::brand::brand_key());
+    download_on(letterhead, docs, slug, answers).await
+}
+
+async fn download_on(
+    letterhead: Result<pdf::Letterhead, pdf::format::InvalidHost>,
+    docs: &[PreviewDoc],
+    slug: &str,
+    answers: Vec<(String, String)>,
+) -> Response {
     let Some(doc) = docs.iter().find(|doc| doc.slug == slug) else {
         return (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response();
     };
@@ -172,7 +182,7 @@ async fn download(docs: &[PreviewDoc], slug: &str, answers: Vec<(String, String)
                 && doc.demo_questions.iter().any(|q| q.code == *code)
         })
         .collect();
-    let Ok(letterhead) = views::brand::letterhead(views::brand::brand_key()) else {
+    let Ok(letterhead) = letterhead else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let firm_legal_name = doc
@@ -184,6 +194,14 @@ async fn download(docs: &[PreviewDoc], slug: &str, answers: Vec<(String, String)
         render(&source, &answers, &letterhead, firm_legal_name.as_deref())
     })
     .await;
+    rendered_response(slug, rendered)
+}
+
+/// The attachment, or a refusal that logs why the render produced none.
+fn rendered_response(
+    slug: &str,
+    rendered: Result<Result<Vec<u8>, pdf::PdfError>, tokio::task::JoinError>,
+) -> Response {
     match rendered {
         Ok(Ok(bytes)) => (
             [
@@ -283,6 +301,28 @@ mod tests {
             );
             assert!(!body.starts_with(b"%PDF"));
         }
+    }
+
+    /// A failed or stopped render is a server error, never a broken file.
+    #[tokio::test]
+    async fn a_render_without_a_pdf_is_a_server_error() {
+        let stopped = tokio::spawn(std::future::pending::<Result<Vec<u8>, pdf::PdfError>>());
+        stopped.abort();
+        let failed = Err(pdf::PdfError::Compile("synthetic".into()));
+        for rendered in [Ok(failed), stopped.await] {
+            let response = super::rendered_response("synthetic", rendered);
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(!response.headers().contains_key("content-disposition"));
+        }
+    }
+
+    /// A Brand with no usable host prints no letter at all.
+    #[tokio::test]
+    async fn a_brand_without_a_letterhead_downloads_nothing() {
+        let unframed = pdf::Letterhead::from_brand("Synthetic Firm", "not a host", "", "");
+        assert!(unframed.is_err());
+        let response = download_on(unframed, &[nda()], "mutual-nda", Vec::new()).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test]

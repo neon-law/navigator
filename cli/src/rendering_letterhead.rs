@@ -39,7 +39,7 @@ const CACHE_ROOT_ENV: &str = "NAVIGATOR_LETTERHEAD_CACHE";
 /// [`LetterheadError::InvalidBrandHost`] when the compiled host is not a
 /// hostname, which the registry's own tests rule out.
 pub fn for_brand(key: BrandKey) -> Result<pdf::Letterhead, LetterheadError> {
-    views::brand::letterhead(key).map_err(|_| LetterheadError::InvalidBrandHost(key))
+    views::brand::letterhead(key).or(Err(LetterheadError::InvalidBrandHost(key)))
 }
 
 pub(crate) use views::brand::address_guieb_shook_letterhead;
@@ -241,6 +241,28 @@ async fn fetch_png(base: &str, object_key: Option<&str>) -> Result<Vec<u8>, Stri
 mod tests {
     use super::{for_brand, for_project, LetterheadError};
     use views::brand::BrandKey;
+
+    /// With no home and no cache named, a row is used and kept nowhere.
+    #[test]
+    fn a_row_with_nowhere_to_be_cached_is_still_used() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_row_with_nowhere_to_be_cached_is_still_used"
+        )) {
+            return;
+        }
+        for variable in [super::CACHE_ROOT_ENV, "XDG_CACHE_HOME", "HOME"] {
+            std::env::remove_var(variable);
+        }
+        assert_eq!(
+            super::cache_put("https://navigator.example.test", "vesta", "{}"),
+            Ok(())
+        );
+        assert_eq!(
+            super::cache_get("https://navigator.example.test", "vesta"),
+            None
+        );
+    }
 
     #[test]
     fn an_unknown_brand_host_or_neither_is_refused() {

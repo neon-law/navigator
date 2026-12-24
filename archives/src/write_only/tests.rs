@@ -355,6 +355,14 @@ async fn real_pg_snapshot_is_readable_as_raw_local_iceberg_and_hashes_detect_cor
 
 #[tokio::test]
 async fn closure_rejects_foreign_metadata_before_any_reader_or_network_exists() {
+    for unreadable in [false, true] {
+        reject_manifest_list(unreadable).await;
+    }
+}
+
+/// Point the table at a manifest list outside the bundle, or at a file inside
+/// it that is no manifest list.
+async fn reject_manifest_list(unreadable: bool) {
     let mut bundle = sample()
         .bundle("gs://example-bound-project-bucket")
         .await
@@ -366,14 +374,22 @@ async fn closure_rejects_foreign_metadata_before_any_reader_or_network_exists() 
         &bundle.files,
     )
     .unwrap();
+    let data = bundle
+        .files
+        .iter()
+        .find(|(key, _, _)| key.ends_with(".parquet"));
+    let data = format!("{}/{}", bundle.root, data.unwrap().0);
     let (key, bytes, _) = bundle
         .files
         .iter_mut()
         .find(|(key, _, _)| key.ends_with("v1.metadata.json"))
         .unwrap();
     let mut metadata: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-    metadata["snapshots"][0]["manifest-list"] =
-        serde_json::json!("file:///private/synthetic-unowned.avro");
+    metadata["snapshots"][0]["manifest-list"] = serde_json::json!(if unreadable {
+        data.as_str()
+    } else {
+        "file:///private/synthetic-unowned.avro"
+    });
     *bytes = serde_json::to_vec(&metadata).unwrap();
     let declared = bundle
         .inventory

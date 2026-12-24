@@ -53,10 +53,7 @@ pub struct RateRow {
 }
 
 const fn day(year: i32, month: u32, day: u32) -> NaiveDate {
-    match NaiveDate::from_ymd_opt(year, month, day) {
-        Some(date) => date,
-        None => panic!("a calendar date"),
-    }
+    NaiveDate::from_ymd_opt(year, month, day).expect("a calendar date")
 }
 
 /// The checked-in table, read from Google's price page on each row's

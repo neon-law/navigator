@@ -151,14 +151,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(
-                matches!(
-                    malformed.status(),
-                    StatusCode::UNPROCESSABLE_ENTITY | StatusCode::SERVICE_UNAVAILABLE
-                ),
-                "{}",
-                malformed.status()
-            );
+            assert_eq!(malformed.status(), StatusCode::UNPROCESSABLE_ENTITY);
             for (rollout, phase) in [("synthetic-rollout", "during"), ("x", "pre")] {
                 assert!(matches!(
                     read(
@@ -204,17 +197,13 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(recorded.status(), StatusCode::OK);
-            match read(
+            let unknown = read(
                 State(state),
                 admin(None),
                 Path(("synthetic-unknown-rollout".into(), "post".into())),
             )
-            .await
-            {
-                Err(ApiError::NotFound) => {}
-                Ok(response) => assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE),
-                Err(other) => panic!("unexpected refusal: {other:?}"),
-            }
+            .await;
+            assert!(matches!(unknown, Err(ApiError::NotFound)));
         })
         .await;
     }

@@ -20,12 +20,10 @@ pub fn supporting_files(name: &str) -> Vec<(&'static str, &'static str)> {
             match entry {
                 DirEntry::Dir(dir) => walk(dir, out),
                 DirEntry::File(file) => {
-                    if let (Some(path), Some(contents)) =
-                        (file.path().to_str(), file.contents_utf8())
-                    {
-                        if path != "SKILL.md" {
-                            out.push((path, contents));
-                        }
+                    let path = file.path().to_str().expect("bundled paths are UTF-8");
+                    let contents = file.contents_utf8().expect("bundled skills are UTF-8");
+                    if path != "SKILL.md" {
+                        out.push((path, contents));
                     }
                 }
             }
@@ -230,7 +228,8 @@ mod tests {
             let name = path
                 .strip_prefix("courts/")
                 .and_then(|rest| rest.strip_suffix(".md"))
-                .unwrap_or_else(|| panic!("{path} is not courts/<name>.md"));
+                .unwrap_or_default();
+            assert!(!name.is_empty(), "{path} is not courts/<name>.md");
             assert_eq!(frontmatter_name(contents).as_deref(), Some(name));
         }
         assert!(supporting_files("deadline").is_empty());

@@ -76,25 +76,28 @@ fn auth_whoami_still_uses_the_explicit_credentials_file_override() {
     let override_path = override_dir.path().join("override.json");
     std::fs::write(
         &override_path,
-        r#"{"hosts":{"https://live.example.com":{"token":"test-token","person_email":"test@example.com","role":"lawyer","expires_at":4102444800}}}"#,
+        r#"{"hosts":{"https://live.example.com":{"token":"test-token","person_email":"test@example.com","role":"lawyer","expires_at":4102444800},"https://client.example.com":{"token":"test-token","person_email":"client@example.com","role":"client","expires_at":4102444800}}}"#,
     )
     .unwrap();
 
-    let output = AssertCommand::cargo_bin("navigator")
-        .unwrap()
-        .args(["site", "whoami", "--host", "https://live.example.com"])
-        .env("NAVIGATOR_CREDENTIALS_FILE", &override_path)
-        .env("NAVIGATOR_CONFIG_DIR", fallback_dir.path())
-        .env("HOME", fallback_dir.path())
-        .output()
-        .expect("run navigator site whoami");
+    // A client has no Counsel identity to look up.
+    for (host, email) in [
+        ("https://live.example.com", "test@example.com"),
+        ("https://client.example.com", "client@example.com"),
+    ] {
+        let output = AssertCommand::cargo_bin("navigator")
+            .unwrap()
+            .args(["site", "whoami", "--host", host])
+            .env("NAVIGATOR_CREDENTIALS_FILE", &override_path)
+            .env("NAVIGATOR_CONFIG_DIR", fallback_dir.path())
+            .env("HOME", fallback_dir.path())
+            .output()
+            .expect("run navigator site whoami");
 
-    assert_eq!(output.status.code(), Some(0));
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("test@example.com"),
-        "stdout: {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+        assert_eq!(output.status.code(), Some(0));
+        let shown = String::from_utf8_lossy(&output.stdout);
+        assert!(shown.contains(email), "stdout: {shown}");
+    }
 }
 
 #[test]

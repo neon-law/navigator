@@ -16,7 +16,7 @@ use std::sync::LazyLock;
 
 use syntect::highlighting::{Color, Theme, ThemeSet};
 use syntect::html::highlighted_html_for_string;
-use syntect::parsing::SyntaxSet;
+use syntect::parsing::{SyntaxReference, SyntaxSet};
 
 /// The bundled syntax definitions, loaded once. `load_defaults_newlines`
 /// carries the common languages (Rust, TOML, JSON, YAML, Bash, …); an
@@ -162,15 +162,19 @@ pub fn highlight(code: &str, lang: &str) -> String {
     // is always shown. On success, wrap syntect's `<pre>` tokens in a semantic
     // `<code>` element so the coloured block keeps the same `<pre><code>` shape
     // as the fallback (and as standard code-block markup).
-    highlighted_html_for_string(code, &SYNTAX_SET, syntax, &THEME).map_or_else(
-        |_| {
-            format!(
-                "<pre tabindex=\"0\"><code>{}</code></pre>",
-                html_escape(code)
-            )
-        },
-        |html| wrap_tokens_in_code(&html),
-    )
+    highlight_as(code, syntax, &SYNTAX_SET)
+}
+
+/// `code` coloured as `syntax`, whose contexts live in `set`.
+fn highlight_as(code: &str, syntax: &SyntaxReference, set: &SyntaxSet) -> String {
+    highlighted_html_for_string(code, set, syntax, &THEME)
+        .map_or_else(|_| plain_block(code), |html| wrap_tokens_in_code(&html))
+}
+
+/// `code` with no colour, in the same `<pre><code>` shape as a highlighted block.
+fn plain_block(code: &str) -> String {
+    let escaped = html_escape(code);
+    format!("<pre tabindex=\"0\"><code>{escaped}</code></pre>")
 }
 
 /// Insert `tabindex="0"` into a `<pre …>` opening tag so it can receive
@@ -348,6 +352,19 @@ pub fn open(name: &str) -> Result<Matter, Error> {
     Ok(Matter { id, name: name.to_string() })
 }"#;
 
+    /// A block the highlighter refuses keeps the block shape and shows its source, escaped.
+    #[test]
+    fn an_uncoloured_block_shows_its_escaped_source() {
+        assert_eq!(
+            super::highlight_as(
+                "<b> & 1",
+                super::SYNTAX_SET.find_syntax_plain_text(),
+                &super::SyntaxSet::new()
+            ),
+            "<pre tabindex=\"0\"><code>&lt;b&gt; &amp; 1</code></pre>"
+        );
+    }
+
     #[test]
     fn mermaid_source_keeps_its_fence_marker_and_is_escaped() {
         let html = highlight(
@@ -371,9 +388,6 @@ pub fn open(name: &str) -> Result<Matter, Error> {
         // syntect emits `style="color:#rrggbb;"` per token span.
         for fragment in html.split("style=\"color:#").skip(1) {
             let hex: String = fragment.chars().take(6).collect();
-            if hex.len() < 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-                continue;
-            }
             let channel = |i: usize| {
                 u8::from_str_radix(&hex[i..i + 2], 16).expect("two hex digits per channel")
             };
@@ -418,20 +432,13 @@ pub fn open(name: &str) -> Result<Matter, Error> {
              nothing; got {painted:?}"
         );
 
-        let failures: Vec<String> = painted
+        let failures: std::collections::BTreeMap<String, f64> = painted
             .into_iter()
-            .filter_map(|(hex, foreground)| {
-                let ratio = contrast_ratio(foreground, background);
-                (ratio < AA_CONTRAST_FLOOR).then(|| {
-                    format!(
-                        "#{hex} on #{:02x}{:02x}{:02x} is {ratio:.2}:1",
-                        background.r, background.g, background.b,
-                    )
-                })
-            })
+            .map(|(hex, foreground)| (hex, contrast_ratio(foreground, background)))
+            .filter(|(_, ratio)| *ratio < AA_CONTRAST_FLOOR)
             .collect();
 
-        let (count, listed) = (failures.len(), failures.join("\n  "));
+        let (count, listed) = (failures.len(), format!("{failures:.2?} on {background:?}"));
         assert!(
             failures.is_empty(),
             "{count} colour(s) a code block actually paints fall below the {AA_CONTRAST_FLOOR}:1 \

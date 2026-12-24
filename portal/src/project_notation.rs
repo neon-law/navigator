@@ -66,6 +66,14 @@ pub enum ProjectNotationStart {
     Existing(Uuid),
 }
 
+impl ProjectNotationStart {
+    pub(crate) const fn notation_id(&self) -> Uuid {
+        match self {
+            Self::Created(id) | Self::Existing(id) => *id,
+        }
+    }
+}
+
 /// The matter-open notation command, shared by the lawyer browser form
 /// ([`project_notation_new_post`]) and the REST door
 /// (`POST /app/api/projects/{id}/notations`). It resolves the matter and the

@@ -573,6 +573,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_secret_typed_at_a_terminal_is_refused_unread() {
+        if crate::test_paths::run_on_terminal(
+            concat!(
+                module_path!(),
+                "::a_secret_typed_at_a_terminal_is_refused_unread"
+            ),
+            "",
+        ) {
+            return;
+        }
+        let server = firm_directory().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let metadata = json!({
+            "mode": "sandbox", "keys": [], "runtime_kms_configured": true, "active": null
+        });
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(metadata))
+            .with_priority(6)
+            .mount(&server)
+            .await;
+        let key = ["--account", "operating", "--kind", "secret"];
+        let stripe = ["set", "--provider", "stripe", "--mode", "sandbox"];
+        let stripe = [&stripe[..], &key[..]].concat();
+        for (args, refusal) in [
+            (&stripe[..], "pipe the Stripe key into standard input"),
+            (
+                &["set", "--provider", "slack"],
+                "pipe the Slack token into standard input",
+            ),
+        ] {
+            let error = command(&base, args).execute().await.unwrap_err();
+            assert_eq!(error.to_string(), refusal);
+        }
+    }
+
+    #[tokio::test]
     async fn the_firm_verbs_reach_the_credential_commands() {
         let command = command("http://127.0.0.1:1", &["list"]);
         let _login = crate::test_paths::stored_login("http://127.0.0.1:1");

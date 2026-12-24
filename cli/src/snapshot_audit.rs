@@ -1243,12 +1243,7 @@ mod tests {
         let audit = audit_tree(&root)
             .unwrap()
             .expect("the repository root carries the public snapshot allowlist");
-        let findings: Vec<String> = audit
-            .findings
-            .iter()
-            .map(|finding| format!("{}:{} {}", finding.path, finding.line, finding.message()))
-            .collect();
-        assert!(findings.is_empty(), "{}", findings.join("\n"));
+        assert!(audit.findings.is_empty(), "{:#?}", audit.findings);
     }
 
     #[test]

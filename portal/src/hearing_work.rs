@@ -92,13 +92,12 @@ impl WorkForm {
             .filter(|(name, _)| name == "paper")
             .map(|(_, id)| id.into_owned())
             .collect();
-        let request = axum::http::Request::post("/")
-            .header(
-                axum::http::header::CONTENT_TYPE,
-                "application/x-www-form-urlencoded",
-            )
-            .body(axum::body::Body::from(raw))
-            .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
+        let mut request = axum::http::Request::new(axum::body::Body::from(raw));
+        *request.method_mut() = axum::http::Method::POST;
+        request.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
         let Form(form) = Form::<Self>::from_request(request, &())
             .await
             .map_err(|error| ApiError::DeadlineInvalid(error.to_string()))?;
@@ -347,10 +346,10 @@ mod tests {
              &paper={first}&paper={second}"
         );
         let form = super::WorkForm::read(body.into()).await.ok().unwrap();
-        let super::Write::Brief { brief, .. } = form.into_brief().ok().unwrap() else {
-            panic!("the form saves the brief");
-        };
-        assert_eq!(brief.paper_ids, [first, second]);
+        let write = form.into_brief().ok().unwrap();
+        assert!(
+            matches!(&write, super::Write::Brief { brief, .. } if brief.paper_ids == [first, second])
+        );
         let form = super::WorkForm::read(
             format!("action=brief&source_document_id={source}&paper=lunch").into(),
         );

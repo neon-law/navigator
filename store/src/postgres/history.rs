@@ -993,13 +993,11 @@ mod tests {
         assert!(!active_for_table(&pg, "person").await.unwrap());
         require_scope(&pg, Family::Satellites).await.unwrap();
         require_supported_scopes(&pg).await.unwrap();
-        assert!(
-            matches!(
-                require_runtime_scopes(&pg).await,
-                Err(FamilyError::NotActive)
-            ),
-            "every registered family is required before runtime traffic"
-        );
+        // Every registered family is required before runtime traffic.
+        assert!(matches!(
+            require_runtime_scopes(&pg).await,
+            Err(FamilyError::NotActive)
+        ));
 
         sqlx::query("DELETE FROM mirror_backfill_checkpoint WHERE mirror = 'table:testimonial'")
             .execute(pg.pool())
@@ -1022,13 +1020,11 @@ mod tests {
         .execute(pg.pool())
         .await
         .unwrap();
-        assert!(
-            matches!(
-                require_scope(&pg, Family::Satellites).await,
-                Err(FamilyError::Receipt)
-            ),
-            "two completed receipts for one family are ambiguous"
-        );
+        // Two completed receipts for one family are ambiguous.
+        assert!(matches!(
+            require_scope(&pg, Family::Satellites).await,
+            Err(FamilyError::Receipt)
+        ));
     }
 
     /// Every part of a completed import is evidence: one altered count, proof

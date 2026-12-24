@@ -366,13 +366,15 @@ mod tests {
         #[async_trait::async_trait]
         impl super::RecoverySource for Bare {
             async fn unfinished(&self) -> Result<Vec<uuid::Uuid>, RecoveryError> {
-                Ok(Vec::new())
+                Err(RecoveryError::Queue)
             }
-            async fn advance(&self, _: uuid::Uuid) -> Result<(), String> {
-                Ok(())
+            async fn advance(&self, generation: uuid::Uuid) -> Result<(), String> {
+                Err(generation.to_string())
             }
         }
         use super::RecoverySource as _;
+        assert!(Bare.unfinished().await.is_err());
+        assert!(Bare.advance(uuid::Uuid::nil()).await.is_err());
         assert!(Bare.coverage().await.unwrap().is_none());
         assert_eq!(Bare.archive_soft_deleted().await.unwrap(), "not configured");
     }

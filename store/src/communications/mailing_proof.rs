@@ -209,6 +209,49 @@ pub async fn record(
 mod tests {
     use super::*;
 
+    /// The receipt note and its delivery Task are saved together or not at all.
+    #[tokio::test]
+    async fn a_receipt_whose_delivery_check_cannot_be_saved_leaves_no_note() {
+        crate::test_support::with_postgres(async {
+            let pg = authority::authority().await.unwrap();
+            let matter = crate::firm_side::tests::matter(&pg).await;
+            let (project, actor) = (matter.project_id, matter.lawyer);
+            let [packet, reply, document] = std::array::from_fn(|_| Uuid::now_v7());
+            let scene = format!(
+                "INSERT INTO asset (id,storage_key,filename,content_type,byte_size,sha256_hex,project_id,visibility,kind,slug,source_message_id) \
+                 VALUES ('{document}','synthetic/receipt','receipt.pdf','application/pdf',1,repeat('a',64),'{project}','internal','receipt','receipt.pdf','synthetic-reply'); \
+                 INSERT INTO communication (id,project_id,channel,direction,subject,body,source_ref,occurred_at,inserted_at,updated_at) VALUES \
+                 ('{packet}','{project}','email_outbound','outbound','Mail job: Synthetic','Synthetic',NULL,now(),now(),now()), \
+                 ('{reply}','{project}','email_inbound','inbound','Re: Mail job','Synthetic','inbox:synthetic-reply',now(),now(),now())"
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(scene)).execute(pg.pool()).await.unwrap();
+            let mailed_on = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+            let proof = Proof {
+                article_number: "0".repeat(20),
+                mailed_on,
+                check_on: mailed_on.succ_opt(),
+                kind: Kind::MailingReceipt,
+                receipt_message: reply,
+                document,
+            };
+            let notes = async || {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM communication WHERE channel='note'")
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap()
+            };
+            crate::test_support::refuse_writes(&pg, "project_task").await;
+            let refused = record(project, packet, actor, &proof).await;
+            assert!(matches!(refused, Err(CommunicationError::Invalid(_))));
+            assert_eq!(notes().await, 0);
+            crate::test_support::accept_writes(&pg, "project_task").await;
+            let saved = record(project, packet, actor, &proof).await.unwrap();
+            assert_eq!(saved.check_task, Some(saved.communication));
+            assert_eq!(notes().await, 1);
+        })
+        .await;
+    }
+
     #[test]
     fn only_mailing_receipts_carry_a_delivery_check() {
         let mut proof = Proof {

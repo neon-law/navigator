@@ -339,8 +339,8 @@ const SYSTEM_INSTRUCTION: &str =
      position is not addressed by the contract, that silence may itself be a finding.";
 
 fn build_prompt(playbook_name: &str, positions: &[Position], contract_text: &str) -> String {
-    let positions_json =
-        serde_json::to_string_pretty(positions).unwrap_or_else(|_| "[]".to_string());
+    let positions_json = serde_json::to_string_pretty(positions)
+        .expect("invariant: a position's text fields serialize");
     format!(
         "Client playbook \"{playbook_name}\" positions (JSON):\n{positions_json}\n\n\
          Inbound contract text:\n{contract_text}\n\n\

@@ -228,6 +228,20 @@ mod tests {
         let error = scan("http://127.0.0.1:1", "synthetic", &[], &sections, false).await;
         let error = error.unwrap_err().to_string();
         assert!(error.contains("could not reach"), "{error}");
+        // The public square logo's branch name is no candidate when the
+        // caller allows public Brand assets.
+        let slug = views::brand::BrandKey::GuiebShook.as_str();
+        let branch = [(
+            "branch name".to_string(),
+            format!("claude/{slug}-square-logo"),
+        )];
+        for allowed in [true, false] {
+            let error = scan(&base, "synthetic", &[], &branch, allowed).await;
+            assert!(error.is_err());
+        }
+        let sent = server.received_requests().await.unwrap();
+        let [public, all] = sent.last_chunk().expect("two screenings");
+        assert!(public.body.len() < all.body.len());
     }
 
     #[tokio::test]

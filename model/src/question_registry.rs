@@ -495,8 +495,7 @@ mod tests {
             match qt.kind() {
                 Kind::Custom => assert!(
                     qt.entity_table().is_none() && real.is_none(),
-                    "{} is custom and must not ground to a table",
-                    qt.as_str()
+                    "{qt:?} is custom and must not ground to a table"
                 ),
                 Kind::Record | Kind::Reference => {
                     let qt_str = qt.as_str();

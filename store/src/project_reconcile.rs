@@ -462,6 +462,18 @@ mod tests {
     /// The same failure on a forge the deployment has never heard of. The rule
     /// is about the code, not about where the repository is hosted.
     #[test]
+    fn a_report_cut_short_while_it_is_written_is_an_error() {
+        let report = reconcile(&[], None);
+        let whole = serde_json::to_vec(&report).unwrap();
+        let mut page = vec![0; whole.len()];
+        for room in 0..whole.len() {
+            assert!(serde_json::to_writer(&mut page[..room], &report).is_err());
+        }
+        serde_json::to_writer(&mut page[..], &report).unwrap();
+        assert_eq!(page, whole);
+    }
+
+    #[test]
     fn the_naming_rule_holds_on_a_forge_the_deployment_does_not_own() {
         let report = reconcile(
             &[row(
@@ -471,11 +483,8 @@ mod tests {
             Some(&deployment()),
         );
 
-        assert!(
-            kinds(&report.findings).contains(&"repository-name-is-not-code"),
-            "{:?}",
-            kinds(&report.findings)
-        );
+        let kinds = kinds(&report.findings);
+        assert!(kinds.contains(&"repository-name-is-not-code"), "{kinds:?}");
         assert!(!report.is_reconciled());
     }
 

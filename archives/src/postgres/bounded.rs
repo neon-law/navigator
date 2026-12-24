@@ -208,4 +208,30 @@ mod tests {
         assert!(buffer.write_all(b"c").is_err());
         assert_eq!(buffer.into_bytes(), b"ab");
     }
+
+    /// A derived projection is refused by the same bounds as a stored relation.
+    #[tokio::test]
+    async fn a_projection_past_its_row_bound_is_refused_before_it_is_read() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let mut tx = pg.pool().begin().await.unwrap();
+            let bounds = ExportBounds {
+                generation_bytes: 128 * 1024,
+                object_bytes: 64 * 1024,
+                rows_per_table: 2,
+            };
+            let fields = [("label", "text")];
+            let mut export = async |rows: i32, bounds: Option<&ExportBounds>| {
+                let query =
+                    format!("SELECT 'synthetic' || n AS label FROM generate_series(1, {rows}) n");
+                super::super::export_derived_bounded(&mut tx, &query, &fields, "label", bounds)
+                    .await
+            };
+            assert_eq!(export(2, Some(&bounds)).await.unwrap().0, 2);
+            assert_eq!(export(3, None).await.unwrap().0, 3);
+            let error = export(3, Some(&bounds)).await.unwrap_err().to_string();
+            assert_eq!(error, "raw archive source bound exceeded");
+        })
+        .await;
+    }
 }

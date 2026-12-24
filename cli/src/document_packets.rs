@@ -153,11 +153,7 @@ pub(crate) async fn check_filing_packet(
             let ready = entries
                 .iter()
                 .all(|entry| entry.readiness == Readiness::Ready);
-            Ok(if ready {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            })
+            Ok(crate::commands::passed(ready))
         }
         .await,
     )

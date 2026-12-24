@@ -401,17 +401,12 @@ pub fn run_word_redline(
     if code != ExitCode::SUCCESS {
         return code;
     }
-    let rendered = match std::fs::read(staging.path()) {
-        Ok(bytes) => bytes,
+    let read = crate::files::read;
+    let versions = read(staging.path()).and_then(|bytes| Ok((bytes, read(previous)?)));
+    let (rendered, previous_bytes) = match versions {
+        Ok(versions) => versions,
         Err(error) => {
-            eprintln!("navigator: read the staged render: {error}");
-            return ExitCode::from(2);
-        }
-    };
-    let previous_bytes = match std::fs::read(previous) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            eprintln!("navigator: read {}: {error}", previous.display());
+            eprintln!("navigator: {error:#}");
             return ExitCode::from(2);
         }
     };
@@ -786,7 +781,7 @@ fn letterhead_endpoint(
     if let Some(base) = std::env::var_os(LETTERHEAD_API_BASE_ENV).filter(|v| !v.is_empty()) {
         return Ok((base.to_string_lossy().into_owned(), None));
     }
-    let compiled = letterhead::for_brand(key).map_err(|error| error.to_string())?;
+    let compiled = compiled_letterhead(key)?.letterhead;
     let host = firm_host.unwrap_or(&compiled.web);
     match remote::matching_stored_session(host)
         .map_err(|error| format!("the `site login` session could not be read: {error}"))?
@@ -798,7 +793,7 @@ fn letterhead_endpoint(
         remote::MatchingSession::Expired => Err(format!(
             "the `site login` session for {} has expired — run `navigator site login --host {}`",
             compiled.web,
-            key.apex().unwrap_or_else(|| key.as_str())
+            key.apex().unwrap_or(key.as_str())
         )),
     }
 }
@@ -816,7 +811,7 @@ async fn runtime_letterhead(
     let (base, token) = letterhead_endpoint(key, firm_host)?;
     let runtime = letterhead::for_brand_runtime(key, &base, token.as_deref(), ci)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(letterhead_error)?;
     let Some(runtime) = runtime else {
         // A Brand with no runtime row wears its compiled frame — the
         // compiled mark included — but the render still names the source.
@@ -842,6 +837,11 @@ async fn runtime_letterhead(
     })
 }
 
+#[allow(clippy::needless_pass_by_value)] // `map_err` hands over the error it maps.
+fn letterhead_error(error: letterhead::LetterheadError) -> String {
+    error.to_string()
+}
+
 /// The mark's name in a provenance line.
 fn mark_label(mark: &pdf::LetterheadMark) -> &'static str {
     match mark {
@@ -853,7 +853,7 @@ fn mark_label(mark: &pdf::LetterheadMark) -> &'static str {
 
 /// The compiled frame for `key`, with its provenance line.
 fn compiled_letterhead(key: views::brand::BrandKey) -> Result<ProjectLetterhead, String> {
-    let compiled = letterhead::for_brand(key).map_err(|error| error.to_string())?;
+    let compiled = letterhead::for_brand(key).map_err(letterhead_error)?;
     let mark = mark_label(&compiled.mark);
     Ok(ProjectLetterhead {
         provenance: format!(
@@ -1053,13 +1053,11 @@ fn render_notation_artifact(
         // export time. The name — not the full path — keeps renders
         // byte-identical wherever the template lives; `notation import`
         // takes the template path explicitly and verifies it by hash.
-        let template_name = file.file_name().map_or_else(
-            || file.to_string_lossy().into_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        );
+        let template_name = file.file_name().unwrap_or(file.as_os_str());
+        let template_name = template_name.to_string_lossy();
         let template_hash = word::template_hash(template_bytes);
         let provenance = word::Provenance {
-            template_path: template_name.as_str(),
+            template_path: &template_name,
             template_hash: template_hash.as_str(),
         };
         return word::render_notation(
@@ -1867,17 +1865,21 @@ mod tests {
         let (_, format) = resolve_render_format(&notice, &framed, &field).unwrap();
         let compiled = compiled_letterhead(views::brand::BrandKey::GuiebShook).unwrap();
         assert!(compiled.provenance.ends_with("mark=compiled"));
-        let word = render_notation_artifact(
-            &notice,
-            "Counsel appears.",
-            framed.as_bytes(),
-            "docx",
-            format,
-            &compiled.letterhead,
-            true,
-            false,
-        );
-        assert!(word.unwrap().starts_with(b"PK"));
+        let word = |body: &str| {
+            render_notation_artifact(
+                &notice,
+                body,
+                framed.as_bytes(),
+                "docx",
+                format.clone(),
+                &compiled.letterhead,
+                true,
+                false,
+            )
+        };
+        assert!(word("Counsel appears.").unwrap().starts_with(b"PK"));
+        let error = word("```caption\nnot a field line\n```\n").unwrap_err();
+        assert!(error.starts_with("render Word document: "), "{error}");
 
         let unread = "---\noutput: pleading\npleading_frame: no-such-frame\n---\n\nBody.\n";
         let unframed = dir.path().join("unframed.md");
@@ -2026,5 +2028,30 @@ mod tests {
         std::fs::write(&letter, contents).unwrap();
         super::fill_firm_office(&letter, contents, &mut answers);
         assert!(answers.is_empty());
+    }
+
+    /// A deployment that answers within the budget frames the render.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deployment_that_answers_in_time_lends_its_letterhead() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_deployment_that_answers_in_time_lends_its_letterhead"
+        )) {
+            return;
+        }
+        let server = wiremock::MockServer::start().await;
+        let row = serde_json::json!({
+            "brand_key": "vesta", "wordmark": "Sample Estate Planning", "mark": "wordmark",
+        });
+        let route = "/app/api/brands/vesta/letterhead";
+        crate::projects::test_login::answer(&server, "GET", route, 200, row).await;
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", home.path());
+        std::env::set_var("XDG_CACHE_HOME", home.path());
+        std::env::set_var(LETTERHEAD_API_BASE_ENV, server.uri());
+        let vesta = views::brand::BrandKey::Vesta;
+        let budget = std::time::Duration::from_secs(30);
+        let framed = letterhead_within(budget, vesta, None, false).unwrap();
+        assert!(framed.provenance.contains("source=runtime brand=vesta"));
     }
 }

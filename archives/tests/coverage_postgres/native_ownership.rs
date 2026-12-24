@@ -602,10 +602,7 @@ async fn roundtrip(
     let domain = seed(source_pg).await;
     seed_document_passages(source_pg, domain.retained).await;
     assert_document_passages(source_pg, domain.retained).await;
-    let empty_largeobject: i64 = sqlx::query_scalar("SELECT lo_create(0)::bigint")
-        .fetch_one(source_pg.pool())
-        .await
-        .unwrap();
+    let largeobjects = seed_large_objects(source_pg).await;
 
     let calls = Arc::new(AtomicUsize::new(0));
     sdk(source_pg, port, Some(domain), None, Arc::clone(&calls)).await;
@@ -639,6 +636,7 @@ async fn roundtrip(
     if repeat == 2 {
         let PreparedTarget { pending, .. } =
             prepare_target(options, owned, port, domain, &paired, &storage).await;
+        rejects_altered_archives(&pending, &paired, &storage, base).await;
         rejects_shifted_age_labels(source_pg, &pending, &storage, base).await;
         rejects_mutations_during_pool_drain(options, owned, port, domain, &paired, &storage, base)
             .await;
@@ -663,11 +661,7 @@ async fn roundtrip(
     assert_chat_archive_boundary(source_pg, target_pg).await;
     assert_creation_evidence(source_pg, target_pg, before_origin).await;
     require_scope(target_pg, Family::Satellites).await.unwrap();
-    let empty_restored:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_largeobject_metadata WHERE oid=$1::oid) AND NOT EXISTS(SELECT 1 FROM pg_largeobject WHERE loid=$1::oid)").bind(empty_largeobject).fetch_one(target_pg.pool()).await.unwrap();
-    assert!(
-        empty_restored,
-        "an empty large object has identity even without data pages"
-    );
+    assert_large_objects(target_pg, largeobjects).await;
 
     restore::assert_native_database_equal(&paired.databases[0], source_pg.pool(), target_pg.pool())
         .await;
@@ -701,6 +695,28 @@ async fn roundtrip(
     }
 }
 
+/// One large object with identity alone, and one with data pages.
+async fn seed_large_objects(pg: &PostgresDb) -> (i64, i64) {
+    sqlx::query_as("SELECT lo_create(0)::bigint, lo_from_bytea(0, 'synthetic page')::bigint")
+        .fetch_one(pg.pool())
+        .await
+        .unwrap()
+}
+
+async fn assert_large_objects(pg: &PostgresDb, (empty, written): (i64, i64)) {
+    let empty_restored:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_largeobject_metadata WHERE oid=$1::oid) AND NOT EXISTS(SELECT 1 FROM pg_largeobject WHERE loid=$1::oid)").bind(empty).fetch_one(pg.pool()).await.unwrap();
+    assert!(
+        empty_restored,
+        "an empty large object has identity even without data pages"
+    );
+    let bytes: Vec<u8> = sqlx::query_scalar("SELECT lo_get($1::oid)")
+        .bind(written)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"synthetic page");
+}
+
 async fn seed_age_role(pool: &PgPool) {
     let mut tx = pool.begin().await.unwrap();
     sqlx::raw_sql(
@@ -714,6 +730,103 @@ async fn seed_age_role(pool: &PgPool) {
     .await
     .unwrap();
     tx.commit().await.unwrap();
+}
+
+/// A target whose tables name each other, and an archive altered after its
+/// target was bound, are refused before any restored row commits.
+async fn rejects_altered_archives(
+    pending: &store::postgres::native_origin::recovery::PendingRecovery,
+    paired: &archives::coverage::PairedManifest,
+    storage: &dyn StorageService,
+    base: &str,
+) {
+    let target = pending.postgres().pool();
+    let refused = async |reason: &str| {
+        let error = archives::recovery::rehydrate(pending, storage, base)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(reason), "{error:#}");
+        let people: i64 = sqlx::query_scalar("SELECT count(*) FROM person")
+            .fetch_one(target)
+            .await
+            .unwrap();
+        assert_eq!(people, 0);
+    };
+    sqlx::raw_sql(
+        "ALTER TABLE person ADD CONSTRAINT synthetic_cycle_a FOREIGN KEY (id) REFERENCES entity(id);
+         ALTER TABLE entity ADD CONSTRAINT synthetic_cycle_b FOREIGN KEY (id) REFERENCES person(id)",
+    )
+    .execute(target)
+    .await
+    .unwrap();
+    refused("nondeferrable FK cycle").await;
+    sqlx::raw_sql(
+        "ALTER TABLE person DROP CONSTRAINT synthetic_cycle_a;
+         ALTER TABLE entity DROP CONSTRAINT synthetic_cycle_b",
+    )
+    .execute(target)
+    .await
+    .unwrap();
+
+    let original = serde_json::to_vec(paired).unwrap();
+    let bind = async |marker: Vec<u8>| {
+        let mut tx = target.begin().await.unwrap();
+        sqlx::raw_sql("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE database_recovery SET manifest_bytes = $1")
+            .bind(marker)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let altered = |alter: &dyn Fn(&mut archives::coverage::DatabaseManifest)| {
+        let mut copy = paired.clone();
+        let db = &mut copy.databases[0];
+        alter(db);
+        let schemas = serde_json::to_vec(&db.schemas).unwrap();
+        db.column_schema_sha256 = restore::sha256(&schemas);
+        serde_json::to_vec(&copy).unwrap()
+    };
+    bind(b"synthetic marker".to_vec()).await;
+    refused("recovery").await;
+
+    let person = |db: &archives::coverage::DatabaseManifest| {
+        db.tables
+            .iter()
+            .position(|table| table.table == "public.person")
+            .unwrap()
+    };
+    // A stored relation the archive calls a view has no rows to restore.
+    bind(altered(&|db| {
+        let index = person(db);
+        db.schemas[index].relation.kind = archives::coverage::RelationKind::View;
+    }))
+    .await;
+    refused("unsupported stored relation").await;
+
+    // Without a graph there are no labels to compare, and a data key outside
+    // both archive lanes is never read.
+    bind(altered(&|db| {
+        for index in (0..db.schemas.len()).rev() {
+            if db.schemas[index].relation.schema == "ag_catalog" {
+                db.schemas.remove(index);
+                db.tables.remove(index);
+                db.iceberg_metadata_keys.remove(index);
+            }
+        }
+        let plan = db.recovery_plan.as_mut().unwrap();
+        plan.relations
+            .retain(|relation| relation.schema != "ag_catalog");
+        for table in &mut db.tables {
+            table.key = format!("attempts/foreign/{}/data/snapshot.parquet", table.table);
+        }
+    }))
+    .await;
+    refused("foreign data key").await;
+    bind(original).await;
 }
 
 async fn rejects_shifted_age_labels(

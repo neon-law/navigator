@@ -66,6 +66,8 @@ impl LoggingEmail {
             sent_at: chrono::Utc::now(),
         };
         if let Err(e) = store::sent_emails::record(&row).await {
+            let person_id = email.person_id.as_deref().unwrap_or("<unset>");
+            let template_slug = email.template_slug.as_deref().unwrap_or("<none>");
             // The recipient address stays out of the log field — it is
             // client-identifying and telemetry leaves the firm's trust
             // boundary (`telemetry/src/lib.rs`). `person_id` is carried on the
@@ -74,8 +76,8 @@ impl LoggingEmail {
             // message it was.
             tracing::warn!(
                 error = %e,
-                person_id = email.person_id.as_deref().unwrap_or("<unset>"),
-                template_slug = email.template_slug.as_deref().unwrap_or("<none>"),
+                person_id,
+                template_slug,
                 "sent_emails audit insert failed",
             );
         }
@@ -149,11 +151,8 @@ mod tests {
             assert!(matches!(err, EmailError::InvalidRecipient(_)));
             let rows = store::sent_emails::all().await.unwrap();
             assert_eq!(rows.len(), 1, "failure path must still audit");
-            assert!(
-                rows[0].outcome.starts_with("failed:"),
-                "outcome should mark failure, got {}",
-                rows[0].outcome
-            );
+            let outcome = &rows[0].outcome;
+            assert!(outcome.starts_with("failed:"), "{outcome}");
         })
         .await;
     }

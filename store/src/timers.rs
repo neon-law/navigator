@@ -371,13 +371,8 @@ mod tests {
                 "the note is trimmed"
             );
             // A second timer, even on another matter of the firm, is refused.
-            assert!(
-                matches!(
-                    start_timer(&pg, seed.attorney, seed.project_id, None).await,
-                    Err(TimerError::Conflict)
-                ),
-                "the firm-wide invariant is enforced"
-            );
+            let second = start_timer(&pg, seed.attorney, seed.project_id, None).await;
+            assert!(matches!(second, Err(TimerError::Conflict)));
             // A different attorney may run their own timer on the same matter.
             seed_participant(&pg, seed.project_id, seed.outsider).await;
             assert!(start_timer(&pg, seed.outsider, seed.project_id, None)

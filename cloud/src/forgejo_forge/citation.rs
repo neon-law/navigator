@@ -5,10 +5,12 @@ use model::deadline_proposals::ForgejoPin;
 use reqwest::{redirect::Policy, Client, Url};
 use serde::{de::DeserializeOwned, Deserialize};
 use sha1::{Digest as _, Sha1};
+use std::time::Duration;
 
 const METADATA_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_BLOB: usize = 32 * 1024 * 1024;
 const ACTION: &str = "reading a pinned citation";
+const DEADLINE: Duration = Duration::from_secs(30);
 const INVALID: ForgeError = ForgeError::InvalidConfig("Forgejo citation");
 
 pub enum CitationRepository<'a> {
@@ -202,15 +204,24 @@ impl ForgejoForge {
         repository: CitationRepository<'_>,
         pin: &ForgejoPin,
     ) -> Result<CitationFile, ForgeError> {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            self.fetch_citation_file(repository, pin),
-        )
-        .await
-        .map_err(|_| ForgeError::Api {
+        self.citation_file_within(DEADLINE, repository, pin).await
+    }
+
+    /// Every read a citation needs finishes inside one `deadline`.
+    async fn citation_file_within(
+        &self,
+        deadline: Duration,
+        repository: CitationRepository<'_>,
+        pin: &ForgejoPin,
+    ) -> Result<CitationFile, ForgeError> {
+        const LATE: ForgeError = ForgeError::Api {
             action: ACTION,
             status: 504,
-        })?
+        };
+        let read = self.fetch_citation_file(repository, pin);
+        tokio::time::timeout(deadline, read)
+            .await
+            .map_err(|_| LATE)?
     }
 
     async fn fetch_citation_file(
@@ -250,10 +261,7 @@ impl ForgejoForge {
         let http = Client::builder()
             .redirect(Policy::none())
             .build()
-            .map_err(|source| ForgeError::Request {
-                action: ACTION,
-                source,
-            })?;
+            .map_err(super::unanswered(ACTION))?;
         let repo: Repository = json(self, &http, lookup, METADATA_LIMIT).await?;
         if !repo.private
             || repo.owner.login != self.owner
@@ -660,6 +668,22 @@ mod tests {
             ForgejoForge::new("http://forge.example.test", "fixture", "fixture-secret"),
             Err(ForgeError::InvalidConfig(_))
         ));
+    }
+
+    /// A forge that accepts the request and stays silent is a timeout, not a missing file.
+    #[tokio::test]
+    async fn a_silent_forge_times_the_citation_out() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let forge = ForgejoForge::new(&origin, "fixture", "fixture-secret").unwrap();
+        let (repository, deadline) = (
+            CitationRepository::Named("renamed"),
+            Duration::from_millis(5),
+        );
+        let late = forge
+            .citation_file_within(deadline, repository, &pin())
+            .await;
+        assert!(matches!(late, Err(ForgeError::Api { status: 504, .. })));
     }
 
     #[tokio::test]

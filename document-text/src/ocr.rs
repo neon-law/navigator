@@ -324,10 +324,7 @@ fn projection_score(image: &GrayImage, radians: f32) -> u64 {
     let center_x = (f64::from(width) - 1.0) / 2.0;
     let center_y = (f64::from(height) - 1.0) / 2.0;
     let (sin, cos) = f64::from(radians).sin_cos();
-    let Ok(row_count) = usize::try_from(height) else {
-        return 0;
-    };
-    let mut rows = vec![0u32; row_count];
+    let mut rows = vec![0u32; height as usize];
     for (x, y, pixel) in image.enumerate_pixels() {
         if pixel[0] >= 180 {
             continue;
@@ -762,11 +759,8 @@ mod tests {
                 .unwrap_err()
                 .to_string()
         };
-        assert!(
-            step(&refuses).contains("render PDF page"),
-            "{}",
-            step(&refuses)
-        );
+        let unrendered = step(&refuses);
+        assert!(unrendered.contains("render PDF page"), "{unrendered}");
         assert_eq!(step(&silent), "open rendered page 1");
 
         let page = DynamicImage::ImageLuma8(GrayImage::from_pixel(20, 12, Luma([255])));
@@ -774,6 +768,37 @@ mod tests {
         page.save(&input).unwrap();
         assert!(read_page(&page, &input, dir.path(), refuses.as_os_str()).is_err());
         assert!(transcribe_image_with(b"not an image", refuses.as_os_str()).is_err());
+    }
+
+    /// Tesseract itself opens an image this crate cannot decode, and finds its orientation;
+    /// a decoded image reaches it as a page.
+    #[cfg(unix)]
+    #[test]
+    fn an_image_is_read_as_a_prepared_page_or_from_its_original_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let reads = fake_program(
+            dir.path(),
+            "reads",
+            "#!/bin/sh\n[ \"$(cat \"$1\")\" = 'scan bytes' ] && [ \"$4\" = 1 ] || exit 3\n\
+             printf 'header\\n5\\t1\\t1\\t1\\t1\\t1\\t0\\t0\\t9\\t9\\t95\\tsynthetic\\n'\n",
+        );
+        let transcript = transcribe_image_with(b"scan bytes", reads.as_os_str()).unwrap();
+        assert!(transcript.contains("synthetic"), "{transcript}");
+
+        // An image this crate decodes reaches Tesseract as an upright page.
+        let mut scan = std::io::Cursor::new(Vec::new());
+        GrayImage::from_pixel(30, 20, Luma([255]))
+            .write_to(&mut scan, image::ImageFormat::Png)
+            .unwrap();
+        let reads = fake_program(
+            dir.path(),
+            "reads-page",
+            "#!/bin/sh\n[ \"$4\" = 0 ] && printf 'Rotate: 0\\n' && exit 0\n\
+             [ \"$4\" = 3 ] || exit 3\n\
+             printf 'header\\n5\\t1\\t1\\t1\\t1\\t1\\t0\\t0\\t9\\t9\\t95\\tupright\\n'\n",
+        );
+        let transcript = transcribe_image_with(scan.get_ref(), reads.as_os_str()).unwrap();
+        assert!(transcript.contains("upright"), "{transcript}");
     }
 
     #[test]

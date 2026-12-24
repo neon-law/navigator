@@ -158,66 +158,27 @@ mod tests {
     use super::{
         confirm_id_archive_project, verify_archives_project_with, ARCHIVES_GCP_PROJECT_ENV,
     };
-    use crate::{StorageError, StorageService};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use crate::test_http::lookup;
+    use crate::{GcsStorage, StorageError};
 
-    /// A storage double whose `bucket_project_number` reports the given
-    /// number and counts its invocations. Every other operation panics —
-    /// this module verifies configuration, and an object write during the
-    /// check would be the bug it exists to prevent.
-    struct ProjectProbe {
-        project: i64,
-        probes: AtomicUsize,
+    /// The archive bucket on `server`, resolved the way the lane resolves it.
+    async fn archive_bucket(server: &wiremock::MockServer) -> GcsStorage {
+        GcsStorage::new_from_config(crate::GcsStorageConfig {
+            bucket: "archive-bucket".into(),
+            endpoint: Some(server.uri()),
+        })
+        .await
+        .unwrap()
     }
 
-    impl ProjectProbe {
-        fn of(project: i64) -> Arc<Self> {
-            Arc::new(Self {
-                project,
-                probes: AtomicUsize::new(0),
-            })
-        }
-
-        fn probe_count(&self) -> usize {
-            self.probes.load(Ordering::SeqCst)
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl StorageService for ProjectProbe {
-        async fn put(&self, _: &str, _: &[u8], _: &str) -> Result<(), StorageError> {
-            panic!("no archive write may precede the project verification")
-        }
-
-        async fn get(&self, _: &str) -> Result<crate::StoredObject, StorageError> {
-            panic!("no archive read may precede the project verification")
-        }
-
-        async fn signed_url(
-            &self,
-            _: &str,
-            _: std::time::Duration,
-        ) -> Result<String, StorageError> {
-            panic!("no signing may precede the project verification")
-        }
-
-        async fn delete(&self, _: &str) -> Result<(), StorageError> {
-            panic!("the archives lane never deletes")
-        }
-
-        async fn bucket_project_number(&self) -> Result<i64, StorageError> {
-            self.probes.fetch_add(1, Ordering::SeqCst);
-            Ok(self.project)
-        }
-    }
-
-    fn lookup<'a>(pairs: &[(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        let map: std::collections::HashMap<String, String> = pairs
+    /// How many times the bucket was asked for its project. No other request may reach it: an object write during
+    /// the check would be the bug this module prevents.
+    async fn probe_count(server: &wiremock::MockServer) -> usize {
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
             .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect();
-        move |key| map.get(key).cloned()
+            .all(|request| request.url.path() == "/storage/v1/b/archive-bucket"));
+        requests.len()
     }
 
     const DEAD_METADATA: &str = "http://127.0.0.1:1";
@@ -241,44 +202,48 @@ mod tests {
 
     #[tokio::test]
     async fn absent_env_leaves_the_lane_unverified() {
-        let storage = ProjectProbe::of(DEPLOYMENT_PROJECT);
-        verify_archives_project_with(storage.as_ref(), lookup(&[]), DEAD_METADATA)
+        let gcs = gcs_bucket_server(DEPLOYMENT_PROJECT).await;
+        let storage = archive_bucket(&gcs).await;
+        verify_archives_project_with(&storage, lookup(&[]), DEAD_METADATA)
             .await
             .expect("no env var, no check");
-        assert_eq!(storage.probe_count(), 0, "no probe without the seam");
+        assert_eq!(probe_count(&gcs).await, 0, "no probe without the seam");
     }
 
     #[tokio::test]
     async fn empty_env_is_treated_as_absent() {
-        let storage = ProjectProbe::of(DEPLOYMENT_PROJECT);
+        let gcs = gcs_bucket_server(DEPLOYMENT_PROJECT).await;
+        let storage = archive_bucket(&gcs).await;
         verify_archives_project_with(
-            storage.as_ref(),
+            &storage,
             lookup(&[(ARCHIVES_GCP_PROJECT_ENV, "  ")]),
             DEAD_METADATA,
         )
         .await
         .expect("an empty value disables the seam");
-        assert_eq!(storage.probe_count(), 0);
+        assert_eq!(probe_count(&gcs).await, 0);
     }
 
     #[tokio::test]
     async fn matching_numeric_project_verifies() {
-        let storage = ProjectProbe::of(DEPLOYMENT_PROJECT);
+        let gcs = gcs_bucket_server(DEPLOYMENT_PROJECT).await;
+        let storage = archive_bucket(&gcs).await;
         verify_archives_project_with(
-            storage.as_ref(),
+            &storage,
             lookup(&[(ARCHIVES_GCP_PROJECT_ENV, "123456789")]),
             DEAD_METADATA,
         )
         .await
         .expect("the probed project matches");
-        assert_eq!(storage.probe_count(), 1);
+        assert_eq!(probe_count(&gcs).await, 1);
     }
 
     #[tokio::test]
     async fn mismatched_numeric_project_fails_closed() {
-        let storage = ProjectProbe::of(DEPLOYMENT_PROJECT);
+        let gcs = gcs_bucket_server(DEPLOYMENT_PROJECT).await;
+        let storage = archive_bucket(&gcs).await;
         let error = verify_archives_project_with(
-            storage.as_ref(),
+            &storage,
             lookup(&[(ARCHIVES_GCP_PROJECT_ENV, "987654321")]),
             DEAD_METADATA,
         )
@@ -289,16 +254,17 @@ mod tests {
             message.contains("987654321") && message.contains("123456789"),
             "names both projects: {message}"
         );
-        assert_eq!(storage.probe_count(), 1);
+        assert_eq!(probe_count(&gcs).await, 1);
     }
 
     #[tokio::test]
     async fn numeric_check_never_touches_the_metadata_server() {
         // The numeric form verifies by direct comparison; a dead metadata
         // base must not influence it.
-        let storage = ProjectProbe::of(42);
+        let gcs = gcs_bucket_server(42).await;
+        let storage = archive_bucket(&gcs).await;
         verify_archives_project_with(
-            storage.as_ref(),
+            &storage,
             lookup(&[(ARCHIVES_GCP_PROJECT_ENV, "42")]),
             DEAD_METADATA,
         )
@@ -308,9 +274,10 @@ mod tests {
 
     #[tokio::test]
     async fn id_form_fails_closed_without_a_deployment_number() {
-        let storage = ProjectProbe::of(DEPLOYMENT_PROJECT);
+        let gcs = gcs_bucket_server(DEPLOYMENT_PROJECT).await;
+        let storage = archive_bucket(&gcs).await;
         let error = verify_archives_project_with(
-            storage.as_ref(),
+            &storage,
             lookup(&[(ARCHIVES_GCP_PROJECT_ENV, "example-archive")]),
             DEAD_METADATA,
         )
@@ -327,9 +294,10 @@ mod tests {
         // Bucket project 999, deployment project 123456789: different, so
         // the verifiable property holds and the id annotates the digest.
         let metadata = metadata_server().await;
-        let storage = ProjectProbe::of(999);
+        let gcs = gcs_bucket_server(999).await;
+        let storage = archive_bucket(&gcs).await;
         verify_archives_project_with(
-            storage.as_ref(),
+            &storage,
             lookup(&[(ARCHIVES_GCP_PROJECT_ENV, "example-archive")]),
             &metadata.uri(),
         )
@@ -342,9 +310,10 @@ mod tests {
         // The bucket probe reports the deployment project's own number:
         // the in-project shape this seam exists to refuse.
         let metadata = metadata_server().await;
-        let storage = ProjectProbe::of(DEPLOYMENT_PROJECT);
+        let gcs = gcs_bucket_server(DEPLOYMENT_PROJECT).await;
+        let storage = archive_bucket(&gcs).await;
         let error = verify_archives_project_with(
-            storage.as_ref(),
+            &storage,
             lookup(&[(ARCHIVES_GCP_PROJECT_ENV, "example-archive")]),
             &metadata.uri(),
         )

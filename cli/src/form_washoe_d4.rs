@@ -127,7 +127,7 @@ fn local_project(here: &Path, project: &str) -> Result<serde_yaml::Value> {
         declaration.project.as_deref() == Some(project),
         "the checkout names another Project"
     );
-    serde_yaml::from_str(&text).map_err(|_| anyhow!("check the Project manifest"))
+    Ok(serde_yaml::from_str(&text).expect("invariant: a manifest that parsed is a YAML document"))
 }
 
 fn prepare_review(blank: &[u8], answers: &Answers, case: &str) -> Result<Vec<u8>> {
@@ -457,6 +457,9 @@ mod tests {
         answers
             .children
             .push(child("Synthetic Child", None, vec![residence("First")]));
+        let numberless = pdf::acroform::blank_acroform_with(&fields[1..]);
+        let error = prepare_review(&numberless, &answers, "SAMPLE-42").unwrap_err();
+        assert!(error.to_string().contains("pinned D-4 field layer"));
         let review = prepare_review(&blank, &answers, "SAMPLE-42").unwrap();
         assert_eq!(
             pdf::acroform::read_field_value(&review, "Child 1's name").as_deref(),
@@ -566,11 +569,12 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("another Project"));
-        std::fs::write(&manifest, "project: [").unwrap();
-        assert!(local_project(&nested, "sample")
-            .unwrap_err()
-            .to_string()
-            .contains("Project manifest"));
+        let twice = "project:\n  name: sample\nnotes: 1\nnotes: 2\n";
+        for unreadable in ["project: [", twice] {
+            std::fs::write(&manifest, unreadable).unwrap();
+            let error = local_project(&nested, "sample").unwrap_err().to_string();
+            assert!(error.contains("Project manifest"), "{error}");
+        }
 
         let disclosure = read_answers(b"children: []\nnevada_residency: SyntheticPrivateMarker")
             .err()

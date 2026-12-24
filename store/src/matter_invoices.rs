@@ -1702,9 +1702,8 @@ pub async fn firm_thirty_day_rollup(
         let (by_brand, by_lawyer_dri) = by_currency.entry(invoice.currency.clone()).or_default();
         let brand_label = brand_name_by_key
             .get(&invoice.brand)
-            .cloned()
-            .unwrap_or_else(|| invoice.brand.clone());
-        accumulate(by_brand, &brand_label, invoice);
+            .unwrap_or(&invoice.brand);
+        accumulate(by_brand, brand_label, invoice);
         if invoice.lawyer_dris.is_empty() {
             accumulate(by_lawyer_dri, UNASSIGNED_DRI, invoice);
         }

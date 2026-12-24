@@ -647,10 +647,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-            match err {
-                ToolError::NotFound(m) => assert!(m.contains("person")),
-                other => panic!("expected NotFound, got {other:?}"),
-            }
+            assert!(
+                matches!(&err, ToolError::NotFound(m) if m.contains("person")),
+                "{err:?}"
+            );
         })
         .await;
     }
@@ -780,10 +780,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-            match err {
-                ToolError::NotFound(m) => assert!(m.contains("template")),
-                other => panic!("expected NotFound, got {other:?}"),
-            }
+            assert!(
+                matches!(&err, ToolError::NotFound(m) if m.contains("template")),
+                "{err:?}"
+            );
         })
         .await;
     }
@@ -821,10 +821,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-            match err {
-                ToolError::InvalidArguments(m) => assert!(m.contains("client-side DRI")),
-                other => panic!("expected InvalidArguments, got {other:?}"),
-            }
+            assert!(
+                matches!(&err, ToolError::InvalidArguments(m) if m.contains("client-side DRI")),
+                "{err:?}"
+            );
         })
         .await;
     }
@@ -925,10 +925,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-            match err {
-                ToolError::InvalidArguments(m) => assert!(m.contains("project_id")),
-                other => panic!("expected InvalidArguments, got {other:?}"),
-            }
+            assert!(
+                matches!(&err, ToolError::InvalidArguments(m) if m.contains("project_id")),
+                "{err:?}"
+            );
         })
         .await;
     }
@@ -1012,24 +1012,20 @@ mod tests {
             let Some(object) = instance.as_object() else {
                 return false;
             };
-            if let Some(required) = schema.get("required").and_then(Value::as_array) {
-                for key in required {
-                    let Some(key) = key.as_str() else {
-                        return false;
-                    };
-                    if !object.contains_key(key) {
-                        return false;
-                    }
-                }
+            let required = schema.get("required").and_then(Value::as_array);
+            if required.is_some_and(|keys| {
+                keys.iter()
+                    .any(|key| !key.as_str().is_some_and(|key| object.contains_key(key)))
+            }) {
+                return false;
             }
-            if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
-                if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
-                    if object.keys().any(|key| !properties.contains_key(key)) {
-                        return false;
-                    }
-                }
+            let properties = schema.get("properties").and_then(Value::as_object);
+            if schema.get("additionalProperties") == Some(&Value::Bool(false))
+                && properties.is_some_and(|known| object.keys().any(|key| !known.contains_key(key)))
+            {
+                return false;
             }
-            if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+            if let Some(properties) = properties {
                 for (key, property) in properties {
                     if let Some(value) = object.get(key) {
                         if !schema_accepts(property, value) {
@@ -1174,12 +1170,10 @@ mod tests {
                     "{label} is a string the schema accepts; validation rejects it"
                 );
                 for err in [outcome.expect_err(label), direct.expect_err(label)] {
-                    match err {
-                        ToolError::InvalidArguments(message) => {
-                            assert!(message.contains("blank"), "{label}: {message}");
-                        }
-                        other => panic!("{label}: expected blank rejection, got {other:?}"),
-                    }
+                    assert!(
+                        matches!(&err, ToolError::InvalidArguments(m) if m.contains("blank")),
+                        "{label}: {err:?}"
+                    );
                 }
                 Vec::new()
             }
@@ -1502,6 +1496,51 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(opened.person_id, first.min(second));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_template_that_asks_nothing_starts_ready_for_its_workflow() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            let client = seed_person(&db, "client@example.com").await;
+            let project = seed_project(&db, client, None).await;
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(store::test_support::MemoryStorage::default());
+            let body = b"---\ntitle: Sample\nrespondent_type: person\nquestionnaire:\n  \
+                BEGIN:\n    _: END\n  END: {}\nworkflow:\n  BEGIN:\n    next: END\n  \
+                END: {}\n---\n\nSample body.\n";
+            let asset = store::assets::ingest_content(&db, &storage, body, "text/markdown")
+                .await
+                .unwrap();
+            store::templates::save_version(
+                &db,
+                None,
+                "sample__no_questions",
+                store::templates::Version {
+                    title: "Sample".into(),
+                    respondent_type: "person".into(),
+                    asset_id: Some(asset),
+                    form_code: None,
+                    kind: Some("letter".into()),
+                    source_commit_sha: None,
+                },
+            )
+            .await
+            .unwrap();
+            let started = call(
+                &db,
+                &InMemoryRuntime::new(),
+                Some(&storage),
+                None,
+                &json!({"template_code": "sample__no_questions", "project_id": project}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(started["structuredContent"]["status"], "complete");
+            let text = started["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("ready for workflow"), "{text}");
         })
         .await;
     }

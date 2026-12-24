@@ -300,8 +300,6 @@ fn parse_docket(
     base_url: &str,
     since: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<Vec<NoticeRef>, AdapterError> {
-    use scraper::Selector;
-
     const STEP: &str = "docket report";
     let drift = |detail: String| AdapterError::StructureDrift {
         step: STEP.to_owned(),
@@ -309,22 +307,18 @@ fn parse_docket(
     };
     let text = std::str::from_utf8(body).map_err(|_| drift("the body is not UTF-8".to_owned()))?;
     let document = scraper::Html::parse_document(text);
-    let rows = Selector::parse("table.docket tr")
-        .map_err(|error| drift(format!("the row selector does not compile: {error}")))?;
+    let rows = selector("table.docket tr");
     // A page with no docket table at all — a login redirect, a redesign —
     // is drift, not an empty docket. Only a present-but-empty docket is a
     // well-formed empty result.
-    let docket_table = Selector::parse("table.docket")
-        .map_err(|error| drift(format!("the docket selector does not compile: {error}")))?;
+    let docket_table = selector("table.docket");
     if document.select(&docket_table).next().is_none() {
         return Err(drift(
             "no docket report table was found in the page".to_owned(),
         ));
     }
-    let cells = Selector::parse("td, th")
-        .map_err(|error| drift(format!("the cell selector does not compile: {error}")))?;
-    let link = Selector::parse("a[href]")
-        .map_err(|error| drift(format!("the link selector does not compile: {error}")))?;
+    let cells = selector("td, th");
+    let link = selector("a[href]");
     let base = url::Url::parse(base_url)
         .map_err(|error| drift(format!("the configured base url is not a URL: {error}")))?;
 
@@ -370,6 +364,11 @@ fn parse_docket(
         });
     }
     Ok(notices)
+}
+
+/// One of the constant selectors [`parse_docket_report`] reads the page with.
+fn selector(css: &str) -> scraper::Selector {
+    scraper::Selector::parse(css).expect("invariant: the constant selector compiles")
 }
 
 /// The portal prints filed dates as `MM/DD/YYYY`; anything else does not
@@ -579,13 +578,17 @@ mod tests {
     }
 
     #[test]
-    fn a_row_missing_its_number_or_description_is_drift() {
-        let body = r#"<table class="docket">
-            <tr><td></td><td>10/28/2026</td><td>Notice</td>
-                <td><a href="/doc.pdf">Document</a></td></tr>
-            </table>"#;
-        let outcome = parse_docket(body.as_bytes(), DEFAULT_BASE_URL, None);
-        assert!(matches!(outcome, Err(AdapterError::StructureDrift { .. })));
+    fn a_row_missing_its_number_or_with_an_unusable_link_is_drift() {
+        for (number, link) in [("", "/doc.pdf"), ("7", "https://[")] {
+            let body = format!(
+                r#"<table class="docket">
+                <tr><td>{number}</td><td>10/28/2026</td><td>Notice</td>
+                    <td><a href="{link}">Document</a></td></tr>
+                </table>"#
+            );
+            let outcome = parse_docket(body.as_bytes(), DEFAULT_BASE_URL, None);
+            assert!(matches!(outcome, Err(AdapterError::StructureDrift { .. })));
+        }
     }
 
     #[test]

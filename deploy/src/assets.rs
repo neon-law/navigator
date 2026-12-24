@@ -270,6 +270,24 @@ fn select(only: &[String]) -> anyhow::Result<Vec<&'static views::assets::Gallery
         .collect()
 }
 
+/// The pixel size of a decoded photo, refused when it has none to resize.
+fn photo_size(path: &Path, (width, height): (u32, u32)) -> anyhow::Result<(u32, u32)> {
+    let shown = path.display();
+    anyhow::ensure!(
+        width > 0 && height > 0,
+        "source `{shown}` has zero dimension"
+    );
+    Ok((width, height))
+}
+
+/// Name the variant an encoder failed to produce.
+fn encoded<T, E>(path: &Path, result: Result<T, E>) -> anyhow::Result<T>
+where
+    Result<T, E>: Context<T, E>,
+{
+    result.with_context(|| format!("encode `{}`", path.display()))
+}
+
 fn build(
     src: &Path,
     out: &Path,
@@ -281,12 +299,7 @@ fn build(
         let src_path = src.join(g.source);
         let decoded = image::open(&src_path)
             .with_context(|| format!("open source `{}`", src_path.display()))?;
-        let (ow, oh) = (decoded.width(), decoded.height());
-        anyhow::ensure!(
-            ow > 0 && oh > 0,
-            "source `{}` has zero dimension",
-            src_path.display()
-        );
+        let (ow, oh) = photo_size(&src_path, (decoded.width(), decoded.height()))?;
 
         let dir = img_root.join(g.slug);
         std::fs::create_dir_all(&dir)
@@ -305,27 +318,24 @@ fn build(
             let jpg = dir.join(format!("{}-{w}w.jpg", g.slug));
             let file = std::fs::File::create(&jpg)
                 .with_context(|| format!("create `{}`", jpg.display()))?;
-            JpegEncoder::new_with_quality(std::io::BufWriter::new(file), JPEG_QUALITY)
-                .write_image(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)
-                .with_context(|| format!("encode `{}`", jpg.display()))?;
+            let encoder =
+                JpegEncoder::new_with_quality(std::io::BufWriter::new(file), JPEG_QUALITY);
+            let written = encoder.write_image(rgb.as_raw(), w, h, ExtendedColorType::Rgb8);
+            encoded(&jpg, written)?;
 
             // ── WebP (smaller, modern browsers) ──
             let webp_path = dir.join(format!("{}-{w}w.webp", g.slug));
-            let encoded = webp::Encoder::from_rgb(rgb.as_raw(), w, h).encode(WEBP_QUALITY);
-            std::fs::write(&webp_path, &*encoded)
+            let webp = webp::Encoder::from_rgb(rgb.as_raw(), w, h).encode(WEBP_QUALITY);
+            std::fs::write(&webp_path, &*webp)
                 .with_context(|| format!("write `{}`", webp_path.display()))?;
 
             // ── AVIF (smallest; the negotiated first choice) ──
             let avif_path = dir.join(format!("{}-{w}w.avif", g.slug));
-            let avif = ravif::Encoder::new()
+            let pixels = ravif::Img::new(rgb.as_raw().as_rgb(), w as usize, h as usize);
+            let encoder = ravif::Encoder::new()
                 .with_quality(AVIF_QUALITY)
-                .with_speed(AVIF_SPEED)
-                .encode_rgb(ravif::Img::new(
-                    rgb.as_raw().as_rgb(),
-                    w as usize,
-                    h as usize,
-                ))
-                .with_context(|| format!("encode `{}`", avif_path.display()))?;
+                .with_speed(AVIF_SPEED);
+            let avif = encoded(&avif_path, encoder.encode_rgb(pixels))?;
             std::fs::write(&avif_path, &avif.avif_file)
                 .with_context(|| format!("write `{}`", avif_path.display()))?;
 
@@ -1045,6 +1055,12 @@ fn resolve_public_origin(base_url: Option<String>, command: &str) -> Result<Stri
     }
 }
 
+/// The references to probe with the client that probes them.
+fn with_http_client(refs: BTreeSet<String>) -> anyhow::Result<(BTreeSet<String>, reqwest::Client)> {
+    let client = reqwest::Client::builder().build().context("http client")?;
+    Ok((refs, client))
+}
+
 /// The whole verify flow as an async function returning the raw exit
 /// code (`0`/`2`): resolve the origin, gather the content references,
 /// then probe each over HTTP. Split from [`run_verify`] (which only owns
@@ -1056,17 +1072,10 @@ async fn verify_content(content_dir: &Path, base_url: Option<String>) -> u8 {
         Ok(b) => b,
         Err(code) => return code,
     };
-    let refs = match published_asset_refs(content_dir) {
-        Ok(r) => r,
+    let (refs, client) = match published_asset_refs(content_dir).and_then(with_http_client) {
+        Ok(ready) => ready,
         Err(e) => {
             eprintln!("navigator: assets verify: {e:#}");
-            return 2;
-        }
-    };
-    let client = match reqwest::Client::builder().build() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("navigator: assets verify: http client: {e}");
             return 2;
         }
     };
@@ -1280,8 +1289,8 @@ async fn fetch_referenced_content(content_dir: &Path, base_url: Option<String>, 
         Ok(b) => b,
         Err(code) => return code,
     };
-    let refs = match content_image_refs(content_dir) {
-        Ok(r) => r,
+    let (refs, client) = match content_image_refs(content_dir).and_then(with_http_client) {
+        Ok(ready) => ready,
         Err(e) => {
             eprintln!("navigator: assets fetch-referenced: {e:#}");
             return 2;
@@ -1294,13 +1303,6 @@ async fn fetch_referenced_content(content_dir: &Path, base_url: Option<String>, 
         );
         return 0;
     }
-    let client = match reqwest::Client::builder().build() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("navigator: assets fetch-referenced: http client: {e}");
-            return 2;
-        }
-    };
     let mut report = FetchReport {
         fetched: 0,
         missing: Vec::new(),
@@ -1639,7 +1641,7 @@ async fn upload(storage: &dyn StorageService, dir: &Path) -> anyhow::Result<usiz
         };
         let rel = path
             .strip_prefix(dir)
-            .with_context(|| format!("`{}` not under `{}`", path.display(), dir.display()))?;
+            .expect("invariant: WalkDir yields paths under its root");
         // Keys always use `/`; build from components rather than the
         // platform's path spelling.
         let rel_key = rel
@@ -1717,8 +1719,6 @@ async fn upload_font_family(
 /// is refused, so a re-run cannot overwrite the canonical bundle with a
 /// partial family a firm worker would download expecting every weight.
 fn build_gorp_otf_zip(dir: &Path) -> anyhow::Result<(Vec<u8>, usize)> {
-    use std::io::Write as _;
-
     anyhow::ensure!(
         dir.is_dir(),
         "OTF font directory `{}` does not exist",
@@ -1728,8 +1728,10 @@ fn build_gorp_otf_zip(dir: &Path) -> anyhow::Result<(Vec<u8>, usize)> {
     // skipping an unreadable entry could package a partial family and
     // overwrite the canonical bundle with fewer faces than the delivery.
     let mut faces: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(dir).with_context(|| format!("read `{}`", dir.display()))? {
-        let entry = entry.with_context(|| format!("read an entry in `{}`", dir.display()))?;
+    let entries = std::fs::read_dir(dir)
+        .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+        .with_context(|| format!("read `{}`", dir.display()))?;
+    for entry in entries {
         let path = entry.path();
         if path.is_file()
             && path
@@ -1762,20 +1764,31 @@ fn build_gorp_otf_zip(dir: &Path) -> anyhow::Result<(Vec<u8>, usize)> {
             .compression_method(zip::CompressionMethod::Deflated)
             .last_modified_time(zip::DateTime::default());
         for path in &faces {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .with_context(|| format!("non-UTF-8 font name `{}`", path.display()))?;
             let bytes =
                 std::fs::read(path).with_context(|| format!("read `{}`", path.display()))?;
-            zip.start_file(name, opts)
-                .with_context(|| format!("zip entry `{name}`"))?;
-            zip.write_all(&bytes)
-                .with_context(|| format!("write `{name}`"))?;
+            zip_face(&mut zip, path, &bytes, opts)?;
         }
         zip.finish().context("finish ZIP")?;
     }
     Ok((cursor.into_inner(), faces.len()))
+}
+
+/// Add one face to the archive under its own file name.
+fn zip_face(
+    zip: &mut zip::ZipWriter<impl std::io::Write + std::io::Seek>,
+    path: &Path,
+    bytes: &[u8],
+    options: zip::write::SimpleFileOptions,
+) -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .with_context(|| format!("non-UTF-8 font name `{}`", path.display()))?;
+    zip.start_file(name, options)
+        .and_then(|()| Ok(zip.write_all(bytes)?))
+        .with_context(|| format!("zip entry `{name}`"))
 }
 
 /// Build the GORP Serif desktop ZIP from `dir` and upload it to the private
@@ -1872,7 +1885,8 @@ mod tests {
         verify_required_public_assets_bucket, verify_storage_refs, AssetProbe, FetchReport,
         VerifyReport, ASSET_CACHE_CONTROL, BUCKET_FONT_FAMILIES, GORP_OTF_ZIP_KEY, GORP_SERIF,
     };
-    use cloud::{FsStorage, ObjectListing, StorageError, StorageService, StoredObject};
+    use crate::test_storage::MemoryStorage;
+    use cloud::{FsStorage, StorageService};
     use std::collections::BTreeSet;
     use std::fs;
     use std::process::ExitCode;
@@ -1909,55 +1923,30 @@ mod tests {
         assert_eq!(missing, ExitCode::from(2));
     }
 
-    struct ListingOnlyStorage {
-        keys: Vec<String>,
+    #[test]
+    fn a_photo_without_pixels_and_a_failed_encoding_name_their_file() {
+        let path = std::path::Path::new("hero.jpg");
+        assert_eq!(super::photo_size(path, (4, 3)).unwrap(), (4, 3));
+        for size in [(0, 3), (4, 0)] {
+            let error = super::photo_size(path, size).unwrap_err();
+            assert_eq!(error.to_string(), "source `hero.jpg` has zero dimension");
+        }
+        let failed = Err::<(), _>(std::io::Error::other("no room"));
+        let error = super::encoded(path, failed).unwrap_err();
+        assert_eq!(format!("{error:#}"), "encode `hero.jpg`: no room");
     }
 
-    #[async_trait::async_trait]
-    impl StorageService for ListingOnlyStorage {
-        async fn put(
-            &self,
-            _key: &str,
-            _bytes: &[u8],
-            _content_type: &str,
-        ) -> Result<(), StorageError> {
-            Err(StorageError::Unsupported("ListingOnlyStorage put"))
-        }
-
-        async fn get(&self, key: &str) -> Result<StoredObject, StorageError> {
-            Ok(StoredObject {
-                modified: None,
-                key: key.to_string(),
-                bytes: b"bytes".to_vec(),
-                content_type: "image/avif".to_string(),
-            })
-        }
-
-        async fn delete(&self, _key: &str) -> Result<(), StorageError> {
-            Err(StorageError::Unsupported("ListingOnlyStorage delete"))
-        }
-
-        async fn list(&self, prefix: &str) -> Result<Vec<ObjectListing>, StorageError> {
-            Ok(self
-                .keys
-                .iter()
-                .filter(|key| key.starts_with(prefix))
-                .map(|key| ObjectListing {
-                    key: key.clone(),
-                    size_bytes: 1,
-                })
-                .collect())
-        }
-
-        async fn signed_url(
-            &self,
-            _key: &str,
-            _expires_in: Duration,
-        ) -> Result<String, StorageError> {
-            Err(StorageError::Unsupported(
-                "ListingOnlyStorage has no signed URL",
-            ))
-        }
+    #[test]
+    fn a_face_the_archive_cannot_hold_is_named() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        let mut add = |path: &std::path::Path| super::zip_face(&mut zip, path, b"face", options);
+        add("a/Face.otf".as_ref()).unwrap();
+        let repeated = add("b/Face.otf".as_ref()).unwrap_err();
+        assert_eq!(repeated.to_string(), "zip entry `Face.otf`");
+        let unnamed = add(std::ffi::OsStr::from_bytes(b"\xff.otf").as_ref()).unwrap_err();
+        assert!(unnamed.to_string().starts_with("non-UTF-8 font name"));
     }
 
     #[test]
@@ -2665,11 +2654,11 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         let report = verify_refs(&probe, "/public", &refs).await;
         assert_eq!(report.checked, 3);
         assert_eq!(report.missing, vec!["img/b/missing.png".to_string()]);
-        assert_eq!(report.unknown.len(), 1);
+        let unknown = &report.unknown;
+        assert_eq!(unknown.len(), 1);
         assert!(
-            report.unknown[0].starts_with("img/c/boom.png: "),
-            "unknown entry is labelled by its reference, got: {}",
-            report.unknown[0]
+            unknown[0].starts_with("img/c/boom.png: "),
+            "unknown entry is labelled by its reference, got: {unknown:?}"
         );
     }
 
@@ -3010,8 +2999,7 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
             let destination = destination_for_ref(out.path(), &rel).unwrap();
             assert!(
                 destination.is_file(),
-                "stub-referenced must materialize verifier key `{rel}` at {}",
-                destination.display()
+                "stub-referenced must materialize verifier key `{rel}` at {destination:?}"
             );
         }
     }
@@ -3431,41 +3419,24 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
 
     #[tokio::test]
     async fn asset_exists_errors_on_a_dead_origin() {
-        // Bind then drop a listener to claim a port that now refuses
-        // connections — a transport failure must surface as Err (unknown),
-        // never a false "missing".
-        //
-        // The freed ephemeral port returns to the OS pool, so a parallel test
-        // (e.g. a wiremock `MockServer`) can reclaim it in the window before
-        // the HEAD lands and answer with a 404, turning the expected transport
-        // Err into `Ok(false)`. That is the port only, not `asset_exists`: on a
-        // genuinely dead origin the request always fails to connect. Re-pick a
-        // fresh port when we catch that race so the assertion stays honest.
+        // An origin that drops every connection unanswered is a transport
+        // failure: it must surface as Err (unknown), never a false "missing".
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
-        for attempt in 1..=16 {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-            drop(listener);
-            match asset_exists(&client, &format!("http://127.0.0.1:{port}/img/x.png")).await {
-                Err(err) => {
-                    assert!(
-                        err.to_string().contains("HEAD"),
-                        "transport failure is labelled with the request, got: {err}"
-                    );
-                    return;
-                }
-                // The freed port was reclaimed and answered; fall through to a
-                // fresh port unless we have exhausted every attempt.
-                Ok(exists) => assert!(
-                    attempt < 16,
-                    "asset_exists never surfaced a transport error for a dead origin \
-                     after {attempt} attempts (last returned Ok({exists}))"
-                ),
-            }
-        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = listener.local_addr().unwrap();
+        std::thread::spawn(move || loop {
+            drop(listener.accept());
+        });
+        let error = asset_exists(&client, &format!("http://{origin}/img/x.png"))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("HEAD"),
+            "transport failure is labelled with the request, got: {error}"
+        );
     }
 
     /// The renderer and the asset pipeline each keep their own list of what
@@ -3807,21 +3778,12 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
     /// object, so the set is what that brand actually asks a browser to
     /// fetch, whatever asset origin this process is configured with.
     fn emitted_font_keys(fragment: &str) -> BTreeSet<String> {
-        const SUFFIX: &str = ".woff2";
-        let mut keys = BTreeSet::new();
-        let mut cursor = 0;
-        while let Some(hit) = fragment[cursor..].find("fonts/") {
-            let start = cursor + hit;
-            let Some(end) = fragment[start..]
-                .find(SUFFIX)
-                .map(|o| start + o + SUFFIX.len())
-            else {
-                break;
-            };
-            keys.insert(fragment[start..end].to_string());
-            cursor = end;
-        }
-        keys
+        fragment
+            .split("fonts/")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(".woff2"))
+            .map(|(face, _)| format!("fonts/{face}.woff2"))
+            .collect()
     }
 
     /// Every face the site can ask a browser to fetch is delivered by a lane
@@ -3860,9 +3822,8 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         }
         assert!(
             emitted.len() >= 2 * BUCKET_FONT_FAMILIES.len(),
-            "the extraction found {} faces, fewer than the table publishes — \
-             it stopped seeing what the site emits: {emitted:?}",
-            emitted.len()
+            "the extraction found fewer faces than the table publishes — \
+             it stopped seeing what the site emits: {emitted:?}"
         );
 
         let unpublishable: BTreeSet<&String> = emitted
@@ -3931,24 +3892,20 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
                 .iter()
                 .map(|name| dir.join(name))
                 .find(|path| path.is_file())
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{} is served from our bucket with no licence notice under {}",
-                        family.label,
-                        dir.display()
-                    )
-                });
+                .unwrap_or_default();
+            assert!(
+                notice.is_file(),
+                "a family is served from our bucket with no licence notice under {dir:?}"
+            );
             let text = fs::read_to_string(&notice).unwrap();
             assert!(
                 text.to_lowercase().contains("copyright"),
-                "{} carries no copyright line",
-                notice.display()
+                "{notice:?} carries no copyright line"
             );
             if notice.ends_with("OFL.txt") {
                 assert!(
                     text.contains("SIL Open Font License, Version 1.1"),
-                    "{} must be the OFL 1.1 grant itself, not a pointer to it",
-                    notice.display()
+                    "{notice:?} must be the OFL 1.1 grant itself, not a pointer to it"
                 );
             }
         }
@@ -4098,9 +4055,7 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
 
     #[tokio::test]
     async fn download_rejects_unsafe_object_keys() {
-        let storage = ListingOnlyStorage {
-            keys: vec!["img/../../../etc/passwd.avif".to_string()],
-        };
+        let storage = MemoryStorage::holding(["img/../../../etc/passwd.avif"], b"bytes");
         let out = TempDir::new().unwrap();
         let err = download(&storage, out.path()).await.unwrap_err();
         assert!(
@@ -4305,21 +4260,25 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
 
     #[test]
     fn a_bucket_operation_without_a_bucket_name_is_refused_before_it_runs() {
-        let ran = std::cell::Cell::new(false);
-        for bucket in [None, Some("  ".to_owned())] {
-            let code = super::with_bucket(
+        let ran = std::cell::RefCell::new(Vec::new());
+        for (bucket, code) in [
+            (None, ExitCode::from(2)),
+            (Some("  ".to_owned()), ExitCode::from(2)),
+            (Some("sample-assets".to_owned()), ExitCode::SUCCESS),
+        ] {
+            let ran_in = super::with_bucket(
                 "assets upload",
                 bucket,
                 "NAVIGATOR_EXAMPLE_UNSET_BUCKET",
-                None,
-                |_, _| {
-                    ran.set(true);
+                Some("http://127.0.0.1:9".to_owned()),
+                |_, bucket| {
+                    ran.borrow_mut().push(bucket);
                     async { Ok(()) }
                 },
             );
-            assert_eq!(code, ExitCode::from(2));
+            assert_eq!(ran_in, code);
         }
-        assert!(!ran.get());
+        assert_eq!(ran.into_inner(), ["sample-assets"]);
 
         let dir = TempDir::new().unwrap();
         let blank = || Some(" ".to_owned());
@@ -4462,9 +4421,7 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
     /// A listed object that cannot be read, or has no room on disk, stops the pull and names itself.
     #[tokio::test]
     async fn a_pull_that_cannot_read_or_write_an_object_names_it() {
-        let storage = ListingOnlyStorage {
-            keys: vec!["img/".into(), "img/demo/hero.avif".into()],
-        };
+        let storage = MemoryStorage::holding(["img/", "img/demo/hero.avif"], b"bytes");
         let out = TempDir::new().unwrap();
         assert_eq!(download(&storage, out.path()).await.unwrap(), 1);
         fs::remove_file(out.path().join("demo/hero.avif")).unwrap();

@@ -313,6 +313,47 @@ mod tests {
                 store::test_support::restore_table(&pg, table).await;
             }
 
+            // Nor does it omit a read of the fee source the matter's own notation pins.
+            let fee = file_draft(
+                &db,
+                &storage,
+                project.id,
+                "synthetic-fees",
+                Some("onboarding"),
+                "## Fees\n\nThe flat fee is $250.",
+            )
+            .await;
+            let run = store::notations::create(
+                &db,
+                &store::notations::NewNotation::new(fee, person, project.id, "BEGIN"),
+            )
+            .await
+            .unwrap();
+            let id = project.id;
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let storage = storage.clone();
+                Box::pin(async move { load(&db, &storage, id, draft).await.is_err() })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+            sqlx::query("DELETE FROM notation WHERE id = $1")
+                .bind(run.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            // Without a live onboarding notation the fees come from the matter's one onboarding template.
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let storage = storage.clone();
+                Box::pin(async move { load(&db, &storage, id, draft).await.is_err() })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+            sqlx::query("DELETE FROM template WHERE id = $1")
+                .bind(fee)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+
             let unread = store::test_support::seed_unpinned_project_template(
                 &db,
                 project.id,

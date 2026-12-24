@@ -952,6 +952,7 @@ mod tests {
             }
         }
         assert_eq!(finished, [true; 3]);
+        ClosesAfter { room: 0 }.flush().unwrap();
     }
 
     /// The verbs bind the checkout to its recorded origin, then read or re-run

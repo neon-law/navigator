@@ -6071,6 +6071,7 @@ workflow:
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn record_citation_review_keeps_marks_on_the_verified_draft_and_pdf_revision() {
         store::test_support::with_required_postgres(async {
             let (state, db) = postgres_walk_state().await;
@@ -6117,6 +6118,27 @@ workflow:
                 citation_markup(cite_review_response(&state, notation, session.clone()).await)
                     .await;
             assert!(html.contains("Reviewed the source page."));
+
+            // A source filed without a name is still shown, and answers that cannot be read stop the review.
+            let pg = db.postgres().await.unwrap();
+            let rename = async |filename: Option<&str>| {
+                sqlx::query("UPDATE asset SET filename=$1, slug='record' WHERE id=$2")
+                    .bind(filename)
+                    .bind(pdf.asset_id)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap()
+            };
+            rename(None).await;
+            let unnamed =
+                citation_markup(cite_review_response(&state, notation, session.clone()).await)
+                    .await;
+            rename(Some("record.pdf")).await;
+            assert!(unnamed.contains("Cited PDF"));
+            store::test_support::hide_table(&pg, "answer").await;
+            let unread = cite_review_response(&state, notation, session.clone()).await;
+            store::test_support::restore_table(&pg, "answer").await;
+            assert_eq!(unread.status(), StatusCode::CONFLICT);
             let mut client_session = crate::session::SessionData::fresh(
                 "synthetic-client",
                 store::persons::Role::Client,

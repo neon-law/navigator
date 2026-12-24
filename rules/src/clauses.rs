@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
-use serde_yaml::Value;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_yaml::{Mapping, Value};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -176,7 +176,16 @@ fn references(doc: &Value) -> Result<BTreeMap<String, Reference>, String> {
 }
 
 fn library() -> Result<BTreeMap<String, Clause>, String> {
-    serde_yaml::from_str(LIBRARY).map_err(|error| error.to_string())
+    read_yaml(LIBRARY)
+}
+
+fn read_yaml<T: DeserializeOwned>(source: &str) -> Result<T, String> {
+    serde_yaml::from_str(source).map_err(|error| error.to_string())
+}
+
+/// Write `value` as YAML. The writer refuses a tag directly inside a tag.
+fn write_yaml(value: &Value) -> Result<String, String> {
+    serde_yaml::to_string(value).map_err(|error| error.to_string())
 }
 
 /// List the pinned Clause sources and their permitted notation kinds.
@@ -195,11 +204,11 @@ pub fn catalog() -> Result<BTreeMap<String, String>, String> {
 /// # Errors
 /// Returns an unknown source or malformed bundled library error.
 pub fn show(source: &str) -> Result<String, String> {
-    let library: Value = serde_yaml::from_str(LIBRARY).map_err(|error| error.to_string())?;
+    let library: Value = read_yaml(LIBRARY)?;
     let clause = library
         .get(source)
         .ok_or_else(|| format!("unknown Clause version `{source}`"))?;
-    serde_yaml::to_string(clause).map_err(|error| error.to_string())
+    write_yaml(clause)
 }
 
 fn selections(
@@ -321,8 +330,7 @@ fn merge_selected_questions(
                 edges.insert(Value::String("_".into()), Value::String(state.clone()));
                 questionnaire.insert(
                     Value::String(state.clone()),
-                    serde_yaml::to_value(BTreeMap::from([("_", "END")]))
-                        .map_err(|error| error.to_string())?,
+                    Value::Mapping(Mapping::from_iter([("_".into(), "END".into())])),
                 );
             }
             let role = state
@@ -365,7 +373,7 @@ pub fn compile_for_firm(markdown: &str, firm_library: &[LibraryClause]) -> Resul
             Ok(markdown.to_string())
         };
     };
-    let mut doc: Value = serde_yaml::from_str(yaml).map_err(|error| error.to_string())?;
+    let mut doc: Value = read_yaml(yaml)?;
     if doc.get("clauses").is_none() && doc.get("retainer").is_none() && !body.contains("{{>") {
         return Ok(markdown.to_string());
     }
@@ -419,13 +427,12 @@ pub fn compile_for_firm(markdown: &str, firm_library: &[LibraryClause]) -> Resul
     }
     crate::questionnaire::normalize_fields(&mut doc)?;
     merge_selected_questions(&mut doc, &selected)?;
-    if let Some(root) = doc.as_mapping_mut() {
-        if let Some(references) = root.remove(Value::String("clauses".into())) {
-            root.insert(Value::String("clause_sources".into()), references);
-        }
+    let root = doc.as_mapping_mut().ok_or("frontmatter must be a map")?;
+    if let Some(references) = root.remove(Value::String("clauses".into())) {
+        root.insert(Value::String("clause_sources".into()), references);
     }
     // Provenance stays with the snapshot without a live library reference.
-    let yaml = serde_yaml::to_string(&doc).map_err(|error| error.to_string())?;
+    let yaml = write_yaml(&doc)?;
     Ok(format!("---\n{yaml}---\n{expanded}"))
 }
 
@@ -657,13 +664,14 @@ fn reserved_heading_violations(markdown: &str, firm_library: &[LibraryClause]) -
     if doc.get("clause_sources").is_some() {
         return Vec::new();
     }
-    let Ok(mut library) = library_clauses() else {
-        return Vec::new();
+    let library = library_clauses().and_then(|mut library| {
+        library.extend_from_slice(firm_library);
+        check_reserved_headings(&library).map(|()| library)
+    });
+    let library = match library {
+        Ok(library) => library,
+        Err(error) => return vec![error],
     };
-    library.extend_from_slice(firm_library);
-    if let Err(error) = check_reserved_headings(&library) {
-        return vec![error];
-    }
     let reserved = library
         .iter()
         .flat_map(|clause| {
@@ -1564,5 +1572,19 @@ mod tests {
         assert!(super::references(&doc).is_err());
         let none: serde_yaml::Value = serde_yaml::from_str("title: T").unwrap();
         assert!(super::references(&none).is_ok_and(|found| found.is_empty()));
+    }
+
+    #[test]
+    fn yaml_that_cannot_be_read_or_written_is_refused() {
+        use serde_yaml::value::{Tag, TaggedValue};
+        assert!(super::read_yaml::<super::Value>("key: [open").is_err());
+        let tagged = |value| {
+            super::Value::Tagged(Box::new(TaggedValue {
+                tag: Tag::new("example"),
+                value,
+            }))
+        };
+        let error = super::write_yaml(&tagged(tagged(super::Value::Null))).unwrap_err();
+        assert!(error.contains("nested enums"), "{error}");
     }
 }

@@ -117,10 +117,8 @@ pub(super) async fn signed_body(
         eprintln!("signature: source=NAVIGATOR_OUTLOOK_SIGNATURE person=n/a revision=n/a");
         fallback
     };
-    Ok(Some(mail::signature::with_signature(
-        &text,
-        Some(&signature),
-    )?))
+    let signed = mail::signature::with_signature(&text, Some(&signature))?;
+    Ok(Some(signed))
 }
 
 #[derive(Deserialize)]
@@ -394,15 +392,14 @@ fn normalized_body(body: Option<&Body>) -> Option<String> {
 }
 
 fn recipients_match(actual: &[super::Recipient], expected: &Value) -> bool {
-    let Some(expected) = expected.as_array() else {
-        return false;
-    };
     let mut actual = addresses(actual)
         .into_iter()
         .map(str::to_ascii_lowercase)
         .collect::<Vec<_>>();
     let mut expected = expected
-        .iter()
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter_map(|recipient| recipient["emailAddress"]["address"].as_str())
         .map(str::to_ascii_lowercase)
         .collect::<Vec<_>>();

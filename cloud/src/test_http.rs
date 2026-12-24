@@ -3,6 +3,38 @@
 use std::io::{Read as _, Write as _};
 use std::sync::{Arc, Mutex};
 
+/// Configuration that answers only from `pairs`, in place of the process environment.
+pub(crate) fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + Clone {
+    let pairs: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    move |key| {
+        pairs
+            .iter()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.clone())
+    }
+}
+
+/// Return the variable `key` to the state a test found it in.
+pub(crate) fn restore_env(key: &str, saved: Option<String>) {
+    match saved {
+        Some(value) => std::env::set_var(key, value),
+        None => std::env::remove_var(key),
+    }
+}
+
+#[test]
+fn a_restored_variable_holds_its_earlier_value_or_is_absent_again() {
+    let key = "NAVIGATOR_TEST_RESTORED_VARIABLE";
+    for saved in [Some("earlier".to_owned()), None] {
+        std::env::set_var(key, "during");
+        restore_env(key, saved.clone());
+        assert_eq!(std::env::var(key).ok(), saved);
+    }
+}
+
 /// An origin nothing listens on.
 pub(crate) const DEAD_ORIGIN: &str = "http://127.0.0.1:1";
 

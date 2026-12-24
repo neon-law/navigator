@@ -299,3 +299,12 @@ pub async fn remove_on(pg: &PostgresDb, id: Uuid) -> Result<(), ParticipationErr
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn an_error_that_names_no_constraint_stays_a_database_error() {
+    assert!(matches!(
+        query_error(sqlx::Error::PoolClosed),
+        ParticipationError::Query(sqlx::Error::PoolClosed)
+    ));
+}

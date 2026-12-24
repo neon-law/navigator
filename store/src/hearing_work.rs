@@ -490,12 +490,13 @@ mod tests {
 
             // Accepted coverage makes the substitute the lawyer who reports the appearance.
             let after = started + chrono::Duration::hours(1);
+            let next = (started + chrono::Duration::days(30)).fixed_offset();
             let outcome = |order: &str| ReportInput {
                 mode: HearingMode::Remote,
                 appearances: "Counsel for both parties appeared remotely.".into(),
                 results: vec![hearing_work::ObjectiveResult::Met],
                 order: order.into(),
-                next_at: None,
+                next_at: Some(next),
             };
             let reported = |actor, input, now, dry_run| {
                 report(
@@ -524,13 +525,23 @@ mod tests {
             let preview = reported(substitute, outcome("Trial date confirmed."), after, true)
                 .await
                 .unwrap();
-            assert_eq!(preview.report.unwrap().filed_by, substitute);
+            let preview = preview.report.unwrap();
+            assert_eq!(preview.filed_by, substitute);
+            assert_eq!(preview.next_proposal_id, None);
             assert!(activity(&pg, project).await.unwrap().is_empty());
             for _ in 0..2 {
                 let filed = reported(substitute, outcome("Trial date confirmed."), after, false)
                     .await
                     .unwrap();
-                assert_eq!(filed.report.unwrap().filed_at, after);
+                let filed = filed.report.unwrap();
+                assert_eq!(filed.filed_at, after);
+                let proposed: Vec<Uuid> =
+                    sqlx::query_scalar("SELECT id FROM deadline_proposal WHERE project_id=$1")
+                        .bind(project)
+                        .fetch_all(pg.pool())
+                        .await
+                        .unwrap();
+                assert_eq!(proposed, [filed.next_proposal_id.unwrap()]);
             }
             assert!(matches!(
                 reported(substitute, outcome("Trial date vacated."), after, false).await,

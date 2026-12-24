@@ -71,11 +71,9 @@ fn resolve_gap(zone: Tz, naive: NaiveDateTime) -> chrono::DateTime<Tz> {
             zone.from_local_datetime(&(naive + chrono::Duration::minutes(STEP_MINUTES * step)))
                 .single()
         })
-        .unwrap_or_else(|| {
-            // Unreachable for tzdata's gaps; interpret the wall clock as UTC
-            // rather than give up on the birth record.
-            zone.from_utc_datetime(&naive)
-        })
+        // Unreachable for tzdata's gaps; interpret the wall clock as UTC
+        // rather than give up on the birth record.
+        .unwrap_or(zone.from_utc_datetime(&naive))
 }
 
 #[cfg(test)]

@@ -258,16 +258,7 @@ Body.\n";
         }))
         .await
         .unwrap();
-        let codes: Vec<&str> = result["structuredContent"]["violations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v["code"].as_str().unwrap())
-            .collect();
-        assert!(
-            codes.iter().all(|c| !c.starts_with('N')),
-            "N-family must not run when markdown_only=true, got {codes:?}"
-        );
+        assert_eq!(result["structuredContent"]["violations"], json!([]));
     }
 
     #[tokio::test]

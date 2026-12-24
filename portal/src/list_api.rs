@@ -109,10 +109,11 @@ mod tests {
             ("page[size]=0", ListError::PageSize),
             ("page[after]=stale", ListError::Cursor),
         ] {
-            match parse(Some(query), &SPEC) {
-                Err(ApiError::ListInvalid(error)) => assert_eq!(error, expected, "{query}"),
-                other => panic!("{query} must be refused, got {:?}", other.map(|_| ())),
-            }
+            let refused = parse(Some(query), &SPEC).map(|_| ());
+            assert!(
+                matches!(&refused, Err(ApiError::ListInvalid(error)) if *error == expected),
+                "{query} must be refused, got {refused:?}"
+            );
         }
         assert!(parse(None, &SPEC).unwrap().filters.is_empty());
     }

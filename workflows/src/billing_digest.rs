@@ -300,14 +300,8 @@ pub fn build_digest_email(report: &BillingDigestReport, recipient: &str) -> Outb
                 &mut out,
                 &format!("GCP COST BY BILLING ACCOUNT ({} DAYS)", report.window_days),
                 "Billing account",
-                report
-                    .accounts
-                    .iter()
-                    .map(|a| (a.account.as_str(), a.cost_total())),
-                report
-                    .accounts
-                    .iter()
-                    .map(|a| (a.account.as_str(), a.prior_cost_total())),
+                &labelled(&report.accounts, |a| (&a.account, a.cost_total())),
+                &labelled(&report.accounts, |a| (&a.account, a.prior_cost_total())),
             );
         }
 
@@ -329,27 +323,28 @@ pub fn build_digest_email(report: &BillingDigestReport, recipient: &str) -> Outb
                 &mut out,
                 &format!("GCP COST BY PROJECT ({window} DAYS)"),
                 "Project",
-                account
-                    .current_by_project
-                    .iter()
-                    .map(|p| (p.project.as_str(), p.cost)),
-                account
-                    .prior_by_project
-                    .iter()
-                    .map(|p| (p.project.as_str(), p.cost)),
+                &labelled(&account.current_by_project, |p| (&p.project, p.cost)),
+                &labelled(&account.prior_by_project, |p| (&p.project, p.cost)),
             );
             write_cost_table(
                 &mut out,
                 &format!("GCP COST BY SERVICE ({window} DAYS)"),
                 "Service",
-                account.current.iter().map(|c| (c.service.as_str(), c.cost)),
-                account.prior.iter().map(|c| (c.service.as_str(), c.cost)),
+                &labelled(&account.current, |c| (&c.service, c.cost)),
+                &labelled(&account.prior, |c| (&c.service, c.cost)),
             );
         }
     }
 
     let html = crate::email::render_email_html(&out, &crate::email::base_url_from_env());
     OutboundEmail::new(recipient.to_string(), subject, out).with_html(html)
+}
+
+fn labelled<T>(rows: &[T], line: impl Fn(&T) -> (&String, f64)) -> Vec<(&str, f64)> {
+    let labelled = rows.iter().map(line);
+    labelled
+        .map(|(label, cost)| (label.as_str(), cost))
+        .collect()
 }
 
 /// Render one fixed-width `label / cost / vs prior` block with a TOTAL row,
@@ -362,20 +357,23 @@ pub fn build_digest_email(report: &BillingDigestReport, recipient: &str) -> Outb
 /// by-service sections so both read identically and neither can drift in shape.
 /// A row absent from the prior window shows `n/a` rather than a fake delta; a
 /// block whose every row rounds to zero is omitted entirely.
-fn write_cost_table<'a>(
+fn write_cost_table(
     out: &mut String,
     heading: &str,
     label_header: &str,
-    current: impl Iterator<Item = (&'a str, f64)>,
-    prior: impl Iterator<Item = (&'a str, f64)>,
+    current: &[(&str, f64)],
+    prior: &[(&str, f64)],
 ) {
     use std::fmt::Write as _;
 
-    let rows: Vec<(&str, f64)> = current.filter(|(_, cost)| is_visible_cost(*cost)).collect();
+    let rows: Vec<_> = current
+        .iter()
+        .filter(|(_, cost)| is_visible_cost(*cost))
+        .collect();
     if rows.is_empty() {
         return;
     }
-    let prior_by_label: std::collections::HashMap<&str, f64> = prior.collect();
+    let prior_by_label: std::collections::HashMap<&str, f64> = prior.iter().copied().collect();
 
     let _ = writeln!(out, "{heading}\n");
     let _ = writeln!(
@@ -708,6 +706,16 @@ mod tests {
         assert!(b.contains(&format!("COVERED (1): {FIRM_ACCOUNT}")), "{b}");
     }
 
+    /// A block whose every row rounds to zero is left out.
+    #[test]
+    fn a_block_of_costs_that_round_to_zero_is_omitted() {
+        let mut report = sample_report();
+        report.accounts[0].current = vec![service("Artifact Registry", 0.004)];
+        let body = build_digest_email(&report, "ops@example.com").body;
+        assert!(body.contains("GCP COST BY PROJECT"), "{body}");
+        assert!(!body.contains("GCP COST BY SERVICE"), "{body}");
+    }
+
     #[test]
     fn report_journaled_before_the_account_split_still_replays() {
         // A recovered run replays the query step from its journal. A record written by
@@ -805,13 +813,12 @@ mod tests {
         assert!(half.query.is_none());
 
         // Both set → query configured; env overrides honored.
-        let full = DigestConfig::from_env(|k| match k {
-            "BILLING_EXPORT_TABLE" => Some("p.ds.t".into()),
-            "BIGQUERY_PROJECT" => Some("test-proj".into()),
-            "BILLING_DIGEST_NOTIFY_EMAIL" => Some("billing@neonlaw.com".into()),
-            "BILLING_DIGEST_WINDOW_DAYS" => Some("7".into()),
-            _ => None,
-        });
+        let full = DigestConfig::from_env(crate::test_lookup::lookup(&[
+            ("BILLING_EXPORT_TABLE", "p.ds.t"),
+            ("BIGQUERY_PROJECT", "test-proj"),
+            ("BILLING_DIGEST_NOTIFY_EMAIL", "billing@neonlaw.com"),
+            ("BILLING_DIGEST_WINDOW_DAYS", "7"),
+        ]));
         let query = full.query.expect("both set → query configured");
         assert_eq!(query.tables, vec!["p.ds.t".to_string()]);
         assert_eq!(query.project, "test-proj");

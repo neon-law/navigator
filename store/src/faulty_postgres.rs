@@ -70,13 +70,14 @@ struct Relay {
 }
 
 impl Relay {
-    async fn beside(direct: &PostgresDb) -> Self {
+    /// Relay to the database `direct` reaches, with `writer` as the other writer.
+    async fn beside(direct: &PostgresDb, writer: PostgresDb) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let options = direct.pool().connect_options();
         let upstream = (options.get_host().to_owned(), options.get_port());
         let strike = Shared::default();
-        let accept = tokio::spawn(accept(listener, upstream, direct.clone(), strike.clone()));
+        let accept = tokio::spawn(accept(listener, upstream, writer, strike.clone()));
         let options = (*options).clone().host("127.0.0.1").port(port);
         let pg = PostgresDb::connect(options).await.unwrap();
         Self { pg, strike, accept }
@@ -121,7 +122,7 @@ pub async fn unreported_failures(
     attempt: &mut dyn FnMut(ApplicationStore, PostgresDb) -> Attempt<'static>,
 ) -> Vec<String> {
     use futures::FutureExt as _;
-    let relay = Relay::beside(direct).await;
+    let relay = Relay::beside(direct, direct.clone()).await;
     let swept = std::panic::AssertUnwindSafe(async {
         let mut unreported = Vec::new();
         for nth in 1.. {
@@ -159,8 +160,22 @@ pub async fn refused_after_interleaving(
     sql: &str,
     attempt: &mut dyn FnMut(ApplicationStore, PostgresDb) -> Attempt<'static>,
 ) -> bool {
+    refused_after_interleaving_by(direct, direct.clone(), before, sql, attempt).await
+}
+
+/// [`refused_after_interleaving`], with the other writer in the database `writer` reaches.
+///
+/// # Panics
+/// As [`refused_after_interleaving`].
+pub async fn refused_after_interleaving_by(
+    direct: &PostgresDb,
+    writer: PostgresDb,
+    before: &str,
+    sql: &str,
+    attempt: &mut dyn FnMut(ApplicationStore, PostgresDb) -> Attempt<'static>,
+) -> bool {
     use futures::FutureExt as _;
-    let relay = Relay::beside(direct).await;
+    let relay = Relay::beside(direct, writer).await;
     let run = attempt(relay.pg.clone().into(), relay.pg.clone());
     let strike = Strike {
         interleaved: Some((before.to_owned(), sql.to_owned())),
@@ -218,7 +233,7 @@ pub async fn answers_as_the_pool_closes<'a>(
 ) -> Vec<bool> {
     let mut answers = Vec::new();
     for nth in 1.. {
-        let relay = Relay::beside(direct).await;
+        let relay = Relay::beside(direct, direct.clone()).await;
         let strike = Strike {
             remaining: nth,
             closes: Some(relay.pg.clone()),
@@ -251,7 +266,8 @@ async fn accept(
     direct: PostgresDb,
     strike: Shared,
 ) {
-    while let Ok((client, _)) = listener.accept().await {
+    loop {
+        let (client, _) = listener.accept().await.unwrap();
         let server = TcpStream::connect(&upstream).await.unwrap();
         // Each message is forwarded alone. Without this, Linux holds the second
         // one back until the first is acknowledged, about 40 ms later.
@@ -277,17 +293,16 @@ async fn relay_statements(
     mut server: OwnedWriteHalf,
     direct: PostgresDb,
     strike: Shared,
-) {
+) -> std::io::Result<()> {
     let mut prepared = HashMap::new();
     let mut startup = true;
-    while let Ok((kind, body)) = read_message(&mut client, startup).await {
+    loop {
+        let (kind, body) = read_message(&mut client, startup).await?;
         startup = false;
         let (kind, body) = strike_message(&direct, &strike, &mut prepared, kind, body).await;
         let length = u32::try_from(body.len() + 4).unwrap().to_be_bytes();
         let message = [kind.as_slice(), &length, &body].concat();
-        if server.write_all(&message).await.is_err() {
-            break;
-        }
+        server.write_all(&message).await?;
     }
 }
 
@@ -410,6 +425,28 @@ mod tests {
                 })
                 .await;
             assert!(refused);
+        })
+        .await;
+    }
+
+    /// An attempt that panics fails its own test with its own message.
+    #[tokio::test]
+    async fn a_panicking_attempt_is_not_mistaken_for_a_refusal() {
+        use futures::FutureExt as _;
+        fn attempt(_: ApplicationStore, _: PostgresDb) -> Attempt<'static> {
+            Box::pin(async { panic!("synthetic panic") })
+        }
+        with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let mut attempt = attempt;
+            let swept = std::panic::AssertUnwindSafe(unreported_failures(&pg, &mut attempt))
+                .catch_unwind()
+                .await
+                .unwrap_err();
+            assert_eq!(swept.downcast_ref(), Some(&"synthetic panic"));
+            let raced = refused_after_interleaving(&pg, "BEGIN", "SELECT 1", &mut attempt);
+            let raced = std::panic::AssertUnwindSafe(raced).catch_unwind().await;
+            assert_eq!(raced.unwrap_err().downcast_ref(), Some(&"synthetic panic"));
         })
         .await;
     }

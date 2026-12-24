@@ -186,6 +186,14 @@ fn clone_bundle(bundle: &Path, workspace: &Path) -> Result<std::path::PathBuf> {
     Ok(restored)
 }
 
+fn verify_bundle(repository: &Path, bundle: &Path) -> Result<()> {
+    git(
+        repository,
+        &["bundle".as_ref(), "verify".as_ref(), bundle.as_os_str()],
+    )
+    .map(drop)
+}
+
 fn restore_bundle_bytes(bytes: &[u8], workspace: &Path) -> Result<std::path::PathBuf> {
     let bundle = workspace.join("readback.bundle");
     std::fs::write(&bundle, bytes).context("write private bundle read-back")?;
@@ -194,10 +202,7 @@ fn restore_bundle_bytes(bytes: &[u8], workspace: &Path) -> Result<std::path::Pat
         workspace,
         &["init".as_ref(), "--bare".as_ref(), verifier.as_os_str()],
     )?;
-    git(
-        &verifier,
-        &["bundle".as_ref(), "verify".as_ref(), bundle.as_os_str()],
-    )?;
+    verify_bundle(&verifier, &bundle)?;
     clone_bundle(&bundle, workspace)
 }
 
@@ -237,10 +242,7 @@ pub fn create(mirror: &Path, output: &Path) -> Result<()> {
             "--all".as_ref(),
         ],
     )?;
-    git(
-        &mirror,
-        &["bundle".as_ref(), "verify".as_ref(), bundle.as_os_str()],
-    )?;
+    verify_bundle(&mirror, &bundle)?;
     let restored = clone_bundle(&bundle, work.path())?;
     ensure!(
         text(&restored, &["rev-parse", "--symbolic-full-name", "HEAD"])? == head,
@@ -319,12 +321,16 @@ const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
 pub struct BundleTooLarge;
 
 pub fn prepared_bundle(mirror: &Path, scratch: &Path) -> Result<(BundleIntent, Vec<u8>)> {
+    prepare_within(mirror, scratch, MAX_BUNDLE_BYTES as u64)
+}
+
+fn prepare_within(mirror: &Path, scratch: &Path, limit: u64) -> Result<(BundleIntent, Vec<u8>)> {
     let refs = refs(mirror)?;
     let head = text(mirror, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
     let output = scratch.join("prepared.bundle");
     create(mirror, &output)?;
     let size_bytes = std::fs::metadata(&output)?.len();
-    if size_bytes > MAX_BUNDLE_BYTES as u64 {
+    if size_bytes > limit {
         return Err(BundleTooLarge.into());
     }
     let bytes = std::fs::read(output)?;
@@ -500,8 +506,8 @@ mod tests {
     use crate::{StoredObject, VersionedObject};
 
     #[test]
-    fn uploaded_git_is_recovered_from_durable_fingerprints() -> Result<()> {
-        let scratch = tempfile::tempdir()?;
+    fn uploaded_git_is_recovered_from_durable_fingerprints() {
+        let scratch = tempfile::tempdir().unwrap();
         let source = scratch.path().join("source");
         let mirror = scratch.path().join("mirror.git");
         git(
@@ -512,7 +518,8 @@ mod tests {
                 "main".as_ref(),
                 source.as_os_str(),
             ],
-        )?;
+        )
+        .unwrap();
         text(
             &source,
             &[
@@ -527,9 +534,10 @@ mod tests {
                 "-m",
                 "Fixture",
             ],
-        )?;
-        text(&source, &["tag", "v1"])?;
-        text(&source, &["update-ref", "refs/pull/1/head", "HEAD"])?;
+        )
+        .unwrap();
+        text(&source, &["tag", "v1"]).unwrap();
+        text(&source, &["update-ref", "refs/pull/1/head", "HEAD"]).unwrap();
         git(
             scratch.path(),
             &[
@@ -538,12 +546,21 @@ mod tests {
                 source.as_os_str(),
                 mirror.as_os_str(),
             ],
-        )?;
+        )
+        .unwrap();
 
-        let (intent, bytes) = prepared_bundle(&mirror, scratch.path())?;
+        // An archive past the limit, or one Git cannot pack, is never prepared.
+        let small = tempfile::tempdir().unwrap();
+        let refused = prepare_within(&mirror, small.path(), 1).unwrap_err();
+        assert!(refused.is::<BundleTooLarge>(), "{refused}");
+        text(&mirror, &["config", "pack.depth", "synthetic"]).unwrap();
+        assert!(create(&mirror, &small.path().join("unpacked.bundle")).is_err());
+        text(&mirror, &["config", "--unset", "pack.depth"]).unwrap();
+
+        let (intent, bytes) = prepared_bundle(&mirror, scratch.path()).unwrap();
         for occupied in ["verifier.git", "restored.git"] {
-            let workspace = tempfile::tempdir()?;
-            std::fs::write(workspace.path().join(occupied), b"not a repository")?;
+            let workspace = tempfile::tempdir().unwrap();
+            std::fs::write(workspace.path().join(occupied), b"not a repository").unwrap();
             assert!(
                 restore_bundle_bytes(&bytes, workspace.path()).is_err(),
                 "{occupied}"
@@ -559,7 +576,7 @@ mod tests {
             },
             generation: 17,
         };
-        let receipt = verify_uploaded_bundle(key.clone(), upload.clone(), &intent)?;
+        let receipt = verify_uploaded_bundle(key.clone(), upload.clone(), &intent).unwrap();
         assert_eq!(receipt.generation, 17);
         assert_eq!(receipt.head, "refs/heads/main");
         assert!(receipt.refs.contains("refs/pull/1/head "));
@@ -587,7 +604,6 @@ mod tests {
         ] {
             assert!(verify_uploaded_bundle(key.clone(), upload.clone(), &wrong).is_err());
         }
-        Ok(())
     }
 
     #[cfg(feature = "forge-sync")]
@@ -646,6 +662,8 @@ mod tests {
     async fn archive_clients_need_least_privilege_and_a_locked_bucket() {
         const CREATE: &[&str] = &["storage.objects.create"];
         const READ: &[&str] = &["storage.objects.get", "storage.objects.list"];
+        use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+        use wiremock::{Mock, ResponseTemplate};
         let server = wiremock::MockServer::start().await;
         let uploader = bucket(&server, "uploader", CREATE, true).await;
         let verifier = bucket(&server, "verifier", READ, true).await;
@@ -663,6 +681,32 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+        Mock::given(method("GET"))
+            .and(path("/storage/v1/b/verifier/o/held"))
+            .and(query_param_is_missing("alt"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "held", "name": "held", "bucket": "verifier", "selfLink": "", "mediaLink": "",
+                "generation": "17", "metageneration": "1", "size": "4"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/storage/v1/b/verifier/o/held"))
+            .and(query_param("generation", "17"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"data".to_vec()))
+            .mount(&server)
+            .await;
+        let held = read_prepared_upload(&verifier, "held", None).await;
+        assert_eq!(held.unwrap().unwrap().object.bytes, b"data");
+        // An unreadable upload is an error. It never reads as absent.
+        let denied = crate::GcsStorage::new_from_config(crate::GcsStorageConfig {
+            bucket: "denied".into(),
+            endpoint: Some(crate::test_http::DEAD_ORIGIN.into()),
+        });
+        let denied = denied.await.unwrap();
+        assert!(read_prepared_upload(&denied, "assets/test", None)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -690,6 +734,49 @@ mod tests {
         for name in [BUCKET, VERIFIER, UPLOADER] {
             std::env::remove_var(name);
         }
+    }
+
+    /// Both dedicated credentials are proven against the bucket before a client is returned. The identity endpoint
+    /// here grants one token per credential and then refuses, so no storage request is sent.
+    #[tokio::test]
+    async fn an_archive_client_is_returned_only_after_its_permissions_are_read() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, ResponseTemplate};
+        let _refused = crate::test_http::refuse_https();
+        let server = wiremock::MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "synthetic", "token_type": "Bearer", "expires_in": 0
+            })))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let credential = tempfile::NamedTempFile::new().unwrap();
+        let identity = serde_json::json!({
+            "type": "authorized_user", "client_id": "synthetic-client", "client_secret": "synthetic",
+            "refresh_token": "synthetic-refresh", "token_uri": server.uri()
+        });
+        std::fs::write(credential.path(), identity.to_string()).unwrap();
+        let names = [
+            "NAVIGATOR_FORGEJO_ARCHIVES_BUCKET",
+            "NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS",
+            "NAVIGATOR_FORGEJO_ARCHIVE_UPLOADER_CREDENTIALS",
+            "NAVIGATOR_STORAGE_ENDPOINT",
+        ];
+        let saved = names.map(|name| (name, std::env::var(name).ok()));
+        std::env::set_var(names[0], "example-archive");
+        std::env::set_var(names[1], credential.path());
+        std::env::set_var(names[2], credential.path());
+        std::env::remove_var(names[3]);
+        let clients = archive_clients().await.map(drop);
+        for (name, value) in saved {
+            crate::test_http::restore_env(name, value);
+        }
+        assert!(clients.is_err());
     }
 
     #[test]

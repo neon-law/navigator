@@ -64,6 +64,13 @@ mod tests {
         );
         // The canary resolved the contact exactly twice.
         assert_eq!(stub.contact_calls().len(), 2);
+        let refused = run_canary(&billing::DisabledBillingProvider)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("canary contact resolve"),
+            "{refused}"
+        );
     }
 
     #[test]

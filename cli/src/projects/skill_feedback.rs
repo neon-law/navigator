@@ -111,6 +111,20 @@ pub async fn run(
     }
 }
 
+/// The check is strict, like feedback-check: one named matter has nothing to
+/// continue past, so a refusal is fatal and its reason, which names the
+/// Project, is the message.
+fn every_term(outcomes: Vec<feedback_check::ProjectOutcome>) -> Result<Vec<String>> {
+    let mut terms = Vec::new();
+    for outcome in outcomes {
+        match outcome.read {
+            feedback_check::ProjectRead::Resolved(resolved) => terms.extend(resolved),
+            feedback_check::ProjectRead::Refused { reason } => return Err(anyhow!(reason)),
+        }
+    }
+    Ok(terms)
+}
+
 async fn run_checked(
     dir: &Path,
     file: Option<PathBuf>,
@@ -146,31 +160,18 @@ async fn run_checked(
             "navigator.yaml names no project; privacy coverage is incomplete"
         ));
     };
-    let outcomes = match remote::resolve(Some(host)) {
-        Ok((base, token)) => feedback_check::private_terms(&base, &token, &[project]).await,
-        Err(_) => {
-            return Outcome::Fatal(anyhow!(
-                "site login unavailable or expired; privacy coverage is incomplete"
-            ));
-        }
-    };
-    let Ok(outcomes) = outcomes else {
+    let Ok((base, token)) = remote::resolve(Some(host)) else {
         return Outcome::Fatal(anyhow!(
-            "could not read private terms; privacy coverage is incomplete"
+            "site login unavailable or expired; privacy coverage is incomplete"
         ));
     };
-    // The check is strict, like feedback-check: one named matter has
-    // nothing to continue past, so a refusal is fatal and its reason —
-    // which names the Project — is the message.
-    let mut terms = Vec::new();
-    for outcome in &outcomes {
-        match &outcome.read {
-            feedback_check::ProjectRead::Resolved(resolved) => terms.extend(resolved.clone()),
-            feedback_check::ProjectRead::Refused { reason } => {
-                return Outcome::Fatal(anyhow!("{reason}"));
-            }
-        }
-    }
+    let outcomes = feedback_check::private_terms(&base, &token, &[project])
+        .await
+        .map_err(|_| anyhow!("could not read private terms; privacy coverage is incomplete"));
+    let terms = match outcomes.and_then(every_term) {
+        Ok(terms) => terms,
+        Err(error) => return Outcome::Fatal(error),
+    };
     // 4. The scan, over the draft with the matter's terms merged in.
     let merged = crate::pii_audit::merge_terms(&terms, &[]);
     let findings = crate::feedback_scan::scan(&draft, &merged);
@@ -251,6 +252,35 @@ mod tests {
         assert_eq!(outcome(&bound, clean).await, Ok(0));
         let named = Some("Harper Cruller says section 3 is wrong.");
         assert_eq!(outcome(&bound, named).await, Ok(1));
+    }
+
+    #[test]
+    fn one_refused_matter_is_the_whole_answer() {
+        use super::feedback_check::{ProjectOutcome, ProjectRead};
+        let read = |code: &str, read| ProjectOutcome {
+            code: code.into(),
+            read,
+        };
+        let resolved = || read("one", ProjectRead::Resolved(vec!["Ada".into()]));
+        assert_eq!(super::every_term(vec![resolved()]).unwrap(), ["Ada"]);
+        let reason = "private terms for `two` could not be resolved".to_owned();
+        let refused = ProjectRead::Refused {
+            reason: reason.clone(),
+        };
+        let error = super::every_term(vec![resolved(), read("two", refused)]).unwrap_err();
+        assert_eq!(error.to_string(), reason);
+    }
+
+    /// Without a file the draft is standard input, here an empty one.
+    #[test]
+    fn the_draft_can_arrive_on_standard_input() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_draft_can_arrive_on_standard_input"
+        )) {
+            return;
+        }
+        assert_eq!(super::read_draft(None).unwrap(), "");
     }
 
     #[tokio::test]

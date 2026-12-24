@@ -1,7 +1,10 @@
 //! Match a Project receipt against the owning Firm's read-only Mercury feed.
 
+use std::sync::Arc;
+
 use chrono::{Days, NaiveDate};
 use cloud::mercury::Transaction;
+use futures::{future::BoxFuture, FutureExt as _, TryFutureExt as _};
 use serde::Serialize;
 use store::{documents::ReceiptMetadata, firm_secrets, project_costs as costs};
 use uuid::Uuid;
@@ -33,12 +36,25 @@ pub(crate) async fn candidates(
         .and_then(|project| project.firm_id);
     let Some(firm) = firm else { return Ok(None) };
     let kms = crate::integrations::runtime_kms_from_env().await;
+    let kms = kms.as_ref();
+    feed_candidates(state, firm, kms, receipt, occurred_on, &mercury_search).await
+}
+
+/// The Firm's own card charges that match, or `None` when it has no Mercury token.
+async fn feed_candidates(
+    state: &ApiState,
+    firm: Uuid,
+    kms: &dyn cloud::RuntimeKms,
+    receipt: &ReceiptMetadata,
+    occurred_on: NaiveDate,
+    account: &(dyn Fn(&str) -> Result<Box<Search<'static>>, ()> + Sync),
+) -> Result<Option<Vec<Candidate>>, ()> {
     let credential = match firm_secrets::resolve_firm_credential(
         &state.application_store,
         firm,
         firm_secrets::IntegrationProvider::Mercury,
         firm_secrets::IntegrationSecretKind::MercuryReadToken,
-        kms.as_ref(),
+        kms,
     )
     .await
     {
@@ -47,30 +63,35 @@ pub(crate) async fn candidates(
         Err(_) => return Err(()),
     };
     let token = credential.expose_for_provider_call().map_err(|_| ())?;
-    let client = cloud::mercury::Mercury::new(token).map_err(|_| ())?;
-    let client = &client;
-    matching_charges(receipt, occurred_on, |start, end, payee| async move {
-        client
-            .search_receipt_charges(start, end, &payee)
-            .await
-            .map_err(|_| ())
-    })
-    .await
-    .map(Some)
+    let search = account(token)?;
+    let matches = matching_charges(receipt, occurred_on, &*search).await?;
+    Ok(Some(matches))
+}
+
+type Search<'a> = dyn Fn(NaiveDate, NaiveDate, String) -> BoxFuture<'a, Result<Vec<Transaction>, ()>>
+    + Send
+    + Sync
+    + 'a;
+
+/// Card charges of the Mercury account `token` opens.
+fn mercury_search(token: &str) -> Result<Box<Search<'static>>, ()> {
+    let client = Arc::new(cloud::mercury::Mercury::new(token).map_err(|_| ())?);
+    Ok(Box::new(move |start, end, payee: String| {
+        let client = Arc::clone(&client);
+        async move { client.search_receipt_charges(start, end, &payee).await }
+            .map_err(drop)
+            .boxed()
+    }))
 }
 
 /// The charges within the window of `occurred_on` that match `receipt`, read
 /// through `search` (start, end, payee). A payee the feed does not name is
 /// retried as a blank search over every charge in the window.
-async fn matching_charges<F, Fut>(
+async fn matching_charges(
     receipt: &ReceiptMetadata,
     occurred_on: NaiveDate,
-    search: F,
-) -> Result<Vec<Candidate>, ()>
-where
-    F: Fn(NaiveDate, NaiveDate, String) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<Transaction>, ()>>,
-{
+    search: &Search<'_>,
+) -> Result<Vec<Candidate>, ()> {
     let start = occurred_on
         .checked_sub_days(Days::new(WINDOW_DAYS))
         .ok_or(())?;
@@ -575,6 +596,36 @@ mod tests {
             assert_eq!(stored, 1);
             let sealed = candidates(&state, on_firm.id, &receipt("USD"), day).await;
             assert!(sealed.is_err());
+
+            // Opened, the token asks Mercury over HTTPS. A feed that does not
+            // answer is a failure too. The proxy stands where Mercury would.
+            let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", proxy.local_addr().unwrap());
+            let _proxied = crate::test_support::proxy_https(&address);
+            let usd = receipt("USD");
+            let asked = async {
+                use tokio::io::AsyncReadExt as _;
+                let (mut connection, _) = proxy.accept().await.unwrap();
+                let mut line = [0_u8; 31];
+                connection.read_exact(&mut line).await.unwrap();
+                String::from_utf8_lossy(&line).into_owned()
+            };
+            let feed = feed_candidates(&state, firm, &kms, &usd, day, &mercury_search);
+            let (unanswered, asked) = tokio::join!(feed, asked);
+            assert!(unanswered.is_err());
+            assert_eq!(asked, "CONNECT api.mercury.com:443 HTT");
+
+            // The account the Firm's own token opens names the charge.
+            let account = |token: &str| -> Result<Box<Search<'static>>, ()> {
+                let search: Box<Search<'static>> = Box::new(|_, _, _| {
+                    async { Ok(vec![charge("sent", -10, "Example Mail", None)]) }.boxed()
+                });
+                (token == "fixture-token").then_some(search).ok_or(())
+            };
+            let found = feed_candidates(&state, firm, &kms, &usd, day, &account).await;
+            let found = found.unwrap().unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].payee, "Example Mail");
         })
         .await;
     }
@@ -600,14 +651,14 @@ mod tests {
         let day = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
         let named = charge("sent", -10, "Example Mail", None);
         let searches = std::sync::Mutex::new(Vec::new());
-        let found = matching_charges(&receipt(" Example Mail "), day, |start, end, payee| {
+        let found = matching_charges(&receipt(" Example Mail "), day, &|start, end, payee| {
             searches.lock().unwrap().push((start, end, payee));
             let rows = vec![
                 copy(&named),
                 copy(&named),
                 charge("sent", -11, "Example Mail", None),
             ];
-            async move { Ok(rows) }
+            async move { Ok(rows) }.boxed()
         })
         .await
         .unwrap();
@@ -631,14 +682,14 @@ mod tests {
         }))
         .unwrap();
         let payees = std::sync::Mutex::new(Vec::new());
-        let mut found = matching_charges(&receipt("Example Court"), day, |_, _, payee| {
+        let mut found = matching_charges(&receipt("Example Court"), day, &|_, _, payee| {
             let rows = if payee.is_empty() {
                 vec![copy(&processor), copy(&unnamed)]
             } else {
                 Vec::new()
             };
             payees.lock().unwrap().push(payee);
-            async move { Ok(rows) }
+            async move { Ok(rows) }.boxed()
         })
         .await
         .unwrap();
@@ -659,17 +710,16 @@ mod tests {
     async fn a_failed_search_or_an_unbounded_window_finds_nothing() {
         let day = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
         let receipt = receipt("Example Mail");
-        let failed = matching_charges(&receipt, day, |_, _, _| async { Err(()) });
+        let failed = matching_charges(&receipt, day, &|_, _, _| async { Err(()) }.boxed());
         assert!(failed.await.is_err());
-        let blank_failed = matching_charges(&receipt, day, |_, _, payee| async move {
-            if payee.is_empty() {
-                Err(())
-            } else {
-                Ok(Vec::new())
-            }
+        let blank_failed = matching_charges(&receipt, day, &|_, _, payee| {
+            async move { (!payee.is_empty()).then(Vec::new).ok_or(()) }.boxed()
         });
         assert!(blank_failed.await.is_err());
-        let edge = matching_charges(&receipt, NaiveDate::MIN, |_, _, _| async { Ok(Vec::new()) });
-        assert!(edge.await.is_err());
+        let quiet = |_, _, _| async { Ok(Vec::new()) }.boxed();
+        let none = matching_charges(&receipt, day, &quiet).await;
+        assert!(none.unwrap().is_empty());
+        let edge = matching_charges(&receipt, NaiveDate::MIN, &quiet).await;
+        assert!(edge.is_err());
     }
 }

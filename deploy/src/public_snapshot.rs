@@ -232,10 +232,8 @@ pub(crate) fn prepare(
         ],
     )
     .map_err(|_| Refusal::MissingBase)?;
-    if !git_succeeds(
-        &root,
-        &["merge-base", "--is-ancestor", &commit, PUBLISHED_BASE],
-    )? {
+    let ancestry = ["merge-base", "--is-ancestor", &commit, PUBLISHED_BASE];
+    if !git_succeeds(&root, &ancestry)? {
         return Err(Refusal::NotOnBase.into());
     }
     if request.out.exists()

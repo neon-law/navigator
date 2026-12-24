@@ -690,10 +690,7 @@ mod tests {
             GoogleKmsConfig::from_env().unwrap().key_name,
             "projects/p/locations/l/keyRings/r/cryptoKeys/runtime"
         );
-        match old {
-            Some(value) => std::env::set_var(RUNTIME_KMS_KEY_ENV, value),
-            None => std::env::remove_var(RUNTIME_KMS_KEY_ENV),
-        }
+        crate::test_http::restore_env(RUNTIME_KMS_KEY_ENV, old);
     }
 
     #[tokio::test]
@@ -707,10 +704,7 @@ mod tests {
         let old = std::env::var(RUNTIME_KMS_KEY_ENV).ok();
         std::env::set_var(RUNTIME_KMS_KEY_ENV, KEY);
         let configured = runtime_kms_from_env().await.is_configured();
-        match old {
-            Some(value) => std::env::set_var(RUNTIME_KMS_KEY_ENV, value),
-            None => std::env::remove_var(RUNTIME_KMS_KEY_ENV),
-        }
+        crate::test_http::restore_env(RUNTIME_KMS_KEY_ENV, old);
         std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
         assert!(configured);
     }

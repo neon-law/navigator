@@ -912,6 +912,19 @@ mod tests {
     }
 
     #[test]
+    fn a_declaration_waits_for_a_matching_client_email_and_its_draft_is_ready_to_send() {
+        let mut review = view("sent_for_signature__pending", Some("synthetic-envelope"));
+        assert!(review_phase(&review.data) != Phase::ReadyToSend);
+        review.data.declaration_signing = Some(DeclarationSigning::ClientEmailMismatch);
+        review.data.envelope = Some(EnvelopeCard {
+            state: "draft".into(),
+            ..EnvelopeCard::default()
+        });
+        assert!(review_phase(&review.data) == Phase::ReadyToSend);
+        assert!(render(&review).contains("Verify the client’s email in the answers"));
+    }
+
+    #[test]
     fn answers_show_author_source_time_and_the_existing_reask_action() {
         let mut review = view("lawyer_review", None);
         review.data.answers.push(NotationAnswerRow {
@@ -941,6 +954,10 @@ mod tests {
             "one Notation needs no column"
         );
         assert!(html.contains(r##"href="#q-person__client""##));
+        // A reader who cannot approve reads the answers and is offered no re-ask.
+        let read_only = dioxus_ssr::render_element(review_answers(&review.data, false));
+        assert!(read_only.contains("Recorded value"));
+        assert!(!read_only.contains(r##"href="#q-person__client""##));
     }
 
     #[test]
@@ -1160,6 +1177,41 @@ mod tests {
         let html = render(&review);
         assert!(html.contains("The PDF is rendering."));
         assert!(!html.contains(&format!("action=\"/app/lawyer/notations/{NOTATION}/send\"")));
+    }
+
+    #[test]
+    fn the_review_places_each_signature_field_on_the_reviewed_pdf() {
+        let mut review = view("lawyer_review", None);
+        assert!(!render(&review).contains("Signature placements"));
+        review.data.signature_placements = Some(SignaturePlacementReview {
+            pdf_sha256: "ab".repeat(32),
+            fields: vec![SignaturePlacementRow {
+                signer: "Synthetic signer".into(),
+                field: "Signature".into(),
+                page: 3,
+                x: "72".into(),
+                y: "640".into(),
+            }],
+            duplicate_anchors: vec!["example-twice".into()],
+            missing_anchors: vec!["example-absent".into()],
+        });
+        let html = render(&review);
+        for shown in [
+            "Synthetic signer",
+            "Duplicate anchor example-twice",
+            "Missing anchor example-absent",
+        ] {
+            assert!(html.contains(shown), "{html}");
+        }
+    }
+
+    #[test]
+    fn the_review_lists_each_placeholder_nobody_answered() {
+        let mut review = view("lawyer_review", None);
+        assert!(!render(&review).contains("Unanswered placeholders"));
+        review.data.unanswered = vec!["custom_text__fee_cap".into()];
+        let html = render(&review);
+        assert!(html.contains("custom_text__fee_cap") && html.contains("unanswered"));
     }
 
     #[test]

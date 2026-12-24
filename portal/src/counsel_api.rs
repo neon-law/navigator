@@ -226,6 +226,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn booking_links_belong_to_the_signed_in_lawyer() {
         with_required_postgres(async {
             let db = ApplicationStore::uninitialized();
@@ -296,6 +297,47 @@ mod tests {
             assert!(read(lawyers[0]).await.unwrap().0.booking_url.is_none());
             assert_eq!(
                 read(lawyers[1]).await.unwrap().0.booking_url.as_deref(),
+                Some("https://two.example.test/book")
+            );
+
+            // A Firm with no legal entity on record signs with its own name.
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query("UPDATE firm SET entity_id=NULL, name='Synthetic Counsel PC' WHERE id=$1")
+                .bind(firm_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(
+                read(lawyers[1]).await.unwrap().0.firm,
+                "Synthetic Counsel PC"
+            );
+
+            // A lawyer whose admission ends while the link is saved keeps the earlier one.
+            let ended = format!(
+                "UPDATE person SET deactivated_at=now(), deactivated_by=id WHERE id='{}'",
+                lawyers[1]
+            );
+            let refused = store::faulty_postgres::refused_after_interleaving(
+                &pg,
+                "UPDATE person SET booking_url",
+                &ended,
+                &mut |db, _| {
+                    let session = lawyer_session(lawyers[1], Role::Lawyer);
+                    let url = "https://three.example.test/book".to_owned();
+                    Box::pin(async move {
+                        let saved =
+                            set_booking_link(State(db), session, Json(BookingLinkEdit { url }));
+                        matches!(saved.await, Err(ApiError::Forbidden))
+                    })
+                },
+            )
+            .await;
+            assert!(refused);
+            assert_eq!(
+                store::persons::booking_url(lawyers[1])
+                    .await
+                    .unwrap()
+                    .as_deref(),
                 Some("https://two.example.test/book")
             );
         })

@@ -138,59 +138,36 @@ mod tests {
         );
     }
 
+    /// A start in the window fires today's slot, a late one waits for
+    /// tomorrow's, and a refused start is retried; each loop exits on stop.
     #[tokio::test]
-    async fn the_loop_waits_for_tomorrow_when_late_and_exits_on_stop() {
-        let fired = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let stop = dbos::CancellationToken::new();
-        let recorded = std::sync::Arc::clone(&fired);
-        let task = tokio::spawn({
-            let stop = stop.clone();
-            async move {
-                super::run(
-                    "Synthetic",
-                    at(4, 20),
-                    WINDOW,
-                    || utc(21, 13, 0),
-                    stop,
-                    move |slot| {
-                        recorded.lock().unwrap().push(slot);
-                        async { Ok::<(), String>(()) }
-                    },
-                )
-                .await;
-            }
-        });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        stop.cancel();
-        task.await.unwrap();
-        assert!(fired.lock().unwrap().is_empty(), "nothing fires mid-day");
-    }
-
-    #[tokio::test]
-    async fn the_loop_fires_today_inside_the_window() {
-        let fired = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let stop = dbos::CancellationToken::new();
-        let recorded = std::sync::Arc::clone(&fired);
-        let task = tokio::spawn({
-            let stop = stop.clone();
-            async move {
-                super::run(
-                    "Synthetic",
-                    at(4, 20),
-                    WINDOW,
-                    || utc(21, 4, 25),
-                    stop,
-                    move |slot| {
-                        recorded.lock().unwrap().push(slot);
-                        async { Ok::<(), String>(()) }
-                    },
-                )
-                .await;
-            }
-        });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        stop.cancel();
-        task.await.unwrap();
-        assert_eq!(*fired.lock().unwrap(), [utc(21, 4, 20)]);
+    async fn the_loop_fires_inside_the_window_and_waits_outside_it() {
+        for (now, refused, expected) in [
+            (utc(21, 13, 0), false, vec![]),
+            (utc(21, 4, 25), false, vec![utc(21, 4, 20)]),
+            (utc(21, 4, 25), true, vec![utc(21, 4, 20)]),
+        ] {
+            let fired = std::sync::Mutex::new(Vec::new());
+            let logs = crate::test_logs::capture();
+            let stop = dbos::CancellationToken::new();
+            let running = super::run(
+                "Synthetic",
+                at(4, 20),
+                WINDOW,
+                || now,
+                stop.clone(),
+                |slot| {
+                    fired.lock().unwrap().push(slot);
+                    std::future::ready(if refused { Err("synthetic") } else { Ok(()) })
+                },
+            );
+            let stopping = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                stop.cancel();
+            };
+            tokio::join!(running, stopping);
+            assert_eq!(*fired.lock().unwrap(), expected, "{now}");
+            assert_eq!(logs.text().contains("DBOS daily start failed"), refused);
+        }
     }
 }

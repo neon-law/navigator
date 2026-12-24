@@ -86,7 +86,8 @@ async fn archive_fixture() -> (MockServer, Arc<Archive>, GcsStorage) {
     (server, archive, storage)
 }
 
-async fn git_fixture() -> anyhow::Result<(Prepared, Vec<u8>)> {
+/// A Forgejo that serves one private repository, id 42, at `owner/code`.
+async fn forge_fixture(owner: &str, code: &str) -> anyhow::Result<(MockServer, tempfile::TempDir)> {
     let directory = tempfile::tempdir()?;
     let scratch = directory.path();
     let source = scratch.join("source");
@@ -113,15 +114,11 @@ async fn git_fixture() -> anyhow::Result<(Prepared, Vec<u8>)> {
     let server = MockServer::start().await;
     let git = source.join(".git");
     Mock::given(method("GET"))
-        .and(path_regex(
-            "^/fixture/project.git/(HEAD|info/refs|objects/[-a-z0-9/]+)$",
-        ))
+        .and(path_regex(format!(
+            "^/{owner}/{code}.git/(HEAD|info/refs|objects/[-a-z0-9/]+)$"
+        )))
         .respond_with(move |request: &Request| {
-            let filename = request
-                .url
-                .path()
-                .strip_prefix("/fixture/project.git/")
-                .unwrap();
+            let filename = request.url.path().split_once(".git/").unwrap().1;
             match std::fs::read(git.join(filename)) {
                 Ok(bytes) => ResponseTemplate::new(200).set_body_bytes(bytes),
                 Err(_) => ResponseTemplate::new(404),
@@ -130,20 +127,20 @@ async fn git_fixture() -> anyhow::Result<(Prepared, Vec<u8>)> {
         .mount(&server)
         .await;
     let repository = serde_json::json!({
-        "name": "project",
+        "name": code,
         "id": 42,
         "empty": false,
         "private": true,
-        "html_url": format!("{}/fixture/project", server.uri()),
-        "owner": { "login": "fixture" },
+        "html_url": format!("{}/{owner}/{code}", server.uri()),
+        "owner": { "login": owner },
     });
     Mock::given(method("GET"))
-        .and(path("/api/v1/repos/fixture/project"))
+        .and(path(format!("/api/v1/repos/{owner}/{code}")))
         .respond_with(ResponseTemplate::new(200).set_body_json(&repository))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/api/v1/orgs/fixture/repos"))
+        .and(path(format!("/api/v1/orgs/{owner}/repos")))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("x-total-count", "1")
@@ -151,6 +148,11 @@ async fn git_fixture() -> anyhow::Result<(Prepared, Vec<u8>)> {
         )
         .mount(&server)
         .await;
+    Ok((server, directory))
+}
+
+async fn git_fixture() -> anyhow::Result<(Prepared, Vec<u8>)> {
+    let (server, _repository) = forge_fixture("fixture", "project").await?;
     let forge = ForgejoForge::new(&server.uri(), "fixture", "synthetic")?;
     assert_eq!(forge.backup_inventory().await?["project"].id, 42);
     assert!(prepare_repository(&forge, "project", 41).await.is_err());
@@ -471,12 +473,9 @@ async fn a_capture_records_its_inventory_and_an_unreadable_one_records_nothing()
             channel: "C000FIXTURE".into(),
             non_project: BTreeMap::new(),
         };
-        let open = || {
-            let storage = storage.clone();
-            async move { Ok((storage.clone(), storage)) }
-        };
+        let open = || std::future::ready(Ok((storage.clone(), storage.clone())));
         let logs = crate::test_logs::capture();
-        capture_into(&context, date, open).await.unwrap();
+        capture_into(&context, date, open()).await.unwrap();
         assert!(logs.text().contains(
             "daily Forgejo Git backup inventory recorded eligible=0 verified=0 failed=0"
         ));
@@ -487,7 +486,7 @@ async fn a_capture_records_its_inventory_and_an_unreadable_one_records_nothing()
         context.postgres.pool().close().await;
         let next = date + TimeDelta::days(1);
         assert!(matches!(
-            capture_into(&context, next, open).await,
+            capture_into(&context, next, open()).await,
             Err(dbos::Error::Application(BackupError::Inventory))
         ));
         assert_eq!(stored.objects.lock().unwrap().len(), 1);
@@ -573,33 +572,120 @@ async fn a_refusing_archive_is_neither_a_missing_manifest_nor_a_recorded_run() {
     ));
 }
 
-/// A repository that moves under both attempts is given up for the day.
+/// A repository that moves is prepared once more and given up for the day when
+/// it moves again; a refused publication is an error.
 #[tokio::test]
-async fn a_repository_that_keeps_moving_is_left_for_the_next_day() {
-    let prepared = std::sync::atomic::AtomicUsize::new(0);
-    let result = capture_project(
-        || async {
-            prepared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Ok((
-                Prepared {
-                    attempt: Uuid::new_v4(),
-                    cutoff: Utc::now(),
-                    intent: BundleIntent {
-                        size_bytes: 0,
-                        sha256: "synthetic".into(),
-                        refs_sha256: "synthetic".into(),
-                        head_sha256: "synthetic".into(),
+async fn a_moved_repository_is_prepared_again_once_and_then_left_for_the_next_day() {
+    let source = Source {
+        firm: Uuid::nil(),
+        project: Uuid::nil(),
+        repository: 42,
+    };
+    for (published, attempts, outcome) in [
+        (["moved", "moved"], 2, Ok(None)),
+        (["moved", "verified"], 2, Ok(Some(source.repository))),
+        (["refused", "verified"], 1, Err(())),
+    ] {
+        let prepared = std::sync::atomic::AtomicUsize::new(0);
+        let result = capture_project(
+            || async {
+                prepared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok((
+                    Prepared {
+                        attempt: Uuid::new_v4(),
+                        cutoff: Utc::now(),
+                        intent: BundleIntent {
+                            size_bytes: 0,
+                            sha256: "synthetic".into(),
+                            refs_sha256: "synthetic".into(),
+                            head_sha256: "synthetic".into(),
+                        },
                     },
-                },
-                Vec::new(),
-            ))
-        },
-        |_, _| async { Ok(Publication::Reprepare) },
-    )
-    .await
-    .unwrap();
-    assert!(result.is_none());
-    assert_eq!(prepared.load(std::sync::atomic::Ordering::Relaxed), 2);
+                    Vec::new(),
+                ))
+            },
+            |plan, _| {
+                let turn = prepared.load(std::sync::atomic::Ordering::Relaxed) - 1;
+                async move {
+                    match published[turn] {
+                        "moved" => Ok(Publication::Reprepare),
+                        "verified" => Ok(Publication::Verified(Verified {
+                            source,
+                            attempt: plan.attempt,
+                            cutoff: plan.cutoff,
+                            generation: 1,
+                            receipt_generation: 2,
+                        })),
+                        refusal => Err(anyhow::anyhow!(refusal)),
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(
+            result
+                .map(|verified| verified.map(|verified| verified.source.repository))
+                .map_err(|error| assert!(matches!(
+                    error,
+                    dbos::Error::Application(BackupError::Publish)
+                ))),
+            outcome,
+            "{published:?}"
+        );
+        assert_eq!(
+            prepared.load(std::sync::atomic::Ordering::Relaxed),
+            attempts
+        );
+    }
+}
+
+/// The daily run reads the Firm's repositories with its projected identity,
+/// bundles each one, and leaves the day's coverage current.
+#[tokio::test]
+async fn a_daily_run_bundles_a_firms_repository_with_its_projected_identity() {
+    store::test_support::with_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "backup").await;
+        let slug = store::firms::find_by_id(&db, firm)
+            .await
+            .unwrap()
+            .unwrap()
+            .slug;
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Backup run").await;
+        let (forge, _repository) = forge_fixture(&slug, &project.code).await.unwrap();
+
+        let _identities = crate::dbos_engine::tests::project_forge_identity(firm, &forge.uri());
+        let context = Context {
+            postgres: PostgresDb::application().await.unwrap(),
+            slack: Arc::new(crate::CapturingSlackBot::new()),
+            channel: "C000FIXTURE".into(),
+            non_project: BTreeMap::new(),
+        };
+        let (_server, _stored, storage) = archive_fixture().await;
+        let archive = |expected: Option<&'static str>| {
+            let clients = std::future::ready(Ok((storage.clone(), storage.clone())));
+            verified_archive(clients, move |_| expected.map(str::to_owned))
+        };
+        assert!(
+            archive(Some("1")).await.is_err(),
+            "an archive whose project cannot be confirmed is refused"
+        );
+        let today = slot(Utc::now());
+        capture_into(&context, today, archive(None)).await.unwrap();
+        let manifest = load_manifest(&storage, today).await.unwrap().unwrap();
+        assert!(manifest.failed.is_empty());
+        assert_eq!(manifest.verified.len(), 1);
+        assert_eq!(manifest.verified[0].source.project, project.id);
+        assert_eq!(manifest.verified[0].source.repository, 42);
+
+        let checked_at = Utc::now().max(today + TimeDelta::hours(2));
+        let coverage = check_coverage(&context, checked_at, std::future::ready(Ok(storage)))
+            .await
+            .unwrap();
+        assert_eq!(coverage, None);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -724,6 +810,7 @@ async fn scheduler_admits_only_one_capture_and_monitor_for_the_current_slots() -
         executor.clone(),
         capture.clone(),
         monitor.clone(),
+        Duration::from_millis(5),
         stop.clone(),
     ));
     let capture_at = tokio::time::timeout(Duration::from_secs(30), captures.recv())
@@ -737,6 +824,8 @@ async fn scheduler_admits_only_one_capture_and_monitor_for_the_current_slots() -
         monitor_at,
         DateTime::from_timestamp(monitor_at.timestamp().div_euclid(3600) * 3600, 0).unwrap()
     );
+    // Later turns find both slots started.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     stop.cancel();
     task.await?;
 
@@ -792,4 +881,34 @@ async fn drop_test_schema(schema: &str, url: &str) -> anyhow::Result<()> {
         .await?;
     pool.close().await;
     Ok(())
+}
+
+/// With its queue registered, a refused start is logged and tried again.
+#[tokio::test]
+async fn a_refused_start_is_tried_again_on_the_next_turn() -> anyhow::Result<()> {
+    let (executor, schema, url) = test_executor("forgejo-refused");
+    executor.launch().await?;
+    let unlaunched = DBOS::new(crate::dbos_engine::config(&url, "forgejo-unlaunched"));
+    let logs = crate::test_logs::capture();
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(schedule(
+        executor.clone(),
+        crate::dbos_engine::schedule_loop_tests::stub(&unlaunched, WORKFLOW),
+        crate::dbos_engine::schedule_loop_tests::stub(&unlaunched, MONITOR),
+        Duration::from_millis(5),
+        stop.clone(),
+    ));
+    let refusals = |line: &str| logs.text().matches(line).count();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while refusals("daily Forgejo Git backup admission failed") < 2
+            || refusals("Forgejo Git backup monitor admission failed") < 2
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    stop.cancel();
+    task.await?;
+    executor.shutdown().await;
+    drop_test_schema(&schema, &url).await
 }

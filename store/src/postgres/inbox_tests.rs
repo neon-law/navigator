@@ -328,6 +328,29 @@ async fn tags_and_suggestions_grant_nothing(f: &Fixture, world: &MailboxWorld) {
         let refused = work::update_work(f.lawyer, world.private.conversation_id, change).await;
         assert!(matches!(refused, Err(InboxError::Invalid(_))));
     }
+    let review = async || -> (bool, Option<chrono::DateTime<chrono::Utc>>) {
+        sqlx::query_as(
+            "SELECT done_at IS NOT NULL, snoozed_until FROM inbox_conversation WHERE id = $1",
+        )
+        .bind(world.private.conversation_id)
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap()
+    };
+    let until = "2999-01-01T00:00:00Z".parse().unwrap();
+    for (change, expected) in [
+        (work::WorkChange::Done { done: true }, (true, None)),
+        (
+            work::WorkChange::Snooze { until: Some(until) },
+            (false, Some(until)),
+        ),
+        (work::WorkChange::Done { done: false }, (false, None)),
+    ] {
+        work::update_work(f.lawyer, world.private.conversation_id, change)
+            .await
+            .unwrap();
+        assert_eq!(review().await, expected);
+    }
     let private = (&world.private, "Synthetic private subject");
     work::update_work(
         f.lawyer,
@@ -2050,6 +2073,24 @@ async fn threading_partitions_by_the_surreal_key() {
                 .await
                 .unwrap();
         assert_eq!(linked, Some(email_conversation));
+
+        // A later reply finds the link in place, and may name a parent never received.
+        let orphan_reply = IngestInbound {
+            parent_provider_message_id: Some("msg-never-received"),
+            email_conversation_id: Some(email_conversation),
+            ..inbound_with(&base, Some("thread-9"), "sender@example.com", "msg-6")
+        };
+        let sixth = pg_inbox::ingest_inbound_on(&fixture.pg, &fixture.db, &orphan_reply)
+            .await
+            .unwrap();
+        assert_eq!(sixth.conversation_id, third.conversation_id);
+        let parent: Option<Uuid> =
+            sqlx::query_scalar("SELECT parent_message_id FROM message WHERE id=$1")
+                .bind(sixth.message_id)
+                .fetch_one(&fixture.pg.0)
+                .await
+                .unwrap();
+        assert_eq!(parent, None);
     })
     .await;
 }
@@ -3666,7 +3707,7 @@ async fn project_inbox_attachment_has_an_internal_pointer_after_replay() {
         let storage: Arc<dyn cloud::StorageService> =
             Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
         let first = crate::inbox::ingest_attachment_on(
-            Some(&f.pg),
+            &f.pg,
             &f.db,
             &storage,
             f.firm,
@@ -3678,7 +3719,7 @@ async fn project_inbox_attachment_has_an_internal_pointer_after_replay() {
         .await
         .unwrap();
         let retry = crate::inbox::ingest_attachment_on(
-            Some(&f.pg),
+            &f.pg,
             &f.db,
             &storage,
             f.firm,
@@ -3715,7 +3756,7 @@ async fn trusted_clean_bytes_claims_are_firm_scoped_and_do_not_bypass_exact_proj
     let storage: Arc<dyn cloud::StorageService> =
         Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
     let first = crate::inbox::ingest_attachment_on(
-        Some(&f.pg),
+        &f.pg,
         &f.db,
         &storage,
         f.firm,
@@ -3727,7 +3768,7 @@ async fn trusted_clean_bytes_claims_are_firm_scoped_and_do_not_bypass_exact_proj
     .await
     .unwrap();
     let repeat = crate::inbox::ingest_attachment_on(
-        Some(&f.pg),
+        &f.pg,
         &f.db,
         &storage,
         f.firm,
@@ -3753,7 +3794,7 @@ async fn trusted_clean_bytes_claims_are_firm_scoped_and_do_not_bypass_exact_proj
     let entity = other.entity_id.unwrap();
     sqlx::query("INSERT INTO entity(id,name,entity_type_id,jurisdiction_id) SELECT $1,'Second synthetic Source Firm',entity_type_id,jurisdiction_id FROM entity WHERE id=$2 ON CONFLICT(id) DO NOTHING").bind(entity).bind(f.entity).execute(f.pg.pool()).await.unwrap();
     let independent = crate::inbox::ingest_attachment_on(
-        Some(&f.pg),
+        &f.pg,
         &f.db,
         &storage,
         other.id,
@@ -4276,6 +4317,50 @@ async fn fi_import_lock_prevents_assignment_until_destination_verification_finis
         crate::fi_import::Existing::Identical
     );
     }).await;
+}
+
+/// Assigning a conversation scopes the email thread it carries.
+#[tokio::test]
+async fn an_assignment_scopes_the_linked_email_thread_to_its_matter() {
+    with_native_fi_fixture(|f| async move {
+        let scope = fi_scope(&f).await;
+        let rows = fi_rows("S,I,+15555550456,2026-10-30T18:00:00Z,,synthetic");
+        let saved = crate::test_support::ingest_fi_message_on(&f.pg, &scope, &rows[0])
+            .await
+            .unwrap();
+        let thread = crate::email_conversations::open(
+            &f.db,
+            &crate::email_conversations::NewConversation {
+                firm_id: None,
+                token: "synthetic-thread",
+                external_email: "sender@example.test",
+                external_name: None,
+                subject: "Synthetic thread",
+                person_id: None,
+                notation_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE inbox_conversation SET email_conversation_id=$2 WHERE id=$1")
+            .bind(saved.conversation_id)
+            .bind(thread)
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        let assigned =
+            pg_inbox::assign_on(&f.pg, &f.db, f.owner, saved.conversation_id, f.project).await;
+        assert_eq!(assigned.unwrap().to_project_id, f.project);
+        let thread = crate::email_conversations::by_id(&f.db, thread)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (thread.firm_id, thread.project_id),
+            (Some(f.firm), Some(f.project))
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -5086,6 +5171,198 @@ async fn fi_reviewed_state(
         .fetch_one(f.pg.pool())
         .await
         .unwrap()
+}
+
+/// Remove rows whatever still refers to them, as a purge would.
+fn purge_rows(statements: &str) -> String {
+    format!("SET session_replication_role=replica; {statements}; RESET session_replication_role")
+}
+
+#[tokio::test]
+async fn a_receipt_for_mail_removed_meanwhile_still_names_its_message() {
+    use crate::faulty_postgres::refused_after_interleaving;
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let (firm, pg) = (f.firm, f.pg.clone());
+        for (reference, incoming, removed) in [
+            ("failed", delivery::FAILED, None),
+            (
+                "no-conversation",
+                delivery::DELIVERED,
+                Some("FROM inbox_conversation WHERE id"),
+            ),
+            (
+                "no-message",
+                delivery::DELIVERED,
+                Some("FROM message WHERE id"),
+            ),
+        ] {
+            let saved = assigned_email(&f, reference).await;
+            sqlx::query("UPDATE message SET provider_ref=$2 WHERE id=$1")
+                .bind(saved.message_id)
+                .bind(reference)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let account = "inbox@example.com";
+            let Some(before) = removed else {
+                let applied = pg_inbox::apply_delivery_on(
+                    &pg,
+                    &f.db,
+                    firm,
+                    channel::EMAIL,
+                    account,
+                    reference,
+                    incoming,
+                );
+                assert_eq!(applied.await.unwrap(), Some(saved.message_id));
+                continue;
+            };
+            let removal = purge_rows(&format!(
+                "DELETE FROM message WHERE id='{}'; DELETE FROM inbox_conversation WHERE id='{}'",
+                saved.message_id, saved.conversation_id
+            ));
+            let refused = refused_after_interleaving(&pg, before, &removal, &mut |db, pg| {
+                Box::pin(async move {
+                    let applied = pg_inbox::apply_delivery_on(
+                        &pg,
+                        &db,
+                        firm,
+                        channel::EMAIL,
+                        account,
+                        reference,
+                        incoming,
+                    );
+                    assert_eq!(applied.await.unwrap(), Some(saved.message_id));
+                    false
+                })
+            })
+            .await;
+            assert!(!refused);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn mail_with_no_place_on_the_record_is_not_attributed_and_a_race_files_one_copy() {
+    use crate::faulty_postgres::refused_after_interleaving;
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let (owner, project) = (f.owner, f.project);
+        let receive = async |channel_name: &str, id: &str| {
+            let message = inbound(f.firm, channel_name, "inbox@example.com", id, "sender@example.com");
+            pg_inbox::ingest_inbound_on(&f.pg, &f.db, &message).await.unwrap()
+        };
+        let scraped = receive(channel::SCRAPER, "scraped-1").await.conversation_id;
+        assert!(matches!(
+            pg_inbox::assign_on(&f.pg, &f.db, owner, scraped, project).await,
+            Err(InboxError::Denied)
+        ));
+
+        let raced = receive(channel::EMAIL, "raced-1").await;
+        let (conversation, message) = (raced.conversation_id, raced.message_id);
+        let rival = format!(
+            "INSERT INTO communication (id,project_id,channel,direction,body,source_ref,occurred_at,inserted_at,updated_at)
+             VALUES (gen_random_uuid(),'{project}','email_inbound','inbound','Hello from outside.','inbox:{message}',now(),now(),now())"
+        );
+        let refused = refused_after_interleaving(&f.pg, "INSERT INTO communication", &rival, &mut |db, pg| {
+            Box::pin(async move {
+                pg_inbox::assign_on(&pg, &db, owner, conversation, project)
+                    .await
+                    .is_err()
+            })
+        })
+        .await;
+        assert!(!refused);
+        let filed = crate::communications::for_project(&f.db, project).await.unwrap();
+        assert_eq!(filed.len(), 1);
+    })
+    .await;
+}
+
+/// The pool closes between the conversation read and the assignment. The caller hears a database error.
+#[tokio::test]
+async fn an_assignment_whose_database_closes_is_reported() {
+    use crate::faulty_postgres::answers_as_the_pool_closes;
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let (owner, project, db) = (f.owner, f.project, &f.db);
+        for (channel_name, account) in [
+            (channel::VOICE, "inbox@example.com"),
+            (channel::EMAIL, "google_fi:sample"),
+        ] {
+            let message = inbound(f.firm, channel_name, account, account, "+17025550100");
+            let conversation = pg_inbox::ingest_inbound_on(&f.pg, db, &message)
+                .await
+                .unwrap()
+                .conversation_id;
+            let assigned = answers_as_the_pool_closes(&f.pg, &|| {
+                Box::pin(async move {
+                    let assigned = crate::inbox::assign(db, owner, conversation, project);
+                    matches!(assigned.await, Err(InboxError::Db(_)))
+                })
+            })
+            .await;
+            assert!(assigned.contains(&true));
+            let reviewed = answers_as_the_pool_closes(&f.pg, &|| {
+                Box::pin(async move {
+                    let assigned =
+                        crate::inbox::assign_for_triage_review(db, owner, conversation, project);
+                    matches!(assigned.await, Err(InboxError::Db(_)))
+                })
+            })
+            .await;
+            assert!(reviewed.contains(&true));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_backfill_leaves_the_link_another_writer_made() {
+    use crate::faulty_postgres::refused_after_interleaving;
+    with_native_fi_fixture(|f| async move {
+        let message = inbound(
+            f.firm,
+            channel::EMAIL,
+            "fixture-account",
+            "raced-link",
+            "raced@example.com",
+        );
+        let saved = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &message)
+            .await
+            .unwrap();
+        let relink = |person: &str| {
+            format!(
+                "UPDATE inbox_conversation SET person_id={person} WHERE id='{}'",
+                saved.conversation_id
+            )
+        };
+        sqlx::raw_sql(sqlx::AssertSqlSafe(relink("NULL")))
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        let winner = relink(&format!("'{}'", f.lawyer));
+        let before = "UPDATE inbox_conversation SET person_id = $2";
+        let refused = refused_after_interleaving(&f.pg, before, &winner, &mut |db, pg| {
+            Box::pin(async move {
+                let linked = pg_inbox::backfill_person_links_on(&pg, &db).await.unwrap();
+                assert_eq!(linked, 0);
+                false
+            })
+        })
+        .await;
+        assert!(!refused);
+        let linked: Uuid =
+            sqlx::query_scalar("SELECT person_id FROM inbox_conversation WHERE id=$1")
+                .bind(saved.conversation_id)
+                .fetch_one(f.pg.pool())
+                .await
+                .unwrap();
+        assert_eq!(linked, f.lawyer);
+    })
+    .await;
 }
 
 #[tokio::test]

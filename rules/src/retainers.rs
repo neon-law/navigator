@@ -509,12 +509,14 @@ pub(crate) fn desugar(
     }
     clauses.insert(
         Value::String(ALIAS.into()),
-        serde_yaml::to_value(BTreeMap::from([("source", selected)]))
-            .map_err(|error| error.to_string())?,
+        Value::Mapping(serde_yaml::Mapping::from_iter([(
+            "source".into(),
+            selected.into(),
+        )])),
     );
     root.insert(
         Value::String("retainer_source".into()),
-        serde_yaml::to_value(&pin).map_err(|error| error.to_string())?,
+        serde_yaml::to_value(&pin).expect("invariant: a pin is maps of text and numbers"),
     );
     Ok(override_clause)
 }

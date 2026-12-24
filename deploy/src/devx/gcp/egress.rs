@@ -664,10 +664,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(500))
             .mount(&refusing)
             .await;
-        let operation = |error: SetupError| match error {
-            SetupError::BadStatus { operation, .. } => operation,
-            other => panic!("expected a status refusal, got {other}"),
-        };
+        let operation = |error: SetupError| error.refused().unwrap().0.to_owned();
         let unreadable = reconcile(&client, PROJECT, &sites(), &[], Mode::Check)
             .await
             .unwrap_err();
@@ -1004,6 +1001,42 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Another run that created the resource first is not a failure: its resource is read back.
+    #[tokio::test]
+    async fn a_resource_created_meanwhile_is_read_back() {
+        let (server, client) = server().await;
+        let collection = format!("{APP}/global/securityPolicies");
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        exists(
+            &server,
+            &format!("{collection}/example-policy"),
+            json!({"name": "example-policy"}),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(409))
+            .mount(&server)
+            .await;
+        let mut drift = Vec::new();
+        let found = ensure(
+            &client,
+            &format!("/compute/v1/projects/{collection}"),
+            "example-policy",
+            "/compute/v1/unused/{name}",
+            json!({}),
+            Mode::Apply,
+            &mut drift,
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.unwrap()["name"], "example-policy");
     }
 
     /// Two ranges where one is live is drift, and a refused patch names the policy.

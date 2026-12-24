@@ -97,20 +97,11 @@ pub(crate) fn segment_position(
             problem: format!("type-2 rsize {rsize} is not 2 + 3·K"),
         });
     }
-    let x_km = chebyshev_position(daf, record_base + 2, coefficients_per_axis, scaled_time)?;
-    let y_km = chebyshev_position(
-        daf,
-        record_base + 2 + conv::word_index(coefficients_per_axis),
-        coefficients_per_axis,
-        scaled_time,
-    )?;
-    let z_km = chebyshev_position(
-        daf,
-        record_base + 2 + 2 * conv::word_index(coefficients_per_axis),
-        coefficients_per_axis,
-        scaled_time,
-    )?;
-    Ok([x_km, y_km, z_km])
+    let axis_km = |axis: i64| {
+        let first_word = record_base + 2 + axis * conv::word_index(coefficients_per_axis);
+        chebyshev_position(daf, first_word, coefficients_per_axis, scaled_time)
+    };
+    Ok([axis_km(0)?, axis_km(1)?, axis_km(2)?])
 }
 
 /// Sums one axis coefficient block with the Chebyshev recurrence
@@ -177,20 +168,14 @@ mod tests {
         let position = ephemeris
             .barycentric_position_id(3, center)
             .expect("covered");
-        assert!(
-            (position[0] - 3.0).abs() < 1e-12,
-            "s=0 sum was {}",
-            position[0]
-        );
+        let sum = position[0];
+        assert!((sum - 3.0).abs() < 1e-12, "s=0 sum was {sum}");
 
         // At s = 1 (t = record end): Σ (k+1)·1 = 21.
         let end = crate::time::TdbSeconds(DAY);
         let position = ephemeris.barycentric_position_id(3, end).expect("covered");
-        assert!(
-            (position[0] - 21.0).abs() < 1e-12,
-            "s=1 sum was {}",
-            position[0]
-        );
+        let sum = position[0];
+        assert!((sum - 21.0).abs() < 1e-12, "s=1 sum was {sum}");
     }
 
     /// A six-record segment resolves the correct record at every position.
@@ -287,9 +272,12 @@ mod tests {
                 .barycentric_position_id(3, crate::time::TdbSeconds(DAY / 2.0))
                 .expect_err("corrupt segment")
         };
-        let problem = |error: crate::error::EphemerisError| match error {
-            crate::error::EphemerisError::MalformedSegment { problem, .. } => problem,
-            other => panic!("unexpected {other:?}"),
+        let problem = |error: crate::error::EphemerisError| {
+            assert!(
+                matches!(error, crate::error::EphemerisError::MalformedSegment { .. }),
+                "unexpected {error:?}"
+            );
+            error.to_string()
         };
         assert!(problem(evaluate(&[(394, -1.0)])).contains("control words"));
         assert!(problem(evaluate(&[(386, 0.0)])).contains("has radius"));

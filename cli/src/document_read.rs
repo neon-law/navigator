@@ -663,6 +663,12 @@ pub async fn validate_live_pointers(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The text of each page of a PDF held in memory.
+pub(crate) fn pdf_pages(bytes: &[u8]) -> Result<Vec<String>> {
+    pdf_extract::extract_text_from_mem_by_pages(bytes)
+        .map_err(|error| anyhow!("extract PDF text: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

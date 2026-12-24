@@ -1154,9 +1154,45 @@ mod tests {
         assert_eq!(access_label("owner"), "Administrator");
     }
 
+    /// A declared Matter Page keeps the matter's crumb and tabs, and marks itself live once it mounts.
+    #[test]
+    fn a_declared_page_reads_inside_the_shell_and_reports_when_it_is_live() {
+        let page_view = crate::sections::page::MatterPageView {
+            code: "synthetic-matter".into(),
+            matter_name: "Synthetic matter".into(),
+            slug: "discovery".into(),
+            title: "Discovery".into(),
+            lens: crate::sections::PageLens::Lawyer,
+            sections: crate::sections::SectionView::empty_set()
+                .into_iter()
+                .take(1)
+                .collect(),
+            tabs: Vec::new(),
+            engagement_handoff: None,
+            role: crate::people::ViewerRole::Lawyer,
+            logo: None,
+            tokens_href: String::new(),
+            preview: None,
+            shell_person: None,
+            pinned_tabs: Vec::new(),
+        };
+        let mut page = crate::test_events::Mounted::new(VirtualDom::new_with_props(
+            MatterPageInShell,
+            MatterPageInShellProps { view: page_view },
+        ));
+        let html = page.html();
+        assert!(
+            html.contains("<h2>Discovery</h2>") && html.contains("Synthetic matter"),
+            "{html}"
+        );
+        assert!(html.contains(r#"data-hydrated="false""#), "{html}");
+        page.mount(0);
+        assert!(page.html().contains(r#"data-hydrated="true""#));
+    }
+
     #[component]
     fn TimelinePreview(view: LawyerDetailView, order: TimelineOrder) -> Element {
-        render_timeline(&view, order, |_| {})
+        render_timeline(&view, order, drop)
     }
 
     fn timeline_html(view: &LawyerDetailView, order: TimelineOrder) -> String {

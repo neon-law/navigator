@@ -23,6 +23,25 @@ pub(super) fn marker(creation: Uuid, recovery: Uuid) -> String {
     format!("{}:recovery:{recovery}", super::marker(creation))
 }
 
+/// Whether another process in the sealed database stops the recovery.
+///
+/// The seal refuses new connections, but a session that was already connected
+/// keeps its access and could change rows while they are verified:
+///
+/// ```text
+/// client backend       an application or an operator   blocks
+/// walsender            a replica or a base backup      blocks
+/// (type not visible)   PostgreSQL hides it from us     blocks
+/// autovacuum worker    PostgreSQL's own housekeeping   ignored
+/// ```
+///
+/// Autovacuum starts by itself, most often right after a bulk restore. It
+/// removes dead row versions and refreshes planner statistics; it never changes
+/// what a query returns. PostgreSQL sets the type, so no client can claim it.
+fn blocks_recovery(backend_type: Option<&str>) -> bool {
+    backend_type != Some("autovacuum worker")
+}
+
 impl RecoveryInput {
     pub(super) fn target_marker(&self, creation: Uuid) -> String {
         marker(creation, self.operation)
@@ -363,9 +382,10 @@ impl PendingRecovery {
     ) -> Result<Uuid, OriginError> {
         use sqlx::{Connection as _, Row as _};
 
-        let other:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stat_activity WHERE datid=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()) AND pid<>pg_backend_pid())")
-                .fetch_one(&mut *connection).await?;
-        if other {
+        // One row for each other process in this database, whatever its type.
+        let others: Vec<Option<String>> = sqlx::query_scalar("SELECT backend_type FROM pg_catalog.pg_stat_activity WHERE datid=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()) AND pid<>pg_backend_pid()")
+            .fetch_all(&mut *connection).await?;
+        if others.iter().any(|other| blocks_recovery(other.as_deref())) {
             return Err(OriginError::Recovery);
         }
         // A draining owner connection could alter these after the initial check.
@@ -447,12 +467,84 @@ impl PendingRecovery {
 
 #[cfg(test)]
 mod tests {
-    use super::{OriginError, RecoveryInput};
+    use super::super::{create, tests as origin};
+    use super::{blocks_recovery, OriginError, RecoveryInput};
+    use crate::postgres::PostgresDb;
+
+    #[test]
+    fn only_an_identified_autovacuum_worker_may_share_the_sealed_database() {
+        assert!(!blocks_recovery(Some("autovacuum worker")));
+        for other in [
+            Some("client backend"),
+            Some("walsender"),
+            Some("parallel worker"),
+            Some("logical replication worker"),
+            Some("autovacuum launcher"),
+            Some("Autovacuum Worker"),
+            Some(""),
+            // PostgreSQL shows no type to a login without the right to see it.
+            None,
+        ] {
+            assert!(blocks_recovery(other), "{other:?} must stop the recovery");
+        }
+    }
 
     #[test]
     fn a_manifest_larger_than_the_archive_writes_is_refused_unread() {
         let oversized = vec![b' '; 16 * 1024 * 1024 + 1];
         let refused = RecoveryInput::from_archive(uuid::Uuid::now_v7(), oversized);
         assert!(matches!(refused.map(drop), Err(OriginError::Recovery)));
+    }
+
+    /// Without its own ledger table, recovery is ruled out only by migrations that all predate the table.
+    #[tokio::test]
+    async fn a_schema_without_the_recovery_table_must_predate_it() {
+        crate::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let after = async |sql: &'static str| {
+                sqlx::raw_sql(sql).execute(pg.pool()).await.unwrap();
+                super::require_no_pending(&pg).await
+            };
+            let hidden = after("DROP TABLE public.database_recovery CASCADE").await;
+            assert!(matches!(hidden, Err(OriginError::Recovery)));
+            let earlier = "DELETE FROM public._sqlx_migrations WHERE version>=20261121000000";
+            after(earlier).await.unwrap();
+            // Before its own table existed, a database had no origin to admit.
+            sqlx::raw_sql("ALTER TABLE public.database_origin RENAME TO synthetic_absent")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(!super::super::admits(&pg).await.unwrap());
+            sqlx::raw_sql("ALTER TABLE public.synthetic_absent RENAME TO database_origin")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let unrecorded = after("DELETE FROM public._sqlx_migrations").await;
+            assert!(matches!(unrecorded, Err(OriginError::Recovery)));
+        })
+        .await;
+    }
+
+    /// The database being verified is the one the capability created, whatever its pool reaches.
+    #[tokio::test]
+    async fn a_capability_whose_pool_reaches_another_database_is_refused() {
+        crate::test_support::with_postgres(async {
+            let operation = uuid::Uuid::new_v4();
+            let input = RecoveryInput::new(uuid::Uuid::new_v4(), vec![1], vec![1]).unwrap();
+            let created = create(origin::options(), operation, origin::tier()).await;
+            let mut pending = created.unwrap().initialize_recovery(input).await.unwrap();
+            let another = PostgresDb::application().await.unwrap();
+            let options = (*another.pool().connect_options()).clone();
+            let another = PostgresDb::connect(options).await.unwrap();
+            let target = std::mem::replace(&mut pending.native.postgres, another);
+            let refused = pending.verify_and_complete().await.map(drop);
+            assert!(matches!(refused, Err(OriginError::Identity)));
+            sqlx::query("SELECT 1")
+                .execute(target.pool())
+                .await
+                .unwrap();
+            origin::cleanup(origin::options(), target, operation).await;
+        })
+        .await;
     }
 }

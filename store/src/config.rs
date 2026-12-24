@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn registered_brand_hosts_enforce_data_tier_and_provider_egress() {
-        use super::{social_egress_from, staging_from, SocialEgressDenied};
+        use super::{social_egress_from, staging_from, SocialEgressDenied, NAVIGATOR_STAGING};
         use model::brand_hosts::{GUIEB_SHOOK, NEON, VESTA};
 
         for (public, canonical, staging) in [
@@ -345,6 +345,24 @@ mod tests {
             ("CANONICAL_HOST", Some(GUIEB_SHOOK.1)),
         ];
         let conflicting_hosts = configured(&rows);
+        let flagged = |flag, value| [("NAVIGATOR_PUBLIC_HOST", Some(NEON.0)), (flag, Some(value))];
+        for (value, simulated) in [
+            ("true", Ok(true)),
+            ("false", Err(SampleMattersError::HostTier)),
+            ("yes", Err(SampleMattersError::Invalid("yes".into()))),
+        ] {
+            let rows = flagged(NAVIGATOR_SIMULATED_MATTERS, value);
+            let read = sample_matters_from(DeploymentEnvironment::Production, configured(&rows));
+            assert_eq!(read, simulated, "{value}");
+        }
+        for (value, staging) in [
+            ("true", Ok(true)),
+            ("false", Err(SocialEgressDenied::InvalidConfiguration)),
+            ("yes", Err(SocialEgressDenied::InvalidConfiguration)),
+        ] {
+            let rows = flagged(NAVIGATOR_STAGING, value);
+            assert_eq!(staging_from(configured(&rows)), staging, "{value}");
+        }
         assert_eq!(
             staging_from(conflicting_hosts),
             Err(SocialEgressDenied::InvalidConfiguration)

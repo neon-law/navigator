@@ -266,6 +266,24 @@ fn filing_review_groups_verified_unfiled_work_by_carrier() {
         json["plans"]["ARAG Group Legal"]["eligible_unsubmitted_cents"],
         8_050
     );
+    // A total past what the worklist can hold is an error, not a wrapped figure.
+    let mut largest = claim(
+        Service::LegalEasePaymentAuthorization,
+        Some(Authorization::CappedHours {
+            reference: "sample".into(),
+            rate_cents_per_hour: i32::MAX,
+            covered_minutes: i32::MAX,
+            pending_minutes: 0,
+        }),
+    );
+    largest.attorney_minutes = Some(i32::MAX);
+    let rows = (0..130)
+        .map(|_| row("Legal Ease", largest.clone(), Stage::Completed))
+        .collect();
+    assert!(matches!(
+        summarize(today, rows, false),
+        Err(ClaimError::Invalid("filing review total is too large"))
+    ));
     let empty = serde_json::to_value(summarize(today, vec![], false).unwrap()).unwrap();
     assert_eq!(empty["filing_review"]["ARAG"], totals(0, 0));
     assert_eq!(empty["filing_review"]["LegalEASE"], totals(0, 0));
@@ -736,6 +754,191 @@ async fn grouped_plan_work_has_one_filing_receipt_and_payment() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One plan case walks through each refusal to its accepted filing.
+async fn a_group_is_refused_until_every_entry_is_prepared_eligible_and_from_one_plan_case() {
+    crate::test_support::with_postgres(async {
+        let (pg, firm, actor, project, plan) = plan_case("synthetic-group-refusals").await;
+        let today = Utc::now().date_naive();
+        let recorded = |change| record(&pg, project, firm, actor, chrono_tz::UTC, change);
+        let [primary, member, unprepared, filed, foreign] = [(); 5].map(|()| Uuid::new_v4());
+        let renumber = |number: &'static str| {
+            sqlx::query("UPDATE project SET plan_case_number=$1 WHERE id=$2")
+                .bind(number)
+                .bind(project)
+                .execute(pg.pool())
+        };
+        for claim in [primary, member, unprepared, filed, foreign] {
+            if claim == foreign {
+                renumber("SYNTHETIC-8").await.unwrap();
+            }
+            let work = fixed_fee_work(today);
+            recorded(change(claim, today, Event::WorkRecorded { work }))
+                .await
+                .unwrap();
+            if claim != unprepared {
+                recorded(change(claim, today, Event::Prepared))
+                    .await
+                    .unwrap();
+            }
+        }
+        renumber("SYNTHETIC-7").await.unwrap();
+        let submission = Event::Submission {
+            provider_reference: Some("SAMPLE-SINGLE".into()),
+            sent_message_id: None,
+            claimed_cents: Some(1_000),
+        };
+        recorded(change(filed, today, submission)).await.unwrap();
+
+        let group = |reference: &str, from, with| {
+            let event = Event::GroupSubmission {
+                provider_reference: reference.into(),
+                claimed_cents: 3_000,
+                allocations: BTreeMap::from([(from, 1_000), (with, 2_000)]),
+            };
+            change(from, today, event)
+        };
+        let member_of = Event::GroupedInto { claim_id: primary };
+        assert_eq!(
+            refusal(&recorded(change(member, today, member_of)).await),
+            "group the work from the claim that holds the provider reference"
+        );
+        let prepared = change(primary, today, Event::Prepared);
+        assert_eq!(
+            refusal(&group::record(&pg, project, firm, actor, chrono_tz::UTC, prepared).await),
+            "expected a grouped submission"
+        );
+        let mut early = group("SAMPLE-GROUP", primary, member);
+        early.occurred_on = today + Days::new(1);
+        assert_eq!(
+            refusal(&recorded(early).await),
+            "event date is in the future"
+        );
+        for (reference, from, with, reason) in [
+            (
+                "synthetic-7",
+                primary,
+                member,
+                "a claim reference must identify the filing, not the plan case",
+            ),
+            (
+                "SAMPLE-GROUP",
+                filed,
+                member,
+                "use a prepared primary claim or its existing filing before provider decision or payment",
+            ),
+            (
+                "SAMPLE-GROUP",
+                primary,
+                foreign,
+                "group work from one plan case",
+            ),
+            (
+                "SAMPLE-GROUP",
+                primary,
+                unprepared,
+                "each additional work entry must be prepared",
+            ),
+        ] {
+            assert_eq!(
+                refusal(&recorded(group(reference, from, with)).await),
+                reason
+            );
+        }
+
+        // The plan's filing milestone binds work that was prepared before it was configured.
+        sqlx::query(
+            "INSERT INTO legal_plan_filing_rule VALUES
+             ($1,'SYNTHETIC','2020-01-01','matter_closed',10,'claims@example.com','Handling lawyer')",
+        )
+        .bind(plan)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            refusal(&recorded(group("SAMPLE-GROUP", primary, member)).await),
+            "each entry must be eligible on the verified filing date"
+        );
+        for claim in list(&pg, project, firm).await.unwrap() {
+            assert!(claim.state.grouped_allocations.is_empty());
+            assert_ne!(claim.stage(), Stage::Grouped);
+        }
+
+        sqlx::query("UPDATE project SET plan_closed_on=$1 WHERE id=$2")
+            .bind(today)
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let accepted = group("SAMPLE-GROUP", primary, member);
+        let event_id = accepted.event_id;
+        let claim = recorded(accepted).await.unwrap();
+        assert_eq!(claim.stage(), Stage::Submitted);
+        assert_eq!(claim.provider_reference().as_deref(), Some("SAMPLE-GROUP"));
+        assert_eq!(claim.state.filing_due_on, Some(today + Days::new(10)));
+        let docketed: Vec<(String, String)> = sqlx::query_as(
+            "SELECT replay_key, status FROM project_deadlines WHERE project_id=$1 ORDER BY replay_key",
+        )
+        .bind(project)
+        .fetch_all(pg.pool())
+        .await
+        .unwrap();
+        let mut filings = [primary, member]
+            .map(|claim| (format!("legal-plan-claim:{claim}"), "complete".to_owned()));
+        filings.sort();
+        assert_eq!(docketed, filings);
+
+        // One filing is recorded once: neither its event id nor its claim takes another.
+        let mut changed = group("SAMPLE-OTHER", primary, member);
+        changed.event_id = event_id;
+        for again in [changed, group("SAMPLE-OTHER", primary, member)] {
+            assert!(matches!(recorded(again).await, Err(ClaimError::Duplicate)));
+        }
+        assert!(matches!(
+            for_packet(&pg, project, firm, primary).await,
+            Err(ClaimError::Invalid(
+                "use the original provider evidence for a grouped filing"
+            ))
+        ));
+        let db = crate::application_store::ApplicationStore::uninitialized();
+        let row = crate::projects::find_by_id(&db, project)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut connection = pg.pool().acquire().await.unwrap();
+        let billed = for_matter_billing(&mut connection, &row, firm)
+            .await
+            .unwrap();
+        let included = billed
+            .iter()
+            .find(|claim| claim.billing.id == member)
+            .unwrap();
+        assert_eq!(included.billing.status, "grouped");
+        assert_eq!(included.billing.next_action, None);
+        assert_eq!(included.filed_allocation_cents, Some(2_000));
+
+        // The filing carries the money once: the included work is not listed beside it.
+        let mut report = model::billing_report::BillingReport::default();
+        let scope = crate::billing_report::ProjectScope {
+            responsible: true,
+            project_view: false,
+            claims_firm: Some(firm),
+        };
+        crate::billing_report::add_project(&mut report, &pg, &row, actor, today, scope)
+            .await
+            .unwrap();
+        let fees = report
+            .verified_projected_fees
+            .iter()
+            .map(|fee| fee.basis.as_str())
+            .collect::<Vec<_>>();
+        let member = format!("Legal Plan Claim {member}");
+        assert!(fees.contains(&format!("Legal Plan Claim {primary}").as_str()));
+        assert!(!fees.contains(&member.as_str()));
+    })
+    .await;
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // One claim is read through its list, packet, and review.
 async fn a_recorded_claim_reads_back_as_a_packet_and_a_review_naming_what_is_missing() {
     crate::test_support::with_postgres(async {
@@ -968,19 +1171,60 @@ async fn a_recorded_claim_reads_back_as_a_packet_and_a_review_naming_what_is_mis
                 "verify the claim's fee and filing terms before preparing"
             ))
         ));
+        let packet = crate::claim_packets::read(&pg, project, firm, second_id)
+            .await
+            .unwrap();
+        assert_eq!((packet.total_cents, packet.member_share_cents), (None, None));
+
+        // A benefit filed on completed service does not wait for the covered hours.
+        sqlx::query(
+            "INSERT INTO legal_plan_filing_rule
+             (legal_plan_id,benefit_code,effective_on,trigger,filing_destination,filer)
+             VALUES ($1,'SYNTHETIC-C','2026-01-01','service_completed','claims@example.com','Handling lawyer')",
+        )
+        .bind(plan_id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let capped = Authorization::CappedHours {
+            reference: "sample-authorization".into(),
+            rate_cents_per_hour: 6_000,
+            covered_minutes: 600,
+            pending_minutes: 0,
+        };
+        let mut hourly = claim(Service::AragRepresentation, Some(capped));
+        hourly.performed_on = today;
+        hourly.benefit = "SYNTHETIC-C".into();
+        let third_id = Uuid::new_v4();
+        for event in [Event::WorkRecorded { work: hourly }, Event::Prepared] {
+            let change = Change {
+                claim_id: third_id,
+                event_id: Uuid::new_v4(),
+                occurred_on: today,
+                event,
+            };
+            record(&pg, project, firm, actor, chrono_tz::UTC, change)
+                .await
+                .unwrap();
+        }
+        let packet = crate::claim_packets::read(&pg, project, firm, third_id)
+            .await
+            .unwrap();
+        assert_eq!(packet.claim_stage, "prepared");
         let not_stated = review::CaseStart::default();
         let reviewed = review::review(&pg, project, firm, claim_id, not_stated)
             .await
             .unwrap();
         assert!(matches!(reviewed.citation, review::Citation::NotStated));
-        assert_eq!(reviewed.prior_claims.len(), 1);
-        assert_eq!(
-            (
-                reviewed.prior_claims[0].id,
-                reviewed.prior_claims[0].duplicate
-            ),
-            (second_id, false)
-        );
+        let mut prior: Vec<_> = reviewed
+            .prior_claims
+            .iter()
+            .map(|claim| (claim.id, claim.duplicate))
+            .collect();
+        prior.sort_unstable();
+        let mut others = [(second_id, false), (third_id, false)];
+        others.sort_unstable();
+        assert_eq!(prior, others);
     })
     .await;
 }
@@ -1062,6 +1306,19 @@ async fn a_filed_receipt_submits_the_claim_and_a_remittance_matches_its_payments
                 .unwrap(),
             Some(receipt_asset)
         );
+        let again = receipt::file(
+            &pg,
+            project,
+            firm,
+            actor,
+            chrono_tz::UTC,
+            claim_id,
+            read.clone(),
+            (receipt_asset, &digest),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.claim.stage(), Stage::Submitted);
         let other = confirmation("SYN-CLAIM-2", today);
         assert!(matches!(
             receipt::file(
@@ -1211,6 +1468,10 @@ async fn a_filed_receipt_submits_the_claim_and_a_remittance_matches_its_payments
         .await
         .unwrap();
         assert!(referenced.lines[0].written);
+        let linked = remittance::plan(&pg, firm, &[project], &second)
+            .await
+            .unwrap();
+        assert_eq!(linked.lines[0].action, Action::AlreadyRecorded);
         let claims = list(&pg, project, firm).await.unwrap();
         assert_eq!(claims[0].net_cents(), 12_000);
     })

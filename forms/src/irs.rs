@@ -198,21 +198,25 @@ fn form_4626_answers(answers: &Answers) -> Result<Answers, FieldMapError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn answers(fields: &[(&str, &str)]) -> Answers {
+    pub(crate) fn answers(fields: &[(&str, &str)]) -> Answers {
         fields
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect()
     }
 
-    fn reason(result: Result<Option<Answers>, FieldMapError>) -> &'static str {
-        match result.unwrap_err() {
-            FieldMapError::InvalidAnswer { reason, .. } => reason,
-            other => panic!("unexpected error {other:?}"),
-        }
+    /// Why an answer was refused, without the field its message opens with.
+    pub(crate) fn reason(result: Result<impl std::fmt::Debug, FieldMapError>) -> String {
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error, FieldMapError::InvalidAnswer { .. }),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        message.split_once("`: ").unwrap().1.to_owned()
     }
 
     #[test]
@@ -246,6 +250,15 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(yes[W9_FOREIGN_OWNERS], "1");
+        let partial = form_answers(
+            "us__form_w9",
+            &answers(&[("address__taxpayer.city", "Exampleton")]),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!partial.contains_key("address__taxpayer.city_state_zip"));
+        let joined = answers(&[("address__taxpayer.city_state_zip", "Exampleton, WA 99999")]);
+        assert_eq!(w9_answers(&joined).unwrap(), joined);
         assert_eq!(
             form_answers("us__form_other", &Answers::new()).unwrap(),
             None
@@ -287,6 +300,8 @@ mod tests {
         assert_eq!(out[&format!("{PART_I}.b_1a")], "5");
         assert!(!out.contains_key(&format!("{PART_I}.c_1a")));
         assert!(!out.contains_key(&format!("{PART_I}.a_2b")));
+        let no_rows = answers(&[("custom_text__name", "Example")]);
+        assert_eq!(form_4626_answers(&no_rows).unwrap(), no_rows);
     }
 
     #[test]

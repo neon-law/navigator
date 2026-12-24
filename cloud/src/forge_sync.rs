@@ -80,18 +80,10 @@ mod fast_forward_tests {
     use super::SyncResult;
     use crate::forge::{GitHubForge, GITHUB_API_BASE_ENV, NAVIGATOR_GITHUB_TOKEN_ENV};
     use crate::forgejo_forge::ForgejoForge;
+    use crate::test_http::lookup;
     use crate::workspace::{NAVIGATOR_GCP_PROJECT_ID, NAVIGATOR_GITHUB_ORG};
-    use std::collections::HashMap;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let map: HashMap<String, String> = pairs
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect();
-        move |key| map.get(key).cloned()
-    }
 
     fn oid() -> String {
         "a".repeat(40)
@@ -297,5 +289,108 @@ mod fast_forward_tests {
             assert_eq!(result, SyncResult::Unavailable);
             assert_eq!(*refused.lock().unwrap(), [host]);
         }
+    }
+
+    /// Each credential is read again before Git runs, and one that lapsed in between stops the copy.
+    #[tokio::test]
+    async fn a_credential_that_lapses_between_the_reads_stops_before_the_mirror() {
+        let refused = crate::test_http::refuse_https();
+        let server = MockServer::start().await;
+        let head = oid();
+        mount_github_main(&server, &head).await;
+        let forgejo_answer = || {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "html_url": "https://forge.example.test/firm-a/acme",
+                "name": "acme",
+                "private": true,
+                "archived": false,
+                "owner": {"login": "firm-a"}
+            }))
+        };
+        let sync = |github: GitHubForge, forgejo: ForgejoForge| {
+            let head = head.clone();
+            async move {
+                let url = "https://github.com/an-organization/acme";
+                super::fast_forward(&github, &forgejo, "acme", url, &head, &head, true).await
+            }
+        };
+
+        // Forgejo's rotating identity disappears while it answers the lookup.
+        let mount = tempfile::tempdir().unwrap();
+        let root = "https://forge.example.test";
+        project_identity(mount.path(), root);
+        let token = mount.path().join("token");
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/firm-a/acme"))
+            .respond_with(move |_: &wiremock::Request| {
+                std::fs::remove_file(&token).unwrap();
+                forgejo_answer()
+            })
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let rotating = ForgejoForge::projected(root, "firm-a", mount.path().to_path_buf())
+            .await
+            .unwrap()
+            .reading_api_from(&server.uri());
+        let lapsed = sync(github(&server), rotating).await;
+        assert_eq!(lapsed, SyncResult::Unavailable);
+
+        // GitHub grants two short-lived installation tokens, one per read of main, and no third.
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/firm-a/acme"))
+            .respond_with(move |_: &wiremock::Request| forgejo_answer())
+            .mount(&server)
+            .await;
+        let expiring = serde_json::json!({
+            "token": "installation-token", "expires_at": chrono::Utc::now().to_rfc3339()
+        });
+        Mock::given(method("POST"))
+            .and(path("/app/installations/67890/access_tokens"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(expiring))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        let (_files, key, _) = crate::forge::tests::generate_github_app_keypair();
+        let key = String::from_utf8(key).unwrap();
+        let app = GitHubForge::from_lookup(lookup(&[
+            (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+            (NAVIGATOR_GITHUB_ORG, "an-organization"),
+            (crate::forge::NAVIGATOR_GITHUB_APP_ID_ENV, "12345"),
+            (crate::forge::NAVIGATOR_GITHUB_INSTALLATION_ID_ENV, "67890"),
+            (
+                crate::forge::NAVIGATOR_GITHUB_APP_PRIVATE_KEY_ENV,
+                key.as_str(),
+            ),
+            (GITHUB_API_BASE_ENV, server.uri().as_str()),
+        ]))
+        .unwrap();
+        let fixed = ForgejoForge::new(root, "firm-a", "synthetic-token")
+            .unwrap()
+            .reading_api_from(&server.uri());
+        assert_eq!(sync(app, fixed).await, SyncResult::Unavailable);
+        let minted = server.received_requests().await.unwrap();
+        let minted = minted
+            .iter()
+            .filter(|r| r.method.as_str() == "POST")
+            .count();
+        assert_eq!(minted, 3);
+        assert!(refused.lock().unwrap().is_empty());
+    }
+
+    /// Write a workload identity for `origin` into `directory`, as the operator projects one.
+    fn project_identity(directory: &std::path::Path, origin: &str) {
+        use base64::Engine as _;
+        let issuer = "https://issuer.example.test";
+        let binding = serde_json::json!({
+            "origin": origin, "issuer": issuer, "subject": "test-sync", "audience": "test-forge"
+        });
+        std::fs::write(directory.join("binding.json"), binding.to_string()).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let claims = serde_json::json!({
+            "iat": now, "exp": now + 590, "iss": issuer, "sub": "test-sync", "aud": ["test-forge"]
+        });
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+        std::fs::write(directory.join("token"), format!("fixture.{claims}.fixture")).unwrap();
     }
 }

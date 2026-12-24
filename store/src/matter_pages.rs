@@ -141,7 +141,7 @@ mod tests {
     use rules::pages::PageEntry;
     use std::collections::BTreeMap;
 
-    fn page(slug: &str, client: Option<&[&str]>) -> PageEntry {
+    fn page(slug: &str) -> PageEntry {
         let mut lenses = BTreeMap::new();
         lenses.insert(
             "lawyer".to_string(),
@@ -149,12 +149,6 @@ mod tests {
                 .map(String::from)
                 .to_vec(),
         );
-        if let Some(client) = client {
-            lenses.insert(
-                "client".to_string(),
-                client.iter().map(|s| (*s).to_string()).collect(),
-            );
-        }
         PageEntry {
             slug: slug.to_string(),
             kind: "docket_deadline_board".to_string(),
@@ -168,6 +162,6 @@ mod tests {
 
     #[test]
     fn findings_run_the_gate_on_a_typed_set() {
-        assert!(findings(&[page("timeline", None)]).is_empty());
+        assert!(findings(&[page("timeline")]).is_empty());
     }
 }

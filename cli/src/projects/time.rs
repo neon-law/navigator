@@ -309,10 +309,11 @@ fn edit_minutes(hours: Option<&str>, minutes: Option<i32>) -> Result<Option<i32>
 /// A pending entry's edit as a saved Time Entry's: the store calls the narrative its description.
 fn entry_edit_body(proposal_body: Value) -> Value {
     let mut body = proposal_body;
-    if let Some(object) = body.as_object_mut() {
-        if let Some(narrative) = object.remove("narrative") {
-            object.insert("description".into(), narrative);
-        }
+    if let Some(narrative) = body
+        .as_object_mut()
+        .and_then(|body| body.remove("narrative"))
+    {
+        body["description"] = narrative;
     }
     body
 }
@@ -864,5 +865,11 @@ mod tests {
             let code = run(Some(&host), Some("sample"), as_json, list()).await;
             assert_eq!(code, ExitCode::SUCCESS);
         }
+        let backfill = parse(&["backfill", "--dry-run"]);
+        let (_, path, _) = backfill.request().unwrap();
+        let route = format!("/app/api/projects/{id}/{path}");
+        answer(&server, "POST", &route, 200, json!({"proposals": []})).await;
+        let code = run(Some(&host), Some("sample"), false, backfill).await;
+        assert_eq!(code, ExitCode::SUCCESS);
     }
 }

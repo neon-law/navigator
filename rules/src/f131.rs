@@ -40,26 +40,9 @@ impl Rule for F131TemplateHasNoDraftingMarkers {
             .join("\n");
         drafting_markers(&body)
             .into_iter()
-            .map(|finding| {
-                let line = body_start + finding.line;
-                let what = match finding.marker {
-                    Marker::Bracket(text) => format!("the drafting marker `{text}`"),
-                    Marker::Blank => "a fill-in blank outside a signature block".to_string(),
-                    Marker::Note(note) => format!("the drafting note `{note}`"),
-                    Marker::Instruction(label) => format!("the instruction `{label}:`"),
-                    Marker::Service => {
-                        "a certificate of service with a blank; render one only from recorded service"
-                            .to_string()
-                    }
-                    Marker::SignerBox => format!(
-                        "the render's own `{}` marker; a Signer Box is declared `completed_by: \
-                         signer` and referenced by its placeholder",
-                        crate::final_document::SIGNER_BOX
-                    ),
-                    Marker::Placeholder(_) | Marker::EmptyLoop(_) => {
-                        unreachable!("drafting_markers skips placeholders")
-                    }
-                };
+            .filter_map(|finding| Some((finding.line, describe(finding.marker)?)))
+            .map(|(line, what)| {
+                let line = body_start + line;
                 Violation {
                     code: Self::CODE,
                     path: file.path.clone(),
@@ -73,6 +56,27 @@ impl Rule for F131TemplateHasNoDraftingMarkers {
             })
             .collect()
     }
+}
+
+/// What a drafting marker is, or `None` for a placeholder, which a template
+/// may carry.
+fn describe(marker: Marker) -> Option<String> {
+    Some(match marker {
+        Marker::Bracket(text) => format!("the drafting marker `{text}`"),
+        Marker::Blank => "a fill-in blank outside a signature block".to_string(),
+        Marker::Note(note) => format!("the drafting note `{note}`"),
+        Marker::Instruction(label) => format!("the instruction `{label}:`"),
+        Marker::Service => {
+            "a certificate of service with a blank; render one only from recorded service"
+                .to_string()
+        }
+        Marker::SignerBox => format!(
+            "the render's own `{}` marker; a Signer Box is declared `completed_by: \
+             signer` and referenced by its placeholder",
+            crate::final_document::SIGNER_BOX
+        ),
+        Marker::Placeholder(_) | Marker::EmptyLoop(_) => return None,
+    })
 }
 
 #[cfg(test)]
@@ -188,5 +192,12 @@ mod tests {
             all.contains("a certificate of service with a blank"),
             "{all}"
         );
+    }
+
+    #[test]
+    fn a_placeholder_or_an_empty_loop_is_not_a_drafting_marker() {
+        use super::{describe, Marker};
+        assert_eq!(describe(Marker::Placeholder("person__client".into())), None);
+        assert_eq!(describe(Marker::EmptyLoop("schedule__rows".into())), None);
     }
 }

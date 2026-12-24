@@ -43,20 +43,25 @@ pub fn run_publish(dir: &Path, bucket: Option<String>) -> ExitCode {
         None,
         |storage, bucket| async move {
             let (uploaded, missing) = publish(&storage, dir).await?;
-            println!("navigator: lsp publish: {uploaded} binary(ies) → gs://{bucket}/lsp");
-            for triple in &missing {
-                println!(
-                    "  (skipped {triple} — no binary under {dir}/{triple})",
-                    dir = dir.display()
-                );
-            }
-            anyhow::ensure!(
-                uploaded > 0,
-                "nothing uploaded — build the binaries first (see docs/lsp/README.md)"
-            );
-            Ok(())
+            report(uploaded, &missing, dir, &bucket)
         },
     )
+}
+
+/// Print what went up; a publish that uploaded nothing is a failure.
+fn report(uploaded: usize, missing: &[&str], dir: &Path, bucket: &str) -> anyhow::Result<()> {
+    println!("navigator: lsp publish: {uploaded} binary(ies) → gs://{bucket}/lsp");
+    for triple in missing {
+        println!(
+            "  (skipped {triple} — no binary under {dir}/{triple})",
+            dir = dir.display()
+        );
+    }
+    anyhow::ensure!(
+        uploaded > 0,
+        "nothing uploaded — build the binaries first (see docs/lsp/README.md)"
+    );
+    Ok(())
 }
 
 /// Upload every registry target whose binary is present under
@@ -94,6 +99,15 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
     use views::lsp::{lsp_binary_key, LSP_TARGETS};
+
+    #[test]
+    fn a_publish_that_uploaded_nothing_fails_and_a_partial_one_succeeds() {
+        use super::report;
+        let dir = std::path::Path::new("dist");
+        report(1, &["synthetic-triple"], dir, "example-assets").unwrap();
+        let nothing = report(0, &[], dir, "example-assets").unwrap_err();
+        assert!(nothing.to_string().contains("nothing uploaded"));
+    }
 
     #[tokio::test]
     async fn publishes_present_targets_and_reports_missing() {

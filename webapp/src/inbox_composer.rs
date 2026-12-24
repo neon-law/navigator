@@ -138,10 +138,9 @@ pub(crate) fn Composer(target: ReplyTarget) -> Element {
                                 let csrf = csrf.clone();
                                 busy.set(true);
                                 spawn(async move {
-                                    match request_draft(endpoint, csrf, words).await {
-                                        Ok(body) => pending.set(Some(Pending { body, drafted: true })),
-                                        Err(message) => error.set(Some(message)),
-                                    }
+                                    let (review, message) = after_draft(request_draft(endpoint, csrf, words).await);
+                                    pending.set(review);
+                                    error.set(message);
                                     busy.set(false);
                                 });
                             }
@@ -154,6 +153,17 @@ pub(crate) fn Composer(target: ReplyTarget) -> Element {
                 p { class: "inbox-composer__error", role: "alert", "{message}" }
             }
         }
+    }
+}
+
+/// The review a drafted reply opens, or the message to show instead.
+fn after_draft(reply: Result<String, String>) -> (Option<Pending>, Option<String>) {
+    match reply {
+        Ok(body) => {
+            let drafted = true;
+            (Some(Pending { body, drafted }), None)
+        }
+        Err(message) => (None, Some(message)),
     }
 }
 
@@ -314,7 +324,7 @@ mod tests {
     fn review(target: ReplyTarget, body: &str, drafted: bool) -> String {
         #[component]
         fn Harness(target: ReplyTarget, body: String, drafted: bool) -> Element {
-            rsx! { ReplyReview { target, body, drafted, on_back: |_| {} } }
+            rsx! { ReplyReview { target, body, drafted, on_back: EventHandler::default() } }
         }
         dioxus_ssr::render_element(rsx! { Harness { target, body: body.to_owned(), drafted } })
     }
@@ -389,6 +399,20 @@ mod tests {
                 on_back: move |body| returned.set(Some(body)),
             }
         }
+    }
+
+    #[test]
+    fn a_draft_opens_the_review_marked_as_the_assistants() {
+        let review = Pending {
+            body: "See you Monday.".into(),
+            drafted: true,
+        };
+        assert_eq!(
+            after_draft(Ok("See you Monday.".into())),
+            (Some(review), None)
+        );
+        let refused = after_draft(Err(UNAVAILABLE.into()));
+        assert_eq!(refused, (None, Some(UNAVAILABLE.into())));
     }
 
     /// A draft that cannot be fetched says so, opens no review, and leaves the button ready to try again.

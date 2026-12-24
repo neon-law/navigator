@@ -439,3 +439,47 @@ async fn blocked_workspaces_report_all_hosts_without_changing_files() {
         }
     }
 }
+
+/// A folder below a file cannot be inspected, so no session is asked about it.
+#[tokio::test]
+async fn a_workspace_that_cannot_be_inspected_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("file"), "synthetic").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_navigator"))
+        .args(["sync", "--host", "https://site.example.test"])
+        .env("HOME", temp.path().join("file"))
+        .env("PATH", temp.path())
+        .env(
+            "NAVIGATOR_CREDENTIALS_FILE",
+            temp.path().join("credentials.json"),
+        )
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Not a directory"), "{stderr}");
+}
+
+/// A site that takes no command-line sign-in opens no browser; its session is
+/// still reported as the one to renew.
+#[tokio::test]
+async fn a_site_without_command_line_sign_in_is_reported() {
+    let workspace = Workspace::new().await;
+    Mock::given(path("/auth/cli/whoami"))
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(1)
+        .mount(&workspace.primary)
+        .await;
+    let (child, _terminal) = workspace.spawn(false, false, true);
+    let output = finish(child).await;
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("Navigator sessions still need attention"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Navigator sign-in for"), "{stderr}");
+    assert!(!workspace.browser_log().exists());
+}

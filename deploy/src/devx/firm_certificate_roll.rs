@@ -126,11 +126,11 @@ impl Cluster for KubectlCluster<'_> {
             .stdin(std::process::Stdio::piped())
             .spawn()
             .context("run kubectl apply")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(document.as_bytes())
-                .context("write the Firm certificate to kubectl apply")?;
-        }
+        let mut stdin = child.stdin.take().expect("invariant: stdin is piped above");
+        stdin
+            .write_all(document.as_bytes())
+            .context("write the Firm certificate to kubectl apply")?;
+        drop(stdin);
         let status = child.wait().context("wait for kubectl apply")?;
         ensure!(
             status.success(),
@@ -224,7 +224,7 @@ fn certificate_status(certificate: &serde_json::Value) -> Option<&str> {
 }
 
 /// The Compute Engine certificate behind the `ManagedCertificate` `name`.
-fn compute_certificate<C: Cluster>(cluster: &mut C, name: &str) -> Result<Option<String>> {
+fn compute_certificate(cluster: &mut dyn Cluster, name: &str) -> Result<Option<String>> {
     Ok(cluster
         .get_json("managedcertificate", name)?
         .as_ref()
@@ -237,7 +237,7 @@ fn compute_certificate<C: Cluster>(cluster: &mut C, name: &str) -> Result<Option
 /// balancer past the target proxy's limit: every certificate it holds now,
 /// wanted or not, plus each of `wanted` it does not hold yet. Past the limit
 /// GKE stops syncing the load balancer at all.
-fn ensure_proxy_capacity<C: Cluster>(cluster: &mut C, wanted: &BTreeSet<String>) -> Result<()> {
+fn ensure_proxy_capacity(cluster: &mut dyn Cluster, wanted: &BTreeSet<String>) -> Result<()> {
     let Some(ingress) = cluster.get_json("ingress", INGRESS_NAME)? else {
         return Ok(());
     };
@@ -593,23 +593,46 @@ pub fn pre_roll_for_deployment(
         Duration::from_secs(u64::from(timeout_minutes) * 60),
         dry_run,
     )?;
+    eprintln!("==> {}", roll_report(&roll, &target, dry_run));
+    Ok(())
+}
+
+/// What the operator is told once a pre-roll ends.
+fn roll_report(roll: &Roll, target: &str, dry_run: bool) -> String {
     match roll {
         Roll::FirstDeployment => {
-            eprintln!("==> no Ingress on this deployment yet; ops ship provisions {target}");
+            format!("no Ingress on this deployment yet; ops ship provisions {target}")
         }
-        Roll::Serving => eprintln!("==> {target} already serves this build's hosts"),
+        Roll::Serving => format!("{target} already serves this build's hosts"),
         Roll::Issuing { .. } if dry_run => {
-            eprintln!("==> rerun without --dry-run to pre-roll this deployment");
+            "rerun without --dry-run to pre-roll this deployment".to_string()
         }
-        Roll::Issuing { .. } => eprintln!("==> {target} pre-rolled; the release finds it serving"),
+        Roll::Issuing { .. } => format!("{target} pre-rolled; the release finds it serving"),
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::{BTreeMap, VecDeque};
+
+    #[test]
+    fn a_dry_run_never_claims_the_certificate_was_rolled() {
+        let issuing = Roll::Issuing { keep: vec![] };
+        for (roll, dry_run, expected) in [
+            (
+                &Roll::FirstDeployment,
+                false,
+                "ops ship provisions firm-tls",
+            ),
+            (&Roll::Serving, false, "firm-tls already serves"),
+            (&issuing, true, "rerun without --dry-run"),
+            (&issuing, false, "firm-tls pre-rolled"),
+        ] {
+            let report = roll_report(roll, "firm-tls", dry_run);
+            assert!(report.contains(expected), "{report}");
+        }
+    }
 
     /// An in-memory cluster. Each `get_json` of a certificate returns the next
     /// scripted status for it, then keeps returning the last one.
@@ -1024,6 +1047,19 @@ mod tests {
         );
         assert!(!error.contains("cert-1"), "{error}");
         assert!(fake.log.is_empty(), "{:?}", fake.log);
+
+        // Every held certificate is wanted, and one is still being issued.
+        let full: Vec<String> = (1..=15).map(|i| format!("cert-{i}")).collect();
+        let mut fake = load_balancer(&full);
+        fake.objects.insert(
+            ("managedcertificate".into(), "navigator-web-new".into()),
+            serde_json::json!({}),
+        );
+        let mut wanted: BTreeSet<String> = full.into_iter().collect();
+        wanted.insert("navigator-web-new".into());
+        let error = ensure_proxy_capacity(&mut fake, &wanted).unwrap_err();
+        let kept = "Held but not wanted by this build: none.";
+        assert!(error.to_string().contains(kept), "{error}");
     }
 
     #[test]

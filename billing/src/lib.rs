@@ -266,6 +266,22 @@ impl BillingProvider for StubBillingProvider {
     }
 }
 
+/// A server that promises more bytes than it sends, then hangs up.
+#[cfg(test)]
+pub(crate) fn hangs_up_mid_body() -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n%PDF-")
+            .unwrap();
+    });
+    format!("http://{address}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

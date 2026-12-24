@@ -226,14 +226,15 @@ mod tests {
             let document = create(&pg, notation, original).await.unwrap();
             assert_eq!(create(&pg, notation, original).await.unwrap(), document);
             let attempted = Uuid::new_v4();
-            match create(&pg, notation, attempted).await {
+            let second = create(&pg, notation, attempted).await;
+            assert!(matches!(
+                second,
                 Err(NotationDocumentError::OriginalAssetMismatch {
                     existing,
                     attempted: refused,
                     ..
-                }) => assert_eq!((existing, refused), (original, attempted)),
-                other => panic!("expected an original-asset mismatch, got {other:?}"),
-            }
+                }) if (existing, refused) == (original, attempted)
+            ));
 
             let stale_parent = Some(Uuid::new_v4());
             let appended = append(
@@ -248,12 +249,11 @@ mod tests {
                 "draft",
             )
             .await;
-            match appended {
-                Err(NotationDocumentError::Conflict { expected, actual }) => {
-                    assert_eq!((expected, actual), (stale_parent, None));
-                }
-                other => panic!("expected a stale-parent conflict, got {other:?}"),
-            }
+            assert!(matches!(
+                appended,
+                Err(NotationDocumentError::Conflict { expected, actual: None })
+                    if expected == stale_parent
+            ));
         })
         .await;
     }

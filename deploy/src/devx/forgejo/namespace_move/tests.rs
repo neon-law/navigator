@@ -50,6 +50,35 @@ async fn interrupted_rename_resumes_with_original_project_and_repository_ids() {
 }
 
 #[tokio::test]
+async fn only_an_empty_answer_confirms_a_rename() {
+    for (status, renamed) in [(204, true), (200, false), (403, false)] {
+        let app = Router::new().route(
+            "/api/v1/orgs/old-firm/rename",
+            any(move || async move { StatusCode::from_u16(status).unwrap() }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let forge = Forge {
+            origin: format!("http://{}", listener.local_addr().unwrap()),
+            client: Client::new(),
+            token: "synthetic".into(),
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let args = FirmNamespaceMove {
+            firm: Uuid::nil(),
+            from: "old-firm".into(),
+            forgejo_from: None,
+            to: "new-firm".into(),
+            organization_id: 21,
+            token_stdin: false,
+            adopt_existing: false,
+            apply: true,
+        };
+        assert_eq!(forge.rename(&args).await.is_ok(), renamed, "{status}");
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn different_firm_and_provider_names_resume_to_one_verified_namespace() {
     store::test_support::with_postgres(rehearse("original-practice")).await;
 }

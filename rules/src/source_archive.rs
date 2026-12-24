@@ -361,6 +361,17 @@ struct Entry {
     bytes: Vec<u8>,
 }
 
+/// Hold one entry's size, as declared and again as read, to its bounds.
+fn check_size(path: &str, size: u64, compressed: u64) -> Result<(), SourceArchiveError> {
+    if size > MAX_ENTRY_BYTES {
+        return Err(SourceArchiveError::EntryTooLarge(path.to_string()));
+    }
+    if size > compressed.max(1).saturating_mul(MAX_RATIO) {
+        return Err(SourceArchiveError::RatioTooHigh(path.to_string()));
+    }
+    Ok(())
+}
+
 /// Validate untrusted ZIP bytes into a canonical tree.
 ///
 /// # Errors
@@ -409,30 +420,19 @@ pub fn canonicalize(bytes: &[u8]) -> Result<CanonicalTree, SourceArchiveError> {
             return Err(SourceArchiveError::UnsupportedCompression(raw));
         }
         let path = canonical_path(&name)?;
-        let declared = file.size();
-        if declared > MAX_ENTRY_BYTES {
-            return Err(SourceArchiveError::EntryTooLarge(path));
-        }
-        if declared > file.compressed_size().max(1).saturating_mul(MAX_RATIO) {
-            return Err(SourceArchiveError::RatioTooHigh(path));
-        }
+        check_size(&path, file.size(), file.compressed_size())?;
         drop(file);
         let mut file = archive
             .by_index(index)
             .map_err(|_| SourceArchiveError::Unreadable)?;
-        let compressed = file.compressed_size().max(1);
+        let compressed = file.compressed_size();
         let mut data = Vec::new();
         file.by_ref()
             .take(MAX_ENTRY_BYTES + 1)
             .read_to_end(&mut data)
             .map_err(|_| SourceArchiveError::Unreadable)?;
         let actual = data.len() as u64;
-        if actual > MAX_ENTRY_BYTES {
-            return Err(SourceArchiveError::EntryTooLarge(path));
-        }
-        if actual > compressed.saturating_mul(MAX_RATIO) {
-            return Err(SourceArchiveError::RatioTooHigh(path));
-        }
+        check_size(&path, actual, compressed)?;
         total = total.saturating_add(actual);
         if total > MAX_TOTAL_BYTES {
             return Err(SourceArchiveError::TotalTooLarge);
@@ -453,9 +453,6 @@ pub fn canonicalize(bytes: &[u8]) -> Result<CanonicalTree, SourceArchiveError> {
         files.insert(entry.path, text);
     }
     check_prefix_collisions(files.keys())?;
-    if files.is_empty() {
-        return Err(SourceArchiveError::Empty);
-    }
     Ok(CanonicalTree { files })
 }
 
@@ -606,41 +603,39 @@ mod tests {
 
     #[test]
     fn layout_build_output_pointers_text_and_credentials_are_enforced() {
-        let cases: &[(&str, &[u8])] = &[
-            ("portal/index.html", b"<html>"),
-            ("package.json", b"{}"),
-            ("tests/node_modules/x.js", b"x"),
-            ("documents/engagement.pdf", b"%PDF"),
-            ("drafts/logo.png", b"\x89PNG\r\n\x1a\n\0"),
-            ("fixtures/.env", b"TOKEN=x"),
-            ("fixtures/deploy.pem", b"x"),
-            ("drafts/note.md", b"-----BEGIN OPENSSH PRIVATE KEY-----"),
-            ("drafts/note2.md", b"token ghp_abcdefghijklmnop"),
+        use SourceArchiveError::{BuildOutput, Credential, NotPointer, NotText, OutsideLayout};
+        type Refusal = fn(String) -> SourceArchiveError;
+        let cases: &[(&str, &[u8], Refusal)] = &[
+            ("package.json", b"{}", OutsideLayout),
+            ("tests/node_modules/x.js", b"x", BuildOutput),
+            ("documents/engagement.pdf", b"%PDF", NotPointer),
+            ("drafts/logo.png", b"\x89PNG\r\n\x1a\n\0", NotText),
+            ("fixtures/.env", b"TOKEN=x", Credential),
+            ("fixtures/deploy.pem", b"x", Credential),
+            (
+                "drafts/note.md",
+                b"-----BEGIN OPENSSH PRIVATE KEY-----",
+                Credential,
+            ),
+            ("drafts/note2.md", b"token ghp_abcdefghijklmnop", Credential),
             // Split so secret scanners do not flag the synthetic key itself.
             (
                 "drafts/note3.md",
                 concat!("key AKIA", "ABCDEFGHIJKLMNOP").as_bytes(),
+                Credential,
             ),
-            (".claude/agents.json", b"{}"),
+            (".claude/agents.json", b"{}", OutsideLayout),
         ];
-        for (name, bytes) in cases {
-            let result = canonicalize(&zip(&[(name, bytes)]));
-            assert!(
-                matches!(
-                    result,
-                    Err(SourceArchiveError::OutsideLayout(_)
-                        | SourceArchiveError::BuildOutput(_)
-                        | SourceArchiveError::NotPointer(_)
-                        | SourceArchiveError::NotText(_)
-                        | SourceArchiveError::Credential(_))
-                ),
-                "{name}: {result:?}"
-            );
+        // A lone directory reads as a wrapper, so its name is dropped first.
+        assert_eq!(
+            canonicalize(&zip(&[("portal/index.html", b"<html>")])),
+            Err(OutsideLayout("index.html".into()))
+        );
+        for (name, bytes, refusal) in cases {
             // The refusal names the path and never the content.
-            let message = result.unwrap_err().to_string();
-            assert!(
-                !message.contains("ghp_") && !message.contains("BEGIN"),
-                "{message}"
+            assert_eq!(
+                canonicalize(&zip(&[(name, bytes)])),
+                Err(refusal((*name).to_string()))
             );
         }
         // A word that merely starts like a key is ordinary text.
@@ -705,6 +700,13 @@ mod tests {
             canonicalize(&bytes),
             Err(SourceArchiveError::NotRegular(_))
         ));
+    }
+
+    /// A DOS-made archive records no Unix mode, so its entries are plain files.
+    #[test]
+    fn an_entry_without_a_unix_mode_is_a_regular_file() {
+        let tree = canonicalize(&patched_central(38, &[0; 4])).unwrap();
+        assert_eq!(tree.files["drafts/a.md"], "# Draft\n");
     }
 
     /// One stored entry with central-directory bytes at `offset` replaced,
@@ -940,5 +942,12 @@ mod tests {
             canonicalize(&zip(&[("drafts/", b"")])),
             Err(SourceArchiveError::Empty)
         ));
+    }
+
+    #[test]
+    fn an_entry_from_a_system_without_unix_modes_is_read() {
+        // Byte 5 of a central-directory header names the writing system.
+        let tree = canonicalize(&patched_central(5, &[10])).unwrap();
+        assert_eq!(tree.files["drafts/a.md"], "# Draft\n");
     }
 }

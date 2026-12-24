@@ -91,9 +91,7 @@ impl VolumeAction {
 /// multi-document manifest.
 pub(super) fn desired_claim(rendered: &str, statefulset: &str) -> Result<ClaimTemplate> {
     for document in serde_yaml::Deserializer::from_str(rendered) {
-        let Ok(value) = Value::deserialize(document) else {
-            continue;
-        };
+        let value = Value::deserialize(document).context("parse the rendered manifest")?;
         if value["kind"].as_str() != Some("StatefulSet")
             || value.pointer("/metadata/name").and_then(Value::as_str) != Some(statefulset)
         {
@@ -464,6 +462,8 @@ spec:
         assert!(unsized_claim
             .to_string()
             .contains("claim template has no size"));
+        let malformed = desired_claim("kind: [unterminated", "db").unwrap_err();
+        assert_eq!(malformed.to_string(), "parse the rendered manifest");
         let absent = desired_claim(&rendered(whole), "other").unwrap_err();
         assert!(absent
             .to_string()

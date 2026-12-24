@@ -96,19 +96,18 @@ impl KubectlCluster<'_> {
         } else {
             Stdio::null()
         });
+        let running = || format!("run kubectl {what}");
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("run kubectl {what}"))?;
+            .with_context(running)?;
         if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
             stdin
                 .write_all(input.as_bytes())
                 .with_context(|| format!("write to kubectl {what}"))?;
         }
-        let out = child
-            .wait_with_output()
-            .with_context(|| format!("wait for kubectl {what}"))?;
+        let out = child.wait_with_output().with_context(running)?;
         ensure!(
             out.status.success(),
             "kubectl {what} failed: {}",
@@ -1046,7 +1045,7 @@ mod tests {
             self.calls
                 .iter()
                 .position(|call| call.starts_with(prefix))
-                .unwrap_or_else(|| panic!("no call {prefix}: {:?}", self.calls))
+                .expect(prefix)
         }
     }
 
@@ -1082,25 +1081,23 @@ mod tests {
                 bail!("service patch interrupted");
             }
             let key = (NAMESPACE.into(), kind.into(), name.into());
-            if let Some(object) = self.objects.get_mut(&key) {
-                let patch: Value = serde_json::from_str(patch)?;
-                match kind {
-                    "configmap" => {
-                        object["data"]["pg_hba.conf"] = patch["data"]["pg_hba.conf"].clone();
-                        let annotations =
-                            object["metadata"]["annotations"].as_object_mut().unwrap();
-                        for (key, value) in patch["metadata"]["annotations"].as_object().unwrap() {
-                            if value.is_null() {
-                                annotations.remove(key);
-                            } else {
-                                annotations.insert(key.clone(), value.clone());
-                            }
+            let object = self.objects.get_mut(&key).expect("a seeded object");
+            let patch: Value = serde_json::from_str(patch)?;
+            match kind {
+                "configmap" => {
+                    object["data"]["pg_hba.conf"] = patch["data"]["pg_hba.conf"].clone();
+                    let annotations = object["metadata"]["annotations"].as_object_mut().unwrap();
+                    for (key, value) in patch["metadata"]["annotations"].as_object().unwrap() {
+                        if value.is_null() {
+                            annotations.remove(key);
+                        } else {
+                            annotations.insert(key.clone(), value.clone());
                         }
                     }
-                    "cluster" => object["spec"]["replica"]["enabled"] = json!(false),
-                    "service" => object["spec"]["selector"] = patch[1]["value"].clone(),
-                    _ => {}
                 }
+                "cluster" => object["spec"]["replica"]["enabled"] = json!(false),
+                "service" => object["spec"]["selector"] = patch[1]["value"].clone(),
+                _ => {}
             }
             Ok(())
         }
@@ -1129,10 +1126,10 @@ mod tests {
                         .to_owned();
                     format!("hba:{hba}:end")
                 }
-                None if sql.contains("pg_postmaster_start_time") => {
+                None => {
+                    assert!(sql.contains("pg_postmaster_start_time"), "{sql}");
                     self.source_generation.to_string()
                 }
-                None => String::new(),
             };
             if sql.starts_with("SELECT pg_last_wal_replay_lsn")
                 && result == "t"
@@ -1858,20 +1855,23 @@ esac
     fn check_kubectl_fixture(directory: &std::path::Path) {
         let cfg = fixture_config();
         let lock = directory.join("lock");
-        with_postgres_operation(&cfg, true, "fixture", || {
+        let reserve = |dry_run, step: Box<dyn FnOnce() -> Result<()> + '_>| {
+            with_postgres_operation(&cfg, dry_run, "fixture", step)
+        };
+        let unlocked = || -> Result<()> {
             assert!(!lock.exists());
             Ok(())
-        })
-        .unwrap();
-        with_postgres_operation(&cfg, false, "fixture", || {
-            assert!(lock.exists());
-            let error = with_postgres_operation(&cfg, false, "fixture", || -> Result<()> {
-                panic!("concurrent switchover acquired the operation record")
-            })
-            .unwrap_err();
-            assert!(error.to_string().contains("could not be reserved"));
-            Ok(())
-        })
+        };
+        reserve(true, Box::new(unlocked)).unwrap();
+        reserve(
+            false,
+            Box::new(|| {
+                assert!(lock.exists());
+                let error = reserve(false, Box::new(unlocked)).unwrap_err();
+                assert!(error.to_string().contains("could not be reserved"));
+                Ok(())
+            }),
+        )
         .unwrap();
         assert!(!lock.exists());
         let release: Value =
@@ -1880,19 +1880,19 @@ esac
         assert_eq!(release["kind"], "DeleteOptions");
         assert_eq!(release["preconditions"]["uid"], "fixture-lock-uid");
 
-        let error = with_postgres_operation(&cfg, false, "fixture", || {
-            std::fs::write(directory.join("replaced"), "")?;
-            Ok(())
-        })
+        let error = reserve(
+            false,
+            Box::new(|| {
+                std::fs::write(directory.join("replaced"), "")?;
+                Ok(())
+            }),
+        )
         .unwrap_err();
         assert!(error.to_string().contains("UID precondition failed"));
         assert!(lock.exists());
         // A failed step is reported over the release it also could not make.
         std::fs::remove_dir(&lock).unwrap();
-        let error = with_postgres_operation(&cfg, false, "fixture", || -> Result<()> {
-            bail!("fixture step failed")
-        })
-        .unwrap_err();
+        let error = reserve(false, Box::new(|| bail!("fixture step failed"))).unwrap_err();
         assert_eq!(error.to_string(), "fixture step failed");
         assert!(lock.exists());
 
@@ -2259,19 +2259,21 @@ esac
 
     #[test]
     fn the_rehearsal_runs_only_against_a_kind_context() {
-        assert!(kind_rehearsal_config(None).is_err());
-        assert!(kind_rehearsal_config(Some("gke_example".into())).is_err());
-        let config = kind_rehearsal_config(Some("kind-spike".into())).unwrap();
+        for refused in ["", "gke_example"] {
+            let error = rehearse_on(Some(refused.into())).unwrap_err();
+            assert_eq!(error.to_string(), "a disposable KIND context is required");
+        }
+        let config = kind_rehearsal_config(std::ffi::OsStr::new("kind-spike")).unwrap();
         assert_eq!(config.context, "kind-spike");
         assert_eq!(config.namespace, NAMESPACE);
     }
 
-    fn kind_rehearsal_config(context: Option<String>) -> Result<ShipConfig> {
-        let context = context.context("CNPG_SPIKE_CONTEXT names no context")?;
-        ensure!(
-            context.starts_with("kind-"),
-            "a disposable KIND context is required"
-        );
+    fn kind_rehearsal_config(context: &std::ffi::OsStr) -> Result<ShipConfig> {
+        let context = context
+            .to_str()
+            .filter(|context| context.starts_with("kind-"))
+            .context("a disposable KIND context is required")?
+            .to_owned();
         Ok(ShipConfig {
             name: "cnpg-rehearsal".into(),
             environment: store::DeploymentEnvironment::Dev,
@@ -2304,16 +2306,29 @@ esac
         ))
     }
 
-    #[test]
-    #[ignore = "uses a disposable KIND replica and synthetic writer from spike.sh"]
-    fn kind_admission_fence_rehearsal() -> Result<()> {
-        rehearse_admission_fence(&kind_rehearsal_config(
-            std::env::var("CNPG_SPIKE_CONTEXT").ok(),
-        )?)
+    /// The rehearsal on the KIND `context` that `spike.sh` prepares. Only an absent setting runs the stand-in: a
+    /// named context is rehearsed or refused.
+    fn rehearse_on(context: Option<std::ffi::OsString>) -> Result<()> {
+        let Some(context) = context else {
+            eprintln!("admission fence rehearsal: stateful kubectl stand-in");
+            rehearse_against_a_stateful_kubectl();
+            return Ok(());
+        };
+        let cfg = kind_rehearsal_config(&context)?;
+        eprintln!("admission fence rehearsal: context {}", cfg.context);
+        rehearse_admission_fence(&cfg)
     }
 
     fn rehearse_admission_fence(cfg: &ShipConfig) -> Result<()> {
         let mut cluster = KubectlCluster { cfg };
+        let observe =
+            |cluster: &mut KubectlCluster, what, seen: &dyn Fn((usize, usize)) -> bool| {
+                wait_until(cluster, Duration::from_secs(60), what, |_| {
+                    Ok(seen(writer_counts(cfg)?))
+                })
+                .unwrap();
+            };
+        let unfenced = || ensure_no_pending_fence(cfg);
         require_not_moved(&mut cluster)?;
         let source = source_config(&mut cluster)?;
         let original = required_string(&source["data"]["pg_hba.conf"], "source admission file")?;
@@ -2323,30 +2338,27 @@ esac
             "rehearsal requires a fresh streaming replica"
         );
         let uid = required_string(&replica["metadata"]["uid"], "replica UID")?;
-        wait_until(
+        observe(
             &mut cluster,
-            Duration::from_secs(60),
             "writer never committed before the fence",
-            |_| Ok(writer_counts(cfg)?.0 > 0),
-        )?;
+            &|now| now.0 > 0,
+        );
         let before = writer_counts(cfg)?;
-        with_postgres_operation(cfg, false, "postgres-cnpg", || {
-            let competing = with_postgres_operation::<()>(cfg, false, "ship", || {
-                panic!("concurrent ship entered the PostgreSQL mutation section")
-            });
+        let fence = || {
+            let competing = with_postgres_operation(cfg, false, "ship", unfenced);
             ensure!(
                 competing.is_err(),
                 "ship lock did not refuse a concurrent command"
             );
             fence_source(&mut cluster, &source, uid)
-        })?;
+        };
+        with_postgres_operation(cfg, false, "postgres-cnpg", fence)?;
         ensure!(cluster.source_rejects_tcp()?, "source still admits SSL SQL");
-        wait_until(
+        observe(
             &mut cluster,
-            Duration::from_secs(60),
             "writer did not reach the source fence",
-            |_| Ok(writer_counts(cfg)?.1 > before.1),
-        )?;
+            &|now| now.1 > before.1,
+        );
         let fenced = writer_counts(cfg)?;
         cluster.sleep(POLL);
         let rejected = writer_counts(cfg)?;
@@ -2355,7 +2367,7 @@ esac
             "source accepted a write after the active fence"
         );
         ensure!(
-            ensure_no_pending_fence(cfg).is_err(),
+            unfenced().is_err(),
             "ship would overwrite an unfinished fence"
         );
         with_postgres_operation(cfg, false, "postgres-cnpg", || abort(&mut cluster, false))?;
@@ -2367,24 +2379,19 @@ esac
             source_config(&mut cluster)?["data"]["pg_hba.conf"] == original,
             "abort did not restore the exact source admission file"
         );
-        ensure_no_pending_fence(cfg)?;
-        wait_until(
-            &mut cluster,
-            Duration::from_secs(60),
-            "writer never committed after abort",
-            |_| Ok(writer_counts(cfg)?.0 > rejected.0),
-        )?;
+        unfenced()?;
+        observe(&mut cluster, "writer never committed after abort", &|now| {
+            now.0 > rejected.0
+        });
         let aborted = writer_counts(cfg)?;
-        with_postgres_operation(cfg, false, "postgres-cnpg", || {
-            switchover(&mut cluster, Duration::from_secs(120), false)
-        })?;
+        let promote = || switchover(&mut cluster, Duration::from_secs(120), false);
+        with_postgres_operation(cfg, false, "postgres-cnpg", promote)?;
         ensure!(service_moved(cfg)?, "Service did not move after promotion");
-        wait_until(
+        observe(
             &mut cluster,
-            Duration::from_secs(60),
             "writer never committed after promotion",
-            |_| Ok(writer_counts(cfg)?.0 > aborted.0),
-        )?;
+            &|now| now.0 > aborted.0,
+        );
         let promoted = writer_counts(cfg)?;
         ensure!(
             promoted.1 > aborted.1,
@@ -2442,25 +2449,30 @@ esac
         }
     }
 
-    /// The rehearsal's own steps against a `kubectl` that keeps the source's
-    /// admission, the synthetic writer's log, and the promotion in files.
+    /// The rehearsal's own steps. `spike.sh switchover` sets `CNPG_SPIKE_CONTEXT` and proves them on KIND; without it
+    /// they run against [`rehearse_against_a_stateful_kubectl`].
     #[test]
-    fn the_admission_fence_rehearsal_passes_against_a_stateful_kubectl() {
-        if let Some(directory) = std::env::var_os(KUBECTL_FIXTURE) {
-            let directory = std::path::Path::new(&directory);
-            seed_source_admission(directory);
-            rehearse_admission_fence(&kind_rehearsal_config(Some("kind-fixture".into())).unwrap())
-                .unwrap();
-            assert_eq!(
-                std::fs::read_to_string(directory.join("state")).unwrap(),
-                "replayed"
-            );
-            assert!(directory.join("promoted").exists());
-            assert!(!directory.join("lock").exists());
+    fn kind_admission_fence_rehearsal() {
+        let Some(directory) = std::env::var_os(KUBECTL_FIXTURE) else {
+            rehearse_on(std::env::var_os("CNPG_SPIKE_CONTEXT")).unwrap();
             return;
-        }
+        };
+        let directory = std::path::Path::new(&directory);
+        seed_source_admission(directory);
+        rehearse_on(Some("kind-fixture".into())).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(directory.join("state")).unwrap(),
+            "replayed"
+        );
+        assert!(directory.join("promoted").exists());
+        assert!(!directory.join("lock").exists());
+    }
+
+    /// Rerun the rehearsal with a `kubectl` that keeps the source's admission, the synthetic writer's log, and the
+    /// promotion in files.
+    fn rehearse_against_a_stateful_kubectl() {
         rerun_with_kubectl(
-            "the_admission_fence_rehearsal_passes_against_a_stateful_kubectl",
+            "kind_admission_fence_rehearsal",
             r#"#!/bin/sh
 set -eu
 cd "$NAVIGATOR_CNPG_KUBECTL_FIXTURE"

@@ -48,6 +48,13 @@ mod ssh_keys;
 mod test_env;
 #[cfg(test)]
 mod test_https;
+#[cfg(test)]
+mod test_storage;
+
+/// One setting from this process's environment, for a function that takes its lookup.
+fn process_env(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
 
 use cli::commands::{
     cli_version, concise_help, display_version, fix_directory, parse_answer, print_license,

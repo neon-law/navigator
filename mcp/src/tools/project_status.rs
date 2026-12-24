@@ -732,4 +732,81 @@ mod tests {
         })
         .await;
     }
+
+    /// The database can go away, and the Project with it, between two reads.
+    #[tokio::test]
+    async fn a_status_cut_off_between_reads_is_refused() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let scope = ReadScope::Membership {
+                person_id: m.lawyer,
+                role: store::persons::Role::Lawyer,
+            };
+            let arguments = json!({"project_id": m.project});
+            let answers = store::faulty_postgres::answers_as_the_pool_closes(&m.pg, &|| {
+                Box::pin(async {
+                    matches!(
+                        call(&m.db, &scope, &arguments).await,
+                        Err(crate::tools::ToolError::Database(_))
+                    )
+                })
+            })
+            .await;
+            let (last, earlier) = answers.split_last().unwrap();
+            assert!(!last, "nothing follows the last statement");
+            assert!(earlier.iter().all(|refused| *refused), "{answers:?}");
+
+            let vanish = format!(
+                "BEGIN; SET LOCAL session_replication_role=replica; \
+                 DELETE FROM project WHERE id='{}'; COMMIT",
+                m.project
+            );
+            let missing = store::faulty_postgres::refused_after_interleaving(
+                &m.pg,
+                "FROM project ",
+                &vanish,
+                &mut |db, _| {
+                    let (scope, arguments) = (
+                        ReadScope::Membership {
+                            person_id: m.lawyer,
+                            role: store::persons::Role::Lawyer,
+                        },
+                        arguments.clone(),
+                    );
+                    Box::pin(async move {
+                        let refused = call(&db, &scope, &arguments).await.unwrap_err();
+                        refused.kind() == "not_found"
+                    })
+                },
+            )
+            .await;
+            assert!(missing);
+        })
+        .await;
+    }
+
+    /// The client side reads the status without the Firm's own sections.
+    #[tokio::test]
+    async fn a_client_side_reader_gets_no_firm_sections() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let read = async || {
+                let scope = ReadScope::Membership {
+                    person_id: m.lawyer,
+                    role: store::persons::Role::Lawyer,
+                };
+                let status = call(&m.db, &scope, &json!({"project_id": m.project})).await;
+                let status = status.unwrap()["structuredContent"].clone();
+                ["pending_handoffs", "service_proofs"].map(|section| status.get(section).is_some())
+            };
+            assert_eq!(read().await, [true, true]);
+            sqlx::query("UPDATE person_project_role SET participation='client' WHERE person_id=$1")
+                .bind(m.lawyer)
+                .execute(m.pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(read().await, [false, false]);
+        })
+        .await;
+    }
 }

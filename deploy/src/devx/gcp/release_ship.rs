@@ -418,12 +418,10 @@ pub async fn ensure_bucket_member(
     }
     artifact_registry::upsert_member(&mut policy, role, member);
     policy["version"] = json!(3);
-    expect_ok(
-        client
-            .put_json(GcpService::Storage, &iam_path, &policy)
-            .await?,
-        "write bucket IAM policy",
-    )?;
+    let written = client
+        .put_json(GcpService::Storage, &iam_path, &policy)
+        .await?;
+    expect_ok(written, "write bucket IAM policy")?;
     Ok(BindingOutcome::Added)
 }
 
@@ -781,18 +779,11 @@ mod tests {
             .respond_with(ResponseTemplate::new(403))
             .mount(&server)
             .await;
-        match ensure_custom_role(&client_for(&server), PROJECT, &SIGNING_IAM_READER).await {
-            Err(SetupError::BadStatus {
-                operation, status, ..
-            }) => {
-                assert_eq!(
-                    operation,
-                    format!("create custom role {}", SIGNING_IAM_READER.id)
-                );
-                assert_eq!(status, 403);
-            }
-            other => panic!("expected a status refusal, got {other:?}"),
-        }
+        let error = ensure_custom_role(&client_for(&server), PROJECT, &SIGNING_IAM_READER)
+            .await
+            .unwrap_err();
+        let operation = format!("create custom role {}", SIGNING_IAM_READER.id);
+        assert_eq!(error.refused(), Some((operation.as_str(), 403)));
     }
 
     #[tokio::test]
@@ -809,17 +800,11 @@ mod tests {
             .mount(&server)
             .await;
         let client = client_for(&server);
-        match read_json(&client, GcpService::Iam, "/v1/refused", "read custom role").await {
-            Err(SetupError::BadStatus {
-                operation,
-                status,
-                body,
-            }) => assert_eq!(
-                (operation.as_str(), status, body.as_str()),
-                ("read custom role", 403, "denied")
-            ),
-            other => panic!("expected a status refusal, got {other:?}"),
-        }
+        let refused = read_json(&client, GcpService::Iam, "/v1/refused", "read custom role")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.refused(), Some(("read custom role", 403)));
+        assert!(refused.to_string().ends_with(": denied"), "{refused}");
         assert!(matches!(
             read_json(&client, GcpService::Iam, "/v1/garbled", "read custom role").await,
             Err(SetupError::Json {

@@ -158,7 +158,7 @@ impl NotationHttpRuntime {
         let url = self.handler_url(kind, notation_id, "start");
         let body = StartBody {
             spec_yaml: serde_yaml::to_string(spec)
-                .map_err(|e| WorkflowRuntimeError::Transport(e.to_string()))?,
+                .expect("invariant: a WorkflowSpec holds only strings and maps"),
             ephemeral,
         };
         self.post_json_no_response(&url, &body).await

@@ -73,7 +73,7 @@ pub(crate) async fn run(action: FormCmd) -> ExitCode {
                 "--source and --answers-file are available for Washoe D-4"
             )),
         },
-        FormCmd::WaPlan(plan) => plan.render(),
+        FormCmd::WaPlan(plan) => Ok(plan.render()),
         FormCmd::Check {
             form,
             answers_file,
@@ -149,7 +149,7 @@ fn project_context(current: &Path, project: &str) -> Result<(String, FormMatter)
     );
     let host = declaration.host.context("missing Project host")?;
     let facts: serde_yaml::Value = serde_yaml::from_str(&contents)
-        .map_err(|_| anyhow!("read Project facts in navigator.yaml"))?;
+        .expect("invariant: a manifest that parsed is a YAML document");
     for key in ["matter", "court_record", "representation"] {
         ensure!(facts.get(key).is_some(), "missing required key `{key}`");
     }
@@ -866,6 +866,76 @@ representation:
             error.contains("missing, repeated or unmeasurable"),
             "{error}"
         );
+    }
+
+    /// A blank whose first page draws nothing has no signing lines to remove.
+    #[test]
+    fn a_blank_with_an_empty_first_page_makes_no_review_copy() {
+        use lopdf::dictionary;
+        let active = counsel(CredentialStatus::Active, Some(office()), "Pat Sample");
+        let own = FormerRepresentation::SelfRepresented;
+        let own = form_matter("Petitioner", own, None, false);
+        let answers = required_answers(&own, &active).unwrap();
+        let values = forms::fill_values(MC050, &answers).unwrap().unwrap();
+        let mut blank = lopdf::Document::with_version("1.7");
+        let pages = blank.new_object_id();
+        let sheet = dictionary! {
+            "Type" => "Page", "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        };
+        let kids = [blank.add_object(sheet.clone()), blank.add_object(sheet)];
+        let kids: Vec<lopdf::Object> = kids.map(Into::into).into();
+        let tree = dictionary! { "Type" => "Pages", "Count" => 2, "Kids" => kids };
+        blank.set_object(pages, tree);
+        let root = blank.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        blank.trailer.set("Root", root);
+        let mut bytes = Vec::new();
+        blank.save_to(&mut bytes).unwrap();
+        let fields: Vec<_> = values
+            .keys()
+            .map(|name| pdf::acroform::PositionedField {
+                name: name.clone(),
+                page: 2,
+                rect: [100.0, 100.0, 200.0, 120.0],
+                checkbox: false,
+            })
+            .collect();
+        let blank = pdf::acroform::with_positioned_fields(&bytes, &fields).unwrap();
+        assert!(review_copy(&blank, &answers).is_err());
+    }
+
+    /// The Project's own checkout answers when no folder above does, and a
+    /// folder that is gone holds no checkout.
+    #[tokio::test]
+    async fn an_unreadable_checkout_or_a_removed_folder_fills_nothing() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_unreadable_checkout_or_a_removed_folder_fills_nothing"
+        )) {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", home.path());
+        let checkout = home.path().join("Navigator/sample-matter");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::write(checkout.join("navigator.yaml"), "project: [").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let expected = crate::projects::manifest::parse("project: [").unwrap_err();
+        assert_eq!(
+            context_error(elsewhere.path(), "sample-matter"),
+            expected.clone()
+        );
+        std::env::set_current_dir(elsewhere.path()).unwrap();
+        drop(elsewhere);
+        let code = run(FormCmd::Fill {
+            form: "mc-050".into(),
+            project: "sample-matter".into(),
+            out: None,
+            source: None,
+            answers_file: None,
+        })
+        .await;
+        assert_eq!(code, ExitCode::FAILURE);
     }
 
     #[test]

@@ -478,7 +478,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .find(|state| state["name"] == name)
-                .unwrap_or_else(|| panic!("no {name} widget"))
+                .expect(name)
                 .clone()
         };
         let gather = state("gather_input");
@@ -675,11 +675,11 @@ mod tests {
 
     #[test]
     fn credentials_come_from_the_twilio_environment_names() {
-        let lookup = |name: &str| match name {
-            "TWILIO_ACCOUNT_SID" => Some("AC1".to_string()),
-            "TWILIO_AUTH_TOKEN" => Some("token".to_string()),
-            _ => None,
-        };
+        let environment = std::collections::HashMap::from([
+            ("TWILIO_ACCOUNT_SID", "AC1".to_string()),
+            ("TWILIO_AUTH_TOKEN", "token".to_string()),
+        ]);
+        let lookup = |name: &str| environment.get(name).cloned();
         assert_eq!(TwilioStudio::from_lookup(lookup).unwrap().sid, "AC1");
         let error = TwilioStudio::from_lookup(|_| None).err().unwrap();
         assert!(error.to_string().contains("TWILIO_ACCOUNT_SID"), "{error}");

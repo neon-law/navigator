@@ -51,10 +51,9 @@ pub fn terms() -> &'static [Term] {
                 let name = file.path().file_name()?.to_str()?;
                 let stem = name.strip_suffix(".md").filter(|_| name != README)?;
                 let raw = file.contents_utf8()?;
-                Some(
-                    parse_entry(stem, raw)
-                        .unwrap_or_else(|error| panic!("{GLOSSARY_LABEL}/{name}: {error}")),
-                )
+                let entry = parse_entry(stem, raw);
+                assert!(entry.is_ok(), "{GLOSSARY_LABEL}/{name}: {entry:?}");
+                entry.ok()
             })
             .collect();
         terms.sort_by(|a, b| a.slug.cmp(&b.slug));

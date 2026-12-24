@@ -211,9 +211,17 @@ mod server {
             Some(point) => Some(point),
             None => resolve(&address).await,
         };
+        placed(&address, point, osm_directory().as_deref())
+    }
+
+    fn placed(
+        address: &Address,
+        point: Option<AddressPoint>,
+        directory: Option<&Path>,
+    ) -> PostalAddress {
         PostalAddress {
             lines: address.postal_lines(),
-            map: point.and_then(|point| preview(&osm_directory()?, point)),
+            map: point.and_then(|point| preview(directory?, point)),
         }
     }
 
@@ -221,13 +229,14 @@ mod server {
     /// offline point in the same local map corpus. Exact text keys prevent an
     /// edited location from reusing its previous map.
     pub fn from_lines(lines: Vec<String>) -> PostalAddress {
-        let map = osm_directory().and_then(|directory| lines_map(&directory, &lines));
+        let map = lines_map(osm_directory().as_deref(), &lines);
         PostalAddress { lines, map }
     }
 
-    fn lines_map(directory: &Path, lines: &[String]) -> Option<AddressMap> {
+    fn lines_map(directory: Option<&Path>, lines: &[String]) -> Option<AddressMap> {
         use std::io::Read as _;
 
+        let directory = directory?;
         let key = Sha256::digest(lines.join("\n").as_bytes());
         let mut filename = String::new();
         for byte in key {
@@ -315,7 +324,7 @@ mod server {
         fn address_text_finds_its_provisioned_point_by_exact_key() {
             let directory = scratch("lines");
             let lines = vec!["12 Main St".to_string(), "Example City".to_string()];
-            assert!(lines_map(&directory, &lines).is_none());
+            assert!(lines_map(Some(&directory), &lines).is_none());
             let tile_path = directory.join("16/32768/32768.png");
             std::fs::create_dir_all(tile_path.parent().unwrap()).unwrap();
             std::fs::write(&tile_path, PNG).unwrap();
@@ -325,11 +334,13 @@ mod server {
             }
             std::fs::create_dir_all(directory.join("addresses")).unwrap();
             std::fs::write(directory.join("addresses").join(&key), "not a point").unwrap();
-            assert!(lines_map(&directory, &lines).is_none());
-            std::fs::write(directory.join("addresses").join(&key), "0,0\n").unwrap();
-            assert!(lines_map(&directory, &lines).is_some());
+            assert!(lines_map(Some(&directory), &lines).is_none());
+            for (text, found) in [("0,0\n", true), ("0,north\n", false)] {
+                std::fs::write(directory.join("addresses").join(&key), text).unwrap();
+                assert_eq!(lines_map(Some(&directory), &lines).is_some(), found);
+            }
             let edited = vec!["14 Main St".to_string(), "Example City".to_string()];
-            assert!(lines_map(&directory, &edited).is_none());
+            assert!(lines_map(Some(&directory), &edited).is_none());
             std::fs::remove_dir_all(directory).unwrap();
         }
 
@@ -349,9 +360,15 @@ mod server {
             }
             let unplaced = from_address(address("Main St", "00001", "US")).await;
             assert!(!unplaced.lines.is_empty() && unplaced.map.is_none());
-            let mut placed = address("12 Main St", "00001", "US");
-            placed.point = AddressPoint::new(0.0, 0.0);
-            assert!(from_address(placed).await.map.is_none());
+            let mut known = address("12 Main St", "00001", "US");
+            known.point = AddressPoint::new(0.0, 0.0);
+            assert!(from_address(known.clone()).await.map.is_none());
+            // With the private map corpus configured, a placed address shows its tile.
+            let directory = scratch("placed");
+            let tile_path = directory.join("16/32768/32768.png");
+            std::fs::create_dir_all(tile_path.parent().unwrap()).unwrap();
+            std::fs::write(&tile_path, PNG).unwrap();
+            assert!(placed(&known, known.point, Some(&directory)).map.is_some());
             assert!(from_lines(vec!["Example".into()]).map.is_none());
         }
 

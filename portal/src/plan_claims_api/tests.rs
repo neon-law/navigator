@@ -8,7 +8,10 @@ use pdf::acroform::{blank_acroform_with, read_field_value, FieldSpec};
 use serde_json::{json, Value};
 use store::{
     application_store::ApplicationStore,
-    faulty_postgres::{refused_while_unavailable, unreported_failures},
+    faulty_postgres::{
+        answers_as_the_pool_closes, refused_after_interleaving, refused_while_unavailable,
+        unreported_failures,
+    },
     firms::{self, FirmMembership, NewFirm, NewPersonFirmRole},
     legal_plan_claim_forms::{self as claim_forms, ApprovedBlank},
     legal_plans::{self, NewLegalPlan},
@@ -287,6 +290,12 @@ async fn check_protected_claim(
         );
         assert!(unavailable.await);
     }
+    // The database goes away once the administrator is authorized.
+    let cut_off = answers_as_the_pool_closes(pg, &|| {
+        Box::pin(async { register(&forms).await.0 == StatusCode::SERVICE_UNAVAILABLE })
+    })
+    .await;
+    assert!(cut_off.contains(&true));
     let payload = json!({"form_id": form_id, "request_id": Uuid::new_v4()});
     let mismatched = json!({"form_id": Uuid::new_v4(), "request_id": payload["request_id"]});
     assert_eq!(prepare(&mismatched).await.0, StatusCode::CONFLICT);
@@ -338,22 +347,57 @@ async fn check_protected_claim(
 
     // Every read and write a new draft depends on fails the request.
     let current = current.id;
-    let mut unreported = unreported_failures(pg, &mut |db, _| {
+    let prepare_through = |db: ApplicationStore| {
         let (kms, draft) = (kms.clone(), draft.clone());
-        Box::pin(async move {
+        async move {
             let mut state = app_state(db).await;
             state.runtime_kms = std::sync::Arc::new(kms);
             state.policy = crate::policy::PolicyClient::embedded().unwrap();
             let app = crate::router(state);
             let body = json!({"form_id": current, "request_id": Uuid::new_v4()});
             let answer = request(&app, "POST", &draft, lawyer, Role::Lawyer, Some(&body)).await;
-            answer.0 != StatusCode::OK
-        })
+            answer.0
+        }
+    };
+    let mut unreported = unreported_failures(pg, &mut |db, _| {
+        let prepared = prepare_through(db);
+        Box::pin(async move { prepared.await != StatusCode::OK })
     })
     .await;
     // Building the router reads the page Brand, which falls back to the compiled one.
     unreported.retain(|sql| !sql.contains("brand_key=$1"));
     assert_eq!(unreported, [""; 0]);
+    let cut_off = answers_as_the_pool_closes(pg, &|| {
+        let body = json!({"form_id": current, "request_id": Uuid::new_v4()});
+        let prepare = &prepare;
+        Box::pin(async move { prepare(&body).await.0 == StatusCode::SERVICE_UNAVAILABLE })
+    })
+    .await;
+    assert!(cut_off.contains(&true));
+
+    // A member replaced once the packet names the first never lends their date to it.
+    let other = person(db, "replacement-member@example.com", Role::Client).await;
+    projects::add_participation(db, project, other, "client")
+        .await
+        .unwrap();
+    let designate = |member: Uuid| {
+        format!("UPDATE project SET client_dri_person_id='{member}' WHERE id='{project}'")
+    };
+    let replaced = refused_after_interleaving(
+        pg,
+        "AND signing IS NOT NULL",
+        &designate(other),
+        &mut |db, _| {
+            let prepared = prepare_through(db);
+            Box::pin(async move { prepared.await == StatusCode::NOT_FOUND })
+        },
+    )
+    .await;
+    assert!(replaced);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(designate(member)))
+        .execute(pg.pool())
+        .await
+        .unwrap();
 
     // Only an initial consultation has this form, and the form must say so.
     let consultation = json!({"form_id": current, "request_id": Uuid::new_v4()});

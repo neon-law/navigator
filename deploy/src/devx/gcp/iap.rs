@@ -261,10 +261,7 @@ mod tests {
             &server,
             &[GcpService::CloudResourceManager, GcpService::Iap],
         );
-        let operation = |error: super::super::SetupError| match error {
-            super::super::SetupError::BadStatus { operation, .. } => operation,
-            other => panic!("expected a status refusal, got {other}"),
-        };
+        let operation = |error: super::super::SetupError| error.refused().unwrap().0.to_owned();
         assert_eq!(
             operation(
                 get_project_number(&client, "refused-proj")
@@ -527,11 +524,15 @@ mod tests {
     /// so the policy never carries the same role twice.
     #[test]
     fn a_role_binding_without_members_gains_the_member_in_place() {
-        let mut policy = json!({"bindings": [{"role": IAP_ROLE}]});
+        let other = json!({"role": "roles/viewer", "members": ["user:auditor@example.test"]});
+        let mut policy = json!({"bindings": [other, {"role": IAP_ROLE}]});
         super::upsert_member(&mut policy, IAP_ROLE, "user:reviewer@example.test");
         assert_eq!(
             policy,
-            json!({"bindings": [{"role": IAP_ROLE, "members": ["user:reviewer@example.test"]}]})
+            json!({"bindings": [
+                other,
+                {"role": IAP_ROLE, "members": ["user:reviewer@example.test"]}
+            ]})
         );
     }
 }

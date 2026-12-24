@@ -126,14 +126,11 @@ fn label_longitudes(positions: &[BodyPosition]) -> Vec<Option<Longitude>> {
 /// Gallery reference at a fixed synthetic instant, with verified source provenance.
 #[component]
 pub fn AstrologyChartDesign() -> Element {
-    match calculated::specimen_chart() {
-        Ok(chart) => rsx! {
-            p { role: "note", strong { "Calculated reference · fixed synthetic instant" }
-                " — 2000-01-01 at 12:00 UTC, 0° north, 0° east. This reference is not a person's reading. No birth information is collected here."
-            }
-            calculated::CalculatedAstrologyChart { chart }
-        },
-        Err(_) => rsx! { p { role: "alert", "The calculated chart reference is unavailable." } },
+    rsx! {
+        p { role: "note", strong { "Calculated reference · fixed synthetic instant" }
+            " — 2000-01-01 at 12:00 UTC, 0° north, 0° east. This reference is not a person's reading. No birth information is collected here."
+        }
+        calculated::CalculatedAstrologyChart { chart: calculated::specimen_chart() }
     }
 }
 

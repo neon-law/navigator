@@ -65,9 +65,9 @@ mod tests {
     fn an_unbound_adapter_names_the_binding_and_the_registry() {
         let config = parse_section(Some(&yaml_section(""))).expect("valid");
         let entry = config.find_site(&site()).expect("configured");
-        let Err(error) = resolve_bound_adapter(&[], &site(), entry) else {
-            panic!("no adapters are registered in this fixture");
-        };
+        let error = resolve_bound_adapter(&[], &site(), entry)
+            .err()
+            .expect("no adapters are registered in this fixture");
         assert!(
             error.to_string().contains("binds adapter `la-superior`"),
             "the error names the binding: {error}"

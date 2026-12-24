@@ -124,6 +124,34 @@ mod tests {
         assert_eq!(split_remote("no-separator"), None);
     }
 
+    /// Without Homebrew each caller learns what to install, and the browser
+    /// opens only when the platform's opener says it did.
+    #[test]
+    fn missing_host_tools_are_named_and_a_refusing_opener_opens_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::missing_host_tools_are_named_and_a_refusing_opener_opens_nothing"
+        )) {
+            return;
+        }
+        let tools = tempfile::tempdir().unwrap();
+        std::env::set_var("PATH", tools.path());
+        let error = super::brew(&["install", "sample"]).unwrap_err();
+        assert_eq!(error.to_string(), "run `brew install sample`");
+        let error = super::require_homebrew().unwrap_err().to_string();
+        assert!(error.contains("Homebrew is required"), "{error}");
+        assert!(!super::open_browser("http://127.0.0.1:1"));
+        for (status, opened) in [(1, false), (0, true)] {
+            for opener in ["open", "xdg-open"] {
+                let path = tools.path().join(opener);
+                std::fs::write(&path, format!("#!/bin/sh\nexit {status}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            assert_eq!(super::open_browser("http://127.0.0.1:1"), opened);
+        }
+    }
+
     #[test]
     fn brew_answers_its_stdout_and_surfaces_stderr_on_failure() {
         use std::os::unix::fs::PermissionsExt;

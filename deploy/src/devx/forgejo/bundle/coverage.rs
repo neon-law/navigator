@@ -1,6 +1,6 @@
 //! Read-only verification of a Firm's Forgejo bundle coverage.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
@@ -60,10 +60,16 @@ pub(in crate::devx) fn verify_backups(host: &str, firm: Uuid) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async {
-        let projects = inventory(host, firm).await?;
-        verify_archive(&archive_storage().await?, firm, &projects).await
-    })
+    runtime.block_on(verify_firm(host, firm, archive_storage()))
+}
+
+async fn verify_firm(
+    host: &str,
+    firm: Uuid,
+    storage: impl std::future::Future<Output = Result<cloud::GcsStorage>>,
+) -> Result<()> {
+    let projects = inventory(host, firm).await?;
+    verify_archive(&storage.await?, firm, &projects).await
 }
 
 /// Refuse an archive bucket without locked retention, then report every Project's bundle.
@@ -136,8 +142,8 @@ pub(super) async fn report(
     objects: &[ArchiveObject],
     now: DateTime<Utc>,
 ) -> (BTreeMap<&'static str, usize>, bool) {
-    let objects: HashMap<_, _> = objects.iter().map(|obj| (obj.key.as_str(), obj)).collect();
-    let mut latest = HashMap::<Uuid, &ArchiveObject>::new();
+    let objects: BTreeMap<_, _> = objects.iter().map(|obj| (obj.key.as_str(), obj)).collect();
+    let mut latest = BTreeMap::<Uuid, &ArchiveObject>::new();
     for object in objects.values() {
         let Some((owner, project)) = object
             .key
@@ -189,7 +195,7 @@ pub(super) async fn report(
 async fn verify_candidate(
     storage: &dyn StorageService,
     candidate: &ArchiveObject,
-    objects: &HashMap<&str, &ArchiveObject>,
+    objects: &BTreeMap<&str, &ArchiveObject>,
     now: DateTime<Utc>,
 ) -> &'static str {
     let Some(key) = candidate.key.strip_suffix(RECEIPT_SUFFIX) else {
@@ -219,131 +225,24 @@ async fn verify_candidate(
     {
         return "invalid_receipt";
     }
-    let Ok(scratch) = tempfile::tempdir() else {
-        return "verification_failed";
+    let restored = async {
+        let scratch = tempfile::tempdir()?;
+        verify_receipt(&receipt, storage, scratch.path()).await
     };
-    if verify_receipt(&receipt, storage, scratch.path())
-        .await
-        .is_err()
-    {
-        return "verification_failed";
+    match restored.await {
+        Ok(_) => "verified",
+        Err(_) => "verification_failed",
     }
-    "verified"
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_storage::MemoryStorage;
     use chrono::{TimeDelta, Utc};
     use cloud::gcs::ArchiveObject;
     use cloud::git_bundle::publish;
-    use cloud::StorageService;
-    use std::collections::HashMap;
-    use std::sync::Mutex;
     use uuid::Uuid;
-
-    struct Mem {
-        files: Mutex<HashMap<String, Vec<u8>>>,
-        /// When set, a successful read reports this generation instead of the one requested.
-        reported_generation: Option<u64>,
-    }
-
-    impl Mem {
-        fn new() -> Self {
-            Self {
-                files: Mutex::new(HashMap::new()),
-                reported_generation: None,
-            }
-        }
-
-        fn insert(&self, key: &str, bytes: Vec<u8>) {
-            self.files
-                .lock()
-                .expect("lock")
-                .insert(key.to_owned(), bytes);
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl StorageService for Mem {
-        async fn put(
-            &self,
-            key: &str,
-            _bytes: &[u8],
-            _content_type: &str,
-        ) -> Result<(), cloud::StorageError> {
-            let _ = key;
-            Err(cloud::StorageError::Unsupported("overwrite put"))
-        }
-
-        async fn get(&self, key: &str) -> Result<cloud::StoredObject, cloud::StorageError> {
-            let files = self
-                .files
-                .lock()
-                .map_err(|_| cloud::StorageError::Unsupported("lock"))?;
-            let bytes = files
-                .get(key)
-                .cloned()
-                .ok_or_else(|| cloud::StorageError::NotFound(key.into()))?;
-            Ok(cloud::StoredObject {
-                modified: None,
-                key: key.into(),
-                bytes,
-                content_type: "application/json".into(),
-            })
-        }
-
-        async fn delete(&self, key: &str) -> Result<(), cloud::StorageError> {
-            let _ = key;
-            Err(cloud::StorageError::Unsupported("delete"))
-        }
-
-        async fn signed_url(
-            &self,
-            _key: &str,
-            _expires_in: std::time::Duration,
-        ) -> Result<String, cloud::StorageError> {
-            Err(cloud::StorageError::Unsupported("signed_url"))
-        }
-
-        async fn put_immutable(
-            &self,
-            key: &str,
-            bytes: &[u8],
-            _content_type: &str,
-        ) -> Result<cloud::ImmutableObject, cloud::StorageError> {
-            let mut files = self
-                .files
-                .lock()
-                .map_err(|_| cloud::StorageError::Unsupported("lock"))?;
-            if files.contains_key(key) {
-                return Err(cloud::StorageError::Gcs {
-                    key: key.into(),
-                    message: "precondition failed".into(),
-                });
-            }
-            files.insert(key.to_owned(), bytes.to_vec());
-            Ok(cloud::ImmutableObject {
-                generation: 7,
-                size_bytes: bytes.len() as u64,
-            })
-        }
-
-        async fn get_generation(
-            &self,
-            key: &str,
-            generation: u64,
-        ) -> Result<cloud::VersionedObject, cloud::StorageError> {
-            if self.reported_generation.is_none() && generation != 7 {
-                return Err(cloud::StorageError::NotFound(key.into()));
-            }
-            let object = self.get(key).await?;
-            Ok(cloud::VersionedObject {
-                object,
-                generation: self.reported_generation.unwrap_or(generation),
-            })
-        }
-    }
 
     fn receipt(object: &str) -> BundleReceipt {
         BundleReceipt {
@@ -447,16 +346,16 @@ mod tests {
 
     #[tokio::test]
     async fn publishing_a_receipt_is_idempotent_until_the_stored_bytes_differ() {
-        let storage = Mem::new();
+        let storage = MemoryStorage::at(7);
         let saved = receipt("forgejo/firm/project/object.bundle");
         publish(&storage, &storage, &saved).await.unwrap();
         let key = format!("{}{RECEIPT_SUFFIX}", saved.object);
         assert_eq!(
-            storage.files.lock().unwrap().get(&key).unwrap(),
+            storage.bytes.lock().unwrap().get(&key).unwrap(),
             &serde_json::to_vec(&saved).unwrap()
         );
         publish(&storage, &storage, &saved).await.unwrap();
-        storage.files.lock().unwrap().get_mut(&key).unwrap()[0] ^= 1;
+        storage.bytes.lock().unwrap().get_mut(&key).unwrap()[0] ^= 1;
         let error = publish(&storage, &storage, &saved).await.unwrap_err();
         assert!(
             error
@@ -468,7 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn publishing_a_receipt_refuses_the_wrong_readback_generation() {
-        let mut storage = Mem::new();
+        let mut storage = MemoryStorage::at(7);
         storage.reported_generation = Some(8);
         let saved = receipt("forgejo/firm/project/object.bundle");
         let error = publish(&storage, &storage, &saved).await.unwrap_err();
@@ -479,7 +378,7 @@ mod tests {
 
     #[tokio::test]
     async fn clear_dispositions_are_not_gaps_and_the_others_are() {
-        let storage = Mem::new();
+        let storage = MemoryStorage::at(7);
         let firm = Uuid::from_u128(9);
         let now = Utc::now();
         let clear = BTreeMap::from([
@@ -507,7 +406,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_newest_receipt_wins_and_foreign_or_stale_objects_are_ignored() {
-        let storage = Mem::new();
+        let storage = MemoryStorage::at(7);
         let firm = Uuid::from_u128(10);
         let other = Uuid::from_u128(99);
         let project = Uuid::from_u128(11);
@@ -578,13 +477,40 @@ mod tests {
         }
     }
 
+    /// The newest receipt decides, whatever order the store lists them in.
+    #[tokio::test]
+    async fn the_newest_receipt_of_a_project_is_the_one_judged() {
+        let now = Utc::now();
+        let (firm, project) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let stored = |id: u128, suffix: &str, age: i64| {
+            let id = Uuid::from_u128(id);
+            object(
+                &format!("forgejo/{firm}/{project}/{id}.bundle{suffix}"),
+                now - TimeDelta::hours(age),
+            )
+        };
+        let projects = BTreeMap::from([(project, Disposition::BundleRequired)]);
+        for (first, last) in [(30, 1), (1, 30)] {
+            let objects = [
+                stored(3, "", first),
+                stored(3, RECEIPT_SUFFIX, first),
+                stored(4, "", last),
+                stored(4, RECEIPT_SUFFIX, last),
+            ];
+            let (counts, gaps) =
+                report(&MemoryStorage::at(7), firm, &projects, &objects, now).await;
+            assert_eq!(counts, BTreeMap::from([("invalid_receipt", 1)]));
+            assert!(gaps);
+        }
+    }
+
     #[tokio::test]
     async fn a_candidate_is_named_by_what_failed() {
         let now = Utc::now();
-        let storage = Mem::new();
+        let storage = MemoryStorage::at(7);
         let bundle_key = "forgejo/firm/project/object.bundle";
         let bundle = object(bundle_key, now);
-        let mut listed = HashMap::new();
+        let mut listed = BTreeMap::new();
         listed.insert(bundle.key.as_str(), &bundle);
 
         let bare = object(bundle_key, now);
@@ -609,7 +535,7 @@ mod tests {
         );
 
         let late_bundle = object(bundle_key, now + TimeDelta::minutes(1));
-        let mut late = HashMap::new();
+        let mut late = BTreeMap::new();
         late.insert(late_bundle.key.as_str(), &late_bundle);
         let receipt_object = object(&format!("{bundle_key}{RECEIPT_SUFFIX}"), now);
         assert_eq!(
@@ -618,7 +544,7 @@ mod tests {
         );
 
         let stale_bundle = object(bundle_key, now - TimeDelta::hours(27));
-        let mut stale = HashMap::new();
+        let mut stale = BTreeMap::new();
         stale.insert(stale_bundle.key.as_str(), &stale_bundle);
         assert_eq!(
             verify_candidate(&storage, &receipt_object, &stale, now).await,
@@ -653,12 +579,10 @@ mod tests {
             "invalid_receipt"
         );
 
-        let lying = Mem {
-            files: Mutex::new(HashMap::from([(
-                receipt_key.clone(),
-                serde_json::to_vec(&receipt(bundle_key)).unwrap(),
-            )])),
+        let saved = serde_json::to_vec(&receipt(bundle_key)).unwrap();
+        let lying = MemoryStorage {
             reported_generation: Some(99),
+            ..MemoryStorage::holding([receipt_key.as_str()], &saved)
         };
         assert_eq!(
             verify_candidate(&lying, &receipt_object, &listed, now).await,
@@ -909,5 +833,17 @@ mod tests {
             verify(&gap).await.unwrap_err(),
             "Forgejo backup coverage requires attention"
         );
+
+        let _credentials = super::super::CREDENTIALS_ENV_LOCK.lock().await;
+        let _login = CredentialsFile::host(&server.uri(), chrono::Utc::now().timestamp() + 3_600);
+        Mock::given(path(format!("/app/api/firms/{firm}/forgejo-parity")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "projects": [{"project_id": firm, "disposition": "empty"}], "next": null
+            })))
+            .mount(&server)
+            .await;
+        verify_firm(&server.uri(), firm, std::future::ready(Ok(storage)))
+            .await
+            .unwrap();
     }
 }

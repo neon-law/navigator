@@ -66,9 +66,8 @@ impl ExportTable {
     }
 
     pub async fn aggregate(&self, date: NaiveDate) -> Result<Vec<DailyCost>> {
-        let runtime = AdcToken::new("https://www.googleapis.com/auth/cloud-platform").await?;
         self.aggregate_as(
-            &runtime,
+            AdcToken::new("https://www.googleapis.com/auth/cloud-platform"),
             "https://iamcredentials.googleapis.com",
             "https://bigquery.googleapis.com/bigquery/v2",
             date,
@@ -78,12 +77,12 @@ impl ExportTable {
 
     async fn aggregate_as(
         &self,
-        runtime: &dyn TokenProvider,
+        runtime: impl std::future::Future<Output = Result<impl TokenProvider>>,
         credentials: &str,
         bigquery: &str,
         date: NaiveDate,
     ) -> Result<Vec<DailyCost>> {
-        let token = self.reader_token(credentials, runtime).await?;
+        let token = self.reader_token(credentials, &runtime.await?).await?;
         self.read(bigquery, date, &token).await
     }
 
@@ -384,7 +383,7 @@ mod tests {
             .await;
         let rows = export
             .aggregate_as(
-                &crate::gcp_cost::StaticToken("source".into()),
+                async { Ok(crate::gcp_cost::StaticToken("source".into())) },
                 &server.uri(),
                 &server.uri(),
                 NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
@@ -411,5 +410,37 @@ mod tests {
         assert_eq!(amount(Some("1.5e-1")).unwrap(), Decimal::new(15, 2));
         assert!(amount(Some("free")).is_err());
         assert!(amount(None).is_err());
+    }
+
+    /// The runtime identity comes first, so without one no Google API is
+    /// called. The credentials are read from the environment, so a child
+    /// process of this test binary carries the unusable ones.
+    #[tokio::test]
+    async fn a_read_without_a_runtime_identity_stops_before_any_request() {
+        const CHILD: &str = "BILLING_DAILY_COST_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let export = ExportTable::parse("x.sample.billing", READER).unwrap();
+            let date = NaiveDate::from_ymd_opt(2026, 11, 21).unwrap();
+            let error = export.aggregate(date).await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Application Default Credentials"),
+                "{error}"
+            );
+            return;
+        }
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "a_read_without_a_runtime_identity_stops_before_any_request",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("GOOGLE_APPLICATION_CREDENTIALS_JSON", "not json")
+            .output()
+            .await
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
     }
 }

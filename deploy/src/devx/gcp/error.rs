@@ -128,5 +128,30 @@ pub enum SetupError {
     },
 }
 
+#[cfg(test)]
+impl SetupError {
+    /// The operation and status of a refused call; `None` for any other failure.
+    pub(crate) fn refused(&self) -> Option<(&str, u16)> {
+        match self {
+            Self::BadStatus {
+                operation, status, ..
+            } => Some((operation, *status)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_refused_call_reads_as_refused() {
+    let refused = SetupError::BadStatus {
+        operation: "read project".into(),
+        status: 403,
+        body: "denied".into(),
+    };
+    assert_eq!(refused.refused(), Some(("read project", 403)));
+    assert_eq!(SetupError::Malformed("no name").refused(), None);
+}
+
 /// Convenience alias used throughout `devx::gcp`.
 pub type SetupResult<T> = Result<T, SetupError>;

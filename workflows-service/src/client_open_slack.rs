@@ -310,6 +310,18 @@ mod tests {
                     .await,
                 Err(NoticeError::Delivery)
             ));
+
+            // A Project or a client deleted after the open leaves nothing to say.
+            for table in ["project", "person"] {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "BEGIN; SET LOCAL session_replication_role = replica; \
+                     DELETE FROM {table}; COMMIT"
+                )))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                assert_eq!(refused.send(&pg, &notice).await.unwrap(), Outcome::Gone);
+            }
         })
         .await;
     }
@@ -466,13 +478,12 @@ mod tests {
             dbos.launch().await.unwrap();
             let stop = dbos::CancellationToken::new();
             let task = starter(stop.clone());
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            for _ in 0..100 {
-                if !capturing.posted_messages().is_empty() {
-                    break;
+            let posted = tokio::time::timeout(Duration::from_secs(30), async {
+                while capturing.posted_messages().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
+            });
+            posted.await.expect("the sweep posts the open");
             stop.cancel();
             tokio::time::timeout(Duration::from_secs(5), task)
                 .await
@@ -515,6 +526,12 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let first = Notice { open_id: open.id };
+            let channelless = seed_project_on_firm(&db, Some(firm_id), "Synthetic silence").await;
+            let quiet = client_project_opens::record(&pg, channelless.id, client.id, Utc::now())
+                .await
+                .unwrap()
+                .unwrap();
+            let quiet = Notice { open_id: quiet.id };
             let bots = Arc::new(RefusingBots(|| LaneError::Store("unavailable".into())));
             let dbos = crate::launched_dbos::launch(&pg, "client-open-outage-test");
             let (notice, sweep) = register_workflows(&dbos, db, bots).unwrap();
@@ -533,6 +550,10 @@ mod tests {
             let logs = logs.text();
             assert!(logs.contains("client open notice failed"), "{logs}");
             assert!(logs.contains(&first.key()), "{logs}");
+            let failed = logs
+                .lines()
+                .filter(|line| line.contains("client open notice failed"));
+            assert!(!failed.into_iter().any(|line| line.contains(&quiet.key())));
             crate::launched_dbos::release(dbos).await;
         })
         .await;

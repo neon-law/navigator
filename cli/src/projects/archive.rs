@@ -869,28 +869,27 @@ mod tests {
         .await;
         let host = site.uri();
         let route = format!("/app/api/projects/{id}/status");
-        let ignore = |_: &str| {};
+        let closeout = |reason| {
+            let host = &host;
+            async move {
+                let mut warnings = Vec::new();
+                let warn = |line: &str| warnings.push(line.to_owned());
+                check_closeout(Some(host), "matter", reason, warn).await?;
+                Ok::<_, anyhow::Error>(warnings)
+            }
+        };
         // An unreadable status refuses a routine close and only warns otherwise.
-        let error = check_closeout(
-            Some(&host),
-            "matter",
-            ClosureReason::EngagementCompleted,
-            ignore,
-        )
-        .await
-        .unwrap_err();
+        let error = closeout(ClosureReason::EngagementCompleted)
+            .await
+            .unwrap_err();
         assert!(format!("{error:#}").contains("Could not verify Legal Plan payment"));
-        let mut warnings = Vec::new();
-        check_closeout(Some(&host), "matter", ClosureReason::FirmWithdrew, |line| {
-            warnings.push(line.to_owned());
-        })
-        .await?;
+        let warnings = closeout(ClosureReason::FirmWithdrew).await?;
         assert!(
             warnings[0].contains("could not read the Closeout Checks"),
             "{warnings:?}"
         );
 
-        for (closeout, expected) in [
+        for (checks, expected) in [
             (
                 serde_json::json!({"error": "billing unavailable"}),
                 "billing unavailable. Could not verify",
@@ -904,18 +903,13 @@ mod tests {
                 .and(wiremock::matchers::path(route.as_str()))
                 .respond_with(
                     wiremock::ResponseTemplate::new(200)
-                        .set_body_json(serde_json::json!({ "closeout": closeout })),
+                        .set_body_json(serde_json::json!({ "closeout": checks })),
                 )
                 .mount_as_scoped(&site)
                 .await;
-            let error = check_closeout(
-                Some(&host),
-                "matter",
-                ClosureReason::EngagementCompleted,
-                ignore,
-            )
-            .await
-            .unwrap_err();
+            let error = closeout(ClosureReason::EngagementCompleted)
+                .await
+                .unwrap_err();
             assert!(error.to_string().contains(expected), "{error:#}");
             drop(mounted);
         }
@@ -933,14 +927,7 @@ mod tests {
             }}),
         )
         .await;
-        let mut warnings = Vec::new();
-        check_closeout(
-            Some(&host),
-            "matter",
-            ClosureReason::EngagementCompleted,
-            |line| warnings.push(line.to_owned()),
-        )
-        .await?;
+        let warnings = closeout(ClosureReason::EngagementCompleted).await?;
         let shown = warnings.join("\n");
         assert!(shown.contains("finish the Closeout Checks"), "{shown}");
         assert!(
@@ -1196,7 +1183,57 @@ mod tests {
             retry(Some(&host), "matter", root, false).await,
             ExitCode::SUCCESS
         );
+        // Closing it again files no second archive of the same commit.
+        let options = CloseOptions {
+            reason: ClosureReason::EngagementCompleted,
+            effective_at: None,
+            no_archive: true,
+            dry_run: false,
+            deadlines: None,
+            no_repository: false,
+        };
+        assert_eq!(
+            close(Some(&host), "matter", root, options).await,
+            ExitCode::SUCCESS
+        );
+        assert!(posted(&site, "/documents").await.is_empty());
         forgejo.verify().await;
+    }
+
+    /// At a terminal the lawyer answers for each open Deadline.
+    #[tokio::test]
+    async fn a_close_at_a_terminal_asks_about_each_open_deadline() {
+        if crate::test_paths::run_on_terminal(
+            concat!(
+                module_path!(),
+                "::a_close_at_a_terminal_asks_about_each_open_deadline"
+            ),
+            "cancel\n",
+        ) {
+            return;
+        }
+        let (id, deadline) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+        let (site, _login) =
+            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "matter"}]))
+                .await;
+        let answer = crate::projects::test_login::answer;
+        let route = format!("/app/api/projects/{id}/deadlines");
+        let row = serde_json::json!([{
+            "id": deadline, "status": "open", "title": "File the reply",
+            "due_at": "2026-12-30T17:00:00Z",
+        }]);
+        answer(&site, "GET", &route, 200, row).await;
+        let cancel = format!("{route}/{deadline}/cancel");
+        answer(&site, "POST", &cancel, 200, serde_json::json!({})).await;
+        plan_deadlines(Some(&site.uri()), "matter", None, false)
+            .await
+            .unwrap();
+        let requests = site.received_requests().await.unwrap();
+        let cancelled = requests
+            .iter()
+            .filter(|request| request.url.path() == cancel)
+            .count();
+        assert_eq!(cancelled, 1);
     }
 
     #[tokio::test]
@@ -1528,6 +1565,7 @@ mod tests {
         let mut unfinished = settled.clone();
         unfinished["billing_complete"] = serde_json::json!(false);
         let failed = serde_json::json!({"error": "billing unavailable"});
+        let unplanned = serde_json::json!({"billing_complete": true, "testimonial_complete": true});
         let unpaid = serde_json::json!({"legal_plan_payment_blockers": ["claim 7 is unpaid"]});
         let mut warnings = Vec::new();
         let mut warn = |line: &str| warnings.push(line.to_owned());
@@ -1538,6 +1576,7 @@ mod tests {
             (500, &settled, FirmWithdrew, ""),
             (200, &unfinished, EngagementCompleted, ""),
             (200, &settled, EngagementCompleted, ""),
+            (200, &unplanned, EngagementCompleted, ""),
             (200, &settled, PitchDeclined, ""),
         ] {
             let _answer = Mock::given(method("GET"))

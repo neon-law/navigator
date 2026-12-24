@@ -2904,15 +2904,13 @@ async fn link_message_assets_in(
     message_id: Uuid,
     attachments: &[inbox::IngestAttachment],
 ) -> Result<(), InboxError> {
-    for (position, attachment) in attachments.iter().enumerate() {
+    for (position, attachment) in (0_i32..).zip(attachments) {
         let scoped:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM message m JOIN inbox_conversation c ON c.id=m.conversation_id JOIN asset a ON a.id=$3 LEFT JOIN project p ON p.id=a.project_id WHERE m.id=$1 AND c.firm_id=$2 AND a.sha256_hex=$4 AND ((c.project_id IS NOT NULL AND a.project_id=c.project_id AND p.firm_id=c.firm_id) OR (c.project_id IS NULL AND (p.firm_id=c.firm_id OR (a.project_id IS NULL AND EXISTS(SELECT 1 FROM inbox_attachment_receipt r WHERE r.asset_id=a.id AND r.firm_id=c.firm_id AND r.sha256=a.sha256_hex))))))")
             .bind(message_id).bind(firm_id).bind(attachment.asset_id).bind(&attachment.sha256)
             .fetch_one(&mut *connection).await.map_err(db_error)?;
         if !scoped {
             return Err(InboxError::Denied);
         }
-        let position = i32::try_from(position)
-            .map_err(|_| InboxError::Db("too many message attachments".into()))?;
         sqlx::query(
             "INSERT INTO inbox_message_asset (id, firm_id, message_id, asset_id, filename, \
              position, sha256, inserted_at) VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \

@@ -122,15 +122,17 @@ fn letter_in_project(work: &TempDir) -> PathBuf {
     src
 }
 
-/// A plain binary render. No session exists in the test environment, so the
-/// letterhead read falls back to the compiled registry unless the test
-/// points the door double at the binary.
+/// A plain binary render that cannot reach any deployment. The read is pointed
+/// at a port nothing listens on, so a developer's own signed-in session never
+/// answers it and the render falls back to the compiled registry.
 fn render_notation(subcommand: &str, src: &Path, out: &Path) -> std::process::Output {
+    let cache = TempDir::new().expect("temp cache");
     let mut command = Command::new(cargo_bin("hudson"));
     command
         .args(["notation", subcommand, "--preview"])
         .arg(src)
         .args(["--out", &out.to_string_lossy()]);
+    with_door(&mut command, "http://127.0.0.1:1", &cache, false);
     command.output().expect("run hudson notation")
 }
 
@@ -159,9 +161,7 @@ fn docx_part(bytes: &[u8], name: &str) -> String {
 
 #[tokio::test]
 async fn an_unreachable_deployment_renders_on_the_compiled_registry_and_says_so() {
-    // No session and no door double are needed: the premise is that the
-    // deployment cannot be asked. Runs on every machine, CI and laptop
-    // alike. The fallback is the Project's owning Firm brand — the compiled
+    // The premise is that the deployment cannot be asked. The fallback is the Project's owning Firm brand — the compiled
     // registry for the host-selected key — never the Neon House Brand.
     let work = TempDir::new().expect("tempdir");
     let src = letter_in_project(&work);

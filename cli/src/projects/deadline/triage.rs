@@ -121,11 +121,7 @@ pub(crate) async fn run(
     match apply(host, project, ids, dry_run, confirmed, action).await {
         Ok(report) => {
             println!("{report}");
-            if report["complete"] == true {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            crate::commands::passed(report["complete"] == true)
         }
         Err(error) => {
             eprintln!("navigator project deadline: {error:#}");
@@ -627,6 +623,23 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(planned["results"][0]["target_status"], "cancelled");
+
+        // The verb plans one row, and changes a short ID through triage.
+        let full = [id_of(&overdue)];
+        let short = [short_of(&overdue)];
+        let saved = json!({"id": overdue["id"], "status": "cancelled"});
+        let asked = json!({"action": "cancel"});
+        on_triage(&server, project, &overdue, asked, saved).await;
+        for (ids, dry_run) in [(&full, true), (&short, false)] {
+            let code = run(Some(&host), None, ids, dry_run, false, Action::Cancel).await;
+            assert_eq!(code, ExitCode::SUCCESS);
+        }
+        let both = [full[0].clone(), "not-an-id".to_owned()];
+        let code = run(Some(&host), None, &both, false, true, Action::Cancel).await;
+        assert_eq!(code, ExitCode::FAILURE);
+        let sent = server.received_requests().await.unwrap();
+        let changes = sent.iter().filter(|request| request.method == "POST");
+        assert_eq!(changes.count(), 1);
     }
 
     #[test]

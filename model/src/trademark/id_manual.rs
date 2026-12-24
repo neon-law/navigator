@@ -99,13 +99,16 @@ pub(super) fn extract() -> &'static [Entry] {
 ///
 /// # Errors
 /// A needed column is missing, or a row's class is not a Nice class.
+///
+/// # Panics
+/// Never: rows of any length are read from text in memory.
 pub fn parse_export(raw: &str) -> Result<Vec<Entry>, String> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
         .from_reader(raw.as_bytes());
     let headers: Vec<String> = reader
         .headers()
-        .map_err(|error| format!("read the export header: {error}"))?
+        .expect("invariant: UTF-8 text in memory has a readable header")
         .iter()
         .map(|header| header.trim().to_lowercase())
         .collect();
@@ -121,7 +124,7 @@ pub fn parse_export(raw: &str) -> Result<Vec<Entry>, String> {
     let status = column(&["status"], "status")?;
     let mut entries = Vec::new();
     for (index, record) in reader.records().enumerate() {
-        let record = record.map_err(|error| format!("read export row {}: {error}", index + 2))?;
+        let record = record.expect("invariant: UTF-8 text in memory has readable rows");
         let field = |at: usize| record.get(at).map_or("", str::trim);
         if matches!(
             field(class),

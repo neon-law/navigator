@@ -158,11 +158,9 @@ async fn detached_native_handlers_use_captured_effects_and_the_owned_postgres_st
             "another Firm's matters stay excluded"
         );
         let dri = providers.dri_digest(source.clone(), pg.clone());
-        let reconcile = providers
-            .reconcile(source.clone(), pg.clone(), &native)
-            .unwrap();
+        let reconcile = providers.reconcile(source.clone(), pg.clone());
         assert!(!reconcile.schedule_enabled());
-        let canary = providers.canary(&native).unwrap();
+        let canary = providers.canary();
         let runtime = Arc::new(dbos::DBOS::new(dbos_engine::config(
             &database_url(&pg),
             "native-local-providers",

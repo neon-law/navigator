@@ -659,7 +659,10 @@ impl super::release_review::ReleaseForge for ForgejoForge {
                 .filter(|s| s["context"] == context)
                 .max_by_key(|s| s["id"].as_u64());
             if let Some(check) = latest {
-                match check["status"].as_str().or_else(|| check["state"].as_str()) {
+                match ["status", "state"]
+                    .iter()
+                    .find_map(|key| check[*key].as_str())
+                {
                     Some("success") => (),
                     Some("pending" | "running") => passed = false,
                     _ => bail!("required Forgejo check {context} did not pass"),
@@ -1815,11 +1818,12 @@ mod tests {
         repository["private"] = json!(true);
         repository["has_actions"] = json!(true);
         repository["full_name"] = json!(REPOSITORY);
-        answer(&server, "GET", &format!("repos/{REPOSITORY}"), repository).await;
+        let read = repository.clone();
+        answer(&server, "GET", &format!("repos/{REPOSITORY}"), read).await;
         Mock::given(method("PATCH"))
             .and(path(format!("/api/v1/repos/{REPOSITORY}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-            .expect(1)
+            .expect(1..)
             .mount(&server)
             .await;
         answer(
@@ -1854,6 +1858,17 @@ mod tests {
         )
         .await;
         forge.verify_workspace().await.unwrap();
+        // A setting that drifted once is named, then written.
+        let mut drifted = repository.clone();
+        drifted["allow_rebase"] = json!(true);
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/repos/{REPOSITORY}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(drifted))
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        forge.reconcile_policy(false).await.unwrap();
         forge.reconcile_policy(true).await.unwrap();
         forge.reconcile_policy(false).await.unwrap();
         forge.require_review_team("reviewers", true).await.unwrap();

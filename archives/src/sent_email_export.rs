@@ -192,9 +192,10 @@ pub fn batch(rows: &[SentEmail]) -> Result<RecordBatch> {
     RecordBatch::try_new(Arc::new(arrow_schema()), columns).context("build sent_email batch")
 }
 
-fn days_since_epoch(day: NaiveDate) -> Result<i32> {
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).context("epoch")?;
-    i32::try_from((day - epoch).num_days()).context("day out of range")
+fn days_since_epoch(day: NaiveDate) -> i32 {
+    // `NaiveDate`'s default is the epoch.
+    let days = (day - NaiveDate::default()).num_days();
+    i32::try_from(days).expect("invariant: every NaiveDate is within i32 days of the epoch")
 }
 
 /// A snapshot id unique to one day's content.
@@ -342,7 +343,7 @@ async fn author_day(
                 .file_format(DataFileFormat::Parquet)
                 .partition(Struct::from_iter([Some(Literal::date(days_since_epoch(
                     commit.day,
-                )?))]))
+                )))]))
                 .record_count(commit.rows)
                 .file_size_in_bytes(commit.file_size)
                 .build()
@@ -710,11 +711,8 @@ pub fn register(
                 }
             })
             .await?;
-            tracing::info!(
-                exported = report.exported.len(),
-                purged_days = report.purged.len(),
-                "sent email export run finished"
-            );
+            let (exported, purged_days) = (report.exported.len(), report.purged.len());
+            tracing::info!(exported, purged_days, "sent email export run finished");
             dbos::Result::<_, ExportError>::Ok(report)
         }
     })

@@ -51,8 +51,13 @@ pub fn verify(dir: &Path) -> Result<Vec<Finding>> {
 /// tree laid out like it (LAW-217), a Drive-for-desktop matter folder
 /// included.
 pub fn verify_with(dir: &Path, documents: &Path) -> Result<Vec<Finding>> {
+    verify_pointers(dir, documents, discover_pointers(dir)?)
+}
+
+/// What the local bytes say about each listed pointer. One a sync removed after it was listed has no finding.
+fn verify_pointers(dir: &Path, documents: &Path, pointers: Vec<PathBuf>) -> Result<Vec<Finding>> {
     let mut findings = Vec::new();
-    for relative in discover_pointers(dir)? {
+    for relative in pointers {
         let absolute = dir.join(&relative);
         let Some(pointer) = read_pointer(&absolute)? else {
             continue;
@@ -192,6 +197,17 @@ mod tests {
                 missing: 1
             }
         );
+    }
+
+    #[test]
+    fn a_pointer_removed_after_it_was_listed_has_no_finding() {
+        let dir = checkout();
+        let listed = discover_pointers(dir.path()).unwrap();
+        std::fs::remove_file(dir.path().join("blobs/absent.md.yaml")).unwrap();
+        let documents = dir.path().join("documents");
+        let findings = verify_pointers(dir.path(), &documents, listed).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(status_of(&findings, "blobs/memo.md.yaml"), &Status::Match);
     }
 
     #[test]

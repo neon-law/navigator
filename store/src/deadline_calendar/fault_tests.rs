@@ -799,6 +799,41 @@ async fn an_event_whose_source_cannot_be_read_and_an_ambiguous_copy_stay_put() {
     .await;
 }
 
+#[test]
+fn a_mirror_error_keeps_what_the_calendar_pass_reported() {
+    let refused = || CalendarError::Api {
+        action: "list",
+        status: 503,
+    };
+    let person_id = Uuid::nil();
+    for (error, expected) in [
+        (ProjectCalendarError::NotFound, "no matter with that id"),
+        (
+            ProjectCalendarError::Db("unavailable".into()),
+            "database: unavailable",
+        ),
+        (
+            ProjectCalendarError::IneligibleGuest {
+                person_id,
+                reason: "outside_firm_workspace".into(),
+            },
+            "database: outside_firm_workspace",
+        ),
+    ] {
+        assert_eq!(MirrorError::from(error).to_string(), expected);
+    }
+    let participant = ProjectCalendarError::Participant {
+        person_id,
+        source: refused(),
+    };
+    for error in [ProjectCalendarError::Calendar(refused()), participant] {
+        assert!(matches!(
+            MirrorError::from(error),
+            MirrorError::Calendar(CalendarError::Api { status: 503, .. })
+        ));
+    }
+}
+
 #[tokio::test]
 async fn a_row_no_event_can_carry_is_named_in_the_plan_the_pass_and_a_google_edit() {
     with_postgres(async {
@@ -836,6 +871,14 @@ async fn a_row_no_event_can_carry_is_named_in_the_plan_the_pass_and_a_google_edi
         unreadable.due_at = "not a date".into();
         let error = deadline_event(&unreadable, "calendar-test", None, projects::FIRM_CLOCK);
         assert!(error.unwrap_err().to_string().contains("unreadable due_at"));
+
+        // An appointment longer than a calendar event can say is refused, not cut short.
+        let mut endless = matter.reload(row.id).await;
+        endless.calendar_sequence = Some(0);
+        endless.hearing =
+            serde_json::from_value(serde_json::json!({"duration_minutes": u32::MAX})).unwrap();
+        let error = deadline_event(&endless, "calendar-test", None, projects::FIRM_CLOCK);
+        assert!(error.unwrap_err().to_string().contains("not mirrorable"));
     })
     .await;
 }

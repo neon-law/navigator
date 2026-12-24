@@ -220,24 +220,20 @@ pub fn scan(folder: &Path) -> Result<Vec<Paper>> {
     let mut papers = Vec::new();
     for stage in Stage::ALL {
         let directory = folder.join(stage.folder());
-        let entries = match std::fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).with_context(|| format!("list {}", directory.display()))
-            }
-        };
+        if !directory.try_exists()? {
+            continue;
+        }
         let mut found = Vec::new();
-        for entry in entries {
-            let entry = entry.with_context(|| format!("list {}", directory.display()))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !entry.file_type()?.is_file() || model::editor_files::is_editor_artifact(&name) {
+        for path in crate::files::list(&directory)? {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if !path.symlink_metadata()?.is_file() || model::editor_files::is_editor_artifact(&name)
+            {
                 continue;
             }
             found.push(Paper {
-                path: entry.path(),
-                stage,
                 title: title_of(&name),
+                path,
+                stage,
             });
         }
         found.sort_by(|a, b| a.path.cmp(&b.path));

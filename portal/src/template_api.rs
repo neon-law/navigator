@@ -255,6 +255,10 @@ mod tests {
             "confidential templates must 404"
         );
         assert!(
+            find_raw_path("notations/neon_law/no_such_template").is_none(),
+            "a folder that holds no such template names none"
+        );
+        assert!(
             find_raw_path("onboarding/retainer").is_none(),
             "the legacy alias must not smuggle a confidential template out"
         );
@@ -347,25 +351,20 @@ mod tests {
 
         let mut stack = vec![&TEMPLATES];
         while let Some(dir) = stack.pop() {
-            let mut seen: HashMap<String, &str> = HashMap::new();
+            let mut seen = HashMap::new();
             for file in dir.files() {
-                if file.path().extension().and_then(|e| e.to_str()) != Some("md") {
+                let path = file.path();
+                if path.extension().is_none_or(|extension| extension != "md") {
                     continue;
                 }
-                let Some(stem) = file.path().file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                let kebab = views::slug::to_url(stem);
-                if let Some(prev) = seen.insert(kebab.clone(), stem) {
-                    panic!(
-                        "templates `{}` and `{}` in {} both map to the kebab URL stem `{}` — \
-                         rename one so every templates URL is unambiguous",
-                        prev,
-                        stem,
-                        dir.path().display(),
-                        kebab,
-                    );
-                }
+                let stem = path.file_stem().and_then(|stem| stem.to_str());
+                let kebab = views::slug::to_url(stem.expect("a template path is UTF-8"));
+                let taken = seen.insert(kebab, path);
+                assert_eq!(
+                    taken, None,
+                    "{path:?} maps to the same kebab URL — rename one so every templates URL is \
+                     unambiguous"
+                );
             }
             stack.extend(dir.dirs());
         }

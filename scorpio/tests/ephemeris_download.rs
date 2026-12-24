@@ -267,6 +267,24 @@ async fn promotion_fixture(kernel_root: &std::path::Path) -> (MockServer, tempfi
     (server, parent)
 }
 
+#[tokio::test]
+async fn a_promotion_without_a_complete_bundle_moves_no_pointer() {
+    let kernels = tempfile::tempdir().unwrap();
+    std::fs::write(kernels.path().join("de440.bsp"), b"synthetic").unwrap();
+    let (server, parent) = promotion_fixture(kernels.path()).await;
+    let release = parent.path().join("release");
+    std::fs::create_dir(release.join("partial")).unwrap();
+    for (bundle, reason) in [
+        ("absent", "open existing reference bundle"),
+        ("partial", "not a complete reference bundle"),
+    ] {
+        let (host, root) = (server.uri(), parent.path());
+        let mut command = promotion_command(root, &host, None, "promote", bundle, "absent");
+        assert_refused(&command.output().await.unwrap(), reason);
+        assert_eq!(std::fs::read_dir(&release).unwrap().count(), 1);
+    }
+}
+
 type PointerState = (Vec<u8>, u32, std::time::SystemTime, u64);
 
 async fn refuse_incomplete_or_corrupt(

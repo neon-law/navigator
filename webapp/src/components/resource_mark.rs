@@ -242,6 +242,23 @@ mod tests {
     }
 
     #[test]
+    fn each_plain_icon_names_itself_and_takes_a_class() {
+        let icons = |class: &'static str| {
+            dioxus_ssr::render_element(rsx! {
+                super::PencilGlyph { class }
+                super::UserGlyph { class }
+                super::ClipboardPlusGlyph { class }
+            })
+        };
+        let html = icons("nav-icon");
+        for name in ["pencil", "user", "clipboard-plus"] {
+            let mark = format!(r#"data-resource-mark="{name}""#);
+            assert!(html.contains(&mark), "{html}");
+        }
+        assert_eq!(html.matches(r#"class="nav-icon""#).count(), 3, "{html}");
+    }
+
+    #[test]
     fn drive_uses_its_brand_colours() {
         let drive = render(ResourceMark::GoogleDrive);
         for brand_colour in ["#0066da", "#00ac47", "#ea4335", "#ffba00"] {

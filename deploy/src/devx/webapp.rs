@@ -171,6 +171,9 @@ mod tests {
         assert!(dest.join("stale.js").is_file(), "a refusal stages nothing");
 
         fs::write(bundle.join("index.html"), "<html>").unwrap();
+        let fresh = dir.path().join("fresh");
+        stage_bundle(&bundle, &fresh).unwrap();
+        assert!(fresh.join("index.html").is_file(), "nothing was staged yet");
         stage_bundle(&bundle, &dest).unwrap();
         assert_eq!(
             fs::read_to_string(dest.join("index.html")).unwrap(),

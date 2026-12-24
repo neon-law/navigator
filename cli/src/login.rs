@@ -114,21 +114,13 @@ async fn login(
     let state = random_state();
     let start_url = build_start_url(&base, &redirect_uri, &state);
 
-    writeln!(
-        progress,
-        "{}",
-        palette::dim("Opening your browser to sign in…")
-    )?;
+    let opening = palette::dim("Opening your browser to sign in…");
+    writeln!(progress, "{opening}")?;
     writeln!(progress)?;
     writeln!(progress, "    {}", palette::highlight(&start_url))?;
     writeln!(progress)?;
-    writeln!(
-        progress,
-        "{}",
-        palette::dim(format!(
-            "Waiting for the redirect on {redirect_uri} (Ctrl-C to cancel)…"
-        ))
-    )?;
+    let waiting = format!("Waiting for the redirect on {redirect_uri} (Ctrl-C to cancel)…");
+    writeln!(progress, "{}", palette::dim(waiting))?;
     progress.flush()?;
     if !no_browser {
         open_in_browser(&start_url);
@@ -186,11 +178,8 @@ async fn confirm_replacement(
     progress: &mut (dyn Write + Send),
     interactive_change: bool,
 ) -> Result<()> {
-    writeln!(
-        progress,
-        "Stored account: {}",
-        identity_label(previous.person_email.as_deref(), previous.role.as_deref())
-    )?;
+    let stored = identity_label(previous.person_email.as_deref(), previous.role.as_deref());
+    writeln!(progress, "Stored account: {stored}")?;
     progress.flush()?;
     if !interactive_change {
         return Err(LoginCanceled("account or role changed"))
@@ -200,10 +189,8 @@ async fn confirm_replacement(
         io::stdin().is_terminal(),
         "account or role change requires an interactive terminal; the stored session is unchanged"
     );
-    write!(
-        progress,
-        "Replace the stored session? Type yes to continue: "
-    )?;
+    let question = "Replace the stored session? Type yes to continue: ";
+    write!(progress, "{question}")?;
     progress.flush()?;
     let confirmed = tokio::task::spawn_blocking(|| {
         let mut answer = String::new();
@@ -975,5 +962,8 @@ mod tests {
         let base = "https://navigator.example.com";
         let ended = confirm_replacement(base, &previous, &mut progress, true).await;
         assert!(ended.unwrap_err().is::<io::Error>());
+        let mut progress = ClosesAfter { lines: 1 };
+        let ended = confirm_replacement(base, &previous, &mut progress, false).await;
+        assert!(ended.unwrap_err().is::<LoginCanceled>());
     }
 }

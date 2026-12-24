@@ -564,11 +564,8 @@ mod tests {
             .output()
             .await
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
     }
 
     #[test]
@@ -973,5 +970,11 @@ mod tests {
             .with_base_url("http://127.0.0.1:1");
         let error = client.cost_by_service("ok.ds.t", 30).await.unwrap_err();
         assert!(error.to_string().contains("POST http://127.0.0.1:1"));
+        let error = client
+            .with_base_url(crate::hangs_up_mid_body())
+            .cost_by_service("ok.ds.t", 30)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("read response body"), "{error}");
     }
 }

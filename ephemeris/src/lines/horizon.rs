@@ -363,14 +363,13 @@ mod tests {
     /// (negative for west), by linear interpolation into the sampled polyline.
     fn latitude_at_offset(line: &AngularLine, offset: f64) -> f64 {
         let target = SUN_MC_LON + offset;
-        for pair in line.points.windows(2) {
-            if pair[0].0 <= target && target <= pair[1].0 {
-                let span = pair[1].0 - pair[0].0;
-                let weight = (target - pair[0].0) / span;
-                return pair[0].1 + weight * (pair[1].1 - pair[0].1);
-            }
-        }
-        f64::NAN
+        let pair = line
+            .points
+            .windows(2)
+            .find(|pair| pair[0].0 <= target && target <= pair[1].0)
+            .expect("the curve covers the offset");
+        let weight = (target - pair[0].0) / (pair[1].0 - pair[0].0);
+        pair[0].1 + weight * (pair[1].1 - pair[0].1)
     }
 
     /// An arc crossing the antimeridian splits into drawable segments, and

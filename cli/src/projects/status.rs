@@ -183,9 +183,9 @@ pub(super) async fn read(host: Option<&str>, project: Option<&str>) -> Result<se
         Some("closed" | "archived")
     ) && value["repository_remotes"]["origin"].is_string()
     {
-        if let Ok(remotes) = serde_json::from_value(value["repository_remotes"].clone()) {
-            value["repository_archive"] = super::archive::status(&base, project, remotes).await;
-        }
+        let remotes = serde_json::from_value(value["repository_remotes"].clone())
+            .expect("invariant: remotes whose origin is a string parse");
+        value["repository_archive"] = super::archive::status(&base, project, remotes).await;
     }
     Ok(value)
 }
@@ -751,6 +751,8 @@ mod ownership_tests {
         let value = read(Some(&host), Some("acme")).await.unwrap();
         let archive = value["repository_archive"]["error"].as_str().unwrap();
         assert!(archive.contains("differs from the Project"), "{archive}");
+        let printed = run(Some(&host), Some("acme"), false, false, false).await;
+        assert_eq!(printed, ExitCode::SUCCESS);
 
         answer(
             &server,
@@ -912,7 +914,7 @@ mod ownership_tests {
                     ],
                     "envelopeDocuments": [{"name": "Engagement.pdf"}, {"documentId": "certificate"}],
                 },
-            }],
+            }, {"envelope": {"envelopeId": "e-2", "status": "voided"}}],
             "workspace": {"clone": "present", "skills": 3},
             "missing": ["retainer", 7],
         });
@@ -934,6 +936,7 @@ mod ownership_tests {
             "  \"doc-1\" (visibility: client)",
             "  \"doc-2\" (visibility: unknown)",
             "DocuSign envelope e-1: completed (Notation n-1)",
+            "DocuSign envelope e-2: voided",
             "  Sam Sample: completed (2030-01-02T00:00:00Z)",
             "  unknown: sent",
             "  sent: 2030-01-01T00:00:00Z",

@@ -129,10 +129,7 @@ mod tests {
             "/contact",
             "/llms.txt",
         ] {
-            let page = pages
-                .iter()
-                .find(|row| row["path"] == path)
-                .unwrap_or_else(|| panic!("missing {path}"));
+            let page = pages.iter().find(|row| row["path"] == path).expect(path);
             let url = page["url"].as_str().unwrap();
             assert!(url.starts_with("https://"));
             assert!(url.ends_with(path) || (path == "/" && url.ends_with("neonlaw.com")));

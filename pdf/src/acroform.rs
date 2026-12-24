@@ -1105,17 +1105,10 @@ struct TextDraw {
 struct StampDraw {
     page: ObjectId,
     rect: [f32; 4],
-    /// The `/AP /N /<state>` Form XObject: an existing indirect object we
-    /// can reference directly, or an inline stream we must add first.
-    ap: ApSource,
+    /// The `/AP /N /<state>` Form XObject; a PDF stream is always indirect.
+    ap: ObjectId,
     bbox: [f32; 4],
     matrix: [f32; 6],
-}
-
-/// The source of a widget's on-state appearance stream.
-enum ApSource {
-    Existing(ObjectId),
-    Inline(Stream),
 }
 
 /// Flatten a filled AcroForm to static page content: every filled field's
@@ -1305,10 +1298,6 @@ fn paint_overlays(
         }
         let mut xobjects: Vec<(Vec<u8>, ObjectId)> = Vec::new();
         for s in page_stamps {
-            let ap_id = match s.ap {
-                ApSource::Existing(id) => id,
-                ApSource::Inline(stream) => doc.add_object(Object::Stream(stream)),
-            };
             let name = loop {
                 let name = format!("NavFlatX{xobj_counter}").into_bytes();
                 xobj_counter += 1;
@@ -1317,7 +1306,7 @@ fn paint_overlays(
                 }
             };
             ops.extend(stamp_ops(s.rect, s.bbox, s.matrix, &name));
-            xobjects.push((name, ap_id));
+            xobjects.push((name, s.ap));
         }
 
         if let Some(fid) = font_id.filter(|_| !page_texts.is_empty()) {
@@ -1489,21 +1478,14 @@ fn appearance_stream(
     doc: &Document,
     widget: &Dictionary,
     state: &[u8],
-) -> Option<(ApSource, [f32; 4], [f32; 6])> {
+) -> Option<(ObjectId, [f32; 4], [f32; 6])> {
     let ap = resolve_dict(doc, widget.get(b"AP").ok())?;
     let n = resolve_dict(doc, ap.get(b"N").ok())?;
-    let entry = n.get(state).ok()?;
-    let (source, dict) = match entry {
-        Object::Reference(id) => {
-            let stream = doc.get_object(*id).and_then(Object::as_stream).ok()?;
-            (ApSource::Existing(*id), &stream.dict)
-        }
-        Object::Stream(stream) => (ApSource::Inline(stream.clone()), &stream.dict),
-        _ => return None,
-    };
+    let id = n.get(state).and_then(Object::as_reference).ok()?;
+    let dict = &doc.get_object(id).and_then(Object::as_stream).ok()?.dict;
     let bbox = four_floats(dict.get(b"BBox").ok())?;
     let matrix = six_floats(dict.get(b"Matrix").ok()).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-    Some((source, bbox, matrix))
+    Some((id, bbox, matrix))
 }
 
 /// Read an array of at least six numbers as a `[f32; 6]` matrix.
@@ -4556,5 +4538,59 @@ mod tests {
             .and_then(Object::as_dict)
             .unwrap()
             .has(b"Own"));
+    }
+
+    #[test]
+    fn reauthoring_helpers_leave_a_malformed_form_as_it_is() {
+        let mut doc = Document::with_version("1.7");
+        let absent = (99, 0);
+        // A field whose parent lists no kids stays where it is.
+        let parent = doc.add_object(dictionary! { "T" => Object::string_literal("group") });
+        let child = doc.add_object(dictionary! { "Parent" => parent });
+        // A checkbox without appearances has no on-state to rename.
+        let mut bare = dictionary! { "FT" => "Btn" };
+        let before = doc.objects.clone();
+        super::remove_from_fields_array(&mut doc, absent, &[child]);
+        super::detach_field_groups(&mut doc, absent, &[child]);
+        super::rename_appearance_state(&mut bare, "Yes", "On");
+        assert_eq!(doc.objects, before);
+        assert_eq!(bare, dictionary! { "FT" => "Btn" });
+    }
+
+    #[test]
+    fn a_page_whose_inherited_resources_dangle_still_gets_its_own() {
+        let mut doc = Document::with_version("1.7");
+        let tree = doc.add_object(dictionary! { "Resources" => Object::Reference((99, 0)) });
+        let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => tree });
+        let own = super::ensure_own_resources(&mut doc, page).unwrap();
+        assert!(doc.get_dictionary(own).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_text_array_operator_without_an_array_shows_nothing() {
+        let mut doc = Document::with_version("1.7");
+        let contents = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT (skipped) TJ [(Al) -20 (pha)] TJ (Beta) Tj ET".to_vec(),
+        ));
+        let tree = doc.new_object_id();
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => tree,
+            "Contents" => contents,
+        });
+        doc.objects.insert(
+            tree,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        assert_eq!(super::page_text(&bytes).unwrap(), "Alpha Beta ");
     }
 }

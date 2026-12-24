@@ -438,12 +438,16 @@ async fn raw_canonical_schema_accepts_origin_attestation_without_a_sqlx_ledger()
 }
 
 fn future_schema(gated: bool) -> sqlx::migrate::Migrator {
-    let mut migrations = embedded_migrator().iter().cloned().collect::<Vec<_>>();
-    let sql = if gated {
+    schema_after(if gated {
         "SELECT pg_advisory_xact_lock(617250019); CREATE TABLE native_origin_upgrade_probe(id UUID PRIMARY KEY);"
     } else {
         "CREATE TABLE native_origin_upgrade_probe(id UUID PRIMARY KEY);"
-    };
+    })
+}
+
+/// This release's migrations followed by one more that runs `sql`.
+fn schema_after(sql: &str) -> sqlx::migrate::Migrator {
+    let mut migrations = embedded_migrator().iter().cloned().collect::<Vec<_>>();
     migrations.push(sqlx::migrate::Migration::new(
         migrations
             .iter()
@@ -453,7 +457,7 @@ fn future_schema(gated: bool) -> sqlx::migrate::Migrator {
             .expect("bounded future fixture version"),
         "synthetic native upgrade".into(),
         sqlx::migrate::MigrationType::Simple,
-        AssertSqlSafe(sql).into_sql_str(),
+        AssertSqlSafe(sql.to_owned()).into_sql_str(),
         false,
     ));
     sqlx::migrate::Migrator::with_migrations(migrations)
@@ -751,6 +755,18 @@ async fn missing_invalid_and_unavailable_ownership_refuse_startup() {
             .await
             .is_err()
     );
+    // An origin naming another tier's database conflicts; only an unreadable one is a storage failure.
+    sqlx::raw_sql(
+        "ALTER TABLE database_origin DISABLE TRIGGER USER; \
+         UPDATE database_origin SET database_name='synthetic-elsewhere'",
+    )
+    .execute(active.postgres().pool())
+    .await
+    .unwrap();
+    assert!(matches!(
+        crate::durable_object_handover::verify_runtime_ownership(active.postgres()).await,
+        Err(crate::durable_object_handover::HandoverError::Conflict)
+    ));
     active.postgres().pool().close().await;
     assert!(
         crate::durable_object_handover::verify_runtime_ownership(active.postgres())
@@ -1350,6 +1366,195 @@ async fn an_upgrade_record_that_forks_or_hangs_loose_is_refused() {
                 .unwrap();
         }
         assert!(upgrade::chain(&pg, &current, &target).await.unwrap().pending.is_none());
+        sqlx::query(
+            "INSERT INTO database_origin_upgrade(upgrade_operation,creation_operation,predecessor_operation, \
+             from_schema_contract,to_schema_contract,authority_contract) \
+             SELECT gen_random_uuid(),$1,gen_random_uuid(),$2,$3,$4 FROM generate_series(1,1025)",
+        )
+        .bind(current.operation)
+        .bind(serde_json::json!([]))
+        .bind(serde_json::json!([[1, "synthetic"]]))
+        .bind(&authority)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let endless = upgrade::chain(&pg, &current, &target).await.map(drop);
+        assert!(matches!(endless, Err(OriginError::Upgrade)));
     })
     .await;
+}
+
+/// A migration that rewrites the provenance it runs under never completes its own upgrade.
+#[tokio::test]
+async fn an_upgrade_that_rewrites_its_own_provenance_is_refused() {
+    let unlock = "ALTER TABLE database_origin DISABLE TRIGGER USER; \
+                  ALTER TABLE database_origin_upgrade DISABLE TRIGGER USER;";
+    let cases = [
+        (
+            "UPDATE database_origin SET tier_id=gen_random_uuid()",
+            "Identity",
+        ),
+        ("DELETE FROM database_origin_upgrade", "Upgrade"),
+        (
+            "CREATE FUNCTION synthetic_keep() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RETURN NULL; END $$; \
+             CREATE TRIGGER synthetic_keep BEFORE UPDATE ON database_origin_upgrade \
+             FOR EACH ROW EXECUTE FUNCTION synthetic_keep()",
+            "Upgrade",
+        ),
+    ];
+    for (change, expected) in cases {
+        crate::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let current = origin(&pg).await.unwrap().unwrap();
+            let runner = schema_after(&format!("{unlock} {change}"));
+            let upgraded = upgrade::upgrade_with(
+                &pg,
+                current.operation,
+                &current.tier,
+                Uuid::new_v4(),
+                &runner,
+            );
+            assert_eq!(format!("{:?}", upgraded.await.unwrap_err()), expected);
+            assert!(admits(&pg).await.is_err());
+        })
+        .await;
+    }
+}
+
+/// A database whose marker names another creation is not this Origin.
+#[tokio::test]
+async fn an_origin_refuses_the_marker_of_another_creation() {
+    crate::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        origin(&pg).await.unwrap().unwrap();
+        let (name, _, _) = identity(&pg).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "COMMENT ON DATABASE \"{name}\" IS '{}'",
+            marker(Uuid::new_v4())
+        )))
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert!(matches!(origin(&pg).await, Err(OriginError::Authority)));
+    })
+    .await;
+}
+
+/// An interrupted upgrade resumes only over the schema it recorded.
+#[tokio::test]
+async fn an_interrupted_upgrade_refuses_a_schema_it_did_not_record() {
+    crate::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let current = origin(&pg).await.unwrap().unwrap();
+        let operation = Uuid::new_v4();
+        let runner = schema_after("SELECT 1/0");
+        let run = async || {
+            wait_upgrade_lease_released(&pg).await;
+            upgrade::upgrade_with(&pg, current.operation, &current.tier, operation, &runner).await
+        };
+        assert!(matches!(run().await, Err(OriginError::Migration)));
+        assert!(matches!(run().await, Err(OriginError::Migration)));
+        sqlx::query(
+            "UPDATE _sqlx_migrations SET checksum='\\x00' \
+             WHERE version=(SELECT max(version) FROM _sqlx_migrations)",
+        )
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert!(matches!(run().await, Err(OriginError::Authority)));
+    })
+    .await;
+}
+
+/// A database whose origin is doubled or absent has no provenance to admit.
+#[tokio::test]
+async fn a_doubled_or_absent_origin_is_never_admitted() {
+    crate::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        sqlx::raw_sql(
+            "ALTER TABLE database_origin DISABLE TRIGGER USER; \
+             DO $$ DECLARE c text; BEGIN \
+             FOR c IN SELECT conname FROM pg_constraint \
+             WHERE conrelid='database_origin'::regclass AND contype<>'n' LOOP \
+             EXECUTE format('ALTER TABLE database_origin DROP CONSTRAINT IF EXISTS %I CASCADE',c); \
+             END LOOP; END $$; \
+             INSERT INTO database_origin SELECT * FROM database_origin",
+        )
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert!(matches!(admits(&pg).await, Err(OriginError::Authority)));
+        sqlx::raw_sql("DELETE FROM database_origin")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        assert!(!admits(&pg).await.unwrap());
+        let native = NativeDatabase {
+            postgres: pg.clone(),
+            operation: Uuid::new_v4(),
+            tier: tier(),
+        };
+        let upgrading = fixture_upgrade::pending(&native).await;
+        assert!(matches!(upgrading, Err(OriginError::Authority)));
+    })
+    .await;
+}
+
+/// A database renamed or restamped after its creation never receives an origin.
+#[tokio::test]
+async fn a_restamped_database_never_receives_an_origin() {
+    let options = options();
+    let operation = Uuid::new_v4();
+    let created = create(options.clone(), operation, tier()).await.unwrap();
+    let pg = created.postgres.clone();
+    let name = database_name(operation).unwrap();
+    sqlx::query(AssertSqlSafe(format!(
+        "COMMENT ON DATABASE \"{name}\" IS 'synthetic restamp'"
+    )))
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    let refused = created.initialize().await.map(drop);
+    let origins: i64 = sqlx::query_scalar("SELECT count(*) FROM database_origin")
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+    cleanup(options, pg, operation).await;
+    assert!(matches!(refused, Err(OriginError::Identity)));
+    assert_eq!(origins, 0);
+}
+
+/// The transport fixture stops after its migration commits, and completes only the operation it began.
+#[tokio::test]
+async fn the_upgrade_fixture_stops_before_completion_and_reports_a_runner_that_ends_early() {
+    let options = options();
+    let operation = Uuid::new_v4();
+    let created = create(options.clone(), operation, tier()).await.unwrap();
+    let native = created.initialize().await.unwrap();
+    let pg = native.postgres().clone();
+    let mut other = pg.pool().acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock((1869769063::bigint << 32) | 1768846704)")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let busy = fixture_upgrade::pending(&native).await;
+    assert!(matches!(busy, Err(OriginError::Upgrade)));
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    drop(other);
+    wait_upgrade_lease_released(&pg).await;
+    let begun = fixture_upgrade::pending(&native).await.unwrap();
+    assert!(matches!(admits(&pg).await, Err(OriginError::Upgrade)));
+    fixture_upgrade::complete(&native, begun).await.unwrap();
+    let receipts: (i64, i64) =
+        sqlx::query_as("SELECT count(*),count(completed_at) FROM database_origin_upgrade")
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+    assert_eq!(receipts, (1, 1));
+    drop(native);
+    cleanup(options, pg, operation).await;
 }

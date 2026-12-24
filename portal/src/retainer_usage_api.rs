@@ -110,6 +110,16 @@ pub(crate) fn report(
         .collect()
 }
 
+/// The retainer revisions among a Firm Library's clauses.
+fn retainer_revisions(
+    clauses: Vec<rules::clauses::LibraryClause>,
+) -> Vec<rules::retainers::Revision> {
+    clauses
+        .into_iter()
+        .filter_map(|clause| clause.retainer.map(|revision| *revision))
+        .collect()
+}
+
 pub(super) async fn retainer_usage(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
@@ -132,11 +142,7 @@ pub(super) async fn retainer_usage(
         .collect::<BTreeSet<Uuid>>()
     {
         match store::firm_library::clauses_from_forgejo(db, firm).await {
-            Ok(clauses) => library.extend(
-                clauses
-                    .into_iter()
-                    .filter_map(|clause| clause.retainer.map(|revision| *revision)),
-            ),
+            Ok(clauses) => library.extend(retainer_revisions(clauses)),
             Err(error) => tracing::warn!(%firm, %error, "retainer usage: Firm Library unreadable"),
         }
     }
@@ -411,6 +417,16 @@ sample_divorce_retainer@2:
     }
 
     #[test]
+    fn a_firm_library_answers_its_retainer_revisions_and_no_other_clause() {
+        let mut clauses = rules::retainers::library_clauses(LIBRARY).unwrap();
+        let mut plain = clauses[0].clone();
+        plain.retainer = None;
+        clauses.push(plain);
+        let revisions = super::retainer_revisions(clauses);
+        assert_eq!(revisions, rules::retainers::parse_library(LIBRARY).unwrap());
+    }
+
+    #[test]
     fn a_pin_no_reachable_library_publishes_is_still_reported() {
         let usage = report(&[], vec![pin("sample_divorce_retainer@4", "sample-matter")]);
         assert_eq!(usage[0].source, "sample_divorce_retainer@4");
@@ -529,6 +545,29 @@ sample_divorce_retainer@2:
             .unwrap();
             store::test_support::seed_project_notation(&db, project.id, client.id, None).await;
             assert!(read(session.clone()).await.is_ok());
+
+            // Two letters on one Template read it once, and a Template that is gone pins nothing.
+            let second =
+                store::test_support::seed_project_notation(&db, project.id, client.id, None).await;
+            for template in [
+                "(SELECT template_id FROM notation WHERE id<>'{second}' LIMIT 1)".to_owned(),
+                format!("'{}'", uuid::Uuid::now_v7()),
+            ] {
+                let retarget = format!(
+                    "BEGIN; SET LOCAL session_replication_role=replica; \
+                     UPDATE notation SET template_id={} WHERE id='{second}'; COMMIT",
+                    template.replace("{second}", &second.to_string())
+                );
+                sqlx::raw_sql(sqlx::AssertSqlSafe(retarget))
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                let read = read(session.clone()).await.unwrap();
+                let body = axum::body::to_bytes(read.into_body(), 4096).await.unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["revisions"], serde_json::json!([]));
+                assert_eq!(body["unreadable_templates"], 1);
+            }
             for table in ["notation", "template"] {
                 store::test_support::hide_table(&pg, table).await;
                 let lost = read(session.clone()).await;

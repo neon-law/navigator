@@ -177,12 +177,12 @@ pub fn measure(bytes: &[u8]) -> Result<MeasuredPlacements, PlacementError> {
     let mut duplicates = BTreeSet::new();
     let mut ordinals = BTreeMap::<(String, String), BTreeSet<usize>>::new();
     for token in crate::tokens(bytes, "nlsig-")? {
-        let Some(anchor) = token.text.strip_prefix("nlsig-") else {
-            continue;
-        };
-        let mut parts = anchor.rsplitn(3, '-');
-        let (Some(ordinal), Some(field), Some(role)) = (parts.next(), parts.next(), parts.next())
-        else {
+        let mut parts = token.text.rsplitn(3, '-');
+        let (Some(ordinal), Some(field), Some(role)) = (
+            parts.next(),
+            parts.next(),
+            parts.next().and_then(|role| role.strip_prefix("nlsig-")),
+        ) else {
             continue;
         };
         let Ok(ordinal) = ordinal.parse::<usize>() else {

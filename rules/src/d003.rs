@@ -13,7 +13,7 @@
 //!   required in at least one lens, not in all of them — a client face
 //!   legitimately shows less than the firm's.
 
-use crate::dashboard::{skeleton, Section, UNIVERSAL};
+use crate::dashboard::{Section, UNIVERSAL};
 use crate::pages::{declared_pages, violation};
 use crate::{Rule, SourceFile, Violation};
 
@@ -32,9 +32,6 @@ impl Rule for D003RequiredSection {
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let mut out = Vec::new();
         for page in declared_pages(&file.contents) {
-            let Some(skeleton) = skeleton(page.kind) else {
-                continue;
-            };
             // A missing `lenses:` block is D004's report; without one there
             // is nothing here to check against.
             let Some(lenses) = &page.lenses else {
@@ -66,7 +63,7 @@ impl Rule for D003RequiredSection {
                 .flat_map(|(_, names)| names.iter())
                 .filter_map(|n| Section::parse(n))
                 .collect();
-            for required in skeleton.required {
+            for required in page.skeleton.required {
                 if !declared_anywhere.contains(required) {
                     out.push(violation(
                         Self::CODE,
@@ -150,6 +147,15 @@ mod tests {
     #[test]
     fn a_non_page_kind_is_left_alone() {
         let file = one_page("onboarding", &[("lawyer", "")]);
+        assert!(D003RequiredSection.lint(&file).is_empty());
+    }
+
+    /// `D004` reports the missing block, so this rule stays silent.
+    #[test]
+    fn a_page_without_lenses_is_left_to_the_lens_rule() {
+        let mut file = one_page("authority_library", &[]);
+        file.contents = file.contents.replace("    lenses:\n", "");
+        assert_eq!(crate::pages::declared_pages(&file.contents).len(), 1);
         assert!(D003RequiredSection.lint(&file).is_empty());
     }
 }

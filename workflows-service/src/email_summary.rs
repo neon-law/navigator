@@ -23,7 +23,7 @@ use workflows::{
 
 use crate::workflow_step_error::WorkflowStepError;
 
-const PROVIDER_ATTEMPTS: usize = 3;
+const PROVIDER_ATTEMPTS: u64 = 3;
 const SUMMARY_OUTPUT_MAX_CHARS: usize = 8_000;
 
 /// The provider transport, authenticated with the worker's Workload Identity
@@ -303,8 +303,8 @@ async fn summarize_provider_inner(
     }
     let prompt = build_prompt(&input, &config);
     let request = request_for(&receipt, &config, &project_id, prompt);
-    let mut last_error = None;
-    for attempt in 0..PROVIDER_ATTEMPTS {
+    let mut attempt = 1;
+    let error = loop {
         // Recheck after validation and immediately before each provider
         // dispatch. Approval or Client DRI assignment may have changed since
         // durable workflow admission, or during a retry delay.
@@ -325,28 +325,22 @@ async fn summarize_provider_inner(
             Ok(response) => {
                 return Ok(summary_outcome(response, model));
             }
-            Err(error) if retryable(&error) && attempt + 1 < PROVIDER_ATTEMPTS => {
+            Err(error) if retryable(&error) && attempt < PROVIDER_ATTEMPTS => {
                 telemetry::record_email_stage(
                     &receipt.id.to_string(),
                     telemetry::EmailStage::Summary,
                     telemetry::EmailOutcome::Retry,
                     attempt_started.elapsed(),
                 );
-                last_error = Some(error);
-                tokio::time::sleep(Duration::from_millis(100 * (attempt as u64 + 1))).await;
+                tokio::time::sleep(Duration::from_millis(100 * attempt)).await;
+                attempt += 1;
             }
-            Err(error) => {
-                last_error = Some(error);
-                break;
-            }
+            Err(error) => break error,
         }
-    }
+    };
     Ok(ProviderDelivery::Failed {
         model,
-        status: format!(
-            "provider_error:{}",
-            last_error.map_or_else(|| "unknown".into(), |e| e.to_string())
-        ),
+        status: format!("provider_error:{error}"),
     })
 }
 
@@ -396,13 +390,11 @@ async fn delivery_error(
     receipt_id: uuid::Uuid,
 ) -> Result<String, WorkflowStepError> {
     if matches!(error, SummaryDeliveryError::Slack(_)) {
-        if let Some(delivery) = store::email_deliveries::find(db, receipt_id)
+        let delivery = store::email_deliveries::find(db, receipt_id)
             .await
-            .map_err(WorkflowStepError::retryable)?
-        {
-            if delivery.state == store::email_deliveries::UNKNOWN {
-                return Ok("unknown".to_string());
-            }
+            .map_err(WorkflowStepError::retryable)?;
+        if delivery.is_some_and(|found| found.state == store::email_deliveries::UNKNOWN) {
+            return Ok("unknown".to_string());
         }
         return Err(WorkflowStepError::terminal(error.to_string()));
     }
@@ -488,9 +480,8 @@ fn run_span(receipt_id: uuid::Uuid, invocation_id: impl std::fmt::Display) -> tr
 #[cfg(test)]
 mod tests {
     use super::{request_for, retryable, run_span, summarize_provider, SummaryProviders};
-    use async_trait::async_trait;
     use chrono::Utc;
-    use cloud::{StaticTokenSource, StorageError, StoredObject, VertexError};
+    use cloud::{StaticTokenSource, StorageService as _, VertexError};
     use std::sync::Arc;
     use store::email_receipts::EmailReceipt;
     use uuid::Uuid;
@@ -507,45 +498,14 @@ mod tests {
         );
     }
 
-    #[derive(Clone)]
-    struct MemoryStorage {
-        bytes: Option<Vec<u8>>,
-    }
-
-    #[async_trait]
-    impl cloud::StorageService for MemoryStorage {
-        async fn put(
-            &self,
-            _key: &str,
-            _bytes: &[u8],
-            _content_type: &str,
-        ) -> Result<(), StorageError> {
-            Err(StorageError::Unsupported("test"))
+    /// Storage that holds `bytes` as the receipt's archive, or nothing.
+    async fn archived(bytes: Option<&[u8]>) -> Arc<dyn cloud::StorageService> {
+        let storage = Arc::new(store::test_support::MemoryStorage::default());
+        if let Some(bytes) = bytes {
+            let archived = storage.put("inbound/example.eml", bytes, "message/rfc822");
+            archived.await.unwrap();
         }
-
-        async fn get(&self, key: &str) -> Result<StoredObject, StorageError> {
-            self.bytes
-                .clone()
-                .map(|bytes| StoredObject {
-                    modified: None,
-                    key: key.to_string(),
-                    bytes,
-                    content_type: "message/rfc822".to_string(),
-                })
-                .ok_or_else(|| StorageError::NotFound(key.to_string()))
-        }
-
-        async fn delete(&self, _key: &str) -> Result<(), StorageError> {
-            Err(StorageError::Unsupported("test"))
-        }
-
-        async fn signed_url(
-            &self,
-            _key: &str,
-            _expires_in: std::time::Duration,
-        ) -> Result<String, StorageError> {
-            Err(StorageError::Unsupported("test"))
-        }
+        storage
     }
 
     fn receipt(raw_digest: &str) -> EmailReceipt {
@@ -707,20 +667,17 @@ mod tests {
     async fn the_sender_gate_fails_closed_without_an_approved_identity() {
         use super::{check_sender, SenderGate};
         use crate::workflow_step_error::WorkflowStepError;
-        use cloud::StorageService;
         store::test_support::with_postgres(async {
             let db = store::application_store::ApplicationStore::uninitialized();
             let project = Some(Uuid::now_v7());
-            let gate = |bytes: Option<&[u8]>, receipt: EmailReceipt, project: Option<Uuid>| {
-                let db = db.clone();
-                let storage: Arc<dyn StorageService> = Arc::new(MemoryStorage {
-                    bytes: bytes.map(<[u8]>::to_vec),
-                });
-                async move { check_sender(storage, &db, &receipt, project).await }
-            };
-            let reason = |gate: Result<SenderGate, WorkflowStepError>| match gate.unwrap() {
-                SenderGate::Unknown { reason } => reason,
-                SenderGate::Known => panic!("no sender identity is approved"),
+            let gate =
+                |bytes: Option<&'static [u8]>, receipt: EmailReceipt, project: Option<Uuid>| {
+                    let db = db.clone();
+                    async move { check_sender(archived(bytes).await, &db, &receipt, project).await }
+                };
+            let reason = |gate: Result<SenderGate, WorkflowStepError>| {
+                let gate = serde_json::to_value(gate.unwrap()).unwrap();
+                gate["Unknown"]["reason"].as_str().unwrap().to_owned()
             };
             let digest = "a".repeat(64);
             assert_eq!(
@@ -754,9 +711,7 @@ mod tests {
                 reason(gate(Some(text), receipt(&digest), project).await),
                 "phone identity is not approved for this provider account"
             );
-            let storage: Arc<dyn StorageService> = Arc::new(MemoryStorage {
-                bytes: Some(ARCHIVE.to_vec()),
-            });
+            let storage = archived(Some(ARCHIVE)).await;
             let db = &db;
             let person = store::persons::NewPerson {
                 name: "Aquarius Lumen".into(),
@@ -791,7 +746,7 @@ mod tests {
     async fn missing_provider_configuration_is_a_bounded_failure() {
         let digest = "a".repeat(64);
         let result = summarize_provider(
-            Arc::new(MemoryStorage { bytes: None }),
+            archived(None).await,
             None,
             SummaryProvider::Gemini,
             receipt(&digest),
@@ -811,9 +766,7 @@ mod tests {
         let digest = "a".repeat(64);
         let server = MockServer::start().await;
         let result = summarize_provider(
-            Arc::new(MemoryStorage {
-                bytes: Some(b"not a MIME message".to_vec()),
-            }),
+            archived(Some(b"not a MIME message")).await,
             Some(providers(&server.uri())),
             SummaryProvider::Gemini,
             receipt(&digest),
@@ -838,9 +791,7 @@ mod tests {
         let different = "b".repeat(64);
         let server = MockServer::start().await;
         let result = summarize_provider(
-            Arc::new(MemoryStorage {
-                bytes: Some(archive.to_vec()),
-            }),
+            archived(Some(archive)).await,
             Some(providers(&server.uri())),
             SummaryProvider::Gemini,
             receipt(&different),
@@ -872,9 +823,7 @@ mod tests {
             .mount(&server)
             .await;
         let result = summarize_provider(
-            Arc::new(MemoryStorage {
-                bytes: Some(archive.to_vec()),
-            }),
+            archived(Some(archive)).await,
             Some(providers(&server.uri())),
             SummaryProvider::Gemini,
             receipt(&digest),
@@ -901,7 +850,7 @@ mod tests {
             .await;
 
         let result = summarize_provider(
-            Arc::new(MemoryStorage { bytes: None }),
+            archived(None).await,
             Some(providers(&server.uri())),
             SummaryProvider::Gemini,
             receipt(&digest),
@@ -930,9 +879,7 @@ mod tests {
             .await;
 
         let result = summarize_provider(
-            Arc::new(MemoryStorage {
-                bytes: Some(archive.to_vec()),
-            }),
+            archived(Some(archive)).await,
             Some(providers(&server.uri())),
             SummaryProvider::Gemini,
             receipt(&digest),
@@ -971,9 +918,7 @@ mod tests {
             .await;
 
         let result = summarize_provider(
-            Arc::new(MemoryStorage {
-                bytes: Some(archive.to_vec()),
-            }),
+            archived(Some(archive)).await,
             Some(providers(&server.uri())),
             SummaryProvider::Gemini,
             receipt(&digest),
@@ -1007,9 +952,7 @@ mod tests {
             .await;
 
         let result = summarize_provider(
-            Arc::new(MemoryStorage {
-                bytes: Some(archive.to_vec()),
-            }),
+            archived(Some(archive)).await,
             Some(providers(&server.uri())),
             SummaryProvider::Gemini,
             receipt(&digest),
@@ -1041,9 +984,7 @@ mod tests {
             .await;
 
         let result = summarize_provider(
-            Arc::new(MemoryStorage {
-                bytes: Some(archive.to_vec()),
-            }),
+            archived(Some(archive)).await,
             Some(providers(&server.uri())),
             SummaryProvider::Gemini,
             receipt(&digest),
@@ -1074,9 +1015,7 @@ mod tests {
             .await;
 
         let result = summarize_provider(
-            Arc::new(MemoryStorage {
-                bytes: Some(archive.to_vec()),
-            }),
+            archived(Some(archive)).await,
             Some(providers(&server.uri())),
             SummaryProvider::Gemini,
             receipt(&digest),
@@ -1108,9 +1047,7 @@ mod tests {
         {
             let provider = SummaryProvider::Gemini;
             let result = summarize_provider(
-                Arc::new(MemoryStorage {
-                    bytes: Some(ARCHIVE.to_vec()),
-                }),
+                archived(Some(ARCHIVE)).await,
                 Some(providers(&server.uri())),
                 provider,
                 receipt(&digest),
@@ -1140,9 +1077,7 @@ mod tests {
         {
             let provider = SummaryProvider::Gemini;
             let result = summarize_provider(
-                Arc::new(MemoryStorage {
-                    bytes: Some(tampered.clone()),
-                }),
+                archived(Some(&tampered)).await,
                 Some(providers(&server.uri())),
                 provider,
                 receipt(&digest),
@@ -1179,9 +1114,7 @@ mod tests {
             .content_digest;
         for receipt in [other_deployment, other_mailbox, raw_only] {
             let result = summarize_provider(
-                Arc::new(MemoryStorage {
-                    bytes: Some(ARCHIVE.to_vec()),
-                }),
+                archived(Some(ARCHIVE)).await,
                 Some(providers(&server.uri())),
                 SummaryProvider::Gemini,
                 receipt.clone(),
@@ -1203,9 +1136,7 @@ mod tests {
             let server = MockServer::start().await;
             let digest = intake_digest(ARCHIVE);
             let result = super::summarize_provider_authorized(
-                Arc::new(MemoryStorage {
-                    bytes: Some(ARCHIVE.to_vec()),
-                }),
+                archived(Some(ARCHIVE)).await,
                 store::application_store::ApplicationStore::uninitialized(),
                 Some(providers(&server.uri())),
                 SummaryProvider::Gemini,

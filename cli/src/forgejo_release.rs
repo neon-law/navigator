@@ -213,9 +213,8 @@ mod tests {
         let source = include_str!("forgejo_release.rs");
         let run = &source[source.find("pub fn run(").unwrap()..];
         let run = &run[..run.find("\n}\n").unwrap()];
-        for line in run.lines().filter(|line| line.contains("println!")) {
-            assert!(!line.contains("{version}"), "{line}");
-        }
+        let echoes = |line: &str| line.contains("println!") && line.contains("{version}");
+        assert!(!run.lines().any(echoes), "{run}");
     }
 
     /// With no `--host`, a release the operator cannot read is published

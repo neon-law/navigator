@@ -590,18 +590,20 @@ mod tests {
         );
         std::fs::write(grant.join("token"), &token).unwrap();
         let directory = mount.path().to_str().unwrap().to_owned();
-        let lookup = |name: &str| match name {
-            NAVIGATOR_FORGEJO_ROOT_URL_ENV => Some(root.to_owned()),
-            NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN_ENV => Some("navigator-key-sync".to_owned()),
-            FORGEJO_IDENTITY_DIR => Some(directory.clone()),
-            _ => None,
-        };
-        let client = ForgejoUserKeys::from_lookup(lookup).await.unwrap().unwrap();
+        let lookup = crate::test_http::lookup(&[
+            (NAVIGATOR_FORGEJO_ROOT_URL_ENV, root),
+            (NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN_ENV, "navigator-key-sync"),
+            (FORGEJO_IDENTITY_DIR, directory.as_str()),
+        ]);
+        let client = ForgejoUserKeys::from_lookup(&lookup)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(client.login, "navigator-key-sync");
 
         std::fs::remove_file(grant.join("token")).unwrap();
         assert!(matches!(
-            ForgejoUserKeys::from_lookup(lookup).await,
+            ForgejoUserKeys::from_lookup(&lookup).await,
             Err(KeySyncError::InvalidConfig(FORGEJO_IDENTITY_DIR))
         ));
     }

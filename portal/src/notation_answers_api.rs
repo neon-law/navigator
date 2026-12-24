@@ -81,25 +81,21 @@ async fn append_notation_answers(
         .iter()
         .map(|(id, question)| (*id, question.code.clone()))
         .collect();
-    let route_questions: BTreeMap<_, _> =
+    let route_questions =
         match questionnaire_questions_for_review(db, &state.storage, notation.id, &answers, &codes)
             .await
         {
-            Ok(questions) => questions
-                .into_iter()
-                .map(|question| (question.code, question.prompt))
-                .collect(),
-            Err(
-                NotationSessionError::QuestionnaireAuthorityMissing
-                | NotationSessionError::TemplateBody(
-                    store::templates::TemplateBodyError::MissingBody(_),
-                ),
-            ) => {
+            Ok(questions) => questions,
+            Err(error) if has_no_routes(&error) => {
                 report.question_routes_unavailable.push(notation.id);
-                BTreeMap::new()
+                Vec::new()
             }
             Err(error) => return Err(db_error(&error)),
         };
+    let route_questions: BTreeMap<_, _> = route_questions
+        .into_iter()
+        .map(|question| (question.code, question.prompt))
+        .collect();
 
     // The transcript is oldest first. Later edits replace the display row for that question.
     let mut rows = BTreeMap::new();
@@ -124,19 +120,36 @@ async fn append_notation_answers(
             },
         );
     }
-    for (code, prompt) in route_questions {
-        rows.entry(code.clone()).or_insert_with(|| Row {
-            notation_id: notation.id,
-            notation: template.title.clone(),
-            prompt,
-            question_code: code,
-            answer: None,
-            source: None,
-            answered_at: None,
-        });
-    }
+    let unanswered: Vec<_> = route_questions
+        .into_iter()
+        .filter(|(code, _)| !rows.contains_key(code))
+        .map(|(code, prompt)| {
+            let row = Row {
+                notation_id: notation.id,
+                notation: template.title.clone(),
+                prompt,
+                question_code: code.clone(),
+                answer: None,
+                source: None,
+                answered_at: None,
+            };
+            (code, row)
+        })
+        .collect();
+    rows.extend(unanswered);
     report.rows.extend(rows.into_values());
     Ok(())
+}
+
+/// The Template has no questionnaire to read, so only its saved answers are listed.
+fn has_no_routes(error: &NotationSessionError) -> bool {
+    matches!(
+        error,
+        NotationSessionError::QuestionnaireAuthorityMissing
+            | NotationSessionError::TemplateBody(store::templates::TemplateBodyError::MissingBody(
+                _
+            ))
+    )
 }
 
 #[cfg(test)]
@@ -197,6 +210,16 @@ mod tests {
             })
             .await;
             assert_eq!(unreported, [""; 0]);
+
+            // An answer to a Question that is gone fails the report instead of leaving it out.
+            sqlx::raw_sql(
+                "BEGIN; SET LOCAL session_replication_role=replica;
+                 UPDATE answer SET question_id=gen_random_uuid(); COMMIT",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert!(matches!(read(state).await, Err(ApiError::Db(_))));
         })
         .await;
     }

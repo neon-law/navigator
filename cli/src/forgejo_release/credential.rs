@@ -215,6 +215,30 @@ fn read_git_credential(
         .with_context(missing)
 }
 
+/// Reap `child` after its group was signalled, and say why the read ended. A
+/// group that could not be signalled leaves a helper running, which the error
+/// names.
+fn reap(
+    mut child: std::process::Child,
+    killed: Result<(), rustix::io::Errno>,
+    read_error: anyhow::Error,
+) -> anyhow::Error {
+    let left = killed
+        .err()
+        .filter(|error| *error != rustix::io::Errno::SRCH);
+    // Waiting on a child that could not be stopped would hang.
+    let reaped = (left.is_none() || child.kill().is_ok()).then(|| child.wait());
+    if let Some(Err(error)) = reaped {
+        return anyhow::Error::from(error).context("reap git credential fill");
+    }
+    match left {
+        Some(error) => {
+            read_error.context(format!("stop git credential helper process group: {error}"))
+        }
+        None => read_error,
+    }
+}
+
 fn fill_git_credential(mut command: Command, input: &[u8], timeout: Duration) -> Result<Vec<u8>> {
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
     use rustix::io::Errno;
@@ -242,11 +266,11 @@ fn fill_git_credential(mut command: Command, input: &[u8], timeout: Duration) ->
         loop {
             let duration = Timespec::try_from(remaining()?)?;
             let mut descriptors = [PollFd::new(&stdout, PollFlags::IN)];
-            match poll(&mut descriptors, Some(&duration)) {
-                Ok(0) | Err(Errno::INTR) => continue,
-                Ok(_) => {}
-                Err(error) => return Err(error.into()),
+            let ready = poll(&mut descriptors, Some(&duration));
+            if matches!(ready, Ok(0) | Err(Errno::INTR)) {
+                continue;
             }
+            ready?;
 
             let read = stdout.read(&mut buffer)?;
             if read == 0 {
@@ -269,19 +293,8 @@ fn fill_git_credential(mut command: Command, input: &[u8], timeout: Duration) ->
         Err(read_error) => {
             // Keep Git unreaped until we signal its group, so the group ID
             // cannot be reused while we're stopping the helper.
-            match kill_process_group(Pid::from_child(&child), Signal::KILL) {
-                Ok(()) | Err(Errno::SRCH) => {
-                    child.wait().context("reap git credential fill")?;
-                }
-                Err(error) => {
-                    if child.kill().is_ok() {
-                        child.wait().context("reap git credential fill")?;
-                    }
-                    return Err(read_error
-                        .context(format!("stop git credential helper process group: {error}")));
-                }
-            }
-            return Err(read_error);
+            let killed = kill_process_group(Pid::from_child(&child), Signal::KILL);
+            return Err(reap(child, killed, read_error));
         }
     };
     ensure!(status.success(), "git credential fill failed");
@@ -364,14 +377,45 @@ mod tests {
             // An orphan can briefly appear as a zombie while its new parent reaps it.
             state.trim().is_empty() || state.trim_start().starts_with('Z')
         };
-        let reaping_started = Instant::now();
-        while !pids.lines().all(stopped) {
-            assert!(
-                reaping_started.elapsed() < Duration::from_secs(2),
-                "credential helper or its child is still running"
-            );
+        let reaped = (0..200).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
-        }
+            pids.lines().all(stopped)
+        });
+        assert!(reaped, "credential helper or its child is still running");
+    }
+
+    /// A group the system will not signal is named, and Git itself still ends.
+    #[test]
+    fn a_helper_group_that_cannot_be_signalled_is_reported() {
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let started = Instant::now();
+        let refused = Err(rustix::io::Errno::PERM);
+        let error = reap(child, refused, anyhow::anyhow!("timed out"));
+        assert!(error.to_string().starts_with("stop git credential helper"));
+        assert_eq!(error.root_cause().to_string(), "timed out");
+        assert!(started.elapsed() < Duration::from_secs(20));
+
+        // A child something else already waited for has no status left to read.
+        let child = Command::new("true").spawn().unwrap();
+        let pid = rustix::process::Pid::from_child(&child);
+        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty()).unwrap();
+        let error = reap(child, Ok(()), anyhow::anyhow!("timed out"));
+        assert_eq!(error.to_string(), "reap git credential fill");
+    }
+
+    /// Git that ends before it reads the whole credential is an error.
+    #[test]
+    fn a_credential_git_stops_reading_is_not_approved() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::media_transcribe::tests::fake_tool(dir.path(), "git", "exit 0");
+        let env = [("PATH", dir.path().to_str().unwrap())];
+        // Larger than any pipe holds, so the write outlives the reader.
+        let password = "x".repeat(4 << 20);
+        let origin = "https://forge.invalid";
+        let approved = approve_git_credential(origin, "synthetic", &password, 1, &env);
+        let error = approved.unwrap_err();
+        let error = error.downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
     }
 
     #[test]

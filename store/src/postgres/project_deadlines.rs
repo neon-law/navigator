@@ -816,6 +816,76 @@ mod tests {
         }).await;
     }
 
+    /// A buffer outside the policy's range stops the booking. A guessed one could hide a conflict.
+    #[tokio::test]
+    async fn an_appearance_is_not_booked_under_an_unreadable_buffer() {
+        crate::test_support::with_required_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (here, firm) = project(&pg).await;
+            let other_firm: Uuid = sqlx::query_scalar(
+                "INSERT INTO firm (name,slug,status) VALUES ('Second Deadline Firm','dl-second','active') RETURNING id",
+            )
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let there: Uuid = sqlx::query_scalar(
+                "INSERT INTO project (code,name,status,entity_id,firm_id)
+                 SELECT 'deadline-second','Second Matter','open',entity_id,$2 FROM project WHERE id=$1 RETURNING id",
+            )
+            .bind(here)
+            .bind(other_firm)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let owner: Uuid = sqlx::query_scalar(
+                "INSERT INTO person (name,email,role) VALUES ('Synthetic Attorney','attorney@example.test','lawyer') RETURNING id",
+            )
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            sqlx::raw_sql(
+                "DO $$ DECLARE c text; BEGIN FOR c IN SELECT conname FROM pg_constraint \
+                 WHERE conrelid='firm_calendar_settings'::regclass AND contype='c' \
+                 LOOP EXECUTE format('ALTER TABLE firm_calendar_settings DROP CONSTRAINT %I', c); END LOOP; END $$",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let details = Hearing {
+                duration_minutes: std::num::NonZeroU32::new(15),
+                ..Default::default()
+            };
+            let value = normalized("2026-12-03T10:00:00-05:00", Some("hearing"), None, Some(details));
+            let mut tx = pg.pool().begin().await.unwrap();
+            super::persist_on(&mut tx, Uuid::now_v7(), there, &stored(&value, Some(owner)), true)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            let start = DateTime::parse_from_rfc3339("2026-12-03T15:00:00-05:00").unwrap();
+            let slot = || super::AppearanceSlot { start, court_hearing: true, details: None };
+            let mut conn = pg.pool().acquire().await.unwrap();
+            super::check_appearance_slot(&mut conn, here, Uuid::now_v7(), Some(owner), slot())
+                .await
+                .unwrap();
+            for unreadable in [other_firm, firm] {
+                sqlx::query(
+                    "INSERT INTO firm_calendar_settings (firm_id,deadline_buffer_minutes) VALUES ($1,1)
+                     ON CONFLICT (firm_id) DO UPDATE SET deadline_buffer_minutes=1",
+                )
+                .bind(unreadable)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                let refused =
+                    super::check_appearance_slot(&mut conn, here, Uuid::now_v7(), Some(owner), slot())
+                        .await
+                        .unwrap_err();
+                assert!(refused.to_string().contains("deadline buffer must be between"), "{refused}");
+            }
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn a_lawyer_cancels_and_reopens_a_trial_day() {
         crate::test_support::with_required_postgres(async {
@@ -966,6 +1036,16 @@ mod tests {
                 .unwrap(),
             prep
         );
+        let mut unprepared = deposition.hearing.clone().unwrap();
+        unprepared.prep = None;
+        let later = "2026-11-09T17:00:00+00:00";
+        let bare = normalized(later, Some("deposition"), Some(15), Some(unprepared));
+        let bare = stored(&bare, Some(owner));
+        persist(&pg, Uuid::now_v7(), project_id, &bare, false, Some(owner))
+            .await
+            .unwrap();
+        let tasks = crate::tasks::list_for_project(&pg, project_id).await;
+        assert_eq!(tasks.unwrap(), prep);
         let prep_dates: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM project_deadlines WHERE project_id=$1 AND source='appearance_preparation'",
         )

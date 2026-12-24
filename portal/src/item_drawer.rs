@@ -389,7 +389,8 @@ async fn task_view(
             format!("{what} · in Google Calendar")
         } else {
             let who = person_name(state, Some(event.actor_person_id)).await;
-            who.map_or_else(|| what.to_string(), |name| format!("{what} · {name}"))
+            let by = who.map(|name| format!(" · {name}")).unwrap_or_default();
+            format!("{what}{by}")
         };
         history.push((stamp(event.occurred_at, zone), what));
     }
@@ -567,14 +568,17 @@ impl EditForm {
 
 /// Back to the page the drawer was opened on, its `?item=` included, so the drawer reopens with the saved item.
 fn back(headers: &HeaderMap) -> Response {
-    let to = headers
+    Redirect::to(&back_path(headers)).into_response()
+}
+
+fn back_path(headers: &HeaderMap) -> String {
+    headers
         .get(header::REFERER)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<axum::http::Uri>().ok())
         .and_then(|uri| uri.path_and_query().map(ToString::to_string))
         .filter(|path| path.starts_with("/app/"))
-        .unwrap_or_else(|| "/app/home".into());
-    Redirect::to(&to).into_response()
+        .unwrap_or_else(|| "/app/home".into())
 }
 
 /// `POST /app/items/{kind}/{id}/edit`: save the title, description and date.
@@ -986,26 +990,18 @@ async fn delete(
         }
     }
     // The drawer closes: back to the page without its `?item=`.
-    let mut response = back(&headers);
-    if let Some(location) = response
-        .headers()
-        .get(header::LOCATION)
-        .and_then(|v| v.to_str().ok())
-    {
-        let mut url = url::Url::parse(&format!("http://x{location}")).map_err(db_error)?;
-        let kept: Vec<(String, String)> = url
-            .query_pairs()
-            .filter(|(k, _)| k != "item")
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        url.query_pairs_mut().clear().extend_pairs(kept);
-        let mut path = url.path().to_string();
-        if let Some(query) = url.query().filter(|q| !q.is_empty()) {
-            path = format!("{path}?{query}");
-        }
-        response = Redirect::to(&path).into_response();
+    let mut url = url::Url::parse(&format!("http://x{}", back_path(&headers))).map_err(db_error)?;
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| k != "item")
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    url.query_pairs_mut().clear().extend_pairs(kept);
+    let mut path = url.path().to_string();
+    if let Some(query) = url.query().filter(|q| !q.is_empty()) {
+        path = format!("{path}?{query}");
     }
-    Ok(response)
+    Ok(Redirect::to(&path).into_response())
 }
 
 #[cfg(test)]
@@ -1331,8 +1327,24 @@ pub(crate) mod drawer_tests {
                 .await
                 .unwrap();
             store::tasks::undo_done(&pg, task.id, actor).await.unwrap();
+            for kind in ["deleted", "blocker_noted"] {
+                sqlx::query(
+                    "INSERT INTO project_task_events
+                     (id, project_task_id, actor_person_id, event_kind, after_state, occurred_at)
+                     VALUES ($1, $2, $3, $4, '{}', now())",
+                )
+                .bind(Uuid::now_v7())
+                .bind(task.id)
+                .bind(actor)
+                .bind(kind)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
             let shown = page(&state, &session, "task", task.id).await;
             for line in [
+                "Deleted · ",
+                "Changed · ",
                 "Started · ",
                 "Marked done · in Google Calendar",
                 "Reopened · ",
@@ -1471,7 +1483,15 @@ pub(crate) mod drawer_tests {
             .await;
             let lawyer = session.person_id.unwrap();
             let state = crate::expense_forms::tests::api_state(db.clone()).await;
-            let new = new_deadline(project.id, ("consult", "hearing"), "2031-03-10T14:00:00Z");
+            let mut new = new_deadline(project.id, ("consult", "hearing"), "2031-03-10T14:00:00Z");
+            let source = store::test_support::seed_body_asset(&db, b"synthetic notice").await;
+            sqlx::query("UPDATE asset SET project_id=$1 WHERE id=$2")
+                .bind(project.id)
+                .bind(source)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            new.source_document_id = Some(source);
             let row = store::project_deadlines::create(&db, &new).await.unwrap();
             let item = ("deadline", row.id);
             let read = || async {
@@ -1504,7 +1524,8 @@ pub(crate) mod drawer_tests {
             let body: &'static str = Box::leak(
                 format!(
                     "title=Edited&date=2031-03-11&time=09:00&duration=45&location=Room+1&owner={lawyer}\
-                     &authority_kind=court_order&authority=Synthetic+order&effort_hours=2"
+                     &authority_kind=court_order&authority=Synthetic+order&effort_hours=2\
+                     &reminders_shown=1&reminder=1440"
                 )
                 .into_boxed_str(),
             );
@@ -1517,13 +1538,27 @@ pub(crate) mod drawer_tests {
                 assert_eq!(saved.effort_minutes, 120);
                 let length = saved.hearing.unwrap().duration_minutes;
                 assert_eq!(length.map(std::num::NonZeroU32::get), Some(45));
+                assert_eq!(
+                    store::reminders::for_deadline(row.id).await.unwrap(),
+                    Some(vec![1_440])
+                );
             }
             sqlx::query("UPDATE project_deadlines SET effort_source=NULL WHERE id=$1")
                 .bind(row.id)
                 .execute(pg.pool())
                 .await
                 .unwrap();
-            assert!(page(&state, &session, "deadline", row.id).await.contains("2 h"));
+            // The court's zone only words the time, so losing it still opens the drawer.
+            let rename = |sql: &'static str| sqlx::query(sql).execute(pg.pool());
+            rename("ALTER TABLE \"case\" RENAME TO hidden_case")
+                .await
+                .unwrap();
+            let shown = page(&state, &session, "deadline", row.id).await;
+            rename("ALTER TABLE hidden_case RENAME TO \"case\"")
+                .await
+                .unwrap();
+            assert!(shown.contains("2 h"));
+            assert!(shown.contains(&format!("/documents/{source}/download")));
 
             // An appearance changed to a filing leaves the hearing calendar.
             let filing = "title=Edited&date=2031-03-12&all_day=1&category=court&owner=";

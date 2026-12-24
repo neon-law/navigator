@@ -65,6 +65,17 @@ pub fn render(calendar: &Calendar<'_>, rows: &[Value]) -> Result<String, String>
     Ok(out.0)
 }
 
+/// The alarm line that fires `minutes` before the event, in its largest unit.
+fn trigger(minutes: i64) -> String {
+    if minutes % 1_440 == 0 {
+        format!("TRIGGER:-P{}D", minutes / 1_440)
+    } else if minutes % 60 == 0 {
+        format!("TRIGGER:-PT{}H", minutes / 60)
+    } else {
+        format!("TRIGGER:-PT{minutes}M")
+    }
+}
+
 struct Event {
     id: String,
     title: String,
@@ -326,13 +337,7 @@ impl Out {
             self.line("BEGIN:VALARM");
             self.line("ACTION:DISPLAY");
             self.line(&format!("DESCRIPTION:{}", escape(&summary)));
-            self.line(&if minutes % 1_440 == 0 {
-                format!("TRIGGER:-P{}D", minutes / 1_440)
-            } else if minutes % 60 == 0 {
-                format!("TRIGGER:-PT{}H", minutes / 60)
-            } else {
-                format!("TRIGGER:-PT{minutes}M")
-            });
+            self.line(&trigger(minutes));
             self.line("END:VALARM");
         }
         self.line("END:VEVENT");
@@ -351,31 +356,32 @@ impl Out {
         // Keep the scheduled appearance intact and publish its busy window separately.
         let policy = event.scheduling_policy;
         let open = event.status == "open";
-        if let Some((from, until)) = policy.appearance(event.due, duration) {
-            self.line("BEGIN:VEVENT");
-            self.line(&format!("UID:{}-buffer@{}", event.id, calendar.host));
-            self.line(&format!("DTSTAMP:{}", event.stamp.format("%Y%m%dT%H%M%SZ")));
-            self.line(&format!("SEQUENCE:{}", event.sequence));
-            self.line(&format!(
-                "DTSTART:{}",
-                from.with_timezone(&Utc).format("%Y%m%dT%H%M%SZ")
-            ));
-            self.line(&format!(
-                "DTEND:{}",
-                until.with_timezone(&Utc).format("%Y%m%dT%H%M%SZ")
-            ));
-            self.line(&format!(
-                "SUMMARY:{}",
-                escape(&format!("{summary} (reserved time)"))
-            ));
-            self.line(if open {
-                "STATUS:CONFIRMED"
-            } else {
-                "STATUS:CANCELLED"
-            });
-            self.line("TRANSP:OPAQUE");
-            self.line("END:VEVENT");
-        }
+        let (from, until) = policy
+            .appearance(event.due, duration)
+            .expect("invariant: the calendar holds an RFC 3339 instant and a one-day buffer");
+        self.line("BEGIN:VEVENT");
+        self.line(&format!("UID:{}-buffer@{}", event.id, calendar.host));
+        self.line(&format!("DTSTAMP:{}", event.stamp.format("%Y%m%dT%H%M%SZ")));
+        self.line(&format!("SEQUENCE:{}", event.sequence));
+        self.line(&format!(
+            "DTSTART:{}",
+            from.with_timezone(&Utc).format("%Y%m%dT%H%M%SZ")
+        ));
+        self.line(&format!(
+            "DTEND:{}",
+            until.with_timezone(&Utc).format("%Y%m%dT%H%M%SZ")
+        ));
+        self.line(&format!(
+            "SUMMARY:{}",
+            escape(&format!("{summary} (reserved time)"))
+        ));
+        self.line(if open {
+            "STATUS:CONFIRMED"
+        } else {
+            "STATUS:CANCELLED"
+        });
+        self.line("TRANSP:OPAQUE");
+        self.line("END:VEVENT");
     }
 }
 
@@ -696,12 +702,14 @@ mod tests {
         )
         .unwrap();
         for minutes in reminders {
-            let trigger = match minutes {
-                day if day % 1_440 == 0 => format!("TRIGGER:-P{}D\r\n", day / 1_440),
-                hour if hour % 60 == 0 => format!("TRIGGER:-PT{}H\r\n", hour / 60),
-                _ => format!("TRIGGER:-PT{minutes}M\r\n"),
-            };
-            assert!(text.contains(&trigger));
+            assert!(text.contains(&format!("{}\r\n", super::trigger(minutes))));
+        }
+        for (minutes, line) in [
+            (2_880, "TRIGGER:-P2D"),
+            (120, "TRIGGER:-PT2H"),
+            (45, "TRIGGER:-PT45M"),
+        ] {
+            assert_eq!(super::trigger(minutes), line);
         }
     }
 }

@@ -1148,9 +1148,23 @@ mod tests {
         provider.shutdown().unwrap();
     }
 
+    fn keys(labels: &[&opentelemetry::KeyValue]) -> std::collections::BTreeSet<String> {
+        labels
+            .iter()
+            .map(|label| label.key.as_str().to_owned())
+            .collect()
+    }
+
+    fn label(labels: &[&opentelemetry::KeyValue], name: &str) -> Option<String> {
+        labels
+            .iter()
+            .find(|label| label.key.as_str() == name)
+            .map(|label| label.value.to_string())
+    }
+
     fn assert_vertex_metrics(exported: &[opentelemetry_sdk::metrics::data::ResourceMetrics]) {
         use opentelemetry_sdk::metrics::data::{
-            AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics,
+            AggregatedMetrics, HistogramDataPoint, MetricData, ResourceMetrics, ScopeMetrics,
         };
         let metric = |name| {
             exported
@@ -1158,40 +1172,37 @@ mod tests {
                 .flat_map(ResourceMetrics::scope_metrics)
                 .flat_map(ScopeMetrics::metrics)
                 .find(|metric| metric.name() == name)
-                .unwrap_or_else(|| panic!("missing metric {name}"))
+                .expect(name)
+        };
+        let integers = |metric: &AggregatedMetrics| match metric {
+            AggregatedMetrics::U64(MetricData::Histogram(points)) => Some(points.clone()),
+            _ => None,
+        };
+        let floats = |metric: &AggregatedMetrics| match metric {
+            AggregatedMetrics::F64(MetricData::Histogram(points)) => Some(points.clone()),
+            _ => None,
         };
         let tokens = metric("gen_ai.client.token.usage");
         assert_eq!(tokens.unit(), "{token}");
-        let AggregatedMetrics::U64(MetricData::Histogram(tokens)) = tokens.data() else {
-            panic!("expected an integer histogram");
-        };
-        let keys = |labels: &[&opentelemetry::KeyValue]| {
-            labels
-                .iter()
-                .map(|label| label.key.as_str().to_owned())
-                .collect::<std::collections::BTreeSet<_>>()
-        };
-        let label = |labels: &[&opentelemetry::KeyValue], name: &str| {
-            labels
-                .iter()
-                .find(|label| label.key.as_str() == name)
-                .map(|label| label.value.to_string())
-        };
+        assert!(floats(tokens.data()).is_none());
+        let tokens = integers(tokens.data()).expect("an integer histogram");
+        let model = |labels: &[&opentelemetry::KeyValue]| label(labels, "gen_ai.request.model");
         let base = [
             "gen_ai.operation.name",
             "gen_ai.provider.name",
             "gen_ai.request.model",
         ];
         let mut usage = std::collections::BTreeMap::new();
-        for point in tokens.data_points() {
+        let reported = |point: &&HistogramDataPoint<u64>| {
+            model(&point.attributes().collect::<Vec<_>>()) == Some(DEFAULT_CLAUDE_CHAT_MODEL.into())
+        };
+        let unreported = tokens.data_points().any(|point| {
+            model(&point.attributes().collect::<Vec<_>>())
+                == Some(DEFAULT_GEMINI_SUMMARY_MODEL.into())
+        });
+        assert!(!unreported, "missing Gemini usage created a point");
+        for point in tokens.data_points().filter(reported) {
             let labels: Vec<_> = point.attributes().collect();
-            match label(&labels, "gen_ai.request.model").as_deref() {
-                Some(DEFAULT_CLAUDE_CHAT_MODEL) => {}
-                Some(DEFAULT_GEMINI_SUMMARY_MODEL) => {
-                    panic!("missing Gemini usage created a point")
-                }
-                _ => continue,
-            }
             assert_eq!(
                 keys(&labels),
                 base.into_iter()
@@ -1214,30 +1225,32 @@ mod tests {
 
         let duration = metric("gen_ai.client.operation.duration");
         assert_eq!(duration.unit(), "s");
-        let AggregatedMetrics::F64(MetricData::Histogram(duration)) = duration.data() else {
-            panic!("expected a duration histogram");
-        };
+        assert!(integers(duration.data()).is_none());
+        let duration = floats(duration.data()).expect("a duration histogram");
         let mut calls = std::collections::BTreeSet::new();
-        for point in duration.data_points() {
-            let labels: Vec<_> = point.attributes().collect();
-            let operation = match label(&labels, "gen_ai.request.model").as_deref() {
-                Some(DEFAULT_CLAUDE_CHAT_MODEL) => "chat",
-                Some(DEFAULT_GEMINI_SUMMARY_MODEL) => "generate_content",
-                _ => continue,
+        for (named, operation) in [
+            (DEFAULT_CLAUDE_CHAT_MODEL, "chat"),
+            (DEFAULT_GEMINI_SUMMARY_MODEL, "generate_content"),
+        ] {
+            let sent = |point: &&HistogramDataPoint<f64>| {
+                model(&point.attributes().collect::<Vec<_>>()).as_deref() == Some(named)
             };
-            assert_eq!(point.count(), 1);
-            let error = label(&labels, "error.type");
-            let expected = base.into_iter().chain(error.iter().map(|_| "error.type"));
-            assert_eq!(keys(&labels), expected.map(str::to_owned).collect());
-            assert_eq!(
-                label(&labels, "gen_ai.provider.name").as_deref(),
-                Some("gcp.vertex_ai")
-            );
-            assert_eq!(
-                label(&labels, "gen_ai.operation.name").as_deref(),
-                Some(operation)
-            );
-            calls.insert((operation, error));
+            for point in duration.data_points().filter(sent) {
+                assert_eq!(point.count(), 1);
+                let labels: Vec<_> = point.attributes().collect();
+                let error = label(&labels, "error.type");
+                let expected = base.into_iter().chain(error.iter().map(|_| "error.type"));
+                assert_eq!(keys(&labels), expected.map(str::to_owned).collect());
+                assert_eq!(
+                    label(&labels, "gen_ai.provider.name").as_deref(),
+                    Some("gcp.vertex_ai")
+                );
+                assert_eq!(
+                    label(&labels, "gen_ai.operation.name").as_deref(),
+                    Some(operation)
+                );
+                calls.insert((operation, error));
+            }
         }
         assert_eq!(
             calls,

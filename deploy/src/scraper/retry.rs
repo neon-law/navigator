@@ -180,96 +180,67 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn success_on_the_first_attempt_never_sleeps() {
+    /// Play `outcomes` in order under a budget of `max_attempts`, retrying only transient errors. Returns the
+    /// result and the delay before each retry in milliseconds.
+    async fn play(
+        max_attempts: u32,
+        outcomes: Vec<Result<u32, String>>,
+    ) -> (Result<u32, (u32, String)>, Vec<u128>) {
         let clock = StubClock::default();
-        let outcome = with_retries(
-            &instant_policy(3),
+        let outcomes = Mutex::new(outcomes.into_iter());
+        let result = with_retries(
+            &instant_policy(max_attempts),
             &clock,
-            |_unit: &()| true,
-            || async { Ok::<_, ()>(7) },
+            |error: &String| error.starts_with("transient"),
+            || async {
+                outcomes
+                    .lock()
+                    .expect("uncontended")
+                    .next()
+                    .expect("one step more")
+            },
         )
         .await;
-        assert_eq!(outcome.expect("first attempt succeeds"), 7);
-        assert!(clock.delays().is_empty());
+        let delays = clock
+            .delays()
+            .iter()
+            .map(std::time::Duration::as_millis)
+            .collect();
+        (
+            result.map_err(|failure| (failure.attempts, failure.last)),
+            delays,
+        )
+    }
+
+    #[tokio::test]
+    async fn success_on_the_first_attempt_never_sleeps() {
+        assert_eq!(play(3, vec![Ok(7)]).await, (Ok(7), vec![]));
     }
 
     #[tokio::test]
     async fn transient_failures_retry_until_success() {
-        let clock = StubClock::default();
-        let attempts = Mutex::new(0u32);
-        let outcome = with_retries(
-            &instant_policy(4),
-            &clock,
-            |error: &String| error.starts_with("transient"),
-            || async {
-                let mut count = attempts.lock().expect("uncontended");
-                *count += 1;
-                if *count < 3 {
-                    Err(transient("notices"))
-                } else {
-                    Ok(*count)
-                }
-            },
-        )
-        .await;
-        assert_eq!(outcome.expect("recovered on attempt 3"), 3);
+        let failed = || Err(transient("notices"));
         assert_eq!(
-            clock.delays(),
-            vec![
-                std::time::Duration::from_millis(250),
-                std::time::Duration::from_millis(500),
-            ]
+            play(4, vec![failed(), failed(), Ok(3)]).await,
+            (Ok(3), vec![250, 500])
         );
     }
 
     #[tokio::test]
     async fn the_budget_exhausts_with_the_last_error() {
-        let clock = StubClock::default();
-        let attempts = Mutex::new(0u32);
-        let outcome = with_retries(
-            &instant_policy(3),
-            &clock,
-            |error: &String| error.starts_with("transient"),
-            || async {
-                let mut count = attempts.lock().expect("uncontended");
-                *count += 1;
-                Err::<(), _>(transient("download"))
-            },
-        )
-        .await;
-        let failure = outcome.expect_err("budget exhausted");
-        assert_eq!(failure.attempts, 3);
-        assert_eq!(failure.last, transient("download"));
+        let steps = ["login", "notices", "download"];
         assert_eq!(
-            clock.delays(),
-            vec![
-                std::time::Duration::from_millis(250),
-                std::time::Duration::from_millis(500),
-            ]
+            play(3, steps.map(|step| Err(transient(step))).to_vec()).await,
+            (Err((3, transient("download"))), vec![250, 500])
         );
     }
 
+    /// A hard-stop error is neither retried nor backed off.
     #[tokio::test]
     async fn a_non_retryable_error_fails_immediately() {
-        let clock = StubClock::default();
-        let attempts = Mutex::new(0u32);
-        let outcome = with_retries(
-            &instant_policy(5),
-            &clock,
-            |error: &String| error.starts_with("transient"),
-            || async {
-                let mut count = attempts.lock().expect("uncontended");
-                *count += 1;
-                Err::<(), _>("structure drift".to_owned())
-            },
-        )
-        .await;
-        let failure = outcome.expect_err("hard stop");
-        assert_eq!(failure.attempts, 1, "no retry for a hard-stop error");
-        assert!(
-            clock.delays().is_empty(),
-            "no backoff for a hard-stop error"
+        assert_eq!(
+            play(5, vec![Err("structure drift".to_owned())]).await,
+            (Err((1, "structure drift".to_owned())), vec![])
         );
     }
 

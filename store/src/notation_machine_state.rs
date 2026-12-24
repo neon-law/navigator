@@ -586,6 +586,12 @@ mod tests {
             .await
             .expect("lane is free again after the timed-out wait");
         after.commit().await.expect("release");
+
+        let unreadable = acquire_lane_with_timeout(&pg, notation, "soon").await;
+        assert!(
+            matches!(unreadable, Err(MachineStateError::Database(_))),
+            "only an expired wait is reported as a busy lane: {unreadable:?}"
+        );
     }
 
     #[tokio::test]

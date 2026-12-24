@@ -615,7 +615,10 @@ mod tests {
             },
         };
         let out = server.did_open(params);
-        assert_eq!(notification(out).0, "textDocument/publishDiagnostics");
+        let (method, _) = notification(out).unwrap();
+        assert_eq!(method, "textDocument/publishDiagnostics");
+        let (id, result) = (serde_json::json!(1), serde_json::Value::Null);
+        assert_eq!(notification(Outgoing::Response { id, result }), None);
     }
 
     #[test]
@@ -627,14 +630,11 @@ mod tests {
                 lsp_types::TextDocumentSyncKind::FULL,
             ))
         ));
-        match caps.code_action_provider {
-            Some(lsp_types::CodeActionProviderCapability::Options(ref o)) => {
-                let kinds = o.code_action_kinds.as_ref().unwrap();
-                assert!(kinds.contains(&lsp_types::CodeActionKind::QUICKFIX));
-                assert!(kinds.contains(&lsp_types::CodeActionKind::SOURCE_FIX_ALL));
-            }
-            _ => panic!("expected code-action options"),
-        }
+        let code_actions = serde_json::to_value(&caps.code_action_provider).unwrap();
+        assert_eq!(
+            code_actions["codeActionKinds"],
+            serde_json::json!(["quickfix", "source.fixAll"])
+        );
         assert!(matches!(
             caps.hover_provider,
             Some(lsp_types::HoverProviderCapability::Simple(true))
@@ -823,7 +823,7 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
         open(
             &mut server,
             "file:///t.md",
-            "# Title\n\nTab\tbed   \n\n# Second title\n",
+            "# Title\n\nTab\tbed   \n\nAnother\ttab\n\n# Second title\n",
         );
         let actions = server.code_actions(&uri, whole);
         let fix_all = actions
@@ -838,6 +838,7 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
             })
             .expect("a fix-all action");
         let edits = &fix_all.changes.unwrap()[&uri];
+        assert_eq!(edits.len(), 2, "{edits:?}");
         assert!(edits
             .windows(2)
             .all(|pair| pair[0].range.end <= pair[1].range.start));
@@ -892,8 +893,9 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
                 .lines()
                 .position(|line| line.starts_with(&format!("    {key}:")))
                 .expect("choice line");
-            let body = github_hover(u32::try_from(line).expect("line fits"), 5)
-                .unwrap_or_else(|| panic!("expected a hover for `{key}` on line {line}"));
+            let hover = github_hover(u32::try_from(line).expect("line fits"), 5);
+            assert!(hover.is_some(), "no hover for `{key}` on line {line}");
+            let body = hover.unwrap();
             assert!(body.contains(key), "`{key}` hover: {body}");
             assert!(body.contains(expected), "`{key}` hover: {body}");
         }
@@ -912,9 +914,10 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
         let body = github_hover(
             u32::try_from(line).expect("line fits"),
             u32::try_from(character).expect("column fits"),
-        );
+        )
+        .unwrap_or_default();
         assert!(
-            body.as_deref().is_none_or(|b| !b.contains("Web feature")),
+            !body.contains("Web feature"),
             "prose word picked up the change-surface doc: {body:?}",
         );
     }
@@ -936,10 +939,9 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
     /// documented, so hovering the key itself yields no kind doc.
     #[test]
     fn hover_on_the_kind_key_itself_has_no_kind_doc() {
-        let body = github_hover(1, 1);
+        let body = github_hover(1, 1).unwrap_or_default();
         assert!(
-            body.as_deref()
-                .is_none_or(|b| !b.contains("engineering intake notation")),
+            !body.contains("engineering intake notation"),
             "the key should carry no kind doc: {body:?}",
         );
     }
@@ -949,12 +951,7 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
     #[test]
     fn the_canonical_github_notation_fixture_raises_no_diagnostics() {
         let uri = Uri::from_str(GITHUB_URI).unwrap();
-        let diags = Server::diagnostics_for(&uri, GITHUB_NOTATION);
-        let blocking: Vec<_> = diags
-            .iter()
-            .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
-            .collect();
-        assert!(blocking.is_empty(), "expected none, got {blocking:?}");
+        assert_eq!(Server::diagnostics_for(&uri, GITHUB_NOTATION), []);
     }
 
     /// The GitHub contract is enforced in the editor: a third file on the
@@ -1067,7 +1064,7 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
                 text: bad,
             },
         });
-        let (_, params) = notification(out);
+        let (_, params) = notification(out).unwrap();
         let codes: Vec<String> = params["diagnostics"]
             .as_array()
             .unwrap()
@@ -1093,14 +1090,12 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
             },
         };
         let out = server.did_open(params);
-        let (method, params) = notification(out);
+        let (method, params) = notification(out).unwrap();
         assert_eq!(method, "textDocument/publishDiagnostics");
         let v: lsp_types::PublishDiagnosticsParams = serde_json::from_value(params).unwrap();
         assert_eq!(v.uri, uri);
-        assert!(v.diagnostics.iter().any(|d| match &d.code {
-            Some(lsp_types::NumberOrString::String(s)) => s == "M010",
-            _ => false,
-        }));
+        let hard_tab = Some(lsp_types::NumberOrString::String("M010".into()));
+        assert!(v.diagnostics.iter().any(|d| d.code == hard_tab));
     }
 
     #[test]
@@ -1119,15 +1114,9 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
                 text: "ok\n  hard tab\n".to_string(),
             }],
         });
-        let (_, params) = notification(out);
+        let (_, params) = notification(out).unwrap();
         let v: lsp_types::PublishDiagnosticsParams = serde_json::from_value(params).unwrap();
-        assert!(
-            !v.diagnostics.iter().any(|d| matches!(
-                &d.code,
-                Some(lsp_types::NumberOrString::String(s)) if s == "M010"
-            )),
-            "M010 should be gone after the fix",
-        );
+        assert_eq!(v.diagnostics, [], "M010 should be gone after the fix");
     }
 
     #[test]
@@ -1148,15 +1137,9 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
                 },
             },
         );
-        let kinds: Vec<_> = actions
-            .iter()
-            .filter_map(|a| match a {
-                lsp_types::CodeActionOrCommand::CodeAction(ca) => ca.kind.clone(),
-                lsp_types::CodeActionOrCommand::Command(_) => None,
-            })
-            .collect();
-        assert!(kinds.contains(&lsp_types::CodeActionKind::QUICKFIX));
-        assert!(kinds.contains(&lsp_types::CodeActionKind::SOURCE_FIX_ALL));
+        let actions = serde_json::to_value(actions).unwrap();
+        assert_eq!(actions[0]["kind"], "quickfix", "{actions}");
+        assert_eq!(actions[1]["kind"], "source.fixAll", "{actions}");
     }
 
     #[test]
@@ -1227,10 +1210,10 @@ kind: filing\n\
     }
 
     /// The method and parameters of a server notification.
-    fn notification(out: Outgoing) -> (String, serde_json::Value) {
+    fn notification(out: Outgoing) -> Option<(String, serde_json::Value)> {
         match out {
-            Outgoing::Notification { method, params } => (method, params),
-            Outgoing::Response { .. } => panic!("expected notification"),
+            Outgoing::Notification { method, params } => Some((method, params)),
+            Outgoing::Response { .. } => None,
         }
     }
 
@@ -1336,12 +1319,9 @@ kind: filing\n\
         let uri = Uri::from_str("file:///t.md").unwrap();
         let actions = server.code_actions(&uri, Range::default());
         assert_eq!(actions.len(), 1);
-        let lsp_types::CodeActionOrCommand::CodeAction(all) = &actions[0] else {
-            panic!("fix-all is a code action");
-        };
-        assert_eq!(all.kind, Some(lsp_types::CodeActionKind::SOURCE_FIX_ALL));
-        let edit = serde_json::to_value(all.edit.as_ref().unwrap()).unwrap();
-        let shown = edit.to_string();
+        let all = serde_json::to_value(&actions[0]).unwrap();
+        assert_eq!(all["kind"], "source.fixAll", "{all}");
+        let shown = all["edit"].to_string();
         let lines = ["\"line\":1", "\"line\":3"].map(|line| shown.find(line).unwrap());
         assert!(lines[0] < lines[1]);
     }

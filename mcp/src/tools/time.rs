@@ -448,4 +448,30 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_database_that_goes_away_mid_read_is_a_database_error() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let who = actor(&m);
+            let read = json!({"project_id":m.project});
+            assert!(list(&m.db, who, m.firm, &read).await.is_ok());
+            let answers = store::faulty_postgres::answers_as_the_pool_closes(&m.pg, &|| {
+                Box::pin(async {
+                    match list(&m.db, who, m.firm, &read).await {
+                        Ok(_) => false,
+                        Err(error) => {
+                            assert!(matches!(error, ToolError::Database(_)), "{error:?}");
+                            true
+                        }
+                    }
+                })
+            })
+            .await;
+            let (last, earlier) = answers.split_last().unwrap();
+            assert!(!last, "nothing follows the last statement");
+            assert!(earlier.iter().all(|refused| *refused), "{answers:?}");
+        })
+        .await;
+    }
 }

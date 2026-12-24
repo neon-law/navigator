@@ -21,6 +21,9 @@ pub(crate) struct State {
     pub(crate) check: &'static str,
     /// The `cd` run's status on every merge commit.
     pub(crate) deployment: &'static str,
+    /// How many reads of a review still show it open once its merge is
+    /// requested. Zero merges it with the request.
+    pub(crate) queued_reads: usize,
 }
 
 #[derive(Clone)]
@@ -69,6 +72,7 @@ impl TestForge {
             pulls: Vec::new(),
             check: "success",
             deployment: "success",
+            queued_reads: 0,
         }));
         let server = MockServer::start().await;
         let forgejo = Forgejo {
@@ -328,9 +332,26 @@ impl Forgejo {
                     .insert_header("x-total-count", "0")
                     .set_body_json(json!([]))
             }
-            ("GET", ["pulls", number]) => pull_at(&mut state.pulls, number).clone(),
+            ("GET", ["pulls", number]) => {
+                let waiting = state.queued_reads;
+                let pull = pull_at(&mut state.pulls, number);
+                if pull["queued"] == true && waiting == 0 {
+                    self.merge(pull);
+                }
+                let read = pull.clone();
+                if read["queued"] == true {
+                    state.queued_reads = waiting.saturating_sub(1);
+                }
+                read
+            }
             ("POST", ["pulls", number, "merge"]) => {
-                self.merge(pull_at(&mut state.pulls, number));
+                let waiting = state.queued_reads;
+                let pull = pull_at(&mut state.pulls, number);
+                if waiting == 0 {
+                    self.merge(pull);
+                } else {
+                    pull["queued"] = json!(true);
+                }
                 json!({})
             }
             ("GET", ["git", "refs", "pull", number, "head"]) => {
@@ -345,9 +366,10 @@ impl Forgejo {
                 "html_url": "https://forge.example.test/runs/7", "status": state.deployment,
             }]}),
             ("GET", ["actions", "tasks"]) => self.tasks(&state.pulls),
-            _ => return ResponseTemplate::new(404),
+            _ => Value::Null,
         };
-        ResponseTemplate::new(200).set_body_json(body)
+        let status = if body.is_null() { 404 } else { 200 };
+        ResponseTemplate::new(status).set_body_json(body)
     }
 
     fn open(&self, request: &Value, number: usize) -> Value {
@@ -370,6 +392,7 @@ impl Forgejo {
         let merge = self.bare(&["commit-tree", &tree, "-p", "main", "-m", title]);
         self.bare(&["update-ref", "refs/heads/main", &merge]);
         pull["merged"] = json!(true);
+        pull["queued"] = json!(false);
         pull["state"] = json!("closed");
         pull["merge_commit_sha"] = json!(merge);
     }
@@ -448,4 +471,20 @@ pub(crate) fn holds(repository: &Path, revision: &str, path: &str) -> bool {
         &["cat-file", "-e", &format!("{revision}:{path}")],
     )
     .is_ok()
+}
+
+/// A route the forge does not serve is not found, over its API and over Git.
+#[tokio::test]
+async fn an_unknown_route_is_not_found() {
+    if crate::test_paths::run_in_subprocess(concat!(
+        module_path!(),
+        "::an_unknown_route_is_not_found"
+    )) {
+        return;
+    }
+    let forge = TestForge::start("firm/sample").await;
+    for route in ["/api/v1/repos/firm/sample/hooks", "/firm/absent.git/HEAD"] {
+        let url = format!("{}{route}", forge.server.uri());
+        assert_eq!(reqwest::get(url).await.unwrap().status(), 404, "{route}");
+    }
 }

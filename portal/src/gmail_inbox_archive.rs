@@ -193,11 +193,21 @@ pub async fn callback(
         return StatusCode::NOT_FOUND.into_response();
     };
     cookies.remove(consent_cookie(String::new()));
+    conclude(&state, &consent, Config::from_env(), query.code).await
+}
+
+/// Archive the thread when consent returned a code.
+async fn conclude(
+    state: &AdminState,
+    consent: &Consent,
+    config: Option<Config>,
+    code: Option<String>,
+) -> Response {
     let back = format!("/app/inbox/{}", consent.conversation);
-    let (Some(config), Some(code)) = (Config::from_env(), query.code) else {
+    let (Some(config), Some(code)) = (config, code) else {
         return crate::inbox::redirect_error(&back, "Gmail authorization was not completed.");
     };
-    match archive(&state, &config, &consent, &code).await {
+    match archive(state, &config, consent, &code).await {
         Ok(()) => Redirect::to(&back).into_response(),
         Err(error) => crate::inbox::redirect_error(&back, &error.to_string()),
     }
@@ -959,6 +969,125 @@ pub(super) mod tests {
         .await;
     }
 
+    /// Consent archives the thread and returns to it. A message whose
+    /// attachment has no filed copy is not verified.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn consent_archives_the_thread_and_every_attachment_must_be_filed() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, ResponseTemplate,
+        };
+
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let fixture = archive_fixture(db.clone()).await;
+            file_synthetic_message(&fixture).await;
+            let (server, _) = synthetic_gmail().await;
+            Mock::given(method("POST"))
+                .and(path("/token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "access_token": "synthetic", "scope": GMAIL_SCOPE,
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/users/me/threads/thread"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "thread", "messages": [{"id": "verified", "labelIds": []}],
+                })))
+                .mount(&server)
+                .await;
+            let config = Config {
+                client_id: "test-client".into(),
+                client_secret: "test-only".into(),
+                redirect_uri: url::Url::parse("https://example.test/callback").unwrap(),
+                token_endpoint: format!("{}/token", server.uri()),
+                gmail_root: format!("{}/users/me", server.uri()),
+            };
+            let conversation = fixture.target.conversation.id;
+            let consent = Consent {
+                actor: fixture.owner,
+                conversation,
+                nonce: String::new(),
+                verifier: crate::oauth::pkce_verifier(),
+                expires: 0,
+                authenticated_at_micros: 0,
+            };
+            let code = Some("synthetic-code".to_owned());
+            let archived = conclude(&fixture.state, &consent, Some(config), code).await;
+            assert_eq!(
+                archived.headers()["location"],
+                format!("/app/inbox/{conversation}").as_str()
+            );
+
+            let message = &fixture.target.messages[0];
+            let filed = store::documents::ingest_bytes(
+                &db,
+                &fixture.state.storage,
+                &store::documents::IngestArgs {
+                    project_id: fixture.project,
+                    source: "upload",
+                    filename: "paper.pdf",
+                    kind: "unclassified",
+                    content_type: "application/pdf",
+                    description: None,
+                    visibility: store::documents::visibility::INTERNAL,
+                    secondary_storage_key: None,
+                },
+                b"%PDF synthetic",
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE asset SET source_message_id=$2 WHERE id=$1")
+                .bind(filed.asset_id)
+                .bind(message.id.to_string())
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO inbox_message_asset (id,firm_id,message_id,asset_id,filename,position,sha256,inserted_at)
+                 VALUES ($1,$2,$3,$4,'paper.pdf',0,$5,now())",
+            )
+            .bind(Uuid::now_v7())
+            .bind(fixture.target.conversation.firm_id)
+            .bind(message.id)
+            .bind(filed.asset_id)
+            .bind(store::assets::sha256_hex(b"%PDF synthetic"))
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            for (content, on_file) in [("%PDF synthetic", true), ("%PDF replaced", false)] {
+                let raw = format!(
+                    "From: Sender <sender@example.test>\r\nTo: owner@example.test\r\n\
+                     Message-ID: <verified@example.test>\r\nSubject: Synthetic receipt\r\n\
+                     Date: Wed, 30 Sep 2026 11:00:00 +0000\r\nMIME-Version: 1.0\r\n\
+                     Content-Type: multipart/mixed; boundary=part\r\n\r\n\
+                     --part\r\nContent-Type: text/plain\r\n\r\nSynthetic receipt.\r\n\
+                     --part\r\nContent-Type: application/pdf; name=paper.pdf\r\n\
+                     Content-Disposition: attachment; filename=paper.pdf\r\n\r\n\
+                     {content}\r\n--part--\r\n"
+                );
+                let key = message.raw_storage_key.as_deref().unwrap();
+                fixture
+                    .state
+                    .storage
+                    .put(key, raw.as_bytes(), "message/rfc822")
+                    .await
+                    .unwrap();
+                let verified = verified_message(
+                    &fixture.state,
+                    &fixture.target,
+                    fixture.owner,
+                    store::persons::Role::Owner,
+                    raw.as_bytes(),
+                )
+                .await;
+                assert_eq!(verified.is_ok(), on_file);
+            }
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn archive_keeps_a_late_reply_in_gmail_and_handles_provider_failure() {
         use wiremock::{
@@ -1143,11 +1272,14 @@ pub(super) mod tests {
     }
 
     fn lookup(redirect: &str) -> impl Fn(&str) -> Option<String> + '_ {
-        move |key| match key {
-            "CLIENT_ID" => Some("test-client".into()),
-            "CLIENT_SECRET" => Some("test-only".into()),
-            "REDIRECT_URI" => Some(redirect.into()),
-            _ => None,
+        move |key| {
+            let settings = [
+                ("CLIENT_ID", "test-client"),
+                ("CLIENT_SECRET", "test-only"),
+                ("REDIRECT_URI", redirect),
+            ];
+            let setting = settings.iter().find(|(name, _)| *name == key);
+            setting.map(|(_, value)| (*value).into())
         }
     }
 
@@ -1291,20 +1423,19 @@ pub(super) mod tests {
             assert_eq!(denied.status(), StatusCode::NOT_FOUND);
             let mut session = SessionData::fresh("owner@example.test", store::persons::Role::Owner);
             session.person_id = Some(fixture.owner);
-            if Config::from_env().is_none() {
-                let unconfigured = start(
-                    State(fixture.state.clone()),
-                    Some(Extension(session.clone())),
-                    Cookies::default(),
-                    Path(conversation),
-                )
-                .await;
-                assert_eq!(unconfigured.status(), StatusCode::SEE_OTHER);
-                assert!(unconfigured.headers()["location"]
-                    .to_str()
-                    .unwrap()
-                    .contains("error="));
-            }
+            assert!(Config::from_env().is_none(), "the test host has no client");
+            let unconfigured = start(
+                State(fixture.state.clone()),
+                Some(Extension(session.clone())),
+                Cookies::default(),
+                Path(conversation),
+            )
+            .await;
+            assert_eq!(unconfigured.status(), StatusCode::SEE_OTHER);
+            assert!(unconfigured.headers()["location"]
+                .to_str()
+                .unwrap()
+                .contains("error="));
             for session in [None, Some(Extension(session))] {
                 let refused = callback(
                     State(fixture.state.clone()),

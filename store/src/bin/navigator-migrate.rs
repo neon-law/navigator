@@ -61,7 +61,9 @@ async fn execute(args: impl Iterator<Item = String>) -> ExitCode {
         Ok(applied) => {
             println!(
                 "PostgreSQL migrations are current through {}",
-                applied.last().map_or_else(|| "none".into(), i64::to_string)
+                applied
+                    .last()
+                    .expect("invariant: a run applies at least one migration or fails")
             );
             ExitCode::SUCCESS
         }
@@ -165,6 +167,11 @@ mod tests {
                 .await
                 .unwrap();
         }
+        assert_eq!(
+            execute(args(&["--through", "1"])).await,
+            ExitCode::FAILURE,
+            "a target that names no migration is refused"
+        );
         let applied = run(Options::default()).await.unwrap();
         assert!(applied.len() > 1);
         assert_eq!(execute(args(&[])).await, ExitCode::SUCCESS);

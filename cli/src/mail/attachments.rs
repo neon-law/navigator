@@ -7,7 +7,6 @@
 //! `navigator site document upload`.
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
@@ -191,13 +190,12 @@ pub(super) fn write_all(
         if *state == Written::Written {
             // create_new: a file that appeared since the check is never
             // overwritten.
-            let mut file = std::fs::OpenOptions::new()
+            let file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(path)
                 .with_context(|| format!("create {}", path.display()))?;
-            file.write_all(&attachment.bytes)
-                .with_context(|| format!("write {}", path.display()))?;
+            crate::files::write_open(&file, path, &attachment.bytes)?;
         }
     }
     Ok(plan)
@@ -553,18 +551,27 @@ Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain
     #[tokio::test]
     async fn the_command_refuses_a_reference_that_names_no_message_before_connecting() {
         let dir = tempfile::tempdir().unwrap();
-        let connect = || async {
-            panic!("connect must not run for a bad reference");
-            #[allow(unreachable_code)]
-            Ok(super::super::GmailClient::with_base_url(
-                "t".into(),
-                url::Url::parse("http://127.0.0.1:1").unwrap(),
-            ))
-        };
-        let error = attachments_command("not a message", dir.path(), &all(), connect)
-            .await
-            .unwrap_err();
-        assert!(format!("{error}").contains("neither a Gmail web URL"));
+        for (reference, expected) in [
+            ("not a message", "neither a Gmail web URL"),
+            (MESSAGE_ID, "connected"),
+        ] {
+            let connect = || std::future::ready(Err(anyhow!("connected")));
+            let error = attachments_command(reference, dir.path(), &all(), connect)
+                .await
+                .unwrap_err();
+            assert!(format!("{error}").contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_attachment_without_a_content_type_is_plain_bytes() {
+        let raw = b"From: a@example.test\r\nMIME-Version: 1.0\r\n\
+            Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\
+            Content-Type: text/plain\r\n\r\nSee attached.\r\n--b\r\n\
+            Content-Disposition: attachment; filename=\"notes.bin\"\r\n\r\nbytes\r\n--b--\r\n";
+        let found = extract(raw, &all()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "notes.bin");
     }
 
     #[test]

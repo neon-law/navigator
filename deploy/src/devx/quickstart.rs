@@ -177,10 +177,8 @@ fn hand_off() -> Result<()> {
     } else {
         let repo = repository(&get);
         eprintln!("==> cloning {repo} into {}", dir.display());
-        if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("create {}", parent.display()))?;
-        }
+        let parent = dir.parent().unwrap_or(&dir);
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
         super::run(
             Command::new("git")
                 .args(["clone", "--depth", "1", &repo])
@@ -241,32 +239,39 @@ pub(super) fn run(base_cfg: &KindConfig) -> Result<()> {
     let Ok(root) = super::workspace_root() else {
         return hand_off();
     };
-    // Rebuild incrementally before any tier resources or watcher start. Existing
-    // asset files are not evidence that this checkout's client is current.
-    super::webapp::build(false)?;
-    bring_up(
-        &root,
-        &|| super::worktree_env::up_kind(&root, base_cfg),
-        &super::forgejo::up,
-        &super::serve::run_opening,
-    )
+    CHECKOUT.bring_up(&root, base_cfg)
 }
 
-/// Start the tier, then the forge and the website on the ports it assigned.
-fn bring_up(
-    root: &Path,
-    tier: &dyn Fn() -> Result<()>,
-    forge: &dyn Fn(&KindConfig) -> Result<()>,
-    website: &dyn Fn(bool) -> Result<()>,
-) -> Result<()> {
-    tier()?;
-    // `forgejo up` and `serve` read the slot this checkout was just given.
-    dotenvy::from_path_override(root.join(".devx/env")).context("load .devx/env")?;
-    let cfg = KindConfig::from_env();
-    forge(&cfg)?;
-    eprintln!("\n{}\n", summary(&cfg, root));
-    let get = |key: &str| std::env::var(key).ok();
-    website(opens_browser(&get))
+/// The steps a checkout runs, in order. Each one starts only after the one before it succeeded.
+struct Stages<'a> {
+    client: &'a dyn Fn(bool) -> Result<()>,
+    tier: &'a dyn Fn(&Path, &KindConfig) -> Result<()>,
+    forge: &'a dyn Fn(&KindConfig) -> Result<()>,
+    website: &'a dyn Fn(bool) -> Result<()>,
+}
+
+const CHECKOUT: Stages = Stages {
+    client: &super::webapp::build,
+    tier: &super::worktree_env::up_kind,
+    forge: &super::forgejo::up,
+    website: &super::serve::run_opening,
+};
+
+impl Stages<'_> {
+    /// Build the client, start the tier, then the forge and the website on the ports it assigned.
+    fn bring_up(&self, root: &Path, base_cfg: &KindConfig) -> Result<()> {
+        // Rebuild incrementally before any tier resources or watcher start. Existing
+        // asset files are not evidence that this checkout's client is current.
+        (self.client)(false)?;
+        (self.tier)(root, base_cfg)?;
+        // `forgejo up` and `serve` read the slot this checkout was just given.
+        dotenvy::from_path_override(root.join(".devx/env")).context("load .devx/env")?;
+        let cfg = KindConfig::from_env();
+        (self.forge)(&cfg)?;
+        eprintln!("\n{}\n", summary(&cfg, root));
+        let get = |key: &str| std::env::var(key).ok();
+        (self.website)(opens_browser(&get))
+    }
 }
 
 #[cfg(test)]
@@ -532,6 +537,25 @@ mod tests {
         assert!(format!("{error:#}").contains("Dioxus CLI"), "{error:#}");
     }
 
+    /// Outside a checkout the command hands off to a clone of its own.
+    #[test]
+    fn outside_a_checkout_the_command_clones_one_and_runs_there() {
+        let _restore = crate::test_env::RestoreEnv::of(["PATH", DIRECTORY_ENV]);
+        let bin = fake_tools();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let clone = elsewhere.path().join("made/clone");
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        std::env::set_var(DIRECTORY_ENV, &clone);
+        let home = std::env::current_dir().unwrap();
+        std::env::set_current_dir(elsewhere.path()).unwrap();
+        let outcome = run(&KindConfig::from_env());
+        std::env::set_current_dir(home).unwrap();
+        // The stand-in `git` clones nothing, so there is no folder to build in.
+        assert!(outcome.is_err());
+        assert!(clone.parent().unwrap().is_dir());
+        assert!(!clone.exists());
+    }
+
     #[test]
     fn preflight_needs_every_tool_and_a_docker_runtime_that_answers() {
         let bin = fake_tools();
@@ -565,42 +589,60 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let seen = std::cell::RefCell::new(Vec::new());
         let note = |stage: String| seen.borrow_mut().push(stage);
-        let tier = || {
-            std::fs::create_dir_all(root.path().join(".devx"))?;
-            std::fs::write(
-                root.path().join(".devx/env"),
-                "NAVIGATOR_KIND_WEB_PORT=20637\nCI=true\n",
-            )?;
-            Ok(())
+        let env = "NAVIGATOR_KIND_WEB_PORT=20637\nCI=true\n";
+        let tier = |root: &Path, _: &KindConfig| {
+            std::fs::create_dir_all(root.join(".devx"))?;
+            Ok(std::fs::write(root.join(".devx/env"), env)?)
         };
-        let refuse_tier = || anyhow::bail!("no cluster");
         let forge = |cfg: &KindConfig| {
             note(format!("forge {}", cfg.web_port));
             Ok(())
         };
-        let refuse_forge = |_: &KindConfig| anyhow::bail!("no forge");
-        let website = |browser: bool| {
-            note(format!("website {browser}"));
-            Ok(())
+        let flag = |name: &'static str| {
+            let note = &note;
+            move |flag: bool| {
+                note(format!("{name} {flag}"));
+                Ok(())
+            }
         };
-        for (error, message) in [
-            (
-                bring_up(root.path(), &refuse_tier, &forge, &website),
-                "no cluster",
-            ),
-            (
-                bring_up(root.path(), &|| Ok(()), &forge, &website),
-                "load .devx/env",
-            ),
-            (
-                bring_up(root.path(), &tier, &refuse_forge, &website),
-                "no forge",
-            ),
-        ] {
-            assert_eq!(error.unwrap_err().to_string(), message);
-        }
-        assert!(seen.borrow().is_empty());
-        bring_up(root.path(), &tier, &forge, &website).unwrap();
-        assert_eq!(*seen.borrow(), ["forge 20637", "website false"]);
+        let (client, website) = (flag("client"), flag("website"));
+        let stages = Stages {
+            client: &client,
+            tier: &tier,
+            forge: &forge,
+            website: &website,
+        };
+        let cfg = KindConfig::from_env();
+        let refused = |stages: Stages| {
+            let error = stages.bring_up(root.path(), &cfg).unwrap_err().to_string();
+            (error, seen.take())
+        };
+        let client = String::from("client false");
+        assert_eq!(
+            refused(Stages {
+                tier: &|_, _| anyhow::bail!("no cluster"),
+                ..stages
+            }),
+            ("no cluster".into(), vec![client.clone()])
+        );
+        assert_eq!(
+            refused(Stages {
+                tier: &|_, _| Ok(()),
+                ..stages
+            }),
+            ("load .devx/env".into(), vec![client.clone()])
+        );
+        assert_eq!(
+            refused(Stages {
+                forge: &|_| anyhow::bail!("no forge"),
+                ..stages
+            }),
+            ("no forge".into(), vec![client.clone()])
+        );
+        stages.bring_up(root.path(), &cfg).unwrap();
+        assert_eq!(
+            seen.take(),
+            [client, "forge 20637".into(), "website false".into()]
+        );
     }
 }

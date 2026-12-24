@@ -1468,6 +1468,28 @@ mod tests {
                 .expect("the client's own thread");
             assert_eq!(thread.subject, "Synthetic question");
             assert_eq!(thread.matter, project.name);
+            for (person, side) in [
+                (client, store::projects::DriSide::Client),
+                (lawyer, store::projects::DriSide::Lawyer),
+            ] {
+                store::projects::designate_dri(&db, project.id, person, side)
+                    .await
+                    .unwrap();
+            }
+            let previewed = crate::workspace_agenda::server_harness::serve_at(
+                &format!(
+                    "/app/client/inbox/{conversation}?as=client-dri&of={}",
+                    project.code
+                ),
+                (),
+                crate::people::ViewerRole::Lawyer,
+                Some(lawyer),
+                db.clone(),
+                client_workspace_data(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(previewed.thread.unwrap().subject, thread.subject);
             let lines: Vec<_> = thread
                 .messages
                 .iter()
@@ -1520,6 +1542,14 @@ mod tests {
                     .is_none()
             );
             assert_eq!(channel_label(store::inbox::channel::SMS), "Text");
+            sqlx::query("UPDATE inbox_conversation SET subject = ' ' WHERE id = $1")
+                .bind(conversation)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let unnamed = client_thread(&db, &projects, client, conversation, "Synthetic Firm");
+            let unnamed = unnamed.await.unwrap().unwrap();
+            assert_eq!(unnamed.subject, "(no subject)");
         })
         .await;
     }
@@ -1768,6 +1798,84 @@ mod tests {
                 .iter()
                 .all(|booking| !booking.lawyer.is_empty()));
 
+            // A role reads as the matter labels it, and a person deleted meanwhile is left out.
+            sqlx::query(
+                "UPDATE person_project_role SET role_label = 'Lead counsel' WHERE person_id = $1",
+            )
+            .bind(lawyer)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let mut shown = ClientWorkspace::default();
+            fill_people_and_files(&mut shown, &db, std::slice::from_ref(&matter))
+                .await
+                .unwrap();
+            assert!(shown.contacts[0].role.starts_with("Lead counsel"));
+            let leaving = store::persons::NewPerson::with_role(
+                "Synthetic leaver",
+                "leaving.lawyer@example.com",
+                store::persons::Role::Lawyer,
+            );
+            let leaving = store::persons::create(&db, &leaving).await.unwrap().id;
+            store::projects::add_participation(&db, alone.id, leaving, "lawyer")
+                .await
+                .unwrap();
+            let mut shown = ClientWorkspace::default();
+            fill_people_and_files(&mut shown, &db, std::slice::from_ref(&alone))
+                .await
+                .unwrap();
+            let mut roles: Vec<_> = shown.contacts.iter().map(|c| c.role.as_str()).collect();
+            roles.sort_unstable();
+            assert_eq!(roles, ["Lawyer", "Lead counsel · responsible lawyer"]);
+            let gone = format!(
+                "SET session_replication_role = replica; DELETE FROM person WHERE id = '{leaving}'; \
+                 SET session_replication_role = DEFAULT"
+            );
+            let refused = store::faulty_postgres::refused_after_interleaving(
+                &pg,
+                "FROM person WHERE",
+                &gone,
+                &mut |db, _| {
+                    let project = alone.clone();
+                    Box::pin(async move {
+                        let mut view = ClientWorkspace::default();
+                        fill_people_and_files(&mut view, &db, &[project])
+                            .await
+                            .unwrap();
+                        view.contacts.len() != 1
+                    })
+                },
+            )
+            .await;
+            assert!(!refused, "only the remaining lawyer is listed");
+
+            let shared = store::documents::visibility::CLIENT;
+            for (slug, visibility) in [
+                (None, shared),
+                (Some("synthetic-letter"), shared),
+                (Some("synthetic-letter"), store::documents::visibility::INTERNAL),
+                (Some("synthetic-notes"), store::documents::visibility::INTERNAL),
+            ] {
+                sqlx::query(
+                    "INSERT INTO asset (id, project_id, slug, filename, storage_key, content_type, byte_size, \
+                     sha256_hex, visibility) VALUES ($1, $2, $3, 'letter.pdf', $4, 'application/pdf', 1, $5, $6)",
+                )
+                .bind(uuid::Uuid::now_v7())
+                .bind(matter.id)
+                .bind(slug)
+                .bind(uuid::Uuid::now_v7().to_string())
+                .bind("0".repeat(64))
+                .bind(visibility)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            let documents = load(format!("/app/client/documents?{lens}={}", matter.code))
+                .await
+                .unwrap();
+            assert_eq!(documents.documents.len(), 2, "each document's shared revision, once");
+            assert!(dioxus_ssr::render_element(workspace(&documents)).contains("letter.pdf"));
+
             let empty = load(format!("/app/client/home?{lens}={}", alone.code))
                 .await
                 .unwrap();
@@ -1781,6 +1889,37 @@ mod tests {
             ] {
                 assert!(load(missing).await.is_err());
             }
+            let outsider = store::persons::NewPerson::with_role(
+                "Synthetic outsider",
+                "outside.lawyer@example.com",
+                store::persons::Role::Lawyer,
+            );
+            let outsider = store::persons::create(&db, &outsider).await.unwrap().id;
+            let preview = format!("/app/client/home?{lens}={}", matter.code);
+            for (role, person, uri) in [
+                (ViewerRole::Lawyer, outsider, preview.as_str()),
+                (ViewerRole::Lawyer, lawyer, "/portal/client/home"),
+            ] {
+                let read = client_workspace_data();
+                assert!(serve_at(uri, (), role, Some(person), db.clone(), read)
+                    .await
+                    .is_err());
+            }
+            // The client's own page lists the matters of the Brand it is served on, and only their own chats.
+            let own = seed_project_on_firm(&db, None, "House matter").await;
+            store::projects::designate_dri(&db, own.id, client, store::projects::DriSide::Client)
+                .await
+                .unwrap();
+            store::assistant_chat::create(&pg, client).await.unwrap();
+            let read = client_workspace_data();
+            let role = ViewerRole::Client;
+            let chat = serve_at("/portal/client/chat", (), role, Some(client), db.clone(), read)
+                .await
+                .unwrap();
+            assert!(chat.preview.is_none() && chat.page == ClientPage::Chat);
+            let matters: Vec<_> = chat.matters.iter().map(|m| m.code.as_str()).collect();
+            assert_eq!(matters, [own.code.as_str()]);
+            assert_eq!(chat.chat.chats.len(), 1);
         })
         .await;
     }

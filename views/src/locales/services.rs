@@ -1112,10 +1112,9 @@ services:
     #[test]
     fn a_fee_a_reader_can_pay_is_accepted() {
         for amount in ["$5", "$350", "$3,650", "$12.50", "$0.50"] {
-            ServicesCatalog::parse(
-                &fixture().replace("amount: $350", &format!("amount: '{amount}'")),
-            )
-            .unwrap_or_else(|err| panic!("`{amount}` is a payable fee: {err}"));
+            let yaml = fixture().replace("amount: $350", &format!("amount: '{amount}'"));
+            let refusal = ServicesCatalog::parse(&yaml).err();
+            assert!(refusal.is_none(), "`{amount}` is payable: {refusal:?}");
         }
     }
 

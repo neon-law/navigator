@@ -7,13 +7,14 @@
 //! runner namespace only; nothing here can reach another namespace.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
-use super::runner::{Cluster, RUNNER_JOB_LABEL};
+use super::runner::{Cluster, RunnerFleet, RUNNER_JOB_LABEL};
 
 const SERVICE_ACCOUNT: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
 
@@ -25,14 +26,22 @@ pub(in crate::devx) struct InCluster {
     runtime: tokio::runtime::Runtime,
 }
 
-impl InCluster {
-    /// Read the pod's service-account token and cluster CA.
-    pub(in crate::devx) fn from_pod(namespace: &str) -> Result<Self> {
-        Self::from_mount(namespace, Path::new(SERVICE_ACCOUNT), &|key| {
-            std::env::var(key).ok()
-        })
-    }
+/// The cluster this process runs in, under its own pod identity.
+pub(in crate::devx) fn pod_cluster(namespace: &str) -> Result<Arc<dyn RunnerFleet>> {
+    mounted_cluster(namespace, Path::new(SERVICE_ACCOUNT), &crate::process_env)
+}
 
+/// The cluster `env` names, under the service-account token and CA in `mount`.
+fn mounted_cluster(
+    namespace: &str,
+    mount: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Arc<dyn RunnerFleet>> {
+    let cluster = InCluster::from_mount(namespace, mount, env)?;
+    Ok(Arc::new(cluster))
+}
+
+impl InCluster {
     fn from_mount(
         namespace: &str,
         mount: &Path,
@@ -205,7 +214,9 @@ impl Cluster for InCluster {
         self.get_json(&self.namespaced("apis/networking.k8s.io/v1", "networkpolicies"))?
             .context("NetworkPolicy inventory is unavailable")
     }
+}
 
+impl RunnerFleet for InCluster {
     fn runner_jobs(&self) -> Result<Vec<Value>> {
         let listed = self
             .get_json(&format!(
@@ -371,10 +382,10 @@ mod tests {
         let keys = ["KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT"];
         let previous = crate::test_env::RestoreEnv::of(keys);
         std::env::remove_var(keys[0]);
-        let outside = InCluster::from_pod("runners").err().map(|e| e.to_string());
+        let outside = pod_cluster("runners").err().map(|e| e.to_string());
         std::env::set_var(keys[0], "127.0.0.1");
         std::env::set_var(keys[1], "1");
-        let unmounted = InCluster::from_pod("runners").err().map(|e| e.to_string());
+        let unmounted = pod_cluster("runners").err().map(|e| e.to_string());
         drop(previous);
         assert!(outside.is_some_and(|message| message.contains("pass --context")));
         assert_eq!(unmounted.as_deref(), Some("read the service-account token"));
@@ -425,5 +436,8 @@ mod tests {
             assert_eq!(api.token, "sa-token");
             assert_eq!(api.namespace(), "runners");
         }
+        let env = |key: &str| (key == "KUBERNETES_SERVICE_HOST").then(|| "127.0.0.1".to_owned());
+        let fleet = mounted_cluster("runners", mount.path(), &env).unwrap();
+        assert_eq!(fleet.namespace(), "runners");
     }
 }

@@ -181,11 +181,12 @@ pub async fn schedule(workflow: HeartbeatWorkflow, clock: Clock, stop: Cancellat
     loop {
         let now = clock();
         let current = slot(now);
+        let id = workflow_id(current);
         let wait = match fire(&workflow, current).await {
             Ok(_) => (current + PERIOD - now).to_std().unwrap_or(Duration::ZERO),
             Err(error) => {
                 tracing::error!(
-                    workflow_id = workflow_id(current),
+                    workflow_id = id,
                     %error,
                     "heartbeat start failed"
                 );

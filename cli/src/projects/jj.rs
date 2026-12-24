@@ -321,6 +321,49 @@ mod tests {
         assert_eq!(calls(dir).len(), first.len() * 2);
     }
 
+    /// Without jj, setup installs it through the Homebrew first on `PATH`.
+    #[test]
+    fn a_missing_jj_is_installed_before_the_checkout_is_colocated() {
+        use crate::media_transcribe::tests::fake_tool;
+        use crate::projects::test_login::checkout;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_missing_jj_is_installed_before_the_checkout_is_colocated"
+        )) {
+            return;
+        }
+        let bin = tempfile::tempdir().unwrap();
+        let installed = bin.path().join("jj");
+        let _absent = crate::test_paths::Override::new(&crate::test_paths::JJ, installed.clone());
+        let script = |install: &str| {
+            let body = format!("case \"$1\" in install) {install} ;; *) echo /synthetic ;; esac");
+            fake_tool(bin.path(), "brew", &body)
+        };
+        let path = std::env::var("PATH").unwrap();
+        std::env::set_var("PATH", format!("{}:{path}", bin.path().display()));
+        let fixture = checkout("project: sample-matter\n", None);
+        let dir = fixture.path();
+        for (key, value) in [
+            ("user.name", "Ada Lawyer"),
+            ("user.email", "ada@example.test"),
+        ] {
+            assert!(git(dir, &["config", key, value]).unwrap().status.success());
+        }
+        script("exit 1");
+        assert!(setup(dir).is_err());
+        assert!(!dir.join(".jj").exists());
+        let stand_in = bin.path().join("stand-in");
+        std::fs::write(&stand_in, crate::projects::test_login::JJ_STAND_IN).unwrap();
+        let install = format!(
+            "cp '{0}' '{1}' && chmod 755 '{1}'",
+            stand_in.display(),
+            installed.display()
+        );
+        script(&install);
+        setup(dir).unwrap();
+        assert!(dir.join(".jj").is_dir());
+    }
+
     #[test]
     fn a_push_names_one_change_and_never_follows_tags() {
         let _jj = crate::projects::test_login::jj_stand_in();

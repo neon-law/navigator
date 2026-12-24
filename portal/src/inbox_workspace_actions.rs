@@ -703,6 +703,21 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(detail.conversation.work.owner, None);
+
+            // Access taken away while the change is under way answers as if the conversation were not there.
+            let removed = store::faulty_postgres::refused_after_interleaving(
+                &pg,
+                "UPDATE inbox_conversation c SET",
+                "DELETE FROM inbox_mailbox_grant",
+                &mut |db, _| {
+                    let actor = actor.clone();
+                    Box::pin(async move {
+                        claim(&db, &actor, conversation).await.status() == StatusCode::NOT_FOUND
+                    })
+                },
+            )
+            .await;
+            assert!(removed);
         })
         .await;
     }

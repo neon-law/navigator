@@ -534,16 +534,17 @@ impl RepoStore {
         head_before: Option<String>,
     ) -> Result<ExpungeOutcome, RepoError> {
         let repo_str = repo.to_string_lossy().into_owned();
+        let git = |args: &[&str], envs: &[(&str, &str)]| {
+            capture(&[&["-C", repo_str.as_str()], args].concat(), envs, None)
+        };
 
         // `git rm` the path out of every tree across all refs. The
         // index-filter runs in a shell inside filter-branch; single-quote
         // the path (escaping embedded quotes) so spaces are safe.
         let escaped = path.replace('\'', "'\\''");
         let index_filter = format!("git rm --cached --ignore-unmatch -- '{escaped}'");
-        capture(
+        git(
             &[
-                "-C",
-                &repo_str,
                 "filter-branch",
                 "--force",
                 "--prune-empty",
@@ -553,34 +554,18 @@ impl RepoStore {
                 "--all",
             ],
             &[("FILTER_BRANCH_SQUELCH_WARNING", "1")],
-            None,
         )?;
 
         // filter-branch leaves the pre-rewrite refs under refs/original/;
         // delete them, expire reflogs, and gc so the old blobs are gone.
-        let originals = capture(
-            &[
-                "-C",
-                &repo_str,
-                "for-each-ref",
-                "--format=%(refname)",
-                "refs/original/",
-            ],
-            &[],
-            None,
-        )?;
+        let list = ["for-each-ref", "--format=%(refname)", "refs/original/"];
+        let originals = git(&list, &[])?;
         for refname in String::from_utf8_lossy(&originals).lines() {
-            if !refname.is_empty() {
-                capture(&["-C", &repo_str, "update-ref", "-d", refname], &[], None)?;
-            }
+            git(&["update-ref", "-d", refname], &[])?;
         }
         // Bare repos usually keep no reflog; ignore failure here.
-        let _ = capture(
-            &["-C", &repo_str, "reflog", "expire", "--expire=now", "--all"],
-            &[],
-            None,
-        );
-        capture(&["-C", &repo_str, "gc", "--prune=now"], &[], None)?;
+        let _ = git(&["reflog", "expire", "--expire=now", "--all"], &[]);
+        git(&["gc", "--prune=now"], &[])?;
 
         let head_after = Self::head_oid_at(repo)?;
         Ok(ExpungeOutcome {
@@ -616,8 +601,9 @@ fn ensure_private_dir(path: &Path) -> Result<(), RepoError> {
 fn tolerate_unowned_mount(result: Result<(), RepoError>, path: &Path) -> Result<(), RepoError> {
     match result {
         Err(RepoError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            let path = path.display();
             tracing::debug!(
-                path = %path.display(),
+                %path,
                 "chmod 0700 tolerated EPERM — the repo root is a mount point this process doesn't own"
             );
             Ok(())

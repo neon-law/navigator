@@ -219,6 +219,13 @@ mod tests {
             let previewed = format!("{}?as=client", project.code);
             let (_, previewed) = visit("GET", &previewed, &session).await;
             assert!(previewed.contains("preview=\"client\""), "{previewed}");
+            // A page read nobody signed in for is served and names no visitor.
+            let anonymous = Request::get(format!("/app/projects/{}", project.code));
+            let logs = crate::test_tracing::capture_text();
+            let anonymous = app.clone().oneshot(anonymous.body(Body::empty()).unwrap());
+            assert_eq!(anonymous.await.unwrap().status(), StatusCode::OK);
+            assert!(!logs.text().contains("project visited"));
+            drop(logs);
             let (_, seen) = visit("GET", &project.code, &session).await;
             assert!(seen.contains("project visited"));
             assert!(seen.contains(&project.id.to_string()));

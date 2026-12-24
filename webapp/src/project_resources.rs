@@ -846,6 +846,8 @@ mod verified_resource_tests {
             for role in [ViewerRole::Clerk, ViewerRole::Client] {
                 assert_eq!(read(role).await, (None, None));
             }
+            let unread = Box::pin(async { read(ViewerRole::Lawyer).await == (None, None) });
+            assert!(store::faulty_postgres::refused_while_unconfigured(&pg, unread).await);
             assert_eq!(firm_integrations(None).await, FirmIntegrations::default());
             assert_eq!(
                 firm_integrations(Some(firm)).await,

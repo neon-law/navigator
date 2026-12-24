@@ -29,6 +29,10 @@ pub struct TaskMirrorCounts {
     pub in_sync: usize,
 }
 
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
 /// The event a task renders to, with the reminders chosen for it.
 #[must_use]
 pub fn task_event(
@@ -184,23 +188,21 @@ pub async fn reconcile(
 ) -> Result<TaskMirrorCounts, String> {
     let calendar_id = target.calendar_id;
     let mut counts = TaskMirrorCounts::default();
-    let off = opted_out(pg, project_id)
-        .await
-        .map_err(|error| error.to_string())?;
+    let off = opted_out(pg, project_id).await.map_err(text)?;
     let tasks = if off {
         Vec::new()
     } else {
         crate::tasks::list_for_project(pg, project_id)
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(text)?
     };
     let mut reminders = crate::reminders::for_project_tasks(pg, project_id)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(text)?;
     let mut stored = calendar
         .mirrored_events(calendar_id, MARKER_KEY, TASK_MARKER_VALUE)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(text)?;
     let mut tasks = tasks;
     // Both ways, the later edit winning, as for deadlines (Waleed, 2026-12-08).
     if !dry_run {
@@ -213,7 +215,7 @@ pub async fn reconcile(
         if changed || deleted {
             tasks = crate::tasks::list_for_project(pg, project_id)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(text)?;
         }
         for event in &stored {
             let Some(id) = task_id(event).filter(|id| tasks.iter().any(|task| task.id == *id))
@@ -443,12 +445,9 @@ async fn apply_google_deletions(
         if stored.iter().any(|event| event.id == link.event_id) {
             continue;
         }
-        let LinkedItem::Task(id) = link.item else {
-            continue;
-        };
         if let Some(task) = tasks
             .iter()
-            .find(|task| task.id == id && task.state != TaskState::Done)
+            .find(|task| link.item == LinkedItem::Task(task.id) && task.state != TaskState::Done)
         {
             let deleted_at = match calendar.event(calendar_id, &link.event_id).await {
                 Err(error) => {
@@ -837,6 +836,99 @@ mod tests {
         })
         .await;
     }
+    /// An edit or deletion older than the task, an edit that changes no field Navigator keeps, and an event naming
+    /// no task all leave the task as it is.
+    #[tokio::test]
+    async fn google_changes_that_say_nothing_new_leave_the_task_alone() {
+        use crate::deadline_calendar::fault_tests::Matter;
+        use cloud::calendar::CalendarService as _;
+        crate::test_support::with_postgres(async {
+            let m = Matter::open().await;
+            let lawyer = m.lawyer().await;
+            let new = crate::tasks::NewProjectTask {
+                title: "Draft the outline".into(),
+                body: None,
+                assignee_id: None,
+                due_on: chrono::NaiveDate::from_ymd_opt(2099, 12, 9),
+                filing: None,
+            };
+            let task = crate::tasks::create(&m.pg, m.project, lawyer, &new)
+                .await
+                .unwrap();
+            let created = m
+                .calendar
+                .create_calendar("calendar-test", "America/Los_Angeles")
+                .await;
+            let calendar_id = created.unwrap().id;
+            let google = &m.calendar.inner;
+            let pass = async |dry_run: bool| {
+                let zone = chrono_tz::America::Los_Angeles;
+                let target = TaskTarget {
+                    calendar_id: &calendar_id,
+                    guests: None,
+                    zone,
+                };
+                let mut failures = Vec::new();
+                let pass = reconcile(
+                    &m.pg,
+                    &m.calendar,
+                    target,
+                    m.project,
+                    "calendar-test",
+                    dry_run,
+                    &mut failures,
+                );
+                let counts = pass.await;
+                assert_eq!(failures, [""; 0]);
+                counts
+            };
+            let saved = async || crate::tasks::find_by_id(&m.pg, task.id).await.unwrap();
+            assert_eq!(pass(false).await.unwrap().upserted, 1);
+            let event = google.events(&calendar_id).remove(0);
+
+            google.set_event_look(&calendar_id, &event.id, Some("Room 2"), Some("4"));
+            pass(false).await.unwrap();
+            assert_eq!(saved().await.updated_at, task.updated_at);
+
+            m.execute(
+                "ALTER TABLE project_task DISABLE TRIGGER USER; \
+                 UPDATE project_task SET updated_at = now() + interval '1 day'; \
+                 ALTER TABLE project_task ENABLE TRIGGER USER",
+            )
+            .await;
+            let day = cloud::calendar::EventStart::Date(new.due_on.unwrap());
+            google.edit_event(&calendar_id, &event.id, day, Some("Renamed in Google"));
+            pass(false).await.unwrap();
+            assert_eq!(saved().await.title, task.title);
+
+            let mut unnamed = task_event(&task, "calendar-test", &[]).unwrap();
+            unnamed.private_properties.remove(TASK_ID_KEY);
+            google.put_event(&calendar_id, "unnamed", unnamed);
+            assert_eq!(pass(false).await.unwrap().deleted, 0);
+            assert_eq!(google.events(&calendar_id).len(), 2);
+
+            google.remove_event(&calendar_id, &event.id);
+            assert_eq!(pass(false).await.unwrap().upserted, 1);
+            assert_eq!(saved().await.state, TaskState::Todo);
+
+            for state in [TaskState::InProgress, TaskState::Done] {
+                crate::tasks::transition(&m.pg, task.id, lawyer, state)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(pass(true).await.unwrap().deleted, 1);
+            assert_eq!(
+                google.events(&calendar_id).len(),
+                2,
+                "a dry run removes nothing"
+            );
+
+            m.calendar.fail(&["mirrored_events"]);
+            assert!(pass(false).await.unwrap_err().contains("503"));
+        })
+        .await;
+    }
+
     /// A pass that cannot read or write the store says so: no failed statement
     /// is reported as a clean pass.
     #[tokio::test]

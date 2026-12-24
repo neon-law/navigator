@@ -1086,16 +1086,25 @@ async fn hearing_coverage_sends_filters_and_reports_an_unreadable_calendar() {
     let credentials = credentials(root.path(), &host);
     let lawyer = Uuid::new_v4();
     let board = Board {
-        rows: vec![Row {
-            title: "Synthetic hearing".into(),
-            project: "acme".into(),
-            starts_at: "2030-06-19T10:00:00-07:00".parse().unwrap(),
-            zone: Some("America/Los_Angeles".into()),
-            mode: Mode::InPerson,
-            travel_minutes: Some(20),
-            flags: vec![Flag::Uncovered],
-            ..Row::default()
-        }],
+        rows: vec![
+            Row {
+                title: "Synthetic hearing".into(),
+                project: "acme".into(),
+                starts_at: "2030-06-19T10:00:00-07:00".parse().unwrap(),
+                zone: Some("America/Los_Angeles".into()),
+                mode: Mode::InPerson,
+                travel_minutes: Some(20),
+                flags: vec![Flag::Uncovered],
+                ..Row::default()
+            },
+            Row {
+                title: "Unrouted synthetic hearing".into(),
+                project: "acme".into(),
+                starts_at: "2030-06-20T10:00:00-07:00".parse().unwrap(),
+                mode: Mode::InPerson,
+                ..Row::default()
+            },
+        ],
         ..Board::default()
     };
     let mut query = Mock::given(method("GET"))

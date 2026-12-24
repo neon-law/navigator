@@ -170,9 +170,7 @@ pub async fn repair(
                     .assign_slug(step.asset_id, slug, None, dry_run)
                     .await
                     .map_err(failed)?;
-                if !dry_run {
-                    slugged += 1;
-                }
+                slugged += usize::from(!dry_run);
             }
             (Action::Retire, _) if !dry_run => {
                 retire_with_one_gateway_retry(client, step.asset_id)

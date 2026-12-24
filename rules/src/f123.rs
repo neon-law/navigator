@@ -720,16 +720,10 @@ fn push_agreement_section(
         return;
     }
     match scheme {
+        // A Roman agreement is held to the lettered outline instead.
         AgreementScheme::Roman | AgreementScheme::Article => {
             if major != *expected_article {
-                let marker = roman_or_arabic(
-                    if scheme == AgreementScheme::Roman {
-                        Scheme::Roman
-                    } else {
-                        Scheme::Arabic
-                    },
-                    *expected_article,
-                );
+                let marker = roman_or_arabic(Scheme::Arabic, *expected_article);
                 violations.push(violation(
                     file,
                     line,
@@ -837,7 +831,7 @@ fn agreement_outline_violations(
                      (expected `## {text}`)"
                 ),
             )),
-            3 if scheme.parenthetical() => {
+            3 => {
                 push_parenthetical_subsection(file, &mut violations, line, text, &mut expected_sub);
             }
             _ => {}
@@ -1708,5 +1702,15 @@ mod tests {
         assert!(found.iter().any(|v| v.message.contains("II.")));
         let undeclared = file("---\ntitle: T\n---\n\n## III. Third\n");
         assert!(F123HarvardOutlineRequired.lint(&undeclared).is_empty());
+    }
+
+    #[test]
+    fn a_second_title_inside_a_decimal_agreement_is_no_outline_violation() {
+        let numbered = |between: &str| {
+            let body = format!("# T\n\n## 1. First\n\n{between}## 2. Second\n\nText.\n");
+            lint("agreement", &body).len()
+        };
+        assert_eq!(numbered(""), 0);
+        assert_eq!(numbered("# Schedule\n\n"), 1, "only the second title");
     }
 }

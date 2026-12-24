@@ -406,14 +406,11 @@ impl SlackBotClient {
         base_url: impl Into<String>,
         from_staging: bool,
     ) -> Self {
-        let http = match reqwest::Client::builder()
+        let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(20))
             .build()
-        {
-            Ok(client) => client,
-            Err(_) => reqwest::Client::new(),
-        };
+            .unwrap_or_default();
         Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
@@ -1817,6 +1814,11 @@ mod tests {
             .notify("notice".into())
             .await
             .unwrap_err();
+        let channels = [
+            "C0NOTICE",
+            #[cfg(feature = "dbos")]
+            "C0ALERT",
+        ];
         #[cfg(feature = "dbos")]
         assert!(
             !crate::dbos_engine::post_once_keyed(
@@ -1830,10 +1832,7 @@ mod tests {
         );
 
         let logs = logs.text();
-        for channel in ["C0NOTICE", "C0ALERT"] {
-            if channel == "C0ALERT" && cfg!(not(feature = "dbos")) {
-                continue;
-            }
+        for channel in channels {
             assert!(
                 logs.lines()
                     .any(|line| line.contains(channel) && line.contains("not_in_channel")),
@@ -1845,21 +1844,19 @@ mod tests {
 
     #[tokio::test]
     async fn ops_notices_post_through_the_bot_to_the_ops_channel_or_capture() {
-        let bot = CapturingSlackBot::new();
-        let notifier = super::ops_notifier(Arc::new(bot.clone()), |key| {
-            (key == super::OPS_CHANNEL_ENV).then(|| " C0OPS ".to_owned())
-        });
-        notifier.notify("digest".into()).await.unwrap();
-        assert_eq!(
-            bot.posted_messages(),
-            [("C0OPS".to_owned(), "digest".to_owned())]
-        );
-        let unset = CapturingSlackBot::new();
-        super::ops_notifier(Arc::new(unset.clone()), |_| None)
-            .notify("captured".into())
+        for (channel, posted) in [(Some(" C0OPS "), 1), (Some(" "), 0), (None, 0)] {
+            let bot = CapturingSlackBot::new();
+            super::ops_notifier(Arc::new(bot.clone()), |key| {
+                channel
+                    .filter(|_| key == super::OPS_CHANNEL_ENV)
+                    .map(str::to_owned)
+            })
+            .notify("digest".into())
             .await
             .unwrap();
-        assert!(unset.posted_messages().is_empty());
+            let expected = vec![("C0OPS".to_owned(), "digest".to_owned()); posted];
+            assert_eq!(bot.posted_messages(), expected, "{channel:?}");
+        }
     }
 
     fn ops_email() -> OutboundEmail {
@@ -3205,15 +3202,19 @@ mod tests {
     #[tokio::test]
     async fn a_post_only_implementor_degrades_or_refuses_every_optional_capability() {
         fn api<T>(result: Result<T, SlackBotError>) -> String {
-            match result {
-                Err(SlackBotError::Api(code)) => code,
-                other => panic!(
-                    "expected an unsupported refusal, got {:?}",
-                    other.map(|_| ())
-                ),
-            }
+            let refusal = result.err().expect("an unsupported refusal").to_string();
+            let code = refusal.rsplit(' ').next().unwrap();
+            code.to_owned()
         }
         let bot = PostOnlyBot(std::sync::Mutex::new(Vec::new()));
+        let channel = bot.create_private_channel("synthetic").await.unwrap();
+        assert_eq!(
+            (channel.id.as_str(), channel.name.as_str()),
+            ("C1", "synthetic")
+        );
+        assert_eq!(bot.user_id_by_email("a@example.test").await.unwrap(), None);
+        bot.invite_to_channel("C1", &[]).await.unwrap();
+        assert!(bot.channel_member_ids("C1").await.unwrap().is_empty());
         assert_eq!(bot.find_private_channel_by_name("x").await.unwrap(), None);
         let receipt = bot
             .post_blocks_with_receipt("C1", "fallback", &[], "corr-1")
@@ -3392,7 +3393,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_channel_holds_one_canvas_and_an_unset_ops_channel_captures() {
+    async fn a_channel_holds_one_canvas() {
         let bot = Arc::new(CapturingSlackBot::new());
         bot.create_channel_canvas("C1", "Title", "body")
             .await
@@ -3402,19 +3403,6 @@ mod tests {
             Err(SlackBotError::Api(code)) if code == super::CHANNEL_CANVAS_EXISTS
         ));
         assert!(!bot.remove_from_channel("C1", "U1").await.unwrap());
-        super::ops_notifier(bot.clone(), |_| Some(" ".into()))
-            .notify("kept in process".into())
-            .await
-            .unwrap();
-        assert!(bot.posted_messages().is_empty());
-        super::ops_notifier(bot.clone(), |_| Some(" COPS ".into()))
-            .notify("delivered".into())
-            .await
-            .unwrap();
-        assert_eq!(
-            bot.posted_messages(),
-            [("COPS".to_owned(), "delivered".to_owned())]
-        );
     }
 
     /// A message whose timestamp is missing or blank proves nothing was
@@ -3425,7 +3413,7 @@ mod tests {
         for (body, expected) in [
             (
                 serde_json::json!({"ok": true, "messages": [{"ts": "", "client_msg_id": "key"}]}),
-                "none",
+                "None",
             ),
             (serde_json::json!({"ok": false}), "unknown_error"),
             (serde_json::json!({"ok": "yes"}), "invalid type"),
@@ -3436,11 +3424,8 @@ mod tests {
                 .mount(&server)
                 .await;
             let bot = SlackBotClient::with_base_url("synthetic-token", server.uri());
-            let read = match bot.message_receipt_by_correlation("C1", "key").await {
-                Ok(None) => "none".to_owned(),
-                Ok(Some(receipt)) => format!("{receipt:?}"),
-                Err(error) => error.to_string(),
-            };
+            let read = bot.message_receipt_by_correlation("C1", "key").await;
+            let read = read.map_or_else(|error| error.to_string(), |found| format!("{found:?}"));
             assert!(read.contains(expected), "{expected}: {read}");
         }
     }

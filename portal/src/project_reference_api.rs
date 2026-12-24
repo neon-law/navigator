@@ -65,18 +65,16 @@ pub(super) async fn change(
     {
         Ok(changed) => Ok(Json(serde_json::json!({ "changed": changed })).into_response()),
         Err(ReferenceChangeError::NotFound) => Err(ApiError::NotFound),
-        Err(
-            error @ (ReferenceChangeError::Duplicate
-            | ReferenceChangeError::SharedEntity
-            | ReferenceChangeError::EntityTypeConflict),
-        ) => Ok((
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "error": "reference_conflict",
-                "message": error.to_string(),
-            })),
-        )
-            .into_response()),
+        Err(error @ (ReferenceChangeError::Duplicate | ReferenceChangeError::SharedEntity)) => {
+            Ok((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "reference_conflict",
+                    "message": error.to_string(),
+                })),
+            )
+                .into_response())
+        }
         Err(
             error @ (ReferenceChangeError::UnknownEntityType(_)
             | ReferenceChangeError::PersonHasNoEntityType

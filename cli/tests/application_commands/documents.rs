@@ -269,6 +269,15 @@ async fn inbox_list_prints_the_backlog_says_it_is_empty_or_reports_the_refusal()
 }
 
 #[tokio::test]
+async fn inbox_plan_follow_up_prints_the_due_consultations() {
+    let site = Site::start().await;
+    let route = "/app/api/inbox/plan-first-contact/reconcile";
+    site.answer("POST", route, 403, json!({})).await;
+    let ran = site.navigator(&["inbox", "plan-follow-up"]).await;
+    ran.refused(1, "403 Forbidden");
+}
+
+#[tokio::test]
 async fn inbox_process_plans_dry_then_records_and_writes_the_attachments() {
     let site = Site::start().await;
     let door = "/app/api/inbox/process";
@@ -578,6 +587,23 @@ async fn downloads_file_moves_the_original_only_after_the_receipt_matches() {
         .navigator(&file)
         .await
         .refused(1, "the original was NOT moved to the Trash");
+    assert!(original.exists());
+
+    // Filed, but there is no Trash to move the original into.
+    let blocked = Site::start().await;
+    let original = put(&blocked, &format!("inbound/{name}"), b"complaint");
+    put(&blocked, ".Trash", b"");
+    put(&blocked, ".local/share/Trash/files", b"");
+    blocked
+        .answer(
+            "POST",
+            &blocked.door("documents"),
+            201,
+            receipt(b"complaint"),
+        )
+        .await;
+    let ran = blocked.navigator(&file).await;
+    ran.refused(1, "prepare the Trash at");
     assert!(original.exists());
 
     put(&mismatched, "inbound/firm-api.pem", b"synthetic");

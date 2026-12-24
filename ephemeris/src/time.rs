@@ -96,11 +96,8 @@ mod tests {
         );
         let restored = Epoch::from_tdb_seconds(tdb.0);
         let back = utc_to_tdb(restored);
-        assert!(
-            (back.0 - tdb.0).abs() < 1e-6,
-            "round trip drifted by {}",
-            back.0 - tdb.0
-        );
+        let drift = back.0 - tdb.0;
+        assert!(drift.abs() < 1e-6, "round trip drifted by {drift}");
     }
 
     /// A proleptic UTC label converts on the pre-1972 hifitime path and stays finite

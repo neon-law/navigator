@@ -10,11 +10,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 
 async fn read(host: Option<&str>) -> Result<serde_json::Value> {
     let (base, token) = crate::remote::resolve(host)?;
-    let mut url = reqwest::Url::parse(&base)?;
-    url.path_segments_mut()
-        .map_err(|()| anyhow!("cannot build the retainer URL"))?
-        .pop_if_empty()
-        .extend(["app", "api", "retainers"]);
+    let url = crate::remote::url_below(&reqwest::Url::parse(&base)?, ["app", "api", "retainers"])?;
     Ok(crate::remote::authenticated_client_builder(&base)?
         .build()?
         .get(url)

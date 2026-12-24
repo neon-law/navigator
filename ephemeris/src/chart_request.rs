@@ -183,6 +183,11 @@ impl AstrologyChartRequest {
         }
         self.settings.validate()?;
         let resolved = self.birth_time.resolve()?;
+        if let BirthTime::Unknown { date, .. } = resolved.original() {
+            if !validated_year(date.year()) {
+                return Err(ChartError::OutsideValidatedRange);
+            }
+        }
         if let Some(reference) = resolved.reference() {
             let calendar = reference.calendar;
             if !validated_year(calendar.year()) {
@@ -203,10 +208,6 @@ impl AstrologyChartRequest {
                 {
                     return Err(ChartError::OutsideValidatedRange);
                 }
-            }
-        } else if let BirthTime::Unknown { date, .. } = resolved.original() {
-            if !validated_year(date.year()) {
-                return Err(ChartError::OutsideValidatedRange);
             }
         }
         Ok(resolved)
@@ -320,11 +321,9 @@ mod tests {
     #[test]
     fn the_validated_window_is_1900_through_2049_universal_civil_time() {
         for year in [1899, 2050] {
+            let refused = request(year).resolve();
             assert!(
-                matches!(
-                    request(year).resolve(),
-                    Err(ChartError::OutsideValidatedRange)
-                ),
+                matches!(refused, Err(ChartError::OutsideValidatedRange)),
                 "dates outside the declared initial range must be rejected"
             );
         }

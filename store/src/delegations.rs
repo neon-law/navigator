@@ -885,12 +885,8 @@ mod tests {
                 .await
                 .expect_err("a firm-side person must not be a delegate");
 
-                assert!(
-                    matches!(error, DelegationError::DelegateNotClient(id, named)
-                    if id == firm_side && named == role.as_str()),
-                    "expected DelegateNotClient for {}, got {error:?}",
-                    role.as_str(),
-                );
+                let expected = DelegationError::DelegateNotClient(firm_side, role.as_str());
+                assert_eq!(error.to_string(), expected.to_string());
             }
         })
         .await;
@@ -920,12 +916,8 @@ mod tests {
                 .await
                 .expect_err("a firm-side person must not be a delegation subject");
 
-                assert!(
-                    matches!(error, DelegationError::SubjectNotClient(id, named)
-                    if id == firm_side && named == role.as_str()),
-                    "expected SubjectNotClient for {}, got {error:?}",
-                    role.as_str(),
-                );
+                let expected = DelegationError::SubjectNotClient(firm_side, role.as_str());
+                assert_eq!(error.to_string(), expected.to_string());
             }
         })
         .await;
@@ -1221,12 +1213,8 @@ mod tests {
                 )
                 .await
                 .expect_err("a legal-instrument basis must cite its instrument");
-                assert!(
-                    matches!(error, DelegationError::InstrumentReferenceRequired(named)
-                    if named == basis.as_str()),
-                    "expected InstrumentReferenceRequired for {}, got {error:?}",
-                    basis.as_str(),
-                );
+                let expected = DelegationError::InstrumentReferenceRequired(basis.as_str());
+                assert_eq!(error.to_string(), expected.to_string());
 
                 // Whitespace is not a citation.
                 let error = grant(

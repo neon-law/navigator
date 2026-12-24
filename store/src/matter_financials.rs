@@ -393,6 +393,23 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(read().await.wip_cents, 25_000);
+
+            let (cost, receipt) = (Uuid::now_v7(), Uuid::now_v7());
+            let expense = format!(
+                "SET navigator.project_cost_actor='{actor}'; SET navigator.project_cost_event_kind='created'; \
+                 INSERT INTO asset (id,storage_key,filename,content_type,byte_size,sha256_hex,project_id,visibility) \
+                 VALUES ('{receipt}','synthetic/receipt','receipt.pdf','application/pdf',1,repeat('a',64),'{project}','internal'); \
+                 INSERT INTO project_costs (id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,idempotency_payload,idempotency_key,inserted_at,updated_at) \
+                 VALUES ('{cost}','{project}','2026-11-01','Sample Court','Sample filing fee',4000,'USD','confirmed','unbilled','{receipt}','{{}}','sample-cost',now(),now()); \
+                 UPDATE matter_billing_batch SET cost_ids=ARRAY['{cost}']::uuid[]"
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(expense)).execute(pg.pool()).await.unwrap();
+            assert_eq!(read().await.unbilled_costs_cents, 4_000);
+            sqlx::query("UPDATE matter_invoice SET status='sent'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(read().await.unbilled_costs_cents, 0);
         })
         .await;
     }

@@ -31,6 +31,32 @@ fn push_body(ref_name: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+std::thread_local! {
+    static LOGGED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Keeps what each thread hands the `log` facade, where `tracing` writes while no subscriber exists.
+struct ThreadLog;
+
+impl tracing::log::Log for ThreadLog {
+    fn enabled(&self, _: &tracing::log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &tracing::log::Record<'_>) {
+        LOGGED.with_borrow_mut(|logged| logged.extend([&record.args().to_string(), "\n"]));
+    }
+
+    fn flush(&self) {}
+}
+
+/// Start capturing this test's log lines at INFO and above.
+fn capture_logs() {
+    let _ = tracing::log::set_logger(&ThreadLog);
+    tracing::log::set_max_level(tracing::log::LevelFilter::Info);
+    LOGGED.take();
+}
+
 /// A consumer that records every receipt it is handed and fails its
 /// first `failures_left` calls — the script a test gives the pipeline's
 /// tail.
@@ -326,8 +352,12 @@ async fn a_redelivery_answers_200_and_signals_nothing() {
         return;
     };
     let body = push_body("refs/heads/push/qvrpxyq");
+    capture_logs();
     let first = post_signed(&fixture, &body).await;
     let redelivery = post_signed(&fixture, &body).await;
+    assert!(LOGGED
+        .take()
+        .contains("repo=firm-slug/project-code status=\"delivered\""));
 
     assert_eq!(first, StatusCode::OK);
     assert_eq!(redelivery, StatusCode::OK, "answered from the journal");
@@ -440,12 +470,14 @@ async fn the_boot_sweep_recovers_a_crashed_delivery_exactly_once() {
     .unwrap();
 
     let state = fixture_state(&fixture).await;
+    capture_logs();
     portal::forgejo_webhook::replay_pending_receipts(&state, 100)
         .await
         .unwrap();
     portal::forgejo_webhook::replay_pending_receipts(&state, 100)
         .await
         .unwrap();
+    assert_eq!(LOGGED.take().matches("count=1 limit=100").count(), 1);
 
     assert_eq!(
         fixture.consumer.calls(),
