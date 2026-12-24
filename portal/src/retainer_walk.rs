@@ -2595,6 +2595,7 @@ pub async fn send_post(
         }
         Err(
             e @ (WorkflowDriveError::DispatchNeedsReconciliation
+            | WorkflowDriveError::SignatureStepRequired { .. }
             | WorkflowDriveError::ApprovalRunFailed),
         ) => (StatusCode::CONFLICT, e.to_string()).into_response(),
         Err(WorkflowDriveError::DocumentNotReady(_)) => {
@@ -2693,6 +2694,29 @@ fn envelope_card(
         })
 }
 
+async fn review_envelope_card(
+    state: &AdminState,
+    notation: &store::notations::Notation,
+    check_declaration_status: bool,
+) -> Option<webapp::intake_review::EnvelopeCard> {
+    let mut status = crate::signature_status::status_for_notation(
+        &state.application_store,
+        &state.storage,
+        notation,
+    )
+    .await;
+    if check_declaration_status {
+        crate::signature_status::refresh_declaration_status(
+            &mut status,
+            &state.application_store,
+            notation.project_id,
+            state.signature_provider.as_ref(),
+        )
+        .await;
+    }
+    envelope_card(&status, notation)
+}
+
 pub(crate) async fn review_notation(
     state: &AdminState,
     notation_id: Uuid,
@@ -2767,27 +2791,7 @@ async fn review_pdf(state: &AdminState, notation: &store::notations::Notation) -
         .map_err(|error| error.to_string())
         .and_then(|result| result.map_err(|error| error.to_string()));
     match bytes {
-        Ok(bytes) => (
-            [
-                (
-                    axum::http::header::CONTENT_TYPE,
-                    "application/pdf".to_owned(),
-                ),
-                (
-                    axum::http::header::CACHE_CONTROL,
-                    "private, no-store".to_owned(),
-                ),
-                (
-                    axum::http::header::CONTENT_DISPOSITION,
-                    format!(
-                        "attachment; filename=\"notation-{}-review-copy.pdf\"",
-                        notation.id
-                    ),
-                ),
-            ],
-            bytes,
-        )
-            .into_response(),
+        Ok(bytes) => pdf_review_download(bytes, notation.id, "review-copy"),
         Err(error) => {
             tracing::warn!(%error, notation_id = %notation.id, "could not render review PDF");
             (
@@ -2795,6 +2799,85 @@ async fn review_pdf(state: &AdminState, notation: &store::notations::Notation) -
                 "The review PDF could not be rendered.",
             )
                 .into_response()
+        }
+    }
+}
+
+fn pdf_review_download(bytes: Vec<u8>, notation_id: Uuid, label: &str) -> Response {
+    use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
+    (
+        [
+            (CONTENT_TYPE, "application/pdf".to_owned()),
+            (CACHE_CONTROL, "private, no-store".to_owned()),
+            (
+                CONTENT_DISPOSITION,
+                format!("attachment; filename=\"notation-{notation_id}-{label}.pdf\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+async fn approved_review_pdf(state: &AdminState, notation_id: Uuid) -> Response {
+    match state
+        .storage
+        .get(&document_pdf_storage_key(notation_id))
+        .await
+    {
+        Ok(document) => pdf_review_download(document.bytes, notation_id, "approved"),
+        Err(cloud::StorageError::NotFound(_)) => {
+            (StatusCode::CONFLICT, "The approved PDF is not ready.").into_response()
+        }
+        Err(error) => {
+            tracing::warn!(%error, %notation_id, "could not read approved PDF for review");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn review_declaration_signing(
+    state: &AdminState,
+    notation: &store::notations::Notation,
+    header: Option<&webapp::notation_run::MatterHeader>,
+) -> Result<Option<webapp::intake_review::DeclarationSigning>, Response> {
+    use crate::signature_flow::DeclarationSigner;
+    use webapp::intake_review::DeclarationSigning;
+    if notation.is_counsel_preview()
+        || !(notation.state.starts_with("generate_pdf")
+            || notation.state.starts_with("sent_for_signature"))
+    {
+        return Ok(None);
+    }
+    match crate::signature_flow::declaration_signer(
+        &state.application_store,
+        &state.storage,
+        notation,
+    )
+    .await
+    {
+        Ok(Some(DeclarationSigner::Client { recipient, .. })) => {
+            Ok(Some(DeclarationSigning::Client {
+                name: recipient.name,
+                email: recipient.email,
+            }))
+        }
+        Ok(Some(DeclarationSigner::WrongRespondent { template_code })) => {
+            let header = header.ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("template_code", &template_code)
+                .finish();
+            Ok(Some(DeclarationSigning::WrongRespondent {
+                open_href: format!("{}/notations/new?{query}", header.project_href()),
+            }))
+        }
+        Ok(None) => Ok(None),
+        Err(WorkflowDriveError::Signature(crate::signature::SignatureError::ClientIdentity)) => {
+            Ok(Some(DeclarationSigning::ClientEmailMismatch))
+        }
+        Err(error) => {
+            tracing::error!(%error, notation_id = %notation.id, "review: declaration signer unreadable");
+            Err(StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
     }
 }
@@ -2810,6 +2893,7 @@ async fn review_pdf(state: &AdminState, notation: &store::notations::Notation) -
 ///   the `send` command honors). HTML scraping is brittle, so the CLI keeps a
 ///   narrow branch on this same path rather than a parallel API tree.
 /// - `?format=pdf` — a review copy rendered without publishing anything.
+/// - `?format=approved-pdf` — the exact stored PDF produced by approval.
 /// - the notation is gone — a `404`.
 pub(crate) async fn resolve_intake_review(
     state: &AdminState,
@@ -2820,6 +2904,9 @@ pub(crate) async fn resolve_intake_review(
     let notation_row = review_notation(state, notation_id, session).await?;
     if format == Some("pdf") {
         return Err(review_pdf(state, &notation_row).await);
+    }
+    if format == Some("approved-pdf") {
+        return Err(approved_review_pdf(state, notation_id).await);
     }
     let signature_request_id =
         store::signatures::request_id_for_notation(&state.application_store, notation_id)
@@ -2850,16 +2937,9 @@ pub(crate) async fn resolve_intake_review(
         .into_response());
     }
     let header = crate::notation_run::matter_header(&state.application_store, &notation_row).await;
-
-    // The envelope status card (LAW-326): the same read the REST status
-    // door serves. A notation with no envelope carries no card.
-    let status = crate::signature_status::status_for_notation(
-        &state.application_store,
-        &state.storage,
-        &notation_row,
-    )
-    .await;
-    let envelope = envelope_card(&status, &notation_row);
+    let declaration_signing =
+        review_declaration_signing(state, &notation_row, header.as_ref()).await?;
+    let envelope = review_envelope_card(state, &notation_row, declaration_signing.is_some()).await;
     let signature_placements = if document_ready {
         review_signature_placements(state, notation_id).await
     } else {
@@ -2911,6 +2991,7 @@ pub(crate) async fn resolve_intake_review(
         reask_questions,
         envelope,
         signature_placements,
+        declaration_signing,
         approve_send_label: "Approve and render PDF".to_string(),
         document_title: offboarding_title,
         confirm_delivery,
@@ -6495,6 +6576,233 @@ workflow:
                 .await
                 .unwrap()
                 .is_none());
+        })
+        .await;
+    }
+
+    const SYNTHETIC_CLIENT_DECLARATION: &str = "---
+kind: declaration
+title: Synthetic client declaration
+respondent_type: person
+confidential: true
+prompts:
+  governing_law: Which state's law governs?
+audiences:
+  governing_law: lawyer
+choices:
+  governing_law:
+    nevada: Nevada
+    washington: Washington
+questionnaire:
+  BEGIN:
+    _: custom_single_choice__governing_law
+  custom_single_choice__governing_law:
+    _: END
+  END: {}
+workflow:
+  BEGIN:
+    created: lawyer_review
+  lawyer_review:
+    approved: generate_pdf__declaration
+  generate_pdf__declaration:
+    generated: sent_for_signature__pending
+  sent_for_signature__pending:
+    signed: END
+  END: {}
+---
+
+I observed the synthetic event. The selected law was {{custom_single_choice__governing_law}}.
+
+{{client.signature}} {{client.date}}
+";
+
+    async fn assert_approved_declaration_pdf(
+        state: &crate::admin::AdminState,
+        notation: Uuid,
+        lawyer: Uuid,
+        client: Uuid,
+        bytes: &[u8],
+    ) {
+        state
+            .storage
+            .put(
+                &store::notations::document_pdf_storage_key(notation),
+                bytes,
+                "application/pdf",
+            )
+            .await
+            .unwrap();
+        let mut session =
+            crate::session::SessionData::fresh("synthetic-lawyer", store::persons::Role::Lawyer);
+        session.person_id = Some(lawyer);
+        let Err(download) =
+            super::resolve_intake_review(state, notation, Some("approved-pdf"), &session).await
+        else {
+            panic!("approved PDF must return a download");
+        };
+        assert_eq!(download.status(), StatusCode::OK);
+        assert_eq!(
+            axum::body::to_bytes(download.into_body(), 4096)
+                .await
+                .unwrap()
+                .as_ref(),
+            bytes
+        );
+        let mut client_session =
+            crate::session::SessionData::fresh("synthetic-client", store::persons::Role::Client);
+        client_session.person_id = Some(client);
+        let Err(refusal) =
+            super::resolve_intake_review(state, notation, Some("approved-pdf"), &client_session)
+                .await
+        else {
+            panic!("a client-side participant must not get the lawyer download");
+        };
+        assert_eq!(refusal.status(), StatusCode::FORBIDDEN);
+    }
+
+    async fn record_synthetic_declaration_draft(
+        db: &store::application_store::ApplicationStore,
+        provider: &crate::signature::FakeSignatureProvider,
+        notation: Uuid,
+        draft_signer: Uuid,
+        bytes: &[u8],
+    ) -> crate::signature::SignatureRequestId {
+        use crate::signature::{SignatureManifest, SignatureProvider, SignatureRecipient};
+
+        let signer = store::persons::find_by_id(db, draft_signer)
+            .await
+            .unwrap()
+            .unwrap();
+        let request = provider
+            .send_for_signature(
+                notation,
+                bytes,
+                &SignatureManifest {
+                    recipients: vec![SignatureRecipient {
+                        role: "client".into(),
+                        name: "Synthetic signer".into(),
+                        email: signer.email,
+                        routing_order: 1,
+                        client_user_id: None,
+                    }],
+                    fields: Vec::new(),
+                },
+                super::SendMode::Prepare,
+            )
+            .await
+            .unwrap();
+        store::signatures::record_request(
+            db,
+            notation,
+            store::signatures::SignatureProvider::DocuSign,
+            &request.0,
+        )
+        .await
+        .unwrap();
+        request
+    }
+
+    #[tokio::test]
+    async fn a_client_declaration_requires_the_client_respondent_even_when_a_draft_exists() {
+        use crate::signature::{FakeSignatureProvider, SignatureProvider};
+
+        store::test_support::with_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project, client, lawyer) = onboarding_matter(&state, &db).await;
+            open_notation(&state, &db, "onboarding", client, project).await;
+            store::projects::add_participation(&db, project, client, "client")
+                .await
+                .unwrap();
+            let code = "synthetic_client_declaration";
+            store::template_source::persist_contents(
+                &db,
+                &state.storage,
+                project,
+                code,
+                SYNTHETIC_CLIENT_DECLARATION.into(),
+                "synthetic-declaration-commit".into(),
+            )
+            .await
+            .unwrap();
+            let ctx = super::SendFlowContext {
+                application_store: &db,
+                runtime: state.workflow_runtime.as_ref(),
+                storage: &state.storage,
+                acting: Some(lawyer),
+            };
+            let directory = tempfile::tempdir().unwrap();
+            let provider = FakeSignatureProvider::new_in(directory.path());
+            for (respondent, draft_signer, refusal) in [
+                (lawyer, lawyer, Some("Project client")),
+                (client, lawyer, Some("recorded draft")),
+                (client, client, None),
+            ] {
+                let notation = open_notation(&state, &db, code, respondent, project).await;
+                let step = post_step(
+                    &state,
+                    notation,
+                    lawyer,
+                    &[("value", "nevada"), ("_nav_question_code", GOVERNING_LAW)],
+                )
+                .await;
+                assert!(step.status().is_redirection());
+                let row = store::notations::find_by_id(&db, notation)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let approved = state
+                    .workflow_runtime
+                    .approve(notation, row.updated_at.timestamp_micros(), "{}", None)
+                    .await
+                    .unwrap()
+                    .expect("approval advances the workflow");
+                super::sync_notation_state(&db, notation, approved.as_str())
+                    .await
+                    .unwrap();
+                assert!(store::signatures::latest_for_notation(&db, notation)
+                    .await
+                    .unwrap()
+                    .is_none());
+                let bytes = b"%PDF-1.4\nSynthetic approved PDF";
+                assert_approved_declaration_pdf(&state, notation, lawyer, client, bytes).await;
+                let request = record_synthetic_declaration_draft(
+                    &db,
+                    &provider,
+                    notation,
+                    draft_signer,
+                    bytes,
+                )
+                .await;
+
+                let prepare = super::send_notation_for_signature(
+                    &ctx,
+                    notation,
+                    &provider,
+                    super::SendMode::Prepare,
+                )
+                .await;
+                if let Some(message) = refusal {
+                    assert!(prepare.unwrap_err().to_string().contains(message));
+                    let send = super::send_notation_for_signature(
+                        &ctx,
+                        notation,
+                        &provider,
+                        super::SendMode::Send,
+                    )
+                    .await;
+                    assert!(send.unwrap_err().to_string().contains(message));
+                    assert_eq!(notation_state(&db, notation).await, approved.as_str());
+                    assert!(provider
+                        .sender_envelope_status(&request)
+                        .await
+                        .unwrap()
+                        .sent_at
+                        .is_none());
+                } else {
+                    let (_, prepared) = prepare.unwrap();
+                    assert_eq!(prepared.0, request.0);
+                }
+            }
         })
         .await;
     }

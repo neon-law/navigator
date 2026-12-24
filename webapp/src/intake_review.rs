@@ -221,6 +221,8 @@ pub struct IntakeReviewData {
     pub envelope: Option<EnvelopeCard>,
     #[serde(default)]
     pub signature_placements: Option<SignaturePlacementReview>,
+    #[serde(default)]
+    pub declaration_signing: Option<DeclarationSigning>,
     /// The catalog string for the approve-and-send action, resolved server-side
     /// so the button and its accessible name cannot drift apart.
     pub approve_send_label: String,
@@ -241,6 +243,13 @@ pub struct IntakeReviewData {
     /// The lawyer the review is routed to.
     #[serde(default)]
     pub reviewer: Option<crate::notation_run::Reviewer>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub enum DeclarationSigning {
+    Client { name: String, email: String },
+    WrongRespondent { open_href: String },
+    ClientEmailMismatch,
 }
 
 /// What a Notation's rendered document was assembled from: the Draft
@@ -396,9 +405,26 @@ fn review_navigation(notation_id: &str, preview_digest: Option<&str>) -> Element
     }
 }
 
+fn review_phase(data: &IntakeReviewData) -> Phase {
+    let declaration_draft = data.declaration_signing.is_some()
+        && data
+            .envelope
+            .as_ref()
+            .is_some_and(|envelope| envelope.state == "draft");
+    let request_id = data
+        .signature_request_id
+        .as_deref()
+        .filter(|_| !declaration_draft);
+    if declaration_draft && data.workflow_state.starts_with("sent_for_signature__") {
+        Phase::ReadyToSend
+    } else {
+        Phase::of(&data.workflow_state, request_id)
+    }
+}
+
 fn review_body(view: &IntakeReviewView) -> Element {
     let data = &view.data;
-    let phase = Phase::of(&data.workflow_state, data.signature_request_id.as_deref());
+    let phase = review_phase(data);
     let heading = review_heading(data, phase);
     let notation_id = data.notation_id.clone();
     let actions = review_actions(&notation_id);
@@ -409,6 +435,13 @@ fn review_body(view: &IntakeReviewView) -> Element {
     let offers_reask = !review_only && !data.reask_questions.is_empty();
     let can_approve =
         !review_only && phase == Phase::AwaitingReview && data.approval_notice.is_none();
+    let can_send = !review_only
+        && phase == Phase::ReadyToSend
+        && data.document_ready
+        && matches!(
+            data.declaration_signing,
+            None | Some(DeclarationSigning::Client { .. })
+        );
 
     rsx! {
         document::Title { "{view.firm_name} | Lawyer | Notations | Review" }
@@ -438,7 +471,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
                 dd { code { "{signature}" } }
             }
             { render_provenance(data.render.as_ref()) }
-            { review_signatures(data, phase == Phase::ReadyToSend) }
+            { review_signatures(data, can_send) }
             {review_answers(data, can_approve)}
             if phase == Phase::AwaitingReview && !data.drafting_decisions.is_empty() {
                 section { "aria-labelledby": "drafting-decisions",
@@ -473,15 +506,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
                     {request_changes_panel(&actions.request_changes, &csrf, &data.reask_questions)}
                 }
             }
-            if !review_only && phase == Phase::ReadyToSend && data.document_ready {
-                form { id: "signature-send", method: "post", action: "{actions.send}", "aria-label": "Send for signature",
-                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                    p { "Sending approves the rendered PDF, signers, and signing fields." }
-                    button { class: "nav-btn nav-btn--primary", r#type: "submit",
-                        "Send for signature"
-                    }
-                }
-            }
+            { signature_send_controls(data, &actions.send, &csrf, can_send) }
                 { confirm_delivery_form(data.confirm_delivery, &actions.confirm_delivery, &csrf) }
             if data.governing_law_defaulted {
                 p { class: "nav-muted", role: "status",
@@ -493,6 +518,54 @@ fn review_body(view: &IntakeReviewView) -> Element {
                 a { href: "/app/lawyer/retainers/new", "Start another intake" }
             }
         }
+        }
+    }
+}
+
+fn signature_send_controls(
+    data: &IntakeReviewData,
+    action: &str,
+    csrf: &str,
+    can_send: bool,
+) -> Element {
+    rsx! {
+        if let Some(declaration) = &data.declaration_signing {
+            { declaration_signing(declaration, data.document_ready, &data.notation_id) }
+        }
+        if can_send {
+            form { id: "signature-send", method: "post", action: "{action}", "aria-label": "Send for signature",
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                p { "Sending approves the rendered PDF, signers, and signing fields." }
+                button { class: "nav-btn nav-btn--primary", r#type: "submit",
+                    "Send for signature"
+                }
+            }
+        }
+    }
+}
+
+fn declaration_signing(
+    signing: &DeclarationSigning,
+    document_ready: bool,
+    notation_id: &str,
+) -> Element {
+    rsx! {
+        section { "aria-label": "Client declaration signature",
+            if document_ready {
+                p { a { href: "/app/lawyer/notations/{notation_id}/review?format=approved-pdf", "Download the approved PDF" } }
+            }
+            match signing {
+                DeclarationSigning::Client { name, email } => rsx! {
+                    p { "Client signer: {name} ({email})" }
+                },
+                DeclarationSigning::WrongRespondent { open_href } => rsx! {
+                    p { role: "alert", "This declaration must be opened for its intended Project client before requesting signature." }
+                    p { a { href: open_href.clone(), "Open declaration for a Project client" } }
+                },
+                DeclarationSigning::ClientEmailMismatch => rsx! {
+                    p { role: "alert", "Verify the client’s email in the answers and on their Person record before requesting signature." }
+                },
+            }
         }
     }
 }
@@ -638,7 +711,8 @@ fn signature_placement_review(
 fn state_label(state: &str) -> &'static str {
     match state {
         "draft" => "Draft: not sent",
-        "requested" => "Sent — waiting for signatures.",
+        "requested" | "sent" => "Sent — waiting for signatures.",
+        "unconfirmed" => "Delivery has not been confirmed by DocuSign.",
         "completed" => "Completed — every signer has executed the envelope.",
         "declined" => "Declined — a signer refused the envelope.",
         "voided" => "Voided — the envelope was voided before completion.",
@@ -653,7 +727,7 @@ fn state_label(state: &str) -> &'static str {
 fn signer_label(state: &str, signed: bool) -> &'static str {
     if signed {
         "signed"
-    } else if state == "requested" {
+    } else if matches!(state, "requested" | "sent") {
         "waiting"
     } else {
         "not signed"
@@ -798,6 +872,7 @@ mod tests {
                 confirm_delivery: false,
                 envelope: None,
                 signature_placements: None,
+                declaration_signing: None,
                 render: None,
                 header: None,
                 reviewer: None,
@@ -989,6 +1064,30 @@ mod tests {
     fn a_notation_with_no_envelope_renders_no_status_card() {
         let html = render(&view("lawyer_review", None));
         assert!(!html.contains("Signature envelope"), "{html}");
+    }
+
+    #[test]
+    fn a_declaration_with_a_prepared_draft_can_be_sent_only_for_its_client() {
+        let mut review = view("generate_pdf__declaration", Some("fixture-draft"));
+        review.data.envelope = Some(envelope_card_fixture("draft", &[]));
+        review.data.declaration_signing = Some(DeclarationSigning::Client {
+            name: "Synthetic Client".into(),
+            email: "client@example.test".into(),
+        });
+        let dispatch = format!("action=\"/app/lawyer/notations/{NOTATION}/send\"");
+        let html = render(&review);
+        assert!(html.contains("Draft: not sent"));
+        assert!(html.contains("client@example.test"));
+        assert!(html.contains("?format=approved-pdf"));
+        assert!(html.contains(&dispatch));
+
+        let open_href = "/app/projects/synthetic/notations/new?template_code=declaration";
+        review.data.declaration_signing = Some(DeclarationSigning::WrongRespondent {
+            open_href: open_href.into(),
+        });
+        let html = render(&review);
+        assert!(html.contains(&format!("href=\"{open_href}\"")));
+        assert!(!html.contains(&dispatch));
     }
 
     #[test]

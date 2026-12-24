@@ -389,6 +389,12 @@ pub async fn sender_view_get(
         return sender_return(&state, &notation_row, provider, &request_id).await;
     }
 
+    if let Err(response) =
+        check_declaration_sender_view(&state, &notation_row, provider, &request_id).await
+    {
+        return response;
+    }
+
     let return_url = match sender_return_origin(&state, &headers, &uri, &notation_row).await {
         Ok(origin) => format!("{origin}/app/lawyer/notations/{notation_id}/sender-view?returned=1"),
         Err(error) => return sender_view_failure(notation_id, &error),
@@ -406,6 +412,53 @@ pub async fn sender_view_get(
                 .into_response()
         }),
         Err(error) => sender_view_failure(notation_id, &error),
+    }
+}
+
+// Opening the provider's sender view can dispatch a prepared envelope.
+async fn check_declaration_sender_view(
+    state: &AdminState,
+    notation: &store::notations::Notation,
+    provider: &dyn crate::signature::SignatureProvider,
+    request_id: &crate::signature::SignatureRequestId,
+) -> Result<(), Response> {
+    use crate::retainer_walk::WorkflowDriveError;
+    use crate::signature_flow::{declaration_signer, verify_declaration_draft, DeclarationSigner};
+
+    if !(notation.state.starts_with("generate_pdf")
+        || notation.state.starts_with("sent_for_signature"))
+    {
+        return Ok(());
+    }
+    let refusal = match declaration_signer(&state.application_store, &state.storage, notation).await
+    {
+        Ok(None) => return Ok(()),
+        Ok(Some(DeclarationSigner::WrongRespondent { .. })) => {
+            "Open this declaration for its intended Project client before requesting signature."
+        }
+        Err(WorkflowDriveError::Signature(crate::signature::SignatureError::ClientIdentity)) => {
+            "Verify the client’s email in the answers and on their Person record."
+        }
+        Ok(Some(DeclarationSigner::Client {
+            recipient,
+            routing_order,
+        })) => {
+            return match verify_declaration_draft(provider, request_id, &recipient, routing_order)
+                .await
+            {
+                Ok(()) => Ok(()),
+                Err(WorkflowDriveError::SignatureStepRequired { next_step, .. }) => {
+                    Err((StatusCode::CONFLICT, next_step).into_response())
+                }
+                Err(error) => Err(sender_view_failure(notation.id, &error)),
+            };
+        }
+        Err(error) => return Err(sender_view_failure(notation.id, &error)),
+    };
+    match provider.sender_envelope_status(request_id).await {
+        Ok(status) if status.sent_at.is_some() => Ok(()),
+        Ok(_) => Err((StatusCode::CONFLICT, refusal).into_response()),
+        Err(error) => Err(sender_view_failure(notation.id, &error)),
     }
 }
 

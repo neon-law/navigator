@@ -240,6 +240,18 @@ pub(crate) async fn draft_placements(
     }))
 }
 
+pub(crate) async fn refresh_declaration_status(
+    report: &mut EnvelopeStatusReport,
+    db: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+    provider: &dyn crate::signature::SignatureProvider,
+) {
+    refresh_envelope_status(report, db, project_id, provider).await;
+    if report.state.as_deref() == Some("requested") {
+        report.state = Some("unconfirmed".into());
+    }
+}
+
 fn attach_signer_identities(
     report: &mut EnvelopeStatusReport,
     recipients: &[crate::signature::ExternalSigner],
