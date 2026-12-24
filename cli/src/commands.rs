@@ -914,7 +914,9 @@ fn launch_desktop(mut launcher: std::process::Command) -> ExitCode {
     match launcher.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(_) => {
-            eprintln!("Install Navigator.app from the macOS release, then run navigator desktop.");
+            eprintln!(
+                "Install Navigator.app with `brew reinstall neon-law/navigator/navigator`, then run navigator desktop."
+            );
             ExitCode::FAILURE
         }
         Err(error) => {
@@ -935,10 +937,17 @@ fn desktop_launcher(
     executable: Option<&Path>,
     root: Option<&std::ffi::OsStr>,
 ) -> std::process::Command {
-    let bundle = executable
+    let enclosing = executable
         .and_then(|path| path.ancestors().nth(4))
         .filter(|app| app.extension().is_some_and(|ext| ext == "app"))
-        .filter(|app| executable == Some(app.join("Contents/Resources/bin/navigator").as_path()));
+        .filter(|app| executable == Some(app.join("Contents/Resources/bin/navigator").as_path()))
+        .map(Path::to_path_buf);
+    // Homebrew keeps the app beside `bin/` in the keg, where Launch Services
+    // does not look it up by identifier.
+    let bundle = enclosing.or_else(|| {
+        let app = executable?.parent()?.parent()?.join("Navigator.app");
+        app.is_dir().then_some(app)
+    });
     let mut open = std::process::Command::new("/usr/bin/open");
     if let Some(app) = bundle {
         open.arg("-a").arg(app);
@@ -9112,7 +9121,17 @@ mod gate_helpers_tests {
                 "NAVIGATOR_WORKSPACE_ROOT=/example/Drive Backup"
             ]
         );
-        let standalone = desktop_launcher(Some(Path::new("/opt/homebrew/bin/navigator")), None);
+        let keg = tempfile::tempdir().unwrap();
+        let executable = keg.path().join("bin/navigator");
+        let app = keg.path().join("Navigator.app");
+        std::fs::create_dir(&app).unwrap();
+        let homebrew = desktop_launcher(Some(&executable), None);
+        assert_eq!(
+            homebrew.get_args().collect::<Vec<_>>(),
+            [OsStr::new("-a"), app.as_os_str()]
+        );
+        std::fs::remove_dir(&app).unwrap();
+        let standalone = desktop_launcher(Some(&executable), None);
         assert_eq!(
             standalone.get_args().collect::<Vec<_>>(),
             ["-b", "com.neonlaw.navigator.desktop"]

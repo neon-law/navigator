@@ -3455,9 +3455,15 @@ jobs:
           else
               brew install "${formula}"
           fi
-          version="$("$(brew --prefix "${formula}")/bin/navigator" --version)"
+          prefix="$(brew --prefix "${formula}")"
+          version="$("${prefix}/bin/navigator" --version)"
           if [ "${version}" != "navigator ${TAG}" ]; then
               echo "::error::Homebrew installed '${version}', expected 'navigator ${TAG}'"
+              exit 1
+          fi
+          # `navigator desktop` opens the app beside `bin/` in the keg.
+          if [ ! -x "${prefix}/Navigator.app/Contents/MacOS/Navigator" ]; then
+              echo "::error::Homebrew installed Navigator ${TAG} without Navigator.app"
               exit 1
           fi
           echo "Homebrew verified Navigator ${TAG}"

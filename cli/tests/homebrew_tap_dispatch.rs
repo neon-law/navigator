@@ -643,6 +643,11 @@ esac
     assert!(!calls.contains("upgrade"));
     let stale_install = probe("26.1.2", "26.1.1");
     assert!(!stale_install.status.success());
+    let without_app = probe("26.1.2", "26.1.2");
+    assert!(!without_app.status.success());
+    let app = root.join("Navigator.app/Contents/MacOS");
+    fs::create_dir_all(&app).unwrap();
+    fs::copy(&brew, app.join("Navigator")).unwrap();
     let correct = probe("26.1.2", "26.1.2");
     assert!(correct.status.success(), "{correct:?}");
     let calls = fs::read_to_string(root.join("calls")).unwrap();
