@@ -1,27 +1,23 @@
-head_title: "{site_name} | Privacy for $29/mo or $290/year prepaid"
+head_title: "{site_name} | Privacy for $50 a month"
 meta_description: >-
-  Data removal, privacy protection, and basic form filings such as an LLC, for $29/mo or $290/year prepaid. Gift cards
+  Data removal, privacy protection, and basic form filings such as an LLC, for $50 a month with Signals. Gift cards
   available. Opt-in privacy and credit monitoring. Data removal is a non-legal service.
 heading: Your Life. Less Exposed.
-lead: Data removal, privacy protection, and basic form filings. $29/mo or $290/year prepaid.
+lead: Data removal, privacy protection, and basic form filings. $50 a month, as part of Signals.
 contact_label: Get privacy protection
 practices: []
 privacy:
   eyebrow: DeleteYourData.com
-  price: "$29/mo"
+  price: "$50/mo"
   price_term: ""
-  annual_price: "$290/year"
-  annual_term: ""
   monthly_label: Monthly
-  annual_label: Annual — prepaid
   household_note: ""
-  annual_household_note: Prepay $290/year. Basic form filings, such as forming an LLC, are included. Government fees are separate.
   offer_note: Data removal is a non-legal service. Basic form filings, such as forming an LLC, are included. Government fees are separate. Enrollment does not create an attorney-client relationship.
   gift_link: Gift cards available
   benefits_heading: Your privacy. Your choice.
   benefits:
     - [Data removal, "We help you ask companies to delete the personal data they hold about you. This is a non-legal service. Legal advice and representation require a separate engagement."]
-    - [Simple pricing, "$29/mo, or $290/year prepaid. Basic form filings, such as forming an LLC, are included. Government fees are separate. Gift cards are available."]
+    - [Simple pricing, "$50 a month. DeleteYourData.com and Signals are one subscription. Basic form filings, such as forming an LLC, are included. Government fees are separate. Gift cards are available."]
     - [Privacy & Credit, "Privacy and credit monitoring are optional. Choose whether to opt in when you enroll."]
   record_label: Request records on Solana
   record_heading: A record you can verify.
@@ -53,10 +49,10 @@ privacy:
   gift_heading: Give the gift of privacy.
   gift_body: >-
     A gift card covers data removal, privacy protection, and basic form filings
-    such as forming an LLC, for someone you care about, for $29/mo or $290/year
-    prepaid. Government fees are separate. They choose when to get started and
+    such as forming an LLC, for someone you care about, for $50 a
+    month. Government fees are separate. They choose when to get started and
     whether to opt in to monitoring.
   gift_cta: Ask for a gift card
   gift_card_label: DeleteYourData.com
-  gift_card_term: "$29/mo or $290/year prepaid. Their choice."
+  gift_card_term: "$50/mo. Their choice."
   closing_heading: Make privacy your next move.

@@ -919,12 +919,8 @@ fn privacy_content(copy: views::locales::PrivacyCopy) -> webapp::home::PrivacyCo
         eyebrow: copy.eyebrow,
         price: copy.price,
         price_term: copy.price_term,
-        annual_price: copy.annual_price,
-        annual_term: copy.annual_term,
         monthly_label: copy.monthly_label,
-        annual_label: copy.annual_label,
         household_note: copy.household_note,
-        annual_household_note: copy.annual_household_note,
         offer_note: copy.offer_note,
         gift_link: copy.gift_link,
         benefits_heading: copy.benefits_heading,
@@ -2016,11 +2012,11 @@ mod tests {
     }
 
     #[test]
-    fn privacy_offer_has_only_monthly_and_prepaid_annual_prices() {
+    fn privacy_offer_has_one_monthly_price() {
         let branding = &views::brand::DELETE_YOUR_DATA_BRANDING;
         let content = home(branding);
         let privacy = content.privacy.expect("privacy offer");
-        assert_eq!(privacy.price, "$29/mo");
+        assert_eq!(privacy.price, "$50/mo");
         assert_eq!(privacy.price_term, "");
         assert!(
             privacy.household_note.is_empty(),
@@ -2034,14 +2030,16 @@ mod tests {
         assert!(content.practices.is_empty());
         assert!(content.service.is_none());
         let text = serde_yaml::to_string(&privacy).expect("privacy copy serializes");
-        assert!(
-            !text.contains("$50"),
-            "the retired annual price survives: {text}"
-        );
-        assert_eq!(privacy.annual_price, "$290/year");
-        assert_eq!(privacy.annual_term, "");
-        assert!(privacy.annual_household_note.contains("Prepay"));
-        for retired in ["$30", "$300", "$20", "$200", "additional member"] {
+        assert!(text.contains("DeleteYourData.com and Signals are one subscription"));
+        for retired in [
+            "$29",
+            "prepaid",
+            "$30",
+            "$300",
+            "$20",
+            "$200",
+            "additional member",
+        ] {
             assert!(!text.contains(retired), "retired offer: {retired}");
         }
         assert!(privacy.offer_note.contains("non-legal service"));
@@ -2049,8 +2047,7 @@ mod tests {
         assert!(home(&views::brand::DEFAULT_BRANDING).privacy.is_none());
         assert!(home(&views::brand::VESTA_BRANDING).privacy.is_none());
         let services = dyd_page_text(&legal_services(branding));
-        assert!(services.contains("$29/mo") && services.contains("$290/year"));
-        assert!(!services.contains("$50"));
+        assert!(services.contains("$50 a month"));
     }
 
     #[test]
@@ -2077,12 +2074,17 @@ mod tests {
                 views::brand::DELETE_YOUR_DATA_BRANDING.service_description,
             ),
         ] {
-            assert!(text.contains("$29") && text.contains("$290"), "{name}");
-            assert!(
-                text.contains("prepaid") || text.contains("Prepay"),
-                "{name}"
-            );
-            for retired in ["$30", "$300", "$20", "$200", "additional member"] {
+            assert!(text.contains("$50"), "{name}");
+            for retired in [
+                "$29",
+                "prepaid",
+                "Prepay",
+                "$30",
+                "$300",
+                "$20",
+                "$200",
+                "additional member",
+            ] {
                 assert!(!text.contains(retired), "{name}: retired offer {retired}");
             }
         }

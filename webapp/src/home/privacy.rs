@@ -1,4 +1,4 @@
-//! Monthly and annual privacy plans and a decorative cloak crossing the internet.
+//! The monthly privacy plan and a decorative cloak crossing the internet.
 use super::sibling_practice::{SiblingPractice, SiblingPractices};
 use super::HomeContent;
 use crate::components::is_external_href;
@@ -12,14 +12,10 @@ pub struct PrivacyContent {
     pub eyebrow: String,
     pub price: String,
     pub price_term: String,
-    pub annual_price: String,
-    pub annual_term: String,
     pub monthly_label: String,
-    pub annual_label: String,
     /// Billing details stated under the monthly price.
     #[serde(default)]
     pub household_note: String,
-    pub annual_household_note: String,
     pub offer_note: String,
     pub gift_link: String,
     pub benefits_heading: String,
@@ -43,33 +39,17 @@ pub struct PrivacyContent {
 pub(super) fn PrivacyHome(content: HomeContent, privacy: PrivacyContent) -> Element {
     let booking_href = content.contact_href.clone();
     let booking_external = is_external_href(&booking_href);
-    let cards = [
-        (
-            &privacy.monthly_label,
-            &privacy.price,
-            &privacy.price_term,
-            &privacy.household_note,
-        ),
-        (
-            &privacy.annual_label,
-            &privacy.annual_price,
-            &privacy.annual_term,
-            &privacy.annual_household_note,
-        ),
-    ]
-    .into_iter()
-    .map(|(title, price, cadence, billing_note)| PricingCard {
-        title: title.clone(),
-        price: price.clone(),
-        cadence: (!cadence.is_empty()).then(|| cadence.clone()),
-        blurb: billing_note.clone(),
+    let cards = vec![PricingCard {
+        title: privacy.monthly_label.clone(),
+        price: privacy.price.clone(),
+        cadence: (!privacy.price_term.is_empty()).then(|| privacy.price_term.clone()),
+        blurb: privacy.household_note.clone(),
         features: Vec::new(),
         cta_label: content.contact_label.clone(),
         cta_href: booking_href.clone(),
-        featured_label: Some(title.clone()),
+        featured_label: Some(privacy.monthly_label.clone()),
         day_rate: None,
-    })
-    .collect();
+    }];
     rsx! {
         div { class: "privacy-home",
             section { class: "privacy-hero", "aria-labelledby": "privacy-title",
@@ -79,7 +59,7 @@ pub(super) fn PrivacyHome(content: HomeContent, privacy: PrivacyContent) -> Elem
                 }
                 div { class: "privacy-offer",
                     p { "{content.lead}" }
-                    PricingSection { cards, cols_lg: 2 }
+                    PricingSection { cards, cols_lg: 1 }
                     div { class: "privacy-actions",
                         super::HeroCall { content: content.clone() }
                         a { class: "privacy-link", href: "#gift", "{privacy.gift_link}" }
@@ -180,7 +160,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_plans_render_as_cards_that_book_through_the_contact_link() {
+    fn the_plan_renders_as_a_card_that_books_through_the_contact_link() {
         let content = HomeContent {
             contact_href: "https://booking.example.com/privacy".into(),
             contact_label: "Book a call".into(),
@@ -190,15 +170,12 @@ mod tests {
             monthly_label: "Monthly".into(),
             price: "$20".into(),
             price_term: "per month".into(),
-            annual_label: "Annual".into(),
-            annual_price: "$200".into(),
-            annual_term: String::new(),
-            annual_household_note: "Billed once a year".into(),
+            household_note: "Billed each month".into(),
             ..PrivacyContent::default()
         };
         let html = dioxus_ssr::render_element(PrivacyHome(PrivacyHomeProps { content, privacy }));
-        assert!(html.contains("$20") && html.contains("$200"), "{html}");
-        assert!(html.contains("Billed once a year"), "{html}");
+        assert!(html.contains("$20"), "{html}");
+        assert!(html.contains("Billed each month"), "{html}");
         assert!(
             html.contains(r#"href="https://booking.example.com/privacy""#)
                 && html.contains("noopener noreferrer"),
