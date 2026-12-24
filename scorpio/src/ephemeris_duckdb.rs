@@ -951,6 +951,9 @@ fn compare_rows(rows: &[NativeRow], batch: &RecordBatch, indices: &[usize]) -> R
 }
 
 #[cfg(test)]
+mod fixture_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;

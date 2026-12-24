@@ -33,7 +33,7 @@ crate.from_cargo(
         "//workflows:Cargo.toml",
         "//workflows-service:Cargo.toml",
         "//cloud:Cargo.toml",
-        "//:mcp/Cargo.toml",
+        "//mcp:Cargo.toml",
         "//:features/Cargo.toml",
         "//gateway:Cargo.toml",
         "//forms:Cargo.toml",
