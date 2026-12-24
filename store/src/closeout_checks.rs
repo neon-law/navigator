@@ -151,7 +151,7 @@ async fn claim_settlements(
                 (c.state->>'approved_cents')::BIGINT AS approved_cents,
                 COALESCE((c.state->>'net_cents')::BIGINT, 0) AS net_cents
          FROM legal_plan_claim c JOIN legal_plan p ON p.id=c.legal_plan_id
-         WHERE c.project_id = ANY($1) ORDER BY c.id",
+         WHERE c.project_id = ANY($1) AND c.state->>'stage' <> 'grouped' ORDER BY c.id",
     )
     .bind(projects)
     .fetch_all(connection)

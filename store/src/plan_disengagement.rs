@@ -107,6 +107,7 @@ pub async fn read(pg: &PostgresDb, project: Uuid, firm: Uuid) -> Result<Status, 
     status.claims = plan_claims::list(pg, project, firm)
         .await?
         .iter()
+        .filter(|claim| claim.stage() != plan_claims::Stage::Grouped)
         .map(|claim| ClaimStatus {
             id: claim.id(),
             stage: claim.stage(),

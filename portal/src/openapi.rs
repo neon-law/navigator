@@ -2058,9 +2058,11 @@ fn canonical_document(base: &str) -> Value {
                 "event_id": { "type": "string", "format": "uuid" },
                 "occurred_on": { "type": "string", "format": "date" },
                 "event": { "type": "object", "required": ["type"], "properties": {
-                  "type": { "type": "string", "enum": ["work_recorded", "authorization_confirmed", "prepared", "prepared_with_interim_authorization", "submission", "provider_reference", "approval", "denial", "correction", "payment", "reversal"] },
+                  "type": { "type": "string", "enum": ["work_recorded", "authorization_confirmed", "prepared", "prepared_with_interim_authorization", "submission", "group_submission", "provider_reference", "approval", "denial", "correction", "payment", "reversal"] },
                   "authorization_reference": { "type": "string", "description": "Provider evidence for verified interim filing of a capped-hours claim" },
                   "provider_reference": { "type": "string" },
+                  "claimed_cents": { "type": "integer", "description": "Total on the verified provider filing" },
+                  "allocations": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "description": "For a grouped submission, map each work entry's claim UUID to its share of the filed total in cents" },
                   "sent_message_id": { "type": "string", "description": "A submission filed by email: the sent message's id, in place of a provider reference" }
                 } }
               }

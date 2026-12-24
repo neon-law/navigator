@@ -56,6 +56,9 @@ pub enum LegalPlansCmd {
         /// Print the machine-readable report.
         #[arg(long)]
         json: bool,
+        /// Show only matters with terms still to verify. Plan totals cover all visible matters.
+        #[arg(long)]
+        missing_terms: bool,
     },
     /// Match a provider's payments to the Firm's claims by claim number.
     Payments {
@@ -262,7 +265,14 @@ fn finish(command: &str, result: Result<Value>) -> ExitCode {
 
 pub async fn run(firm: String, host: Option<String>, action: LegalPlansCmd) -> ExitCode {
     let print_practice = matches!(action, LegalPlansCmd::PracticeEconomics { json: false });
-    let print_billable = matches!(action, LegalPlansCmd::Billable { json: false });
+    let print_billable = matches!(action, LegalPlansCmd::Billable { json: false, .. });
+    let missing_terms = matches!(
+        action,
+        LegalPlansCmd::Billable {
+            missing_terms: true,
+            ..
+        }
+    );
     let filing_review = matches!(
         action,
         LegalPlansCmd::Collections {
@@ -288,6 +298,11 @@ pub async fn run(firm: String, host: Option<String>, action: LegalPlansCmd) -> E
             result.and_then(|value| render_filing_review(&value, counts_only)),
         );
     }
+    let result = if missing_terms {
+        result.map(filter_missing_terms)
+    } else {
+        result
+    };
     if print_billable {
         return crate::billing::finish("legal-plans", result.map(|value| render_billable(&value)));
     }
@@ -298,6 +313,19 @@ pub async fn run(firm: String, host: Option<String>, action: LegalPlansCmd) -> E
         );
     }
     finish("legal-plans", result)
+}
+
+fn filter_missing_terms(mut report: Value) -> Value {
+    for totals in report["plans"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|plans| plans.values_mut())
+    {
+        if let Some(matters) = totals["matters"].as_array_mut() {
+            matters.retain(|matter| matter["status"] == "missing_terms");
+        }
+    }
+    report
 }
 
 fn render_practice_economics(report: &Value) -> String {
@@ -359,7 +387,10 @@ fn render_practice_economics(report: &Value) -> String {
             ("minutes", "Lawyer minutes"),
             ("plan_collections_cents", "Plan collections"),
             ("cents_per_hour", "Collected per hour"),
-            ("contribution_cents_per_hour", "Contribution per hour"),
+            (
+                "contribution_cents_per_hour",
+                "Collections less rate value per hour",
+            ),
         ],
     );
     let mut text = format!(
@@ -786,6 +817,20 @@ pub enum ClaimCmd {
     /// claim filed by email, the sent message's id.
     #[command(visible_alias = "file")]
     Submit(ClaimSubmission),
+    /// Associate several prepared work entries with one verified provider filing.
+    Group {
+        #[command(flatten)]
+        claim: ExistingClaim,
+        /// Claim reference from the provider's filing confirmation.
+        #[arg(long)]
+        provider_reference: String,
+        /// Total on the provider's filing confirmation in cents.
+        #[arg(long)]
+        claimed_cents: i32,
+        /// Allocation as `CLAIM_UUID=CENTS`. Include the primary claim and every other entry.
+        #[arg(long, required = true, value_parser = parse_claim_allocation)]
+        allocation: Vec<(Uuid, i32)>,
+    },
     /// Record the provider's reference for a claim filed without one.
     Reference {
         #[command(flatten)]
@@ -827,6 +872,19 @@ pub struct ExistingClaim {
     /// Date of the event (YYYY-MM-DD).
     #[arg(long)]
     on: NaiveDate,
+}
+
+fn parse_claim_allocation(input: &str) -> Result<(Uuid, i32), String> {
+    let (id, cents) = input
+        .split_once('=')
+        .ok_or_else(|| "enter the allocation as CLAIM_UUID=CENTS".to_owned())?;
+    let id = id.parse().map_err(|_| "enter a claim UUID".to_owned())?;
+    let cents = cents
+        .parse::<i32>()
+        .ok()
+        .filter(|cents| *cents > 0)
+        .ok_or_else(|| "enter positive cents for the allocation".to_owned())?;
+    Ok((id, cents))
 }
 
 #[derive(Args)]
@@ -1103,6 +1161,24 @@ impl ClaimCmd {
                 claim.event(&event)
             }
             Self::Submit(submission) => submission.event(),
+            Self::Group {
+                claim,
+                provider_reference,
+                claimed_cents,
+                allocation,
+            } => {
+                let count = allocation.len();
+                let allocations = allocation
+                    .into_iter()
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                anyhow::ensure!(allocations.len() == count, "enter each work entry once");
+                claim.event(&json!({
+                    "type": "group_submission",
+                    "provider_reference": provider_reference,
+                    "claimed_cents": claimed_cents,
+                    "allocations": allocations,
+                }))
+            }
             Self::Reference {
                 claim,
                 provider_reference,
@@ -1476,7 +1552,7 @@ mod collections_tests {
         action: ClaimCmd,
     }
 
-    fn parse(args: &[&str]) -> ClaimCmd {
+    pub(super) fn parse(args: &[&str]) -> ClaimCmd {
         ClaimCli::try_parse_from(std::iter::once("claim").chain(args.iter().copied()))
             .unwrap()
             .action
@@ -1997,20 +2073,18 @@ mod dispatch_tests {
             .mount(&server)
             .await;
         for json in [false, true] {
-            let mut args = vec![
-                "navigator",
-                "legal-plans",
-                "--firm",
-                "synthetic",
-                "billable",
-            ];
+            let mut args = vec!["navigator", "legal-plans"];
+            args.extend(["--firm", "synthetic", "billable"]);
             args.extend(json.then_some("--json"));
             assert!(Cli::try_parse_from(args).is_ok());
             assert_eq!(
                 run(
                     firm.to_string(),
                     Some(server.uri()),
-                    LegalPlansCmd::Billable { json }
+                    LegalPlansCmd::Billable {
+                        json,
+                        missing_terms: false
+                    }
                 )
                 .await,
                 ExitCode::SUCCESS
@@ -2065,6 +2139,62 @@ mod dispatch_tests {
             render_billable(&json!({"plans": {}})),
             "The Firm has no plan matters you can see."
         );
+    }
+
+    #[test]
+    fn missing_terms_review_keeps_plan_totals_and_only_lists_matters_with_incomplete_terms() {
+        let value = filter_missing_terms(json!({"plans": {"Sample Plan": {
+            "ready_to_claim_cents": 1000,
+            "unconfirmed_matters": 2,
+            "matters": [
+                {"status": "ready_to_claim"},
+                {"status": "missing_terms", "missing_terms": ["cap"]},
+                {"status": "unknown"}
+            ]
+        }}}));
+        assert_eq!(value["plans"]["Sample Plan"]["ready_to_claim_cents"], 1000);
+        assert_eq!(value["plans"]["Sample Plan"]["unconfirmed_matters"], 2);
+        assert_eq!(
+            value["plans"]["Sample Plan"]["matters"],
+            json!([
+                {"status": "missing_terms", "missing_terms": ["cap"]}
+            ])
+        );
+    }
+
+    #[test]
+    fn grouped_filing_command_carries_a_single_reference_with_itemized_allocations() {
+        let primary = Uuid::from_u128(1);
+        let member = Uuid::from_u128(2);
+        let first = format!("{primary}=1000");
+        let second = format!("{member}=2000");
+        let change = |second: &str| {
+            super::collections_tests::parse(&[
+                "group",
+                "--claim",
+                &primary.to_string(),
+                "--on",
+                "2026-11-02",
+                "--provider-reference",
+                "SAMPLE-GROUP",
+                "--claimed-cents",
+                "3000",
+                "--allocation",
+                &first,
+                "--allocation",
+                second,
+            ])
+            .into_body(Uuid::nil())
+        };
+        let body = change(&second).unwrap().unwrap();
+        assert_eq!(body["claim_id"], primary.to_string());
+        assert_eq!(body["event"]["allocations"][primary.to_string()], 1000);
+        assert_eq!(body["event"]["allocations"][member.to_string()], 2000);
+        assert_eq!(body["event"]["provider_reference"], "SAMPLE-GROUP");
+        assert!(change(&first).is_err());
+        assert!(parse_claim_allocation("missing separator").is_err());
+        assert!(parse_claim_allocation("not-a-uuid=10").is_err());
+        assert!(parse_claim_allocation(&format!("{primary}=0")).is_err());
     }
 
     #[tokio::test]

@@ -143,14 +143,16 @@ const REVENUE: &str = r"
     JOIN matter_invoice_payment p ON p.invoice_id=i.id WHERE p.received_on BETWEEN $2 AND $3
     UNION ALL
     SELECT m.practice,m.source,'USD','Legal Plan Claim',
-      CASE WHEN e.event->>'type'='submission'
+      CASE WHEN e.event->>'type' IN ('submission','group_submission')
         THEN coalesce((e.event->>'claimed_cents')::bigint,0) ELSE 0 END,
       CASE e.event->>'type' WHEN 'payment' THEN (e.event->>'cents')::bigint
         WHEN 'reversal' THEN -(e.event->>'cents')::bigint ELSE 0 END,
       (e.event->>'type'='submission' AND e.event->>'claimed_cents' IS NULL)::int
     FROM matters m JOIN legal_plan_claim c ON c.project_id=m.id AND c.legal_plan_id=m.legal_plan_id
     JOIN legal_plan_claim_event e ON e.claim_id=c.id AND e.legal_plan_id=c.legal_plan_id
-    WHERE e.occurred_on BETWEEN $2 AND $3 AND e.event->>'type' IN ('submission','payment','reversal')
+    WHERE e.occurred_on BETWEEN $2 AND $3
+      AND (e.event->>'type' IN ('group_submission','payment','reversal')
+           OR (e.event->>'type'='submission' AND NOT (c.state ? 'grouped_allocations')))
 )
 SELECT practice,source,currency,recorded_as,
   sum(billed)::bigint AS billed_cents,sum(collected)::bigint AS collected_cents,
@@ -230,7 +232,7 @@ pub async fn read(
             "Recording coverage varies. Unrecorded classifications stay visible and website inquiries have no recorded practice.",
             "Inquiry counts include all recorded website intakes and plan referrals, including those declined.",
             "Invoice and initial claim filing totals are shown separately; payments use their recorded receipt dates.",
-            "Plan yield uses collections and recorded time in the same period. Time contribution subtracts recorded attorney time cost.",
+            "Plan yield uses collections and recorded time in the same period. The rate comparison values time at the recorded Attorney Rate. Use actual labor costs to assess profitability.",
         ],
     })
 }
