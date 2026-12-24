@@ -537,53 +537,6 @@ jobs:
           done
           docker logs test-postgres
           exit 1
-      - name: acquire the pinned DuckDB reference fixture
-        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
-        timeout-minutes: 5
-        run: |
-          python3 - <<'PYTHON'
-          import hashlib, io, json, os, pathlib, subprocess, tarfile, time, urllib.error, urllib.request
-          pins = json.loads(pathlib.Path('scorpio/src/ephemeris_duckdb_pins.json').read_text())
-          pin = next(p for p in pins['binaries'] if p['platform'] == 'linux-amd64-gnu')
-          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'navigator-duckdb-reference-fixture'
-          root.mkdir(mode=0o700)
-
-          # The release CDN has been flaking (504s, mid-read timeouts). The
-          # download is the only unguarded step here: retry it rather than
-          # failing the whole job on one bad response.
-          def fetch_archive():
-              for attempt in range(5):
-                  try:
-                      with urllib.request.urlopen(pin['archive_url'], timeout=30) as response:
-                          return response.read(pin['archive_bytes'] + 1)
-                  except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
-                      if attempt == 4:
-                          raise
-                      print(f'duckdb fixture fetch attempt {attempt + 1} failed: {error}; retrying', flush=True)
-                      time.sleep(10 * (attempt + 1))
-
-          archive = fetch_archive()
-          if len(archive) != pin['archive_bytes'] or hashlib.sha256(archive).hexdigest() != pin['archive_sha256']:
-              raise SystemExit('DuckDB fixture archive differs from its pin')
-          with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as archive:
-              members = archive.getmembers()
-              if len(members) != 1 or members[0].name != 'duckdb' or not members[0].isfile() or members[0].size != pin['binary_bytes']:
-                  raise SystemExit('DuckDB fixture archive inventory differs')
-              binary = archive.extractfile(members[0]).read(pin['binary_bytes'] + 1)
-          if len(binary) != pin['binary_bytes'] or hashlib.sha256(binary).hexdigest() != pin['binary_sha256']:
-              raise SystemExit('DuckDB fixture executable differs from its pin')
-          executable = root / 'duckdb'
-          with executable.open('xb') as output:
-              output.write(binary)
-              output.flush()
-              os.fsync(output.fileno())
-          executable.chmod(0o555)
-          version = subprocess.run([str(executable), '-no-init', '-no-agent', '-version'], env={'HOME': str(root)}, capture_output=True, timeout=10, check=True)
-          if not version.stdout.decode().startswith(pins['engine_version'] + ' '):
-              raise SystemExit('DuckDB fixture engine version differs')
-          with open(os.environ['GITHUB_ENV'], 'a') as output:
-              output.write(f'NAVIGATOR_TEST_DUCKDB_BIN={executable}\nNAVIGATOR_REQUIRE_DUCKDB=1\n')
-          PYTHON
       - name: acquire the pinned Jujutsu checkout fixture
         if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         timeout-minutes: 5
@@ -627,6 +580,11 @@ jobs:
           # execution is a separate cargo invocation.
           stamp="$(mktemp)"
           cargo nextest run --workspace --no-run
+          fixture="$(mktemp -d "${RUNNER_TEMP}/navigator-duckdb.XXXXXX")"
+          export NAVIGATOR_TEST_DUCKDB_BIN="${fixture}/duckdb"
+          timeout 5m cargo nextest run --workspace --run-ignored only --no-tests fail --no-capture \
+              -E 'package(scorpio) & test(=ephemeris_duckdb::fixture_tests::acquire_pinned_duckdb)'
+          export NAVIGATOR_REQUIRE_DUCKDB=1
           # The build directory persists between runs, and `llvm-cov report`
           # reads every instrumented binary in it. A binary this build
           # superseded still maps the source it was built from, so a renamed
