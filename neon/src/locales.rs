@@ -989,10 +989,7 @@ fn compliance_content(
         hero_labels: copy.hero_labels,
         frameworks_heading: copy.frameworks_heading,
         frameworks: copy.frameworks,
-        included_heading: copy.included_heading,
-        included: copy.included,
-        excluded_heading: copy.excluded_heading,
-        excluded: copy.excluded,
+        auditor_note: copy.auditor_note,
         fit: webapp::home::FitCheckContent {
             heading: fit.heading,
             body: fit.body,
@@ -1011,14 +1008,27 @@ fn compliance_content(
             possible: result(fit.possible),
             unlikely: result(fit.unlikely),
         },
-        addons_heading: copy.addons_heading,
-        addons_note: copy.addons_note,
-        addons: copy.addons,
-        questions_heading: copy.questions_heading,
-        questions: copy.questions,
+        testimonials_heading: copy.testimonials_heading,
+        testimonials_invitation: copy.testimonials_invitation,
+        counsel: webapp::home::SiblingPractice {
+            eyebrow: copy.counsel.eyebrow,
+            heading: copy.counsel.heading,
+            body: copy.counsel.body,
+            cta_label: copy.counsel.cta_label,
+            href: format!(
+                "{}/practice/corporate-governance",
+                BrandKey::GuiebShook.public_home_href()
+            ),
+            ..Default::default()
+        },
+        cloud: webapp::home::CloudContent {
+            alt: copy.cloud.alt,
+            sources: copy.cloud.sources,
+            target: copy.cloud.target,
+            caption: copy.cloud.caption,
+        },
         closing_heading: copy.closing_heading,
         closing_body: copy.closing_body,
-        notices: copy.notices,
     }
 }
 

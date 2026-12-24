@@ -131,6 +131,10 @@ pub struct PublicChrome {
     /// Where the footer's mark links — the firm's own home. Distinct from
     /// `home_href`, which is the header's.
     pub firm_home_href: String,
+    /// The footer mark's own destination, for a Brand whose footer opens its
+    /// own home. Empty opens `firm_home_href`.
+    #[serde(default)]
+    pub footer_home_href: String,
     /// The legal person the footer's copyright names, resolved from the firm
     /// brand on both faces.
     pub legal_entity: String,
@@ -302,7 +306,12 @@ pub fn PublicFooter(chrome: PublicChrome) -> Element {
             brand_name: chrome.firm_name.clone(),
             // And that mark is the door home. The header's is off screen by the
             // time a reader reaches the footer, so this is the one they click.
-            home_href: chrome.firm_home_href.clone(),
+            // A Brand that signs the footer as itself opens its own home.
+            home_href: if chrome.footer_home_href.is_empty() {
+                chrome.firm_home_href.clone()
+            } else {
+                chrome.footer_home_href.clone()
+            },
             contact_email: chrome.firm_email.clone(),
             phone: chrome.firm_phone.clone(),
             offices: chrome
@@ -465,6 +474,7 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
         firm_name: footer_firm_name(brand),
         firm_logo_href: FIRM_BRAND.logo_href.to_string(),
         firm_home_href: FIRM_BRAND.home_href.to_string(),
+        footer_home_href: footer_home_href(brand),
         legal_entity: FIRM_BRAND.legal_entity.to_string(),
         site_operator: FIRM_BRAND.site_operator.to_string(),
         disclosure: crate::components::site_footer::FooterDisclosure::default(),
@@ -547,13 +557,22 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
     }
 }
 
+/// Where the footer's mark opens when it is not the firm's home.
+#[cfg(feature = "server")]
+fn footer_home_href(brand: &views::brand::SiteBrand) -> String {
+    match views::brand::brand_key() {
+        views::brand::BrandKey::Cinch => brand.home_href.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// The name beside the footer's firm mark. Vesta and Abhaya sign it with the
 /// firm's own name, since that mark opens the firm's home, not the brand's.
 #[cfg(feature = "server")]
 fn footer_firm_name(brand: &views::brand::SiteBrand) -> String {
     use views::brand::{BrandKey, FIRM_BRAND};
     match views::brand::brand_key() {
-        BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Cinch => FIRM_BRAND.legal_entity.to_string(),
+        BrandKey::Vesta | BrandKey::Abhaya => FIRM_BRAND.legal_entity.to_string(),
         _ => brand.site_name.to_string(),
     }
 }
@@ -615,6 +634,7 @@ pub fn apply_resolved_firm_footer(
         chrome.firm_name.clone_from(&model.legal_entity);
         chrome.site_operator.clear();
         chrome.firm_logo_href.clear();
+        chrome.footer_home_href.clear();
         chrome.firm_email.clear();
         // The voice line stays: a moved Brand keeps answering its number,
         // so its header still carries the call button.
@@ -785,6 +805,7 @@ mod tests {
             firm_name: "Neon Law".to_string(),
             firm_logo_href: "/public/logo.svg".to_string(),
             firm_home_href: "/".to_string(),
+            footer_home_href: String::new(),
             legal_entity: "Guieb & Shook P.C.".to_string(),
             membership_badge_href: views::assets::asset_url(
                 views::assets::GUIEB_SHOOK_GVC_BADGE_KEY,
@@ -921,10 +942,12 @@ mod tests {
     }
 
     /// Vesta and Abhaya sign the footer's firm mark as the firm; Daybridge
-    /// keeps its own name there.
+    /// and Cinch Compliance keep their own names there.
     #[tokio::test]
     async fn vesta_and_abhaya_footers_name_the_firm() {
-        use views::brand::{scope, ABHAYA_BRANDING, DAYBRIDGE_BRANDING, VESTA_BRANDING};
+        use views::brand::{
+            scope, ABHAYA_BRANDING, CINCH_BRANDING, DAYBRIDGE_BRANDING, VESTA_BRANDING,
+        };
         for branding in [&VESTA_BRANDING, &ABHAYA_BRANDING] {
             scope(branding, async {
                 assert_eq!(
@@ -934,13 +957,15 @@ mod tests {
             })
             .await;
         }
-        scope(&DAYBRIDGE_BRANDING, async {
-            assert_eq!(
-                firm_public_chrome(Vec::new()).firm_name,
-                "Daybridge Divorce"
-            );
-        })
-        .await;
+        for (branding, name) in [
+            (&DAYBRIDGE_BRANDING, "Daybridge Divorce"),
+            (&CINCH_BRANDING, "Cinch Compliance"),
+        ] {
+            scope(branding, async {
+                assert_eq!(firm_public_chrome(Vec::new()).firm_name, name);
+            })
+            .await;
+        }
     }
 
     /// The header's call button is for visitors; a signed-in reader sees none.

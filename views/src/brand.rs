@@ -975,8 +975,6 @@ pub static CINCH_BRANDING: Branding = Branding {
         share_image: "",
         nav: &[
             NavLink::leaf("What's included", "/#included"),
-            NavLink::leaf("Add-ons", "/#extras"),
-            NavLink::leaf("Questions", "/#questions"),
             NavLink::leaf("Book a call", CINCH_CONSULTATION_URL),
         ],
         is_law_firm: true,
@@ -998,7 +996,7 @@ pub static CINCH_BRANDING: Branding = Branding {
     primary_domain: "cinchcompliance.com",
     firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Booking a call does not create an attorney-client relationship. Past results do not guarantee future outcomes.",
     mission_description: "Cinch Compliance is a service of Guieb & Shook P.C. It prepares cloud-native companies for SOC 2, ISO 27001, HIPAA and CCPA for one flat fee: a cloud review, a gap list, policies, evidence preparation, and audit support. An independent CPA firm issues a SOC 2 report and a certification body issues an ISO 27001 certificate; HIPAA and CCPA have no official government certification. Attorney advertisement. No result is promised.",
-    service_description: "Readiness and audit support for SOC 2, ISO 27001, HIPAA and CCPA from Cinch Compliance, a service of Guieb & Shook P.C. Outside auditor and certification fees are separate. Add-on frameworks are quoted separately.",
+    service_description: "Readiness and audit support for SOC 2, ISO 27001, HIPAA and CCPA from Cinch Compliance, a service of Guieb & Shook P.C. Outside auditor and certification fees are separate.",
     portal_only: false,
     brand_key: BrandKey::Cinch,
 };
