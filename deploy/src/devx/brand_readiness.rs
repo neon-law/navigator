@@ -176,8 +176,8 @@ fn declares_brand(body: &str, site_name: &str) -> bool {
 /// Every (key, host) pair this deployment's environment must prove ready from
 /// the release inventory (`views::brand::release_brand_hosts`): its own public
 /// host, and on a production row every host but the staging host — the same
-/// split `ops ship` serves through `additional_brand_bindings`. The row's
-/// `NAVIGATOR_STAGING` flag decides staging, never its host.
+/// split `ops ship` serves through `additional_brand_bindings`. The staging
+/// value is resolved by [`ShipConfig`].
 pub(crate) fn release_targets(public_host: &str, staging: bool) -> Vec<(BrandKey, &'static str)> {
     views::brand::release_brand_hosts()
         .into_iter()

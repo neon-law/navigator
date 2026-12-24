@@ -3,10 +3,9 @@ title: "Sample Matter Fixture"
 description: "A Sample Matter Fixture is one of the synthetic matters applied alongside the canonical seed."
 ---
 
-One of the synthetic matters a boot applies idempotently on top of the canonical seed wherever
-`NAVIGATOR_SIMULATED_MATTERS` resolves true ([Deployment Environment](deployment-environment.md)). Each is a different
-shape of legal work, because one matter can demonstrate only one, and together they keep the firm, clerk, and client
-surfaces populated.
+One of the synthetic matters applied idempotently alongside the canonical seed. The `dev` profile applies the fixture at
+boot. Hosted staging loads its synthetic Project portfolio through an explicit operator apply. The matters span
+different forms of legal work and populate the firm, clerk, and client surfaces.
 
 Code: `store::seed::seed_sample_portfolio`.
 

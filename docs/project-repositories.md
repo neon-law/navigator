@@ -905,11 +905,11 @@ Forgejo rejects the Firm's token, rotate it in the Firm's Integration secrets an
 
 From the workspace root, run `navigator sync --bump <tag>` with the matching Navigator release. The command selects the
 sole staging checkout in the workspace, or the one supplied via `--staging-project <checkout>`. The staging checkout's
-`project.host` must be `www.neonlaw.com`, and before any change that deployment's `/version` must report `"staging":
-true`, read from its `NAVIGATOR_STAGING` flag; a canary whose deployment reports production is refused. It checks the
-stored session for every selected host before making changes. `--dry-run` lists the selected Projects, session
-expirations and any required login commands. Repeat `--exclude <checkout-name>` to omit a checkout from session
-discovery, workspace sync, release preparation, review and deployment. Repeat the same command to resume.
+`project.host` must be `www.neonlaw.com`. Before any change, the command verifies that the deployment's `/version`
+reports `"staging": true` for the configured host and checks the stored session for every selected host. `--dry-run`
+lists the selected Projects, session expirations and any required login commands. Repeat `--exclude <checkout-name>` to
+omit a checkout from session discovery, workspace sync, release preparation, review and deployment. Repeat the same
+command to resume.
 
 Before any review opens, the command reads each Project's live status. A closed or archived Project whose
 `navigator.yaml` does not declare `no_live_row` stays on its release: the preview and the run list it under `skipped`

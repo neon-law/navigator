@@ -2431,9 +2431,8 @@ pub struct ShipConfig {
     pub web_image_name: String,
     /// Exact public hostname (`NAVIGATOR_PUBLIC_HOST`) used for smoke checks.
     pub public_host: String,
-    /// Whether this row is staging: its `NAVIGATOR_STAGING` flag.
-    /// Staging renders no Cloud CDN, no other brand hosts, and the staging
-    /// overlays.
+    /// Whether this row resolves to staging. Staging uses its own overlays
+    /// and renders only its web host without Cloud CDN.
     pub staging: bool,
     /// Public asset origin (`NAVIGATOR_ASSET_BASE_URL`) checked after a live
     /// roll, normally the selected deployment's same-origin `/assets` route.
@@ -6917,11 +6916,9 @@ mod tests {
         assert!(error.to_string().contains("selected deployment namespace"));
     }
 
-    /// `NAVIGATOR_STAGING=true` makes a row staging whatever its host, so a
-    /// staging row still on an older host renders no Cloud CDN, no other
-    /// brand host, and never clears a CDN it does not have.
+    /// A custom host can opt into staging to use its own Ingress without CDN.
     #[test]
-    fn a_flagged_staging_row_renders_as_staging_on_any_host() {
+    fn a_custom_host_can_opt_into_staging() {
         let hub = env_getter(HUB_ENV);
         let get = |key: &str| match key {
             "NAVIGATOR_PUBLIC_HOST" => Some("staging.example.invalid".to_owned()),

@@ -191,8 +191,8 @@ The account holds what the full `ops ship` uses:
   configured Cloud Armor policy and checks it against the row's egress inventory before it attaches the policy.
 - **Custom role `navigatorCdnInvalidator`** (`compute.urlMaps.invalidateCache`) on a production row's project only.
   After the new pods serve, `ops ship` clears Cloud CDN so no visitor gets the previous release's stylesheet beside the
-  new page. A staging row runs no CDN and gets no grant; setup and `ops ship` both read staging from the row's
-  `NAVIGATOR_STAGING` flag, so a staging row is staging whatever its host.
+  new page. The staging host runs without CDN. For staging provisioning, pass `--staging` to `ops gcp setup` to omit the
+  CDN grant. `ops ship` resolves the release tier from the registered public host.
 
 It holds no KMS decrypt (`ops ship` reads SOPS key names, never values) and no `setIamPolicy`.
 
