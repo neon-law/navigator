@@ -7391,6 +7391,11 @@ html:has(link[href="/public/css/brand-cinch-tokens.css"]) .site-footer__wordmark
   font-family: inherit;
 }
 
+/* Its navigation starts on the same left edge as its page headings. */
+html:has(link[href="/public/css/brand-cinch-tokens.css"]) .site-header__nav {
+  padding-inline: max(1rem, (100% - 72rem) / 2);
+}
+
 /* Keep the Daybridge navigation and secondary pages on the footer measure.
    The homepage uses a wider shell for its hero and price schedule. */
 html:has(link[href="/public/css/brand-daybridge-tokens.css"]) :is(

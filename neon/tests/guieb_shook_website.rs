@@ -537,9 +537,9 @@ async fn cinch_serves_its_one_page_only_on_its_own_host() {
     let brand = &views::brand::CINCH_BRANDING;
     let host = brand.brand_key.canonical_host();
     let catalog = include_str!("../locales/en/cinch/home.yaml");
-    let price = "$5,555";
+    let price = "$5,950";
     assert_eq!(
-        catalog.matches("5,555").count(),
+        catalog.matches("5,950").count(),
         1,
         "one catalog value holds the price"
     );
@@ -550,18 +550,35 @@ async fn cinch_serves_its_one_page_only_on_its_own_host() {
     for expected in [
         "One project gets you ready for all four",
         "we strongly prefer Kubernetes",
-        &format!("In the {price}"),
-        &format!("Not in the {price}"),
+        r#"id="cinch-home""#,
+        "separate, independent CPA firm",
+        &format!("Their fees vary and are not included in our {price}."),
+        "Open your matter to share a testimonial.",
+        "fractional general counsel",
+        "Kubernetes and managed cloud services both feed ongoing compliance",
+        r#"href="https://www.guiebshook.com/practice/corporate-governance""#,
         r#"role="status""#,
         r#"href="/public/css/cinch.css""#,
         &views::assets::asset_url("fonts/fira-sans/FiraSans-Regular.woff2"),
         &views::assets::asset_url("fonts/fira-sans/FiraSans-Bold.woff2"),
-        "Cinch Compliance is a service of Guieb &#38; Shook P.C.",
+        "© 2026",
         "Attorney advertisement.",
         "Booking a call does not create an attorney-client relationship.",
-        "We do not issue SOC 2 reports or ISO 27001 certificates.",
     ] {
         assert!(html.contains(expected), "{expected}");
+    }
+    assert_eq!(html.matches(r#"class="cinch-card""#).count(), 4);
+    assert!(html.contains("ongoing retainer with Guieb &#38; Shook"));
+    assert!(
+        html.split('$').skip(1).all(|rest| {
+            rest.starts_with("5,950") || !rest.starts_with(|c: char| c.is_ascii_digit())
+        }),
+        "the one-time fee is the only price the page publishes"
+    );
+    let footer = html.split("site-footer__brand").nth(1).unwrap();
+    assert!(footer.starts_with(r#"" href="/" aria-label="Cinch Compliance home""#));
+    for retired in ["Not in the", "/#extras", "/#questions", "is a service of"] {
+        assert!(!html.contains(retired), "{retired}");
     }
     assert!(!html.contains("fonts.googleapis.com") && !html.contains("EB Garamond"));
     assert!(
@@ -585,7 +602,7 @@ async fn cinch_serves_its_one_page_only_on_its_own_host() {
     ] {
         let html = body(get(other, "/").await.unwrap()).await;
         assert!(!html.contains("Cinch Compliance"), "{other}");
-        assert!(!html.contains("5,555"), "{other}");
+        assert!(!html.contains("5,950"), "{other}");
     }
     assert_eq!(get(host, "/notations").await.unwrap().status(), 404);
 }

@@ -15,7 +15,10 @@ mod company;
 pub mod signals;
 pub use company::CompanyContent;
 mod compliance;
-pub use compliance::{fit, ComplianceContent, Fit, FitCheckContent, FitQuestion, FitResult};
+pub use compliance::{
+    fit, CloudContent, ComplianceContent, Fit, FitCheckContent, FitQuestion, FitResult,
+    COMPLIANCE_HOME_ID,
+};
 mod daybridge;
 pub use daybridge::DaybridgeContent;
 mod estate;
@@ -707,6 +710,7 @@ fn HomePageBody(
                 compliance::ComplianceHome {
                     content: content.clone(),
                     compliance: compliance.clone(),
+                    testimonials,
                 }
             } else {
             // The page opens on the question. No photograph above it and no

@@ -86,15 +86,18 @@ Cinch Compliance (`cinch/`):
 
 | File | Page |
 | --- | --- |
-| `neon/locales/en/cinch/home.yaml` | `/` one-page readiness offer, fit check, add-ons, and questions |
+| `neon/locales/en/cinch/home.yaml` | `/` one-page readiness offer, fit check, and testimonials |
 
 Cinch Compliance publishes one flat fee for SOC 2, ISO 27001, HIPAA and CCPA readiness. The price is one catalog value,
-`compliance.price`, and the page writes it after the two headings that repeat it. The copy says "readiness" and "audit
-support": a CPA firm issues a SOC 2 report, a certification body issues an ISO 27001 certificate, and HIPAA and CCPA
-have no official government certification. The fit check runs in the page, keeps its answers in the browser, and sends
-nothing. Each "Book a call" link opens the Brand's own consultation page, and booking a call creates no attorney-client
-relationship. The FedRAMP add-on follows the [FedRAMP Consolidated Rules for 2026](https://www.fedramp.gov/); recheck
-its wording there before changing it.
+`compliance.price`, and the page writes it again at the end of the note that says auditor fees are extra. The copy says
+"readiness" and "audit support": a CPA firm issues a SOC 2 report, a certification body issues an ISO 27001 certificate,
+and HIPAA and CCPA have no official government certification. The fit check runs in the page, keeps its answers in the
+browser, and sends nothing. Each "Book a call" link opens the Brand's own consultation page, and booking a call creates
+no attorney-client relationship. The testimonials heading stays on the page, with an invitation under it until the Brand
+has a published [testimonial](glossary/testimonial.md). A card presents Guieb & Shook as the long-term extension of the
+one-time project: ongoing compliance and fractional general counsel under a separate, ongoing retainer. The page
+publishes no price for that retainer or for added work. A drawing beside it shows Kubernetes and managed services
+feeding ongoing compliance, and holds still for reduced motion.
 
 Signals (`signals/`):
 

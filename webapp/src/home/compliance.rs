@@ -1,8 +1,16 @@
 //! The flat-fee compliance-readiness homepage and its fit check.
 
-use super::HomeContent;
+use super::{
+    sibling_practice::{SiblingPractice, SiblingPractices},
+    HomeContent,
+};
+use crate::components::{Icon, IconName, TestimonialCard, TestimonialCards};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
+
+/// Marks the server-rendered page the browser bundle hydrates, so the fit
+/// check answers.
+pub const COMPLIANCE_HOME_ID: &str = "cinch-home";
 
 /// One fit-check question. Answers run from best fit to worst, so an
 /// answer's position is its score.
@@ -30,6 +38,19 @@ pub enum Fit {
     Good,
     Possible,
     Unlikely,
+}
+
+impl Fit {
+    /// The panel modifier and icon that reveal a verdict. An unfinished check
+    /// has neither.
+    fn verdict(self) -> (&'static str, Option<IconName>) {
+        match self {
+            Self::Start | Self::Remaining(_) => ("", None),
+            Self::Good => (" cinch-fit__result--good", Some(IconName::CheckCircleFill)),
+            Self::Possible => (" cinch-fit__result--possible", Some(IconName::ChatDotsFill)),
+            Self::Unlikely => (" cinch-fit__result--unlikely", Some(IconName::XLg)),
+        }
+    }
 }
 
 /// Score `answers`, one per question in order.
@@ -88,8 +109,17 @@ impl FitCheckContent {
     }
 }
 
+/// Labels for the drawing of cloud setups feeding ongoing compliance.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CloudContent {
+    pub alt: String,
+    pub sources: [[String; 2]; 2],
+    pub target: String,
+    pub caption: String,
+}
+
 /// Copy and destinations for the compliance-readiness homepage. The price
-/// follows the included and excluded headings.
+/// closes the auditor note.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ComplianceContent {
     pub price: String,
@@ -100,20 +130,25 @@ pub struct ComplianceContent {
     pub hero_labels: [String; 4],
     pub frameworks_heading: String,
     pub frameworks: Vec<[String; 2]>,
-    pub included_heading: String,
-    pub included: Vec<String>,
-    pub excluded_heading: String,
-    pub excluded: Vec<String>,
+    pub auditor_note: String,
     pub fit: FitCheckContent,
-    pub addons_heading: String,
-    pub addons_note: String,
-    pub addons: Vec<[String; 2]>,
-    pub questions_heading: String,
-    pub questions: Vec<[String; 2]>,
+    pub testimonials_heading: String,
+    pub testimonials_invitation: String,
+    pub counsel: SiblingPractice,
+    pub cloud: CloudContent,
     pub closing_heading: String,
     pub closing_body: String,
-    pub notices: Vec<String>,
 }
+
+/// The icons on the framework cards, in catalog order: SOC 2, ISO 27001,
+/// HIPAA, CCPA. These are generic marks, not the auditors' or standards
+/// bodies' own seals.
+const FRAMEWORK_ICONS: [IconName; 4] = [
+    IconName::ShieldFillCheck,
+    IconName::AwardFill,
+    IconName::HeartFill,
+    IconName::Incognito,
+];
 
 /// Four labelled boxes held by one buckled strap. The labels are the
 /// catalog's, set in the page's own face.
@@ -161,13 +196,60 @@ fn Strapped(alt: String, labels: [String; 4]) -> Element {
     }
 }
 
+/// Two cloud setups feeding one compliance record. `cinch.css` moves it, and
+/// holds it still for a reader who asks for reduced motion.
+#[component]
+fn CloudFlow(cloud: CloudContent) -> Element {
+    let [kubernetes, managed] = cloud.sources;
+    rsx! {
+        figure { class: "cinch-cloud",
+            svg { view_box: "0 0 560 300", role: "img", "aria-label": "{cloud.alt}",
+                path { class: "cinch-cloud__wire", d: "M232 72H296V150H350" }
+                path { class: "cinch-cloud__wire", d: "M232 228H296V150H350" }
+                path { class: "cinch-cloud__flow", d: "M232 72H296V150H350" }
+                path { class: "cinch-cloud__flow cinch-cloud__flow--late", d: "M232 228H296V150H350" }
+                rect { class: "cinch-cloud__box", x: "2", y: "12", width: "230", height: "120", rx: "12" }
+                text { class: "cinch-cloud__name", x: "20", y: "46", "{kubernetes[0]}" }
+                text { x: "20", y: "70", "{kubernetes[1]}" }
+                for (index, x) in [20, 56, 92, 128].into_iter().enumerate() {
+                    rect {
+                        class: "cinch-cloud__pod cinch-cloud__step--{index}",
+                        x: "{x}",
+                        y: "88",
+                        width: "26",
+                        height: "26",
+                        rx: "6",
+                    }
+                }
+                rect { class: "cinch-cloud__box", x: "2", y: "168", width: "230", height: "120", rx: "12" }
+                text { class: "cinch-cloud__name", x: "20", y: "202", "{managed[0]}" }
+                text { x: "20", y: "226", "{managed[1]}" }
+                rect { class: "cinch-cloud__track", x: "20", y: "250", width: "134", height: "14", rx: "7" }
+                rect { class: "cinch-cloud__bar", x: "20", y: "250", width: "134", height: "14", rx: "7" }
+                rect { class: "cinch-cloud__box cinch-cloud__box--target", x: "350", y: "70", width: "208", height: "160", rx: "12" }
+                text { class: "cinch-cloud__name", x: "368", y: "106", "{cloud.target}" }
+                for (index, y) in [130, 160, 190].into_iter().enumerate() {
+                    g { class: "cinch-cloud__check cinch-cloud__step--{index}",
+                        circle { cx: "378", cy: "{y + 6}", r: "10" }
+                        path { d: "M373 {y + 6}l4 4 7-8" }
+                        rect { x: "398", y: "{y + 1}", width: "{130 - index * 24}", height: "10", rx: "5" }
+                    }
+                }
+            }
+            figcaption { "{cloud.caption}" }
+        }
+    }
+}
+
 /// The fit check. Answers live in this component's state and nowhere else:
 /// there is no form to submit and nothing is stored.
 #[component]
 fn FitCheck(fit: FitCheckContent, booking_href: String, booking_label: String) -> Element {
     let count = fit.questions.len();
     let mut answers = use_signal(|| vec![None::<usize>; count]);
-    let result = fit.result(self::fit(&fit.questions, &answers()));
+    let outcome = self::fit(&fit.questions, &answers());
+    let result = fit.result(outcome);
+    let (class, icon) = outcome.verdict();
     rsx! {
         div { class: "cinch-fit__check",
             for (index, question) in fit.questions.iter().enumerate() {
@@ -189,8 +271,11 @@ fn FitCheck(fit: FitCheckContent, booking_href: String, booking_label: String) -
                     }
                 }
             }
-            div { class: "cinch-fit__result", role: "status", "aria-live": "polite",
-                strong { "{result.title}" }
+            div { class: "cinch-fit__result{class}", role: "status", "aria-live": "polite",
+                strong {
+                    if let Some(name) = icon { Icon { name } }
+                    "{result.title}"
+                }
                 p { "{result.body}" }
             }
             a { class: "cinch-btn", href: "{booking_href}", "{booking_label}" }
@@ -199,9 +284,13 @@ fn FitCheck(fit: FitCheckContent, booking_href: String, booking_label: String) -
 }
 
 #[component]
-pub(super) fn ComplianceHome(content: HomeContent, compliance: ComplianceContent) -> Element {
+pub(super) fn ComplianceHome(
+    content: HomeContent,
+    compliance: ComplianceContent,
+    testimonials: Vec<TestimonialCard>,
+) -> Element {
     rsx! {
-        div { class: "cinch-home",
+        div { class: "cinch-home", id: COMPLIANCE_HOME_ID,
             section { class: "cinch-band cinch-band--sun", "aria-labelledby": "cinch-title",
                 div { class: "cinch-hero",
                     div {
@@ -218,26 +307,16 @@ pub(super) fn ComplianceHome(content: HomeContent, compliance: ComplianceContent
             }
             section { class: "cinch-band", id: "included",
                 h2 { "{compliance.frameworks_heading}" }
-                div { class: "cinch-columns cinch-columns--four",
-                    for [name, body] in compliance.frameworks.iter() {
-                        div {
+                div { class: "cinch-cards",
+                    for ([name, body], icon) in compliance.frameworks.iter().zip(FRAMEWORK_ICONS) {
+                        div { class: "cinch-card",
+                            span { class: "cinch-card__icon", Icon { name: icon } }
                             h3 { "{name}" }
                             p { "{body}" }
                         }
                     }
                 }
-            }
-            section { class: "cinch-band cinch-band--soft",
-                div { class: "cinch-split",
-                    div {
-                        h2 { "{compliance.included_heading} {compliance.price}" }
-                        ul { for line in compliance.included.iter() { li { "{line}" } } }
-                    }
-                    div {
-                        h2 { "{compliance.excluded_heading} {compliance.price}" }
-                        ul { for line in compliance.excluded.iter() { li { "{line}" } } }
-                    }
-                }
+                p { class: "cinch-note cinch-auditor", "{compliance.auditor_note} {compliance.price}." }
             }
             section { class: "cinch-band cinch-band--sun", id: "fit",
                 div { class: "cinch-fit",
@@ -252,36 +331,22 @@ pub(super) fn ComplianceHome(content: HomeContent, compliance: ComplianceContent
                     }
                 }
             }
-            section { class: "cinch-band", id: "extras",
-                h2 { "{compliance.addons_heading}" }
-                p { class: "cinch-note", "{compliance.addons_note}" }
-                div { class: "cinch-columns",
-                    for [name, body] in compliance.addons.iter() {
-                        div {
-                            h3 { "{name}" }
-                            p { "{body}" }
-                        }
-                    }
+            section { class: "cinch-band", id: "testimonials",
+                h2 { "{compliance.testimonials_heading}" }
+                if testimonials.is_empty() {
+                    p { class: "cinch-note", "{compliance.testimonials_invitation}" }
+                } else {
+                    div { class: "cinch-testimonials", TestimonialCards { cards: testimonials } }
                 }
             }
-            section { class: "cinch-band cinch-band--soft", id: "questions",
-                h2 { "{compliance.questions_heading}" }
-                div { class: "cinch-questions",
-                    for (index, [question, answer]) in compliance.questions.iter().enumerate() {
-                        details { open: index == 0,
-                            summary { "{question}" }
-                            p { "{answer}" }
-                        }
-                    }
-                }
+            div { class: "cinch-band cinch-counsel", id: "counsel",
+                SiblingPractices { cards: vec![compliance.counsel.clone()] }
+                CloudFlow { cloud: compliance.cloud.clone() }
             }
             section { class: "cinch-band cinch-band--sun",
                 h2 { "{compliance.closing_heading}" }
                 p { class: "cinch-note", "{compliance.closing_body}" }
                 a { class: "cinch-btn", href: "{compliance.booking_href}", "{compliance.booking_label}" }
-            }
-            section { class: "cinch-band cinch-notices", "aria-label": "Notices",
-                for notice in compliance.notices.iter() { p { "{notice}" } }
             }
         }
     }
@@ -320,6 +385,20 @@ mod tests {
         // No infrastructure as code does not, until the total reaches four.
         assert_eq!(score([Some(0), Some(0), Some(2), Some(0)]), Fit::Possible);
         assert_eq!(score([Some(1), Some(1), Some(1), Some(1)]), Fit::Unlikely);
+    }
+
+    #[test]
+    fn only_a_complete_check_reveals_a_verdict() {
+        assert_eq!(Fit::Start.verdict(), ("", None));
+        assert_eq!(Fit::Remaining(1).verdict(), ("", None));
+        for (fit, name) in [
+            (Fit::Good, "good"),
+            (Fit::Possible, "possible"),
+            (Fit::Unlikely, "unlikely"),
+        ] {
+            let (class, icon) = fit.verdict();
+            assert!(class.ends_with(name) && icon.is_some(), "{class}");
+        }
     }
 
     fn html() -> String {
