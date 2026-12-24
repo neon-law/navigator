@@ -1761,8 +1761,11 @@ on file.
 it equals the local `HEAD` and `main` on each recorded forge, then closes the Project, files the [Closed
 Repository](glossary/closed-repository.md) ZIP, and verifies that each repository is archived. A mismatch names both
 commits and holds the close. Re-archiving files a new revision of the existing `closed_repository` asset, and the
-readback reports the commit on each configured forge. `--dry-run` verifies the repositories and main commits without
-filing or archiving; `--no-archive` closes and files while leaving the forges writable. For an already closed Project,
+readback reports the commit on each configured forge. `--dry-run` verifies the repositories and main commits and lists
+open Task and Deadline IDs for review. It lists Tasks as retirement candidates and shows any `--deadlines` choice or
+asks the lawyer to choose complete, cancel, or keep. Add `--no-repository` to preview open work in an already closed
+Project through the signed-in site without a checkout. The preview is read-only. `--no-archive` closes and files while
+leaving the forges writable. For an already closed Project,
 `navigator project repository archive <code> --dir <checkout>` (also `--dry-run`) resumes filing and archiving after the
 reported refusal is fixed. `navigator project status <code>` reports the archived flag and commit on each configured
 forge when the site and forge sessions can verify them. `project close <code> --no-repository` closes a Project with no
