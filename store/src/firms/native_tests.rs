@@ -313,3 +313,29 @@ async fn create_requires_a_live_entity_and_refuses_a_second_firm_on_it() {
     .await;
     fixture.pg.pool().close().await;
 }
+
+/// Staging and production admit the two seeded Firms by name; a custom or
+/// local deployment opens any Firm.
+#[test]
+fn a_third_firm_is_refused_on_our_hosted_tiers_only() {
+    let third = "Sample Practice";
+    for host in ["www.neonlaw.com", "www.guiebshook.com"] {
+        for name in [
+            crate::seed::FIRM_ENTITY_NAME,
+            crate::seed::NEON_LAW_FIRM_NAME,
+        ] {
+            assert!(
+                require_hosted_firm(Some(host), name).is_ok(),
+                "{host} {name}"
+            );
+        }
+        let refused = require_hosted_firm(Some(host), third).unwrap_err();
+        assert_eq!(
+            refused.user_message(),
+            "Staging and production hold only Guieb & Shook P.C. and Neon Law."
+        );
+    }
+    for host in [None, Some("localhost"), Some("navigator.example.invalid")] {
+        assert!(require_hosted_firm(host, third).is_ok(), "{host:?}");
+    }
+}

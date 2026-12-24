@@ -10,6 +10,17 @@ pub const DAYBRIDGE: (&str, &str) = ("daybridgedivorce.com", "www.daybridgedivor
 pub const SIGNALS: (&str, &str) = ("signals.law", "www.signals.law");
 pub const CINCH: (&str, &str) = ("cinchcompliance.com", "www.cinchcompliance.com");
 
+/// The only registered hosts that may serve the workspace (`/app`): staging's
+/// and production's.
+pub const APP: [&str; 2] = [NEON.1, GUIEB_SHOOK.1];
+
+/// Whether `host` is a registered Brand address outside [`APP`]. A custom or
+/// local host is neither.
+#[must_use]
+pub fn refuses_app(host: &str) -> bool {
+    staging(host).is_some() && !APP.iter().any(|app| host.eq_ignore_ascii_case(app))
+}
+
 /// Whether a registered apex or serving host belongs to staging. Custom and
 /// local deployments have no compiled host tier.
 #[must_use]

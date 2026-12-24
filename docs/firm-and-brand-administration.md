@@ -20,7 +20,9 @@ lists each visible Firm's slug.
 Owner reaches `/app/owner` to list every practice and its brands. Owner opens a further Firm at `/app/owner/firms/new`,
 naming its Entity and its first Admin DRI in one submission (`store::firms::create` is atomic); the Admin DRI may be an
 Admin or an Owner. That Firm's Admin DRI (or Owner) edits its name, status, and Entity at `/app/admin/firms/{id}/edit`,
-where Owner alone also transfers the Admin DRI designation.
+where Owner alone also transfers the Admin DRI designation. Our staging and production hold two Firms, Guieb & Shook
+P.C. and Neon Law, and `store::firms::create` refuses a third there; a custom or local deployment opens as many as it
+needs.
 
 Owner, or a Firm's own Admin membership, edits a Firm's name/status/entity, never its slug (`store::firms::update`),
 changes or removes a person's membership (`store::firms::update_membership` / `remove_membership`), and detaches a brand

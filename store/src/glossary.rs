@@ -94,6 +94,9 @@ const PG_UPSERT: &str =
      updated_at = now() \
      WHERE glossary_term.title <> EXCLUDED.title OR glossary_term.body <> EXCLUDED.body";
 
+/// Drop every term the authored glossary no longer defines.
+const PG_PRUNE: &str = "DELETE FROM glossary_term WHERE slug <> ALL($1)";
+
 fn from_pg(row: &sqlx::postgres::PgRow) -> Result<GlossaryTerm, sqlx::Error> {
     use sqlx::Row;
     Ok(GlossaryTerm {
@@ -109,8 +112,8 @@ fn from_pg(row: &sqlx::postgres::PgRow) -> Result<GlossaryTerm, sqlx::Error> {
 /// Materialize glossary terms — [`terms`] in the canonical seed — into
 /// `glossary_term` rows, keyed by slug.
 ///
-/// The PostgreSQL upsert converges on the authored title and body by slug.
-/// Returns the number of terms written.
+/// The table converges on `terms`: each is upserted by slug, and a row whose
+/// slug is not among them is deleted. Returns the number of terms written.
 ///
 /// # Errors
 ///
@@ -128,6 +131,8 @@ pub async fn materialize(_db: &ApplicationStore, terms: &[Term]) -> Result<usize
         )
         .await?;
     }
+    let slugs: Vec<String> = terms.iter().map(|term| term.slug.clone()).collect();
+    catalog::execute(sqlx::query(PG_PRUNE).bind(slugs), &pg).await?;
     Ok(terms.len())
 }
 

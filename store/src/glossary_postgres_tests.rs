@@ -17,7 +17,8 @@ async fn database() -> PostgresDb {
 
 /// The canonical seed materializes the authored vocabulary, and running it
 /// again converges instead of appending — an edited definition updates its
-/// row rather than creating a rival one under the same slug.
+/// row rather than creating a rival one under the same slug, and a term the
+/// glossary no longer defines leaves the table.
 #[tokio::test]
 async fn materialize_is_idempotent_and_updates_in_place() {
     let pg = database().await;
@@ -56,8 +57,8 @@ async fn materialize_is_idempotent_and_updates_in_place() {
         assert_eq!(row.body, "Rewritten body.");
         assert_eq!(
             all(&application_store).await.expect("all").len(),
-            after_first,
-            "editing a term must not create a rival row under the same slug"
+            1,
+            "an edit keeps one row per slug, and unlisted terms are gone"
         );
     })
     .await;
