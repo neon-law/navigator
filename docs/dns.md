@@ -379,8 +379,8 @@ release:
 
 1. Before the ordered release, request the certificate for this build's set unless it already serves. Every Firm
    certificate `Active` on `navigator-web-gke` today stays in the rendered `networking.gke.io/managed-certificates`
-   annotation beside the new one, so the apply never detaches a serving certificate. The step refuses past the target
-   proxy's 15-certificate limit.
+   annotation beside the new one, so the apply never detaches a serving certificate. The step first counts the
+   certificates the load balancer holds plus the ones this build adds, and refuses past the target proxy's limit of 15.
 2. Roll the release while Google issues the new certificate.
 3. After the rollouts and the asset check, wait until the new certificate reports `Active` for
    exactly its set and every host answers a trusted TLS handshake (`curl` with the ordinary trust store, never `-k`).
@@ -409,6 +409,38 @@ cli --` from that commit. `--dry-run` reads the live certificate and Ingress and
 Pre-rolling ahead of the release removes the retired hosts from TLS before the old release stops routing them. That is
 the intent for a moved or retired brand. A host being added must resolve to the Ingress before its certificate can
 issue.
+
+#### When the load balancer holds too many certificates
+
+The certificates a load balancer really holds are the `mcrt-…` names in the Ingress annotation
+`ingress.gcp.kubernetes.io/pre-shared-cert`, including ones no build wants any more. Past 15, every load balancer sync
+fails and no certificate or route change takes effect. `ops ship` and `ops certificates pre-roll` refuse before that
+point and name each unwanted certificate, with its `ManagedCertificate` in parentheses when one still exists. They never
+delete a certificate to make room. An operator frees the slot:
+
+1. Confirm that no host still depends on the certificate, then delete its `ManagedCertificate`:
+
+   ```bash
+   kubectl -n navigator get managedcertificate <name> -o jsonpath='{.spec.domains} {.status.certificateName}{"\n"}'
+   kubectl -n navigator delete managedcertificate <name>
+   ```
+
+2. Read the annotation again. While syncs are failing, deleting the `ManagedCertificate` leaves its `mcrt-…` entry
+   behind:
+
+   ```bash
+   kubectl -n navigator get ingress navigator-web-gke \
+     -o jsonpath='{.metadata.annotations.ingress\.gcp\.kubernetes\.io/pre-shared-cert}{"\n"}'
+   ```
+
+3. If the entry is still there, write the annotation back without it and keep every other entry:
+
+   ```bash
+   kubectl -n navigator annotate ingress navigator-web-gke --overwrite \
+     ingress.gcp.kubernetes.io/pre-shared-cert=<remaining entries, comma-separated>
+   ```
+
+4. Check that `kubectl -n navigator describe ingress navigator-web-gke` reports a successful sync, then rerun the ship.
 
 Keep issuance and per-host verification receipts in the deployment's approved private records.
 

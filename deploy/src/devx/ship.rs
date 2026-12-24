@@ -4042,7 +4042,9 @@ fn refuse_on_manifest_drift(
         .arg(&target)
         .status()
         .with_context(|| format!("spawn kubectl diff -k {}", target.display()))?;
-    drift_verdict(status.code())
+    drift_verdict(status.code())?;
+    // `kubectl diff` never shows an env entry the manifests do not own.
+    check_web_host_tier(&kubectl_json(cfg, "deployment", WEB_DEPLOYMENT)?)
 }
 
 /// What one `kubectl diff -k` exit code means to the narrow lane.
@@ -4198,6 +4200,7 @@ fn roll(
 
     ensure_web_secret_envfrom(&manifests, &cfg.secret_name)?;
     ensure_secret_invariants(cfg, dry_run, &manifests)?;
+    ensure_web_host_tier(&manifests, |document| server_dry_run_apply(cfg, document))?;
 
     // 4b. …and confirm every catalog entry has an enabled Secret Manager
     //     version. This is metadata-only and runs in `--dry-run` too, which
@@ -4789,48 +4792,113 @@ fn ensure_secret_invariants(cfg: &ShipConfig, dry_run: bool, manifests: &str) ->
 /// built stream, rather than the source patch, proves the pod contract that
 /// `kubectl apply -k` will actually receive.
 fn ensure_web_secret_envfrom(manifests: &str, secret_name: &str) -> Result<()> {
+    let receives_secret = web_container(&web_deployment(manifests)?)
+        .and_then(|container| container.get("envFrom"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|sources| {
+            sources.iter().any(|source| {
+                source
+                    .pointer("/secretRef/name")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(secret_name)
+            })
+        });
+    ensure!(
+        receives_secret,
+        "the rendered {WEB_DEPLOYMENT} `web` container does not envFrom the `{secret_name}` \
+         Secret; refusing to ship a pod that cannot receive values written by ops secrets apply"
+    );
+    Ok(())
+}
+
+/// The web Deployment in a rendered manifest stream.
+fn web_deployment(manifests: &str) -> Result<serde_json::Value> {
     use serde::Deserialize;
     for document in serde_yaml::Deserializer::from_str(manifests) {
         let value = serde_json::Value::deserialize(document)
             .context("parse a document of the rendered manifest stream")?;
-        let is_web_deployment = value.get("kind").and_then(serde_json::Value::as_str)
-            == Some("Deployment")
-            && value
-                .pointer("/metadata/name")
-                .and_then(serde_json::Value::as_str)
-                == Some(WEB_DEPLOYMENT);
-        if !is_web_deployment {
-            continue;
+        if value["kind"] == "Deployment" && value["metadata"]["name"] == WEB_DEPLOYMENT {
+            return Ok(value);
         }
-        let receives_secret = value
-            .pointer("/spec/template/spec/containers")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|containers| {
-                containers.iter().any(|container| {
-                    container.get("name").and_then(serde_json::Value::as_str) == Some("web")
-                        && container
-                            .get("envFrom")
-                            .and_then(serde_json::Value::as_array)
-                            .is_some_and(|sources| {
-                                sources.iter().any(|source| {
-                                    source
-                                        .pointer("/secretRef/name")
-                                        .and_then(serde_json::Value::as_str)
-                                        == Some(secret_name)
-                                })
-                            })
-                })
-            });
-        ensure!(
-            receives_secret,
-            "the rendered {WEB_DEPLOYMENT} `web` container does not envFrom the `{secret_name}` \
-             Secret; refusing to ship a pod that cannot receive values written by ops secrets apply"
-        );
-        return Ok(());
     }
     bail!(
         "the rendered manifests define no {WEB_DEPLOYMENT} Deployment; refusing to ship a tree \
-         whose Secret contract cannot be checked"
+         whose web contract cannot be checked"
+    )
+}
+
+/// The `web` container of a Deployment document.
+fn web_container(deployment: &serde_json::Value) -> Option<&serde_json::Value> {
+    deployment
+        .pointer("/spec/template/spec/containers")?
+        .as_array()?
+        .iter()
+        .find(|container| container["name"] == "web")
+}
+
+/// Refuse a release whose web pod would crash at boot on hosts from two
+/// release tiers. `kubectl apply` keeps an env entry set by hand on the live
+/// Deployment, which the rendered tree cannot show, so `dry_run_apply` asks
+/// the API server for the Deployment the apply would leave.
+fn ensure_web_host_tier(
+    manifests: &str,
+    dry_run_apply: impl Fn(&serde_json::Value) -> Result<Output>,
+) -> Result<()> {
+    let document = web_deployment(manifests)?;
+    let output = retry_kubectl(|| dry_run_apply(&document))?;
+    ensure!(
+        output.status.success(),
+        "kubectl could not compute the {WEB_DEPLOYMENT} this release would run: {}",
+        kubectl_failure(&output)
+    );
+    check_web_host_tier(
+        &serde_json::from_slice(&output.stdout).context("parse the dry-run Deployment")?,
+    )
+}
+
+/// `kubectl apply --dry-run=server` of one document. Persists nothing.
+fn server_dry_run_apply(cfg: &ShipConfig, document: &serde_json::Value) -> Result<Output> {
+    let file = tempfile::NamedTempFile::new().context("create the dry-run document")?;
+    fs::write(file.path(), document.to_string()).context("write the dry-run document")?;
+    kubectl(cfg)
+        .args(["apply", "--dry-run=server", "-o", "json", "-f"])
+        .arg(file.path())
+        .output()
+        .context("run kubectl apply --dry-run=server")
+}
+
+/// Apply the web binary's own boot rule to `deployment`'s env.
+fn check_web_host_tier(deployment: &serde_json::Value) -> Result<()> {
+    let env = web_container(deployment)
+        .and_then(|container| container["env"].as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let get = |key: &str| {
+        env.iter()
+            .find(|entry| entry["name"] == key)
+            .and_then(|entry| entry["value"].as_str())
+            .map(str::to_string)
+    };
+    if store::config::staging_from(get).is_ok()
+        && store::config::sample_matters_from(store::DeploymentEnvironment::Production, get).is_ok()
+    {
+        return Ok(());
+    }
+    let seen: Vec<String> = [
+        "NAVIGATOR_PUBLIC_HOST",
+        "CANONICAL_HOST",
+        "NAVIGATOR_STAGING",
+        NAVIGATOR_SIMULATED_MATTERS,
+    ]
+    .into_iter()
+    .filter_map(|key| get(key).map(|value| format!("{key}={value}")))
+    .collect();
+    bail!(
+        "{WEB_DEPLOYMENT} would crash at boot: its env names conflicting release tiers ({}). The \
+         manifests never set NAVIGATOR_PUBLIC_HOST, and an apply keeps one set by hand. Nothing \
+         was changed; clear it with `kubectl set env deployment/{WEB_DEPLOYMENT} \
+         NAVIGATOR_PUBLIC_HOST-` and rerun.",
+        seen.join(", ")
     )
 }
 
@@ -11063,6 +11131,61 @@ spec:
             error.to_string().contains("navigator-web-secrets"),
             "{error}"
         );
+    }
+
+    /// The web Deployment `kubectl apply` would leave, with `env` literals.
+    fn merged_web(env: &[(&str, &str)]) -> String {
+        let env: Vec<_> = env
+            .iter()
+            .map(|(name, value)| serde_json::json!({"name": name, "value": value}))
+            .collect();
+        serde_json::json!({"spec": {"template": {"spec": {"containers": [
+            {"name": "sidecar"},
+            {"name": "web", "env": env},
+        ]}}}})
+        .to_string()
+    }
+
+    /// The 26.12.24 failure: `NAVIGATOR_PUBLIC_HOST` set by hand on the live
+    /// Deployment survives the apply and names a host in the other tier.
+    #[test]
+    fn a_hand_set_host_in_another_tier_refuses_the_ship() {
+        let production = ("CANONICAL_HOST", "www.guiebshook.com");
+        let check = |env: &[(&str, &str)]| {
+            ensure_web_host_tier(RENDERED_MANIFESTS, |document| {
+                assert_eq!(document["metadata"]["name"], WEB_DEPLOYMENT);
+                Ok(kubectl_result(0, &merged_web(env), ""))
+            })
+        };
+        check(&[production]).expect("one host");
+        check(&[production, ("NAVIGATOR_PUBLIC_HOST", "guiebshook.com")]).expect("one tier");
+
+        let error = check(&[production, ("NAVIGATOR_PUBLIC_HOST", "www.neonlaw.com")])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "NAVIGATOR_PUBLIC_HOST=www.neonlaw.com, CANONICAL_HOST=www.guiebshook.com"
+            ),
+            "{error}"
+        );
+        assert!(error.contains("NAVIGATOR_PUBLIC_HOST-"), "{error}");
+        check(&[production, ("NAVIGATOR_STAGING", "true")]).unwrap_err();
+        check(&[production, ("NAVIGATOR_SIMULATED_MATTERS", "true")]).unwrap_err();
+    }
+
+    #[test]
+    fn an_unanswered_host_tier_check_refuses_the_ship() {
+        let error = ensure_web_host_tier(RENDERED_MANIFESTS, |_| {
+            Ok(kubectl_result(1, "", "example denial"))
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("example denial"), "{error}");
+        let error = ensure_web_host_tier("kind: Service\n", |_| bail!("not reached"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no navigator-web Deployment"), "{error}");
     }
 
     /// The Secret keys prod actually carries for the requirements the
