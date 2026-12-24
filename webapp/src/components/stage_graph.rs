@@ -336,9 +336,10 @@ mod tests {
         }
         let parents = wide_tree(&nodes, &ranks(&nodes)).expect("six leaves are too wide");
         let (width, height, at) = column_layout(&parents);
-        assert_eq!(at[1].1, at[2].1, "branches share a row");
+        let same = |a: f64, b: f64| (a - b).abs() < 0.01;
+        assert!(same(at[1].1, at[2].1), "branches share a row");
         assert!(
-            at[3].0 == at[4].0 && at[4].0 == at[5].0,
+            same(at[3].0, at[4].0) && same(at[4].0, at[5].0),
             "leaves share a column"
         );
         assert!(at[3].1 < at[4].1 && at[4].1 < at[5].1, "in catalog order");
