@@ -33,6 +33,10 @@ image builds retain Blacksmith for their disk and memory requirements. The Marke
 
 Cargo builds and tests the Rust workspace and produces the release archives. CI runs workspace Clippy and rustfmt.
 
+The [Rust compiler cache workflow](../.github/workflows/rust-compiler-cache.yml) runs the same `geotime` tests on two
+Blacksmith runners. The first saves a bounded sccache directory. The second restores it, builds into an empty Cargo
+target directory, and requires Rust compiler cache hits.
+
 **Confirm an App id against a live check run before trusting it.** A required status check registered under the wrong id
 still *reads* as present in the API while matching an App that never posts a check, so the gate silently enforces
 nothing:
