@@ -314,46 +314,68 @@ pub(crate) async fn refresh(
         _ => Ok(false),
     };
     // Refunds and disputes read back under the same snapshot discipline
-    // the invoice status does (ENG-1441).
-    let dispute_active = read_back_charges(&stripe, invoice, id).await?;
+    // the invoice status does (ENG-1441). The payment is recorded before
+    // money that left it.
+    let charges = read_back_charges(&stripe, id).await;
     apply_snapshot(
         &stripe,
         invoice,
         &snapshot,
         matches!(delivery, Ok(true)),
-        dispute_active,
+        holds_invoice(&charges),
     )
     .await?;
+    record_returns(&stripe, invoice, &charges).await?;
     delivery?;
     Ok(())
 }
 
-/// Read the invoice's charges back: record each succeeded refund as its
-/// own negative ledger row (fees at cost off the balance transaction) and
-/// report whether a chargeback is live. A failed readback degrades to the
-/// invoice-only refresh, logged — the recovery queue retries within its
-/// window, and refusing the whole refresh would stall payments behind the
-/// charge list.
+/// The invoice's charges. A failed readback degrades to the invoice-only
+/// refresh, logged: the recovery queue retries within its window, and
+/// refusing the whole refresh would stall payments behind the charge list.
 async fn read_back_charges(
     stripe: &billing::stripe::StripeInvoiceClient<'_>,
-    invoice: &MatterInvoice,
     id: &str,
-) -> anyhow::Result<bool> {
-    let charges = match stripe.invoice_charges(id).await {
-        Ok(charges) => Some(charges),
-        Err(error) => {
-            tracing::warn!(
-                event = "stripe_invoice_charges_readback_failed",
-                stripe_invoice_id = id,
-                error = %error
-            );
-            None
+) -> Vec<billing::stripe::InvoiceCharge> {
+    stripe.invoice_charges(id).await.unwrap_or_else(|error| {
+        tracing::warn!(
+            event = "stripe_invoice_charges_readback_failed",
+            stripe_invoice_id = id,
+            error = %error
+        );
+        Vec::new()
+    })
+}
+
+fn holds_invoice(charges: &[billing::stripe::InvoiceCharge]) -> bool {
+    charges
+        .iter()
+        .filter_map(|charge| charge.dispute.as_ref())
+        .any(billing::stripe::ChargeDispute::holds_invoice)
+}
+
+/// Record money that left the invoice's charges, each as its own negative
+/// ledger row with the fee at cost: every succeeded refund, and every lost
+/// dispute, which is how a returned ACH debit arrives.
+async fn record_returns(
+    stripe: &billing::stripe::StripeInvoiceClient<'_>,
+    invoice: &MatterInvoice,
+    charges: &[billing::stripe::InvoiceCharge],
+) -> anyhow::Result<()> {
+    for charge in charges {
+        if let Some(dispute) = charge.dispute.as_ref().filter(|dispute| dispute.is_lost()) {
+            let fee = dispute.balance_transactions.iter().map(|row| row.fee).sum();
+            let reason = dispute.reason.clone();
+            record_return(
+                invoice,
+                &dispute.id,
+                dispute.amount,
+                dispute.created,
+                fee,
+                reason,
+            )
+            .await?;
         }
-    };
-    let Some(charges) = charges else {
-        return Ok(false);
-    };
-    for charge in &charges {
         // Same degradation discipline as the charge list: a refund
         // readback failure is logged and the next refresh (event or
         // recovery queue) retries it.
@@ -362,49 +384,60 @@ async fn read_back_charges(
             Err(error) => {
                 tracing::warn!(
                     event = "stripe_invoice_charges_readback_failed",
-                    stripe_invoice_id = id,
+                    stripe_invoice_id = invoice.external_id,
                     stripe_charge_id = %charge.id,
                     error = %error
                 );
                 continue;
             }
         };
-        for refund in refunds {
-            // A pending refund has not moved money yet; its `updated`
-            // event or a later readback records it once it has.
-            if refund.status != "succeeded" {
-                continue;
-            }
-            let received_on = DateTime::from_timestamp(refund.created, 0)
-                .ok_or_else(|| {
-                    billing::BillingError::Provider("invalid Stripe refund date".into())
-                })?
-                .date_naive();
-            matter_invoices::record_refund(
-                invoice.project_id,
-                invoice.id,
-                None,
-                &matter_invoices::NewRefund {
-                    amount_cents: refund.amount,
-                    received_on,
-                    source: Source::Stripe,
-                    external_id: refund.id.clone(),
-                    payer: None,
-                    memo: refund.reason.clone(),
-                    client_visible: invoice.client_visible,
-                    fee_cents: refund
-                        .balance_transaction
-                        .as_ref()
-                        .map_or(0, |fee| fee.fee.max(0)),
-                },
+        // A pending refund has not moved money yet; its `updated` event or
+        // a later readback records it once it has.
+        for refund in refunds.iter().filter(|refund| refund.status == "succeeded") {
+            let fee = refund.balance_transaction.as_ref().map_or(0, |row| row.fee);
+            let reason = refund.reason.clone();
+            record_return(
+                invoice,
+                &refund.id,
+                refund.amount,
+                refund.created,
+                fee,
+                reason,
             )
             .await?;
         }
     }
-    Ok(charges
-        .iter()
-        .filter_map(|charge| charge.dispute.as_ref())
-        .any(billing::stripe::ChargeDispute::is_active))
+    Ok(())
+}
+
+async fn record_return(
+    invoice: &MatterInvoice,
+    external_id: &str,
+    amount_cents: i64,
+    created: i64,
+    fee_cents: i64,
+    memo: Option<String>,
+) -> anyhow::Result<()> {
+    let received_on = DateTime::from_timestamp(created, 0)
+        .ok_or_else(|| billing::BillingError::Provider("invalid Stripe refund date".into()))?
+        .date_naive();
+    matter_invoices::record_refund(
+        invoice.project_id,
+        invoice.id,
+        None,
+        &matter_invoices::NewRefund {
+            amount_cents,
+            received_on,
+            source: Source::Stripe,
+            external_id: external_id.to_owned(),
+            payer: None,
+            memo,
+            client_visible: invoice.client_visible,
+            fee_cents: fee_cents.max(0),
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 fn can_publish(invoice: &MatterInvoice, snapshot: &billing::stripe::SentInvoice) -> bool {
@@ -1564,9 +1597,7 @@ mod tests {
 
             mount_refund_mocks(&server).await;
 
-            let dispute_active = read_back_charges(&stripe, &invoice, "in_refunded")
-                .await
-                .unwrap();
+            let dispute_active = read_back(&stripe, &invoice).await;
             assert!(dispute_active, "a live chargeback holds the invoice");
             let refund_rows: Vec<_> = matter_invoices::payments(invoice.id)
                 .await
@@ -1591,9 +1622,7 @@ mod tests {
             );
 
             // A replay — event or recovery loop — converges on the first row.
-            let replay = read_back_charges(&stripe, &invoice, "in_refunded")
-                .await
-                .unwrap();
+            let replay = read_back(&stripe, &invoice).await;
             assert!(replay);
             assert_eq!(
                 matter_invoices::payments(invoice.id).await.unwrap().len(),
@@ -1607,21 +1636,50 @@ mod tests {
         .await;
     }
 
+    /// Read the invoice's charges, record what left them, and report whether a dispute holds it.
+    async fn read_back(
+        stripe: &billing::stripe::StripeInvoiceClient<'_>,
+        invoice: &MatterInvoice,
+    ) -> bool {
+        let charges = read_back_charges(stripe, "in_refunded").await;
+        record_returns(stripe, invoice, &charges).await.unwrap();
+        holds_invoice(&charges)
+    }
+
+    /// The invoice's one payment and the charge behind it, which names its payment intent and no invoice.
+    async fn mount_charge(server: &wiremock::MockServer, charge: serde_json::Value) {
+        for (path, row) in [
+            (
+                "/v1/invoice_payments",
+                serde_json::json!({
+                    "id": "inpay_ok", "amount_paid": 2_500, "invoice": "in_refunded",
+                    "payment": {"payment_intent": "pi_ok"}, "livemode": false, "currency": "usd",
+                    "status": "paid", "status_transitions": {"paid_at": 1_700_000_000}
+                }),
+            ),
+            ("/v1/charges", charge),
+        ] {
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path(path))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"data": [row], "has_more": false})),
+                )
+                .mount(server)
+                .await;
+        }
+    }
+
     async fn mount_refund_mocks(server: &wiremock::MockServer) {
-        wiremock::Mock::given(wiremock::matchers::method("GET"))
-            .and(wiremock::matchers::path("/v1/charges"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "data": [{
-                        "id": "ch_ok", "invoice": "in_refunded", "livemode": false,
-                        "amount_refunded": 1_000,
-                        "dispute": { "id": "dp_ok", "status": "needs_response" }
-                    }],
-                    "has_more": false
-                })),
-            )
-            .mount(server)
-            .await;
+        mount_charge(
+            server,
+            serde_json::json!({
+                "id": "ch_ok", "payment_intent": "pi_ok", "livemode": false,
+                "dispute": {"id": "dp_ok", "amount": 1_700, "created": 1_700_000_000,
+                    "status": "needs_response"}
+            }),
+        )
+        .await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::path("/v1/refunds"))
             .respond_with(
@@ -1640,6 +1698,74 @@ mod tests {
             )
             .mount(server)
             .await;
+    }
+
+    /// A returned ACH debit is a dispute that opens already lost. A full return takes the whole payment back, and
+    /// every later event reads it again.
+    #[tokio::test]
+    async fn a_returned_ach_debit_reopens_the_balance_once_and_holds_the_invoice() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = Restore::set(&[("NAVIGATOR_STRIPE_API_BASE", &server.uri())]);
+            let stripe = billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false)
+                .expect("sandbox client");
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let project = store::test_support::seed_project(&db, "stripe returned debit").await;
+            let invoice = ledger_invoice(project.id, "in_refunded", Status::Paid).await;
+            mount_charge(
+                &server,
+                serde_json::json!({
+                    "id": "py_ach", "payment_intent": "pi_ok", "livemode": false,
+                    "dispute": {"id": "du_returned", "amount": 2_500, "created": 1_700_000_000,
+                        "status": "lost", "reason": "debit_not_authorized",
+                        "balance_transactions": [{"fee": 1_500}]}
+                }),
+            )
+            .await;
+            wiremock::Mock::given(wiremock::matchers::path("/v1/refunds"))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"data": [], "has_more": false})),
+                )
+                .mount(&server)
+                .await;
+            for _ in 0..2 {
+                let charges = read_back_charges(&stripe, "in_refunded").await;
+                apply_snapshot(
+                    &stripe,
+                    &invoice,
+                    &snapshot("in_refunded", "paid", 2_500, 2_500),
+                    false,
+                    holds_invoice(&charges),
+                )
+                .await
+                .unwrap();
+                record_returns(&stripe, &invoice, &charges).await.unwrap();
+            }
+            let rows: Vec<_> = matter_invoices::payments(invoice.id)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.external_id.unwrap_or_default(),
+                        row.amount_cents,
+                        row.fee_cents,
+                    )
+                })
+                .collect();
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert!(rows.contains(&("du_returned".to_owned(), -2_500, 1_500)));
+            let held = matter_invoices::find(project.id, invoice.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(held.status, Status::Disputed);
+            assert_eq!(held.balance_due_cents(), 2_500);
+        })
+        .await;
     }
 
     /// While the dispute is live the invoice holds at disputed; once it
@@ -1763,9 +1889,7 @@ mod tests {
                 .mount(&server)
                 .await;
             mount_refund_mocks(&server).await;
-            let disputed = read_back_charges(&stripe, &invoice, "in_refunded")
-                .await
-                .unwrap();
+            let disputed = read_back(&stripe, &invoice).await;
             assert!(disputed);
             assert!(matter_invoices::payments(invoice.id)
                 .await

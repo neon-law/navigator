@@ -714,6 +714,7 @@ fn status_label(status: &str) -> &'static str {
         "overdue" => "Overdue",
         "void" => "Void",
         "uncollectible" => "Uncollectible",
+        "disputed" => "Disputed",
         _ => "Sent",
     }
 }

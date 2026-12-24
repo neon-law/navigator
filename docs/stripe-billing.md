@@ -128,6 +128,11 @@ existing ledger row using its Stripe account and invoice ID. A matching `invoice
 sent from the Stripe Dashboard visible to the client. A finalized invoice stays private until there is send evidence.
 Refresh reads [Stripe’s 30-day event history](https://docs.stripe.com/api/events/list) without sending another email.
 
+The same refresh reads the charges behind each payment. A succeeded refund is recorded as a negative payment. A bank can
+return an ACH debit after Stripe reports the invoice paid; Stripe sends it as a lost dispute. Navigator then records the
+returned amount as a negative payment, which reopens the balance, and marks the invoice disputed until a lawyer voids it
+or marks it uncollectible.
+
 Register a hand-issued invoice with `navigator project invoice import-stripe`. Use `project invoice link-time` and
 `project invoice link-cost` to associate each item with the registered invoice.
 
@@ -162,8 +167,10 @@ The link points to that exact Document revision. Project Cost receipts retain th
 ## Stripe webhooks and the missed-event check
 
 Stripe notifications at `/webhook/stripe/{firm}/{account}` refresh the Firm's invoices from their authenticated provider
-account. Point each account's Stripe webhook destination there for the `invoice.*` events, then store its signing secret
-with `navigator site firm secret set --kind webhook`. A draft deleted in Stripe before it was sent becomes void in
+account. Point each account's Stripe webhook destination there for the `invoice.*`, `invoice_payment.paid`,
+`charge.refunded`, `refund.*`, and `charge.dispute.*` events, then store its signing secret with
+`navigator site firm secret set --kind webhook`. A bank can return an ACH debit after the missed-event check stops
+reading a paid invoice, so the dispute events are required. A draft deleted in Stripe before it was sent becomes void in
 Navigator, and its Time Entries and Project Costs return to unbilled.
 
 An hourly missed-event check reads every provider-bound open invoice and every recently updated one from Stripe, as
