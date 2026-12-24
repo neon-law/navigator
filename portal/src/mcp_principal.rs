@@ -58,6 +58,7 @@ pub async fn inject_principal(
                 email,
                 person_id: session.person_id,
                 formation_project: None,
+                chatgpt_connection: None,
                 firm_id: None,
                 assistant_chat: None,
             };
@@ -318,6 +319,7 @@ mod tests {
                         email: email.into(),
                         person_id: None,
                         formation_project: None,
+                        chatgpt_connection: None,
                         firm_id: None,
                         assistant_chat: None,
                     });

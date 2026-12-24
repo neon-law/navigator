@@ -8,14 +8,14 @@ use store::persons::Role;
 use uuid::Uuid;
 
 use super::{Identity, ToolError};
-use crate::server::McpState;
+use crate::{server::McpState, Principal};
 
 pub(super) const NAME: &str = "notation_handoff";
 
 pub(super) fn descriptor() -> Value {
     json!({
         "name": NAME,
-        "description": "Open an existing Notation in Navigator or, for the Project's participating lawyers, open the creation form with an eligible Template selected. Choose your personal Project or the client Project authorized when you connected. Share the returned sign-in link. A lawyer reviews the rendered document, signers, and signing fields in Navigator before explicitly sending for signature.",
+        "description": "Open an existing Notation in Navigator or, for the Project's participating lawyers, open the creation form with an eligible Template selected. Choose your personal Project or an eligible client Project. If approval is required, open the Navigator link and retry after approval. A lawyer reviews the rendered document, signers, and signing fields in Navigator before explicitly sending for signature.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -56,20 +56,24 @@ enum Target {
 pub(super) async fn call(
     state: &McpState,
     actor: Identity,
-    selected_project: Option<Uuid>,
+    principal: Option<&Principal>,
     arguments: &Value,
 ) -> Result<Value, ToolError> {
     let args = super::decode_args::<Args>(arguments)?;
     let db = &state.application_store;
     let not_found = || ToolError::NotFound("Project notation handoff".into());
     let access = super::portal_access();
-    if selected_project != Some(args.project_id)
-        && store::personal_projects::owner_access(args.project_id, actor.person_id, access.brand)
-            .await
-            .map_err(|error| ToolError::Database(error.to_string()))?
-            != Some(true)
+    if store::personal_projects::owner_access(args.project_id, actor.person_id, access.brand)
+        .await
+        .map_err(|error| ToolError::Database(error.to_string()))?
+        != Some(true)
     {
-        return Err(not_found());
+        if let Some(approval) =
+            super::project_approval::required(state, principal, actor.person_id, args.project_id)
+                .await?
+        {
+            return Ok(approval);
+        }
     }
     let viewer = access
         .matter_viewer(db, Some(actor.person_id), actor.role, args.project_id)
@@ -220,10 +224,12 @@ mod tests {
 
         async fn open(&self, actor: Identity, target: Value) -> Result<String, ToolError> {
             let project = self.matter.project;
+            let mut principal = Principal::new("sample@example.test");
+            principal.formation_project = Some(project);
             call(
                 &self.state,
                 actor,
-                Some(project),
+                Some(&principal),
                 &json!({"project_id": project, "target": target}),
             )
             .await

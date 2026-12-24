@@ -13,7 +13,7 @@ or revoke MCP access on the Person’s admin page.
    **OAuth client ID**, and leave **OAuth client secret** blank. Keep the **Token endpoint auth method** set to `none`
    and leave `navigator.formation` checked under **Default scopes**.
 4. Review the notice, check **I understand and want to continue**, and click **Create as a plugin**. Click
-   **Continue to Navigator**, sign in, and review the Project access before clicking **Allow access**.
+   **Continue to Navigator**, sign in, and click **Allow access** to connect or **Cancel** to leave.
 5. Open the Navigator plugin and click **Try in chat**. Ask “Use Navigator to list public templates.” Look for
    the template names and links in the response.
 
@@ -55,6 +55,10 @@ Ask “Help me prepare Nevada Articles of Organization.” Choose **My personal 
 formation. Navigator asks one question at a time and saves each answer. Select the business by name if you have several
 drafts. You can [continue on the website](https://www.neonlaw.com/notations/nevada-llc-formation/start). Navigator saves
 answers in your Project and generates your draft PDF.
+
+If you are a participating lawyer, you can choose an eligible client Project when starting a workflow. Follow the
+approval link to Navigator, click **Allow Project**, and return to ChatGPT to continue. The approval applies to that
+Project for the life of the connection's access token.
 
 Download your draft from the private link and check the official form, including any fields still to complete. You
 decide when to sign and file. Self-service provides document preparation. Legal advice requires an active retainer with

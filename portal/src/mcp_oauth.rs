@@ -1,7 +1,7 @@
 //! Authorization-code flow for ChatGPT using the deployment's ordinary browser login.
 use axum::{
-    extract::{OriginalUri, Query, Request, State},
-    http::{header, uri::Authority, HeaderMap, StatusCode},
+    extract::{FromRequest, OriginalUri, Path, Query, Request, State},
+    http::{header, uri::Authority, HeaderMap, Method, StatusCode},
     middleware::Next,
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -68,6 +68,10 @@ impl OAuth {
         Router::new()
             .route("/.well-known/oauth-authorization-server", get(metadata))
             .route("/auth/mcp/authorize", get(consent).post(authorize))
+            .route(
+                "/auth/mcp/project/{connection}/{project}",
+                get(project_consent).post(project_consent),
+            )
             .route("/auth/mcp/token", post(exchange))
             .with_state(self.clone())
             .merge(openai_challenge_router(
@@ -234,16 +238,7 @@ async fn consent(
         return StatusCode::BAD_REQUEST.into_response();
     }
     let Some((user, person)) = o.browser(&cookies).await else {
-        let query = reqwest::Url::parse_with_params(
-            "https://localhost/auth/login",
-            &[("return_to", uri.to_string())],
-        )
-        .expect("static URL");
-        return Redirect::to(&format!(
-            "/auth/login?{}",
-            query.query().unwrap_or_default()
-        ))
-        .into_response();
+        return sign_in(&uri);
     };
     if !role_matches_resource(user.role, &q.resource) {
         return StatusCode::FORBIDDEN.into_response();
@@ -253,44 +248,22 @@ async fn consent(
         Ok(false)=>return (StatusCode::FORBIDDEN,Html("<p>Contact Neon Law to request Navigator access for ChatGPT.</p><a href='/contact'>Contact Neon Law</a>")).into_response(),
         Err(_)=>return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
-    let Ok(projects) = store::access::formation_projects_for_lawyer(
-        &o.app.application_store,
-        user.person_id,
-        user.role,
-        views::brand::brand_key().as_str(),
-    )
-    .await
-    else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let project_choice = if projects.is_empty() {
-        String::new()
-    } else {
-        use std::fmt::Write as _;
-
-        let mut choices = String::from(
-            "<label for=project>Add a client Project (optional)</label>\
-             <select id=project name=project><option value=''>No client Project</option>",
-        );
-        for (project, _) in &projects {
-            let _ = write!(
-                choices,
-                "<option value='{}'>{}</option>",
-                project.id,
-                webapp::html_escape::escape_attr(&project.name)
-            );
-        }
-        choices.push_str("</select>");
-        choices
-    };
-    // Submit to the current URL so the authorization request survives the choice.
-    let content = format!(
+    consent_html(format!(
         include_str!("mcp_consent.html"),
         theme = webapp::components::THEME_STYLESHEET_HREF,
         brand = webapp::brand_style::brand_tokens_href(views::brand::brand_key().as_str()),
         csrf = webapp::html_escape::escape_attr(&user.csrf_token),
-        project_choice = project_choice,
-    );
+    ))
+}
+
+fn sign_in(uri: &axum::http::Uri) -> Response {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("return_to", &uri.to_string())
+        .finish();
+    Redirect::to(&format!("/auth/login?{query}")).into_response()
+}
+
+fn consent_html(content: String) -> Response {
     (
         [
             (header::CACHE_CONTROL, "no-store"),
@@ -306,9 +279,106 @@ async fn consent(
 }
 
 #[derive(Deserialize)]
+struct ProjectConsent {
+    csrf: String,
+}
+
+async fn project_consent(
+    State(o): State<OAuth>,
+    cookies: Cookies,
+    OriginalUri(uri): OriginalUri,
+    Path((connection, id)): Path<(Uuid, Uuid)>,
+    req: Request,
+) -> Result<Response, StatusCode> {
+    let Some((user, person)) = o.browser(&cookies).await else {
+        return if req.method() == Method::GET {
+            Ok(sign_in(&uri))
+        } else {
+            Err(StatusCode::UNAUTHORIZED)
+        };
+    };
+    if !store::mcp_authorization_codes::allowed(person)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let approve = req.method() == Method::POST;
+    if approve {
+        let Form(form) = Form::<ProjectConsent>::from_request(req, &o)
+            .await
+            .map_err(|rejection| rejection.status())?;
+        if form.csrf != user.csrf_token {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    let db = &o.app.application_store;
+    let pg = db
+        .postgres()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let brand = views::brand::brand_key();
+    let approved = store::mcp_authorization_codes::project_approval(
+        &pg,
+        connection,
+        id,
+        person,
+        brand.as_str(),
+    )
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let project =
+        store::access::formation_projects_for_lawyer(db, Some(person), user.role, brand.as_str())
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .into_iter()
+            .map(|(project, _)| project)
+            .find(|project| project.id == id)
+            .ok_or(StatusCode::NOT_FOUND)?;
+    if approve {
+        if !store::mcp_authorization_codes::approve_project(
+            &pg,
+            connection,
+            id,
+            person,
+            brand.as_str(),
+            user.authenticated_at_micros,
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        tracing::info!(target:"audit",event="mcp.project_consent",person_id=%person,project_id=%id);
+    }
+    let action = if approve || approved {
+        String::from("<p>Project approved. Return to ChatGPT to continue.</p>")
+    } else {
+        let project_name = webapp::html_escape::escape_attr(&project.name);
+        let csrf = webapp::html_escape::escape_attr(&user.csrf_token);
+        format!(
+            r#"<p>Allow this ChatGPT connection to work on <strong>{project_name}</strong>.</p>
+            <form method="post">
+              <input type="hidden" name="csrf" value="{csrf}">
+              <div class="mcp-consent__actions">
+                <button class="nav-btn nav-btn--primary" type="submit">Allow Project</button>
+              </div>
+            </form>"#
+        )
+    };
+    Ok(consent_html(format!(
+        include_str!("mcp_project_consent.html"),
+        theme = webapp::components::THEME_STYLESHEET_HREF,
+        brand = webapp::brand_style::brand_tokens_href(brand.as_str()),
+        action = action,
+    )))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Consent {
     decision: Option<String>,
-    project: Option<String>,
     csrf: String,
 }
 
@@ -351,33 +421,10 @@ async fn authorize(
         .expect("registered URL");
         return authorization_navigation(&redirect, None);
     }
-    let project = match form.project.as_deref().filter(|id| !id.is_empty()) {
-        None => None,
-        Some(raw) => {
-            let Ok(id) = Uuid::parse_str(raw) else {
-                return StatusCode::BAD_REQUEST.into_response();
-            };
-            let Ok(projects) = store::access::formation_projects_for_lawyer(
-                &o.app.application_store,
-                Some(person),
-                user.role,
-                views::brand::brand_key().as_str(),
-            )
-            .await
-            else {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            };
-            if !projects.iter().any(|(p, _)| p.id == id) {
-                return StatusCode::FORBIDDEN.into_response();
-            }
-            Some(id)
-        }
-    };
     let code = random_token_32();
     if store::mcp_authorization_codes::issue(
         person,
         user.authenticated_at_micros,
-        project,
         &code,
         &q.resource,
         &q.code_challenge,
@@ -387,7 +434,7 @@ async fn authorize(
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    tracing::info!(target:"audit",event="mcp.consent",person_id=%person,project_id=?project,scope=SCOPE);
+    tracing::info!(target:"audit",event="mcp.consent",person_id=%person,scope=SCOPE);
     let callback = reqwest::Url::parse_with_params(
         REDIRECT,
         [("iss", issuer), ("state", &q.state), ("code", &code)],
@@ -410,6 +457,8 @@ struct Exchange {
 struct Token {
     scope: String,
     project: Option<Uuid>,
+    #[serde(default)]
+    connection: Option<Uuid>,
     aud: String,
     person: Uuid,
     authenticated_at_micros: i64,
@@ -447,6 +496,7 @@ async fn exchange(State(o): State<OAuth>, headers: HeaderMap, Form(q): Form<Exch
         scope: SCOPE.into(),
         aud: q.resource,
         project,
+        connection: Some(Uuid::new_v4()),
         person,
         authenticated_at_micros,
         exp: now_unix_secs() + 3600,
@@ -531,6 +581,14 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
     let mut principal = mcp::Principal::new(&person.email);
     principal.person_id = Some(person.id);
     principal.formation_project = token.project;
+    principal.chatgpt_connection = token.connection.map(|id| mcp::ChatGptConnection {
+        id,
+        origin: resource
+            .trim_end_matches(CLIENT_PATH)
+            .trim_end_matches(FIRM_PATH)
+            .to_owned(),
+        expires_at: token.exp,
+    });
     req.extensions_mut().insert(principal);
     req.extensions_mut().insert(crate::auth::AuthClaims {
         sub: person.email,
@@ -909,6 +967,7 @@ mod door_tests {
             let token = Token {
                 scope: SCOPE.into(),
                 project: None,
+                connection: None,
                 aud: o.resource.clone(),
                 person: Uuid::new_v4(),
                 authenticated_at_micros: 0,
@@ -1302,10 +1361,9 @@ mod door_tests {
         }
     }
 
-    /// A signed-in lawyer grants ChatGPT only what they may reach: access an
-    /// administrator withdrew, or a Project they are not on, issues no code.
+    /// Refused consent requests leave no authorization codes.
     #[tokio::test]
-    async fn consent_issues_no_code_without_access_to_navigator_and_the_project() {
+    async fn refused_connection_consent_issues_no_code() {
         store::test_support::with_postgres(async {
             let db = store::application_store::ApplicationStore::uninitialized();
             let pg = store::postgres::PostgresDb::application().await.unwrap();
@@ -1324,13 +1382,13 @@ mod door_tests {
                     .oneshot(cookie_form(method, &uri, &body, &token))
             };
 
-            let malformed = send(Method::POST, format!("csrf={csrf}&project=not-a-uuid"));
-            assert_eq!(malformed.await.unwrap().status(), StatusCode::BAD_REQUEST);
-            let foreign = send(
-                Method::POST,
-                format!("csrf={csrf}&project={}", Uuid::now_v7()),
-            );
-            assert_eq!(foreign.await.unwrap().status(), StatusCode::FORBIDDEN);
+            for project in ["not-a-uuid".into(), Uuid::now_v7().to_string()] {
+                let injected = send(Method::POST, format!("csrf={csrf}&project={project}"));
+                assert_eq!(
+                    injected.await.unwrap().status(),
+                    StatusCode::UNPROCESSABLE_ENTITY
+                );
+            }
             let forged = send(Method::POST, "csrf=forged".into());
             assert_eq!(forged.await.unwrap().status(), StatusCode::FORBIDDEN);
 
@@ -1345,18 +1403,6 @@ mod door_tests {
                 .await
                 .unwrap();
 
-            store::test_support::hide_table(&pg, "project_list").await;
-            let unread = send(Method::GET, String::new()).await.unwrap();
-            assert_eq!(unread.status(), StatusCode::SERVICE_UNAVAILABLE);
-            let unread = send(
-                Method::POST,
-                format!("csrf={csrf}&project={}", Uuid::now_v7()),
-            );
-            assert_eq!(
-                unread.await.unwrap().status(),
-                StatusCode::SERVICE_UNAVAILABLE
-            );
-            store::test_support::restore_table(&pg, "project_list").await;
             store::test_support::refuse_writes(&pg, "mcp_authorization_code").await;
             let unsaved = send(Method::POST, format!("csrf={csrf}")).await.unwrap();
             assert_eq!(unsaved.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -1397,6 +1443,7 @@ mod door_tests {
                 let token = Token {
                     scope: SCOPE.into(),
                     project: None,
+                    connection: None,
                     aud: o.resource.clone(),
                     person,
                     authenticated_at_micros: issued,
@@ -1439,6 +1486,7 @@ mod door_tests {
                 let token = Token {
                     scope: SCOPE.into(),
                     project: None,
+                    connection: None,
                     aud,
                     person: lawyer,
                     authenticated_at_micros: now,
@@ -1608,11 +1656,10 @@ mod grant_tests {
             .finish()
     }
 
-    /// Only an admitted person's own browser session grants access, only for a
-    /// Project they can see, and a store that cannot answer grants nothing.
+    /// Only an admitted person's own browser session grants access.
     #[tokio::test]
     #[allow(clippy::too_many_lines)] // One grant walked through each refusal to its token.
-    async fn a_grant_needs_the_admitted_browser_session_and_a_project_it_can_see() {
+    async fn a_connection_needs_the_admitted_browser_session() {
         store::test_support::with_native_application_fixture(|db, pg| async move {
             let (project, mut user) = crate::expense_forms::tests::lawyer_on_matter(
                 &db,
@@ -1625,12 +1672,8 @@ mod grant_tests {
             let oauth = oauth(db.clone()).await;
             let page = format!("/auth/mcp/authorize?{}", query());
             let invalid = page.replace("S256", "plain");
-            let form = |project: &str, decision: &str| {
-                Some(format!(
-                    "csrf={}&project={project}&decision={decision}",
-                    user.csrf_token
-                ))
-            };
+            let form =
+                |decision: &str| Some(format!("csrf={}&decision={decision}", user.csrf_token));
             let ask = |user: Option<&SessionData>, path: &str, form: Option<String>| {
                 let (oauth, user, path) = (oauth.clone(), user.cloned(), path.to_string());
                 async move { send(&oauth, user.as_ref(), &path, form).await }
@@ -1639,26 +1682,28 @@ mod grant_tests {
 
             for refused in [
                 ask(me, &invalid, None).await,
-                ask(me, &invalid, form("", "allow")).await,
-                ask(me, &page, form("not-a-project", "allow")).await,
+                ask(me, &invalid, form("allow")).await,
             ] {
                 assert_eq!(refused.0, StatusCode::BAD_REQUEST);
             }
             assert_eq!(ask(None, &page, None).await.0, StatusCode::SEE_OTHER);
-            let signed_out = ask(None, &page, form("", "allow")).await;
+            let signed_out = ask(None, &page, form("allow")).await;
             assert_eq!(signed_out.0, StatusCode::UNAUTHORIZED);
             let forged = ask(me, &page, Some("csrf=forged".into())).await;
             assert_eq!(forged.0, StatusCode::FORBIDDEN);
-            let unseen = ask(me, &page, form(&Uuid::now_v7().to_string(), "allow")).await;
-            assert_eq!(unseen.0, StatusCode::FORBIDDEN);
-            let cancelled = ask(me, &page, form("", "cancel")).await;
+            let injected = Some(format!("csrf={}&project={}", user.csrf_token, project.id));
+            assert_eq!(
+                ask(me, &page, injected).await.0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+            let cancelled = ask(me, &page, form("cancel")).await;
             assert!(cancelled.1.contains("access_denied") && !cancelled.1.contains("code="));
 
             store::mcp_authorization_codes::set_access(person, false)
                 .await
                 .unwrap();
             assert_eq!(ask(me, &page, None).await.0, StatusCode::FORBIDDEN);
-            let withdrawn = ask(me, &page, form("", "allow")).await;
+            let withdrawn = ask(me, &page, form("allow")).await;
             assert_eq!(withdrawn.0, StatusCode::FORBIDDEN);
             store::mcp_authorization_codes::set_access(person, true)
                 .await
@@ -1668,47 +1713,17 @@ mod grant_tests {
             assert_eq!(shown.0, StatusCode::OK);
             hide_table(&pg, "project_list").await;
             let unread = ask(me, &page, None).await.0;
-            let ungranted = ask(me, &page, form(&project.id.to_string(), "allow"))
-                .await
-                .0;
+            let connected = ask(me, &page, form("allow")).await.0;
             restore_table(&pg, "project_list").await;
-            assert_eq!(unread, StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(ungranted, StatusCode::SERVICE_UNAVAILABLE);
-
-            // A matter with one client is offered on its own Brand's host.
-            let new = store::persons::NewPerson::new("Sample Client", "grant@example.test");
-            let client = store::persons::create(&db, &new).await.unwrap().id;
-            store::participation::add_participant(
-                &db,
-                &store::participation::AddParticipantCommand {
-                    project_id: project.id,
-                    person_id: client,
-                    dri: store::participation::DriRequest::Designate(
-                        store::projects::DriSide::Client,
-                    ),
-                    actor: store::participation::DriActor::System,
-                },
-            )
-            .await
-            .unwrap();
-            sqlx::query("UPDATE project SET brand=$2 WHERE id=$1")
-                .bind(project.id)
-                .bind(views::brand::brand_key().as_str())
-                .execute(pg.pool())
-                .await
-                .unwrap();
-            let offered = ask(me, &page, None).await;
-            assert!(offered
-                .1
-                .contains(&format!("<option value='{}'>", project.id)));
-            let granted = ask(me, &page, form(&project.id.to_string(), "allow")).await;
-            assert_eq!(granted.0, StatusCode::OK);
+            assert_eq!(unread, StatusCode::OK);
+            assert_eq!(connected, StatusCode::OK);
+            assert!(!shown.1.contains(&project.name));
             refuse_writes(&pg, "mcp_authorization_code").await;
-            let unsaved = ask(me, &page, form("", "allow")).await;
+            let unsaved = ask(me, &page, form("allow")).await;
             store::test_support::accept_writes(&pg, "mcp_authorization_code").await;
             assert_eq!(unsaved.0, StatusCode::SERVICE_UNAVAILABLE);
 
-            let granted = ask(me, &page, form("", "allow")).await;
+            let granted = ask(me, &page, form("allow")).await;
             assert_eq!(granted.0, StatusCode::OK);
             let code = granted.1.split("code=").nth(1).unwrap();
             let code = code.split(['&', '"']).next().unwrap().to_string();

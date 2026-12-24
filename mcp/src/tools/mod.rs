@@ -43,6 +43,7 @@ pub mod list_templates;
 pub mod list_tools;
 mod notation_handoff;
 mod overdue;
+mod project_approval;
 pub mod project_deadlines;
 pub mod project_skill_list;
 pub mod project_skill_show;
@@ -507,14 +508,7 @@ async fn dispatch_tool(
     }
     match name {
         notation_handoff::NAME => {
-            let selected_project = principal.and_then(|p| p.formation_project);
-            notation_handoff::call(
-                state,
-                caller.answer_identity()?,
-                selected_project,
-                arguments,
-            )
-            .await
+            notation_handoff::call(state, caller.answer_identity()?, principal, arguments).await
         }
         _ => dispatch_person_tool(state, principal, caller, name, arguments).await,
     }
@@ -535,7 +529,7 @@ async fn dispatch_person_tool(
             formation::call(
                 state,
                 caller.answer_identity()?.person_id,
-                principal.and_then(|p| p.formation_project),
+                principal,
                 name,
                 arguments,
             )
