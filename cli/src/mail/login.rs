@@ -21,8 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
 use super::{
-    keychain_delete, keychain_read, keychain_write, CLIENT_SECRET_SERVICE, GOOGLE_TOKEN_API,
-    REFRESH_TOKEN_SERVICE,
+    Keychain, SecretStore, CLIENT_SECRET_SERVICE, GOOGLE_TOKEN_API, REFRESH_TOKEN_SERVICE,
 };
 
 const GOOGLE_AUTHORIZATION_API: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -363,28 +362,36 @@ async fn revoke(http: &reqwest::Client, revoke_url: &str, token: &str) {
         .await;
 }
 
+/// Asks for a secret with echo off: the terminal in use, a script in tests.
+type PromptHidden<'a> = &'a (dyn Fn(&str) -> Result<String> + Sync);
+
 /// The stored client secret, or one read from the terminal and stored.
 ///
 /// With `--client-secret-file`, the secret comes from Google's downloaded
 /// client JSON and replaces any stored one. Otherwise the Keychain item is
 /// used, and the terminal is prompted only when the item is missing.
-fn client_secret(client_id: &str, secret_file: Option<&Path>) -> Result<String> {
+fn client_secret(
+    store: &dyn SecretStore,
+    prompt: PromptHidden<'_>,
+    client_id: &str,
+    secret_file: Option<&Path>,
+) -> Result<String> {
     let secret = if let Some(path) = secret_file {
         let bytes = std::fs::read(path)
             .with_context(|| format!("read the client secret file {}", path.display()))?;
         secret_from_client_json(&bytes, client_id)?
     } else {
-        if let Some(secret) = keychain_read(CLIENT_SECRET_SERVICE, client_id)? {
+        if let Some(secret) = store.read(CLIENT_SECRET_SERVICE, client_id)? {
             return Ok(secret);
         }
-        prompt_hidden("Google OAuth client secret (input hidden): ")?
+        prompt("Google OAuth client secret (input hidden): ")?
             .trim()
             .to_owned()
     };
     if secret.is_empty() {
         return Err(anyhow!("no client secret entered; nothing was stored"));
     }
-    keychain_write(CLIENT_SECRET_SERVICE, client_id, &secret)?;
+    store.write(CLIENT_SECRET_SERVICE, client_id, &secret)?;
     eprintln!("Stored the client secret in the macOS Keychain, service {CLIENT_SECRET_SERVICE}.");
     Ok(secret)
 }
@@ -432,28 +439,33 @@ fn secret_from_client_json(bytes: &[u8], client_id: &str) -> Result<String> {
 /// there is no terminal, so a secret is never read from a pipe or a file.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn prompt_hidden(prompt: &str) -> Result<String> {
-    use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
-    use std::io::{BufRead as _, Write as _};
-
     let tty = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/tty")
         .context("no terminal to prompt for the secret on; run this command interactively")?;
-    let original = tcgetattr(&tty).context("read the terminal settings")?;
+    prompt_hidden_on(&tty, prompt)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn prompt_hidden_on(tty: &std::fs::File, prompt: &str) -> Result<String> {
+    use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
+    use std::io::{BufRead as _, Write as _};
+
+    let original = tcgetattr(tty).context("read the terminal settings")?;
     let mut hidden = original.clone();
     hidden.local_modes.remove(LocalModes::ECHO);
     hidden.local_modes.insert(LocalModes::ECHONL);
-    tcsetattr(&tty, OptionalActions::Flush, &hidden).context("turn off terminal echo")?;
+    tcsetattr(tty, OptionalActions::Flush, &hidden).context("turn off terminal echo")?;
     let result = (|| {
-        let mut writer = &tty;
+        let mut writer = tty;
         writer.write_all(prompt.as_bytes())?;
         writer.flush()?;
         let mut line = String::new();
-        std::io::BufReader::new(&tty).read_line(&mut line)?;
+        std::io::BufReader::new(tty).read_line(&mut line)?;
         Ok::<_, std::io::Error>(line)
     })();
-    let restored = tcsetattr(&tty, OptionalActions::Now, &original);
+    let restored = tcsetattr(tty, OptionalActions::Now, &original);
     let line = result.context("read the secret from the terminal")?;
     restored.context("restore terminal echo")?;
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
@@ -508,8 +520,22 @@ pub(super) fn gcp_source(
 
 /// `navigator mail login`.
 pub(super) async fn login_command(secret_file: Option<&Path>) -> Result<()> {
+    let endpoints = GoogleEndpoints::production()?;
+    let open = &crate::login::open_in_browser;
+    sign_in(&Keychain, &prompt_hidden, &endpoints, open, secret_file).await
+}
+
+/// Sign in with `endpoints`, handing the authorization URL to `open`, and
+/// keep the checked refresh token in `store`.
+async fn sign_in(
+    store: &dyn SecretStore,
+    prompt: PromptHidden<'_>,
+    endpoints: &GoogleEndpoints,
+    open: &(dyn Fn(&str) + Sync),
+    secret_file: Option<&Path>,
+) -> Result<()> {
     let (account, client_id) = super::configured_setup()?;
-    let client_secret = client_secret(&client_id, secret_file)?;
+    let client_secret = client_secret(store, prompt, &client_id, secret_file)?;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .context("bind the loopback listener on 127.0.0.1")?;
@@ -520,16 +546,16 @@ pub(super) async fn login_command(secret_file: Option<&Path>) -> Result<()> {
             client_secret: &client_secret,
             account: &account,
         },
-        &GoogleEndpoints::production()?,
+        endpoints,
         |url| {
             eprintln!(
                 "Opening Google sign-in in your browser. If it does not open, visit:\n\n  {url}\n"
             );
-            crate::login::open_in_browser(url.as_str());
+            open(url.as_str());
         },
     )
     .await?;
-    keychain_write(REFRESH_TOKEN_SERVICE, &account, &refresh_token)?;
+    store.write(REFRESH_TOKEN_SERVICE, &account, &refresh_token)?;
     println!(
         "Stored the Gmail refresh token in the macOS Keychain, service {REFRESH_TOKEN_SERVICE}. Run navigator mail setup to check."
     );
@@ -625,8 +651,12 @@ async fn authorize(
 
 /// Deletes the stored refresh token when the refresh exchange reports a
 /// scope beyond the two, so the over-broad token is not redeemed again.
-pub(super) fn refuse_stored_token(account: &str, error: anyhow::Error) -> anyhow::Error {
-    match keychain_delete(REFRESH_TOKEN_SERVICE, account) {
+pub(super) fn refuse_stored_token(
+    store: &dyn SecretStore,
+    account: &str,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    match store.delete(REFRESH_TOKEN_SERVICE, account) {
         Ok(()) => error.context(
             "the stored refresh token was deleted from the Keychain; run navigator mail login",
         ),
@@ -638,6 +668,7 @@ pub(super) fn refuse_stored_token(account: &str, error: anyhow::Error) -> anyhow
 
 #[cfg(test)]
 mod tests {
+    use super::super::MemoryStore;
     use super::*;
     use std::net::SocketAddr;
     use wiremock::matchers::{body_string_contains, method, path};
@@ -867,13 +898,18 @@ mod tests {
 
     #[test]
     fn refusing_a_stored_token_keeps_the_scope_error_and_names_the_next_step() {
-        let error = refuse_stored_token(
-            "no-such-account@example.test",
-            anyhow!("the token carries scopes beyond gmail.readonly"),
-        );
-        let text = format!("{error:#}");
-        assert!(text.contains("scopes beyond"));
-        assert!(text.contains("refresh token"));
+        let refuse = |store: &MemoryStore| {
+            let error = anyhow!("the token carries scopes beyond gmail.readonly");
+            format!("{:#}", refuse_stored_token(store, ACCOUNT, error))
+        };
+        let store = MemoryStore::holding(&[(REFRESH_TOKEN_SERVICE, ACCOUNT, "synthetic")]);
+        let deleted = refuse(&store);
+        assert!(deleted.contains("scopes beyond"));
+        assert!(deleted.contains("run navigator mail login"));
+        assert!(store.stored(REFRESH_TOKEN_SERVICE, ACCOUNT).is_none());
+        let kept = refuse(&MemoryStore::locked());
+        assert!(kept.contains("scopes beyond"));
+        assert!(kept.contains("refresh token also failed"));
     }
 
     #[tokio::test]
@@ -1076,10 +1112,23 @@ mod tests {
         assert!(error.contains("no refresh token"));
     }
 
-    /// On Linux, Keychain access is unsupported, so a secret file is read
-    /// and checked and then refused at the store; macOS would write the real
-    /// Keychain, so this runs only off macOS (as CI does).
+    /// Where there is no Keychain, the store refuses every operation.
     #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn without_a_keychain_nothing_is_stored_read_or_deleted() {
+        assert!(Keychain.read(CLIENT_SECRET_SERVICE, "client").is_err());
+        let refused = Keychain.write(CLIENT_SECRET_SERVICE, "client", "");
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("only on macOS"));
+        assert!(Keychain.delete(REFRESH_TOKEN_SERVICE, "client").is_err());
+    }
+
+    const ACCOUNT: &str = "lawyer@example.test";
+
+    fn no_prompt(_: &str) -> Result<String> {
+        Err(anyhow!("the terminal was prompted"))
+    }
+
     #[test]
     fn a_secret_file_is_checked_before_it_is_stored() {
         let dir = tempfile::tempdir().unwrap();
@@ -1089,15 +1138,130 @@ mod tests {
             br#"{"installed":{"client_id":"client","client_secret":"shh"}}"#,
         )
         .unwrap();
-        let other = format!("{:#}", client_secret("other", Some(&file)).unwrap_err());
+        let store = MemoryStore::holding(&[(CLIENT_SECRET_SERVICE, "client", "older")]);
+        let read = |store: &MemoryStore, client: &str, file: &Path| {
+            client_secret(store, &no_prompt, client, Some(file))
+        };
+        let other = format!("{:#}", read(&store, "other", &file).unwrap_err());
         assert!(other.contains("different OAuth client"));
-        let store = format!("{:#}", client_secret("client", Some(&file)).unwrap_err());
-        assert!(store.contains("only on macOS"));
-        assert!(!store.contains("shh"));
-        let missing = client_secret("client", Some(&dir.path().join("absent.json"))).unwrap_err();
+        let locked = read(&MemoryStore::locked(), "client", &file).unwrap_err();
+        assert!(!format!("{locked:#}").contains("shh"));
+        let missing = read(&store, "client", &dir.path().join("absent.json")).unwrap_err();
         assert!(format!("{missing:#}").contains("read the client secret file"));
-        assert!(keychain_read(CLIENT_SECRET_SERVICE, "client").is_err());
-        assert!(keychain_delete(REFRESH_TOKEN_SERVICE, "client").is_err());
+        let kept = store.stored(CLIENT_SECRET_SERVICE, "client");
+        assert_eq!(kept.as_deref(), Some("older"));
+        read(&store, "client", &file).unwrap();
+        let replaced = store.stored(CLIENT_SECRET_SERVICE, "client");
+        assert_eq!(replaced.as_deref(), Some("shh"));
+    }
+
+    #[test]
+    fn the_terminal_is_prompted_only_when_no_secret_is_stored() {
+        let store = MemoryStore::holding(&[(CLIENT_SECRET_SERVICE, "client", "kept")]);
+        assert_eq!(
+            client_secret(&store, &no_prompt, "client", None).unwrap(),
+            "kept"
+        );
+        assert!(client_secret(&store, &no_prompt, "new", None).is_err());
+        let blank = client_secret(&store, &|_| Ok("  ".into()), "new", None).unwrap_err();
+        assert!(blank.to_string().contains("nothing was stored"));
+        assert!(store.stored(CLIENT_SECRET_SERVICE, "new").is_none());
+        client_secret(&store, &|_| Ok(" typed ".into()), "new", None).unwrap();
+        let typed = store.stored(CLIENT_SECRET_SERVICE, "new");
+        assert_eq!(typed.as_deref(), Some("typed"));
+        assert!(client_secret(&MemoryStore::locked(), &no_prompt, "client", None).is_err());
+    }
+
+    /// Plays the lawyer's browser: follows the authorization URL straight
+    /// back to the loopback redirect it names.
+    fn consenting_browser(url: &str) {
+        let url = Url::parse(url).unwrap();
+        let pair = |wanted: &str| {
+            let mut pairs = url.query_pairs();
+            pairs.find(|(name, _)| name == wanted).unwrap().1
+        };
+        let port = Url::parse(&pair("redirect_uri")).unwrap().port().unwrap();
+        let target = format!("/?state={}&code=the-code", pair("state"));
+        tokio::spawn(async move { send_to(([127, 0, 0, 1], port).into(), &target).await });
+    }
+
+    #[tokio::test]
+    async fn sign_in_keeps_the_refresh_token_only_after_the_account_check() {
+        let server = MockServer::start().await;
+        mount_grant(
+            &server,
+            serde_json::json!({
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "scope": GMAIL_SCOPES.join(" "),
+            }),
+        )
+        .await;
+        mount_revoke(&server, 1).await;
+        Mock::given(path("/gmail/v1/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "emailAddress": "other@example.test" })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        mount_profile(&server, ACCOUNT).await;
+        let dir = tempfile::tempdir().unwrap();
+        let _settings = crate::test_paths::Override::new(
+            &crate::test_paths::CREDENTIALS,
+            dir.path().join("credentials.json"),
+        );
+        let store = MemoryStore::holding(&[(CLIENT_SECRET_SERVICE, "client", "shh")]);
+        let endpoints = GoogleEndpoints {
+            token: format!("{}/token", server.uri()),
+            revoke: format!("{}/revoke", server.uri()),
+            gmail: Url::parse(&format!("{}/gmail/v1", server.uri())).unwrap(),
+        };
+        let attempt = || sign_in(&store, &no_prompt, &endpoints, &consenting_browser, None);
+
+        assert!(attempt().await.is_err(), "no account is configured");
+        super::super::store_setup(&super::super::setup_path(), ACCOUNT, "client").unwrap();
+        let other = attempt().await.unwrap_err();
+        assert!(other.to_string().contains("different account"));
+        assert!(store.stored(REFRESH_TOKEN_SERVICE, ACCOUNT).is_none());
+        attempt().await.unwrap();
+        let kept = store.stored(REFRESH_TOKEN_SERVICE, ACCOUNT);
+        assert_eq!(kept.as_deref(), Some("refresh"));
+    }
+
+    /// A pseudo-terminal, so the prompt meets real terminal settings.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_hidden_prompt_turns_echo_off_and_restores_it() {
+        use rustix::termios::{tcgetattr, LocalModes};
+        use std::io::{Read as _, Write as _};
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let tty = std::fs::File::from(pty.slave);
+        let mut lawyer = std::fs::File::from(pty.master);
+        let echoes = |tty: &std::fs::File| {
+            let modes = tcgetattr(tty).unwrap().local_modes;
+            modes.contains(LocalModes::ECHO)
+        };
+        assert!(echoes(&tty));
+        let screen = tty.try_clone().unwrap();
+        let typed = std::thread::spawn(move || {
+            let mut shown = [0u8; 8];
+            lawyer.read_exact(&mut shown).unwrap();
+            let hidden = !echoes(&screen);
+            lawyer.write_all(b"typed value\n").unwrap();
+            (shown, hidden, lawyer)
+        });
+        assert_eq!(prompt_hidden_on(&tty, "Secret: ").unwrap(), "typed value");
+        let (shown, hidden, _lawyer) = typed.join().unwrap();
+        assert_eq!(&shown, b"Secret: ");
+        assert!(hidden, "echo is off while the secret is typed");
+        assert!(echoes(&tty), "echo is restored");
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(dir.path().join("not-a-terminal")).unwrap();
+        let refused = prompt_hidden_on(&file, "Secret: ").unwrap_err();
+        assert!(refused.to_string().contains("terminal settings"));
     }
 
     #[test]

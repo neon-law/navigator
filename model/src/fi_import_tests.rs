@@ -372,3 +372,40 @@ fn malformed_rows_report_the_field_without_accepting_partial_history() {
         Err(FiImportError::Mapping(_))
     ));
 }
+
+#[test]
+fn only_an_adapter_identity_with_a_readable_time_is_canonical() {
+    let mut unidentified = mapping();
+    unidentified.columns.identity = None;
+    let rows = parse(
+        &unidentified,
+        "+15555550123",
+        &csv("C,I,+15555550456,2026-10-30T18:00:00Z,1,one,ignored"),
+    )
+    .unwrap();
+    let row = rows[0].clone();
+    assert!(row.provider_message_id.starts_with("google_fi:v1:row:"));
+    assert!(canonical(&row));
+    let mut foreign = row.clone();
+    foreign.provider_message_id = "twilio:one".into();
+    assert!(!canonical(&foreign));
+    let mut undated = row;
+    undated.metadata.occurred_at = "yesterday".into();
+    assert!(!canonical(&undated));
+}
+
+#[test]
+fn a_duration_too_large_to_hold_and_an_empty_mapped_value_are_refused() {
+    let widest = "9".repeat(38);
+    assert_eq!(
+        duration_value(&format!("{widest}.5"), DurationUnit::Minutes),
+        None
+    );
+    assert_eq!(duration_value(&widest, DurationUnit::Minutes), None);
+    let mut unnamed = mapping();
+    unnamed.statuses.insert(String::new(), Status::Completed);
+    assert!(matches!(
+        parse(&unnamed, "+15555550123", &csv("")),
+        Err(FiImportError::Mapping("mapping exceeds its bounds"))
+    ));
+}

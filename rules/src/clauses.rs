@@ -1007,6 +1007,19 @@ mod tests {
         assert!(super::pinned_sources("---\nclause_sources: [oops\n---\nbody").is_empty());
     }
 
+    #[test]
+    fn a_placeholder_the_expanded_body_cannot_ground_is_reported_at_the_reference() {
+        let file = crate::SourceFile {
+            path: "synthetic.md".into(),
+            contents: privacy_condition_source("elements_met") + "\n{{person__nobody.name}}\n",
+        };
+        let findings = crate::Rule::lint(&super::ClauseReferences::default(), &file);
+        assert!(!findings.is_empty());
+        assert!(findings.iter().all(|finding| {
+            finding.code == "N132" && finding.message.starts_with("expanded Clause: ")
+        }));
+    }
+
     fn privacy_condition_source(applies: &str) -> String {
         format!(
             "---\nkind: agreement\nconditions:\n  elements_met:\n    all_of: [custom_yes_no__first, custom_yes_no__second]\nquestionnaire:\n  BEGIN:\n    _: custom_yes_no__first\n  custom_yes_no__first:\n    _: custom_yes_no__second\n  custom_yes_no__second:\n    _: custom_text__disclosures\n  custom_text__disclosures:\n    _: END\n  END: {{}}\nclauses:\n  privacy:\n    source: privacy_us_states@1\n    inputs:\n      applies: {applies}\n      disclosures: custom_text__disclosures\n---\n{{{{> privacy}}}}\n{{{{custom_yes_no__first}}}} {{{{custom_yes_no__second}}}} {{{{custom_text__disclosures}}}}\n"

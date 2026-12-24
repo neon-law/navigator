@@ -53,6 +53,8 @@ async fn a_paid_ten_dollar_top_up_credits_and_deposits_exactly_ten_dollars_once(
             .await
             .unwrap();
         assert_eq!(top_up.charge_cents(), 1_061);
+        let small = open(&pg, &new_top_up(client, project, firm, 999), Utc::now()).await;
+        assert!(matches!(small, Err(TopUpError::BelowMinimum)));
         checked_out(&pg, &top_up, "cs_test_paid").await;
         // The return from Checkout and the activation schedule both fire.
         let first = activate(&db, &pg, top_up.id, "cs_test_paid", 61, Utc::now())

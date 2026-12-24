@@ -249,4 +249,38 @@ mod tests {
             assert!(jurisdiction_zone(code).is_some(), "{code}");
         }
     }
+    #[test]
+    fn a_named_court_or_disagreeing_states_decide_the_venue_zone() {
+        assert_eq!(
+            venue_zone([(Some("Los Angeles Superior Court"), None)].into_iter()),
+            Some(America::Los_Angeles)
+        );
+        assert_eq!(
+            venue_zone([(None, Some("CA")), (None, Some("JPN"))].into_iter()),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_jurisdiction_that_spans_zones_leaves_the_firm_clock() {
+        crate::test_support::with_native_application_fixture(|db, _pg| async move {
+            let project = crate::test_support::seed_project_id(&db, "sample-matter").await;
+            let mut project = crate::projects::find_by_id(&db, project)
+                .await
+                .unwrap()
+                .unwrap();
+            for (name, code, zone) in [
+                ("Sample Nevada", "NV", FIRM_CLOCK),
+                ("Sample California", "CA", America::Los_Angeles),
+            ] {
+                let place = crate::jurisdictions::NewJurisdiction::new(name, code, "state");
+                let place = crate::jurisdictions::find_or_create(&db, &place)
+                    .await
+                    .unwrap();
+                project.jurisdiction_id = Some(place.id);
+                assert_eq!(calendar_timezone(&db, &project).await.unwrap(), zone);
+            }
+        })
+        .await;
+    }
 }

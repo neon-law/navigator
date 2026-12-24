@@ -96,6 +96,8 @@ mod tests {
             set_mail_provider(&app, Role::Owner, None, firm, outlook).await.unwrap();
             assert_eq!(mail_provider(firm).await.unwrap(), outlook);
             assert_eq!(mail_provider(other).await.unwrap(), MailProvider::Gmail);
+            let missing = set_mail_provider(&app, Role::Owner, None, Uuid::new_v4(), outlook).await;
+            assert!(matches!(missing, Err(FirmError::NoSuchFirm(_))));
         }).await;
     }
 }

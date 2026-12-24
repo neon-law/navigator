@@ -454,9 +454,23 @@ pub async fn run(
     checkouts_only: bool,
     json: bool,
 ) -> ExitCode {
+    let interrupt = Box::pin(tokio::signal::ctrl_c());
+    run_until(dir, host, checkouts_only, json, interrupt).await
+}
+
+/// Resolves when the watch should end: Ctrl-C in the command.
+type Interrupt = futures::future::BoxFuture<'static, std::io::Result<()>>;
+
+async fn run_until(
+    dir: Option<&Path>,
+    host: Option<&str>,
+    checkouts_only: bool,
+    json: bool,
+    interrupt: Interrupt,
+) -> ExitCode {
     let watched = async {
         let roots = super::workspace_root::for_host(dir, host, true).await?;
-        watch(&roots, host, checkouts_only, json).await
+        watch(&roots, host, checkouts_only, json, interrupt).await
     };
     match watched.await {
         Ok(()) => ExitCode::SUCCESS,
@@ -468,7 +482,13 @@ pub async fn run(
     }
 }
 
-async fn watch(roots: &Roots, host: Option<&str>, checkouts_only: bool, json: bool) -> Result<()> {
+async fn watch(
+    roots: &Roots,
+    host: Option<&str>,
+    checkouts_only: bool,
+    json: bool,
+    interrupt: Interrupt,
+) -> Result<()> {
     remote::resolve(host)?;
     command(Path::new("."), "jj", &["--version"]).await?;
     let directories = &roots
@@ -489,7 +509,7 @@ async fn watch(roots: &Roots, host: Option<&str>, checkouts_only: bool, json: bo
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     tokio::select! {
-        signal = tokio::signal::ctrl_c() => signal.context("listen for Ctrl-C"),
+        signal = interrupt => signal.context("listen for Ctrl-C"),
         () = async {
             loop {
                 interval.tick().await;
@@ -1743,9 +1763,41 @@ exec '{}' "$@"
         let roots = root.as_path().into();
         let watching = tokio::time::timeout(
             Duration::from_millis(500),
-            watch(&roots, Some(&host), false, true),
+            watch(
+                &roots,
+                Some(&host),
+                false,
+                true,
+                Box::pin(std::future::pending()),
+            ),
         );
         assert!(watching.await.is_err(), "the watch runs until interrupted");
+
+        // A document that cannot be downloaded is counted, not fatal.
+        let dir = root.canonicalize()?;
+        std::fs::create_dir_all(checkout.join("blobs"))?;
+        let pointer = format!(
+            "kind: unclassified\nvisibility: client\ncurrent_version:\n  version: 1\n  \
+             asset_id: {id}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 1\n",
+            "a".repeat(64)
+        );
+        std::fs::write(checkout.join("blobs/sample.pdf.yaml"), pointer)?;
+        let (base, token) = remote::resolve(Some(&host))?;
+        let project = visible_projects(&base, &token).await?.remove(0);
+        let mut copies = HashMap::new();
+        let (_, failed) = update(&dir, &project, &base, &token, &mut copies).await?;
+        assert_eq!(failed, 1);
+        assert!(copies.is_empty());
+        poll(&dir.as_path().into(), Some(&host), &mut copies, true, true).await?;
+
+        // A release sync refuses the same checkout while Git rewrites its
+        // destination, and leaves out a Project the release did not select.
+        for (selected, refused) in [("matter", 1), ("another-matter", 0)] {
+            let selected = std::collections::BTreeSet::from([selected.to_owned()]);
+            let issues = sync_release_checkouts(&host, &dir, &selected).await?;
+            assert_eq!(issues.len(), refused);
+            assert!(issues.values().all(|issue| issue.contains("rewritten")));
+        }
         Ok(())
     }
 
@@ -2314,7 +2366,8 @@ exec '{}' "$@"
         let root = temp.path().join("checkouts");
         let manifest = root.join("closed-matter/navigator.yaml");
         std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        std::fs::write(&manifest, "project:\n  name: closed-matter\n").unwrap();
+        let contents = format!("project:\n  name: closed-matter\n  host: {host}\n");
+        std::fs::write(&manifest, contents).unwrap();
         let issues = sync_once(&host, None, &root.as_path().into(), false, None)
             .await
             .unwrap();
@@ -2395,6 +2448,7 @@ exec '{}' "$@"
             Some("http://127.0.0.1:1"),
             true,
             false,
+            Box::pin(std::future::pending()),
         )
         .await;
         assert!(error.is_err());
@@ -2447,6 +2501,48 @@ exec '{}' "$@"
         for code in ["first-matter", "own-matter"] {
             assert!(issues[code].contains("no repository URL"), "{issues:?}");
         }
+        Ok(())
+    }
+
+    /// A pass that cannot read the inventory is reported and the watch goes
+    /// on until its interrupt, which ends it successfully.
+    #[tokio::test]
+    async fn a_failed_pass_does_not_end_the_watch_but_an_interrupt_does() {
+        let _jj = jj_stand_in();
+        let server = std::sync::Arc::new(MockServer::start().await);
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("checkouts");
+        for (json, passes) in [(false, 1), (true, 2)] {
+            let site = server.clone();
+            let interrupt = Box::pin(async move {
+                while site.received_requests().await.unwrap().len() < passes {
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Ok(())
+            });
+            let host = server.uri();
+            let ended = run_until(Some(&root), Some(&host), true, json, interrupt).await;
+            assert_eq!(ended, ExitCode::SUCCESS);
+        }
+        assert!(root.is_dir());
+        let failed = Box::pin(async { Err(std::io::Error::other("no signal handler")) });
+        let host = server.uri();
+        let ended = run_until(Some(&root), Some(&host), true, true, failed).await;
+        assert_eq!(ended, ExitCode::from(2));
+    }
+
+    /// An origin whose main is gone leaves the checkout where it was.
+    #[tokio::test]
+    async fn a_checkout_whose_origin_has_no_main_is_left_alone() -> Result<()> {
+        let _jj = jj_stand_in();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        seed_checkout_forges(&dir, "site.example.test").await?;
+        let seed = dir.join("seed");
+        let state = advance_clean_checkout(&seed, "matter", "").await?;
+        assert_eq!(state, Checkout::NoMain);
         Ok(())
     }
 }

@@ -383,7 +383,7 @@ impl BirthIdentity {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::lines::LINE_BODIES;
     use crate::spk::test_support::synthetic_type2;
@@ -397,7 +397,7 @@ mod tests {
         sync::Arc,
     };
 
-    struct MemoryStore(HashMap<String, Vec<u8>>);
+    pub(crate) struct MemoryStore(HashMap<String, Vec<u8>>);
     impl EphemerisStore for MemoryStore {
         fn read(&self, name: &str) -> Result<Vec<u8>, crate::EphemerisError> {
             self.0
@@ -407,7 +407,8 @@ mod tests {
         }
     }
 
-    fn provider(capacity: usize) -> AstrologyChartProvider {
+    /// Broad-coverage synthetic kernels for every chart body, pinned like the checked-in sources.
+    pub(crate) fn synthetic_source() -> (MemoryStore, EphemerisManifest) {
         let radius = 6_000_000_000.0;
         let mut data = HashMap::new();
         let mut files = Vec::new();
@@ -459,8 +460,13 @@ mod tests {
             reference_frame: "ICRF/J2000 frame 1".to_owned(),
             files,
         };
+        (MemoryStore(data), manifest)
+    }
+
+    fn provider(capacity: usize) -> AstrologyChartProvider {
+        let (store, manifest) = synthetic_source();
         AstrologyChartProvider::load(
-            &MemoryStore(data),
+            &store,
             &manifest,
             NonZeroUsize::new(capacity).expect("positive capacity"),
         )

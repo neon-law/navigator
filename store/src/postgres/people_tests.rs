@@ -829,3 +829,36 @@ async fn writes_to_a_missing_person_return_nothing_and_the_directory_searches_fo
     })
     .await;
 }
+
+/// The merge rechecks both records under its own lock, so a person who left
+/// or was promoted since the lawyer looked is not merged.
+#[tokio::test]
+async fn a_merge_rechecks_the_people_it_locks() {
+    crate::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let store = crate::application_store::ApplicationStore::uninitialized();
+        let mut people = Vec::new();
+        for (email, role) in [
+            ("kept@example.test", Role::Owner),
+            ("dropped@example.test", Role::Client),
+        ] {
+            let input = NewPerson::with_role("Sample Contact", email, role);
+            let created = super::create(&pg, &store, &input).await.unwrap();
+            people.push(created.id);
+        }
+        let (kept, dropped) = (people[0], people[1]);
+        let missing = merge_rows(&pg, kept, Uuid::now_v7()).await;
+        assert!(matches!(
+            missing,
+            Err(crate::person_merge::PersonMergeError::NotFound(_))
+        ));
+        let outranked = merge_rows_with_actor(&pg, kept, dropped, Some(Role::Lawyer)).await;
+        assert!(matches!(
+            outranked,
+            Err(crate::person_merge::PersonMergeError::Governance)
+        ));
+        let left = crate::persons::find_by_id(&store, dropped).await.unwrap();
+        assert!(left.is_some());
+    })
+    .await;
+}

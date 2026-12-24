@@ -61,11 +61,18 @@ fn resolve_public_ipv4(host: &str) -> Result<Vec<Ipv4Addr>> {
                 .all(|c| c.is_ascii_alphanumeric() || b"-.".contains(&c)),
         "egress host must be a DNS name"
     );
-    let mut addresses: Vec<Ipv4Addr> = Vec::new();
-    for address in (host, 443)
+    let resolved = (host, 443)
         .to_socket_addrs()
-        .with_context(|| format!("resolve egress host {host}"))?
-    {
+        .with_context(|| format!("resolve egress host {host}"))?;
+    public_answers(host, &mut resolved.into_iter())
+}
+
+fn public_answers(
+    host: &str,
+    resolved: &mut dyn Iterator<Item = std::net::SocketAddr>,
+) -> Result<Vec<Ipv4Addr>> {
+    let mut addresses: Vec<Ipv4Addr> = Vec::new();
+    for address in resolved {
         if let std::net::IpAddr::V4(ip) = address.ip() {
             let ip = public_ipv4(&ip.to_string())?;
             if !addresses.contains(&ip) {
@@ -1719,5 +1726,25 @@ exit 0
         options.dns_ip = "127.0.0.1".into();
         let error = run(&options).unwrap_err().to_string();
         assert!(error.contains("cluster DNS"), "{error}");
+    }
+
+    /// Egress opens to each public address once; one private answer, or none
+    /// over IPv4, refuses the host.
+    #[test]
+    fn egress_takes_each_public_answer_once_and_refuses_a_private_one() {
+        let answers = |ips: &[&str]| {
+            let resolved: Vec<std::net::SocketAddr> = ips
+                .iter()
+                .map(|ip| std::net::SocketAddr::new(ip.parse().unwrap(), 443))
+                .collect();
+            public_answers("sample.example.test", &mut resolved.into_iter())
+        };
+        assert_eq!(
+            answers(&["8.8.8.8", "2001:db8::1", "8.8.4.4", "8.8.8.8"]).unwrap(),
+            [Ipv4Addr::new(8, 8, 8, 8), Ipv4Addr::new(8, 8, 4, 4)]
+        );
+        for refused in [&["8.8.8.8", "10.0.0.1"][..], &["2001:db8::1"], &[]] {
+            assert!(answers(refused).is_err());
+        }
     }
 }

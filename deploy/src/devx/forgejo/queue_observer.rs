@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
+use futures::future::BoxFuture;
 use serde::Deserialize;
 use telemetry::forgejo_queue::{QueueMetrics, Snapshot};
 
@@ -89,11 +90,28 @@ async fn read_snapshot(
 }
 
 pub(in crate::devx) fn run(url: &str, repository: &str) -> Result<()> {
-    let token = Credential::workload();
+    let _telemetry = telemetry::init("navigator-forgejo-queue-observer");
+    run_with(
+        url,
+        repository,
+        Credential::workload(),
+        Box::pin(stop_signal()),
+    )
+}
+
+async fn stop_signal() -> Result<()> {
+    tokio::signal::ctrl_c().await.context("listen for Ctrl-C")
+}
+
+fn run_with(
+    url: &str,
+    repository: &str,
+    token: Credential,
+    stop: BoxFuture<'_, Result<()>>,
+) -> Result<()> {
     drop(token.read()?);
     RunnerApi::new(url, repository, token.clone())?;
     let forgejo = Forgejo::new(url, token)?;
-    let _telemetry = telemetry::init("navigator-forgejo-queue-observer");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -104,7 +122,7 @@ pub(in crate::devx) fn run(url: &str, repository: &str) -> Result<()> {
         let mut interval = tokio::time::interval(INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tokio::select! {
-            signal = tokio::signal::ctrl_c() => signal.context("listen for Ctrl-C"),
+            stopped = stop => stopped,
             () = async {
                 loop {
                     interval.tick().await;
@@ -214,5 +232,83 @@ mod tests {
     fn the_observer_stops_without_its_projected_workload_identity() {
         let error = run("https://forge.example.test/", REPO).unwrap_err();
         assert_eq!(error.to_string(), "read projected Forgejo identity");
+    }
+
+    /// The whole command: the first observation reads the repository's queue
+    /// and its finished jobs, and a stop ends it cleanly.
+    #[test]
+    fn the_observer_reads_the_queue_once_an_interval_until_it_is_stopped() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(async {
+            let server = MockServer::start().await;
+            api(&server, json!([]), json!([])).await;
+            server
+        });
+        let seen = || runtime.block_on(server.received_requests()).unwrap();
+        let queue_reads = |requests: &[wiremock::Request]| {
+            requests
+                .iter()
+                .filter(|request| request.url.path() == RUN_PATH)
+                .count()
+        };
+        run_with(
+            &server.uri(),
+            REPO,
+            "synthetic-read-token".into(),
+            Box::pin(async {
+                while queue_reads(&server.received_requests().await.unwrap()) < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Ok(())
+            }),
+        )
+        .unwrap();
+        assert_eq!(queue_reads(&seen()), 2, "waiting and failed runs, once");
+    }
+
+    /// A queue Forgejo will not list is reported and retried, not fatal; a
+    /// repository that cannot be identified is.
+    #[test]
+    fn an_unreadable_queue_keeps_observing_and_an_unknown_repository_does_not_start() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(path(RUN_PATH))
+                .respond_with(ResponseTemplate::new(503))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            api(&server, json!([]), json!([])).await;
+            server
+        });
+        let stop = async {
+            while !server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .any(|request| request.url.path() == RUN_PATH)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            anyhow::bail!("stopped by the test")
+        };
+        let stopped = run_with(
+            &server.uri(),
+            REPO,
+            "synthetic-read-token".into(),
+            Box::pin(stop),
+        );
+        assert_eq!(stopped.unwrap_err().to_string(), "stopped by the test");
+        runtime.block_on(server.reset());
+        let unknown = run_with(
+            &server.uri(),
+            REPO,
+            "synthetic-read-token".into(),
+            Box::pin(std::future::pending()),
+        );
+        assert!(unknown.unwrap_err().to_string().contains("unavailable"));
     }
 }

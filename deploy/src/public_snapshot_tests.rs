@@ -3,7 +3,6 @@
 
 use super::*;
 use std::cell::Cell;
-use std::path::PathBuf;
 
 const MANIFEST: &str = "\
 # Paths that never leave the private repository.
@@ -608,4 +607,47 @@ fn signing_does_not_add_a_remote_or_leave_a_partial_repository() {
         }
         Err(Failure::Refused(refusal)) => panic!("{refusal}"),
     }
+}
+
+/// The command publishes only a tree the validator it runs accepts, and a
+/// commit git refuses to write leaves no output repository.
+#[test]
+fn the_command_runs_the_validator_on_the_source_and_publishes_only_on_success() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let source = source_repo();
+    let scratch = tempfile::tempdir().unwrap();
+    let validator = scratch.path().join("validator");
+    let script = |status: u8| {
+        let log = scratch.path().join("arguments");
+        fs::write(
+            &validator,
+            format!(
+                "#!/bin/sh\necho \"$@\" > '{}'\nexit {status}\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&validator, fs::Permissions::from_mode(0o755)).unwrap();
+        log
+    };
+    let out = scratch.path().join("public");
+    let mut request = request(source.path(), &out);
+
+    script(1);
+    assert_eq!(run_with(&request, Ok(validator.clone())), ExitCode::from(2));
+    let absent = std::io::Error::other("no binary");
+    assert_eq!(run_with(&request, Err(absent)), ExitCode::from(2));
+    let log = script(0);
+    request.identity.date = Some("not a date".into());
+    assert_eq!(run_with(&request, Ok(validator.clone())), ExitCode::from(2));
+    assert!(!out.join(".git").exists());
+
+    request.identity.date = None;
+    assert_eq!(run_with(&request, Ok(validator)), ExitCode::SUCCESS);
+    let root = sh(source.path(), &["rev-parse", "--show-toplevel"]);
+    assert_eq!(
+        fs::read_to_string(log).unwrap().trim(),
+        format!("validate {root}")
+    );
+    assert_eq!(sh(&out, &["rev-list", "--count", "HEAD"]), "1");
 }

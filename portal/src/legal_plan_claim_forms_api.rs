@@ -256,6 +256,41 @@ mod tests {
         );
         let unnamed = serde_json::json!({"source":" ","field":"member","kind":"text"});
         assert_eq!(check(serde_json::json!([unnamed])), Err("field_mapping"));
+        for (field, kind, values, refusal) in [
+            ("absent", "text", serde_json::json!([]), "field_name"),
+            ("member", "button", serde_json::json!(["Yes"]), "field_type"),
+            (
+                "member",
+                "text",
+                serde_json::json!(["Yes"]),
+                "field_selection",
+            ),
+        ] {
+            let row = serde_json::json!({
+                "source": "member_name", "field": field, "kind": kind, "values": values,
+            });
+            assert_eq!(check(serde_json::json!([row])), Err(refusal));
+        }
+    }
+
+    #[test]
+    fn a_choice_field_is_bound_only_to_a_value_it_offers() {
+        let blank = pdf::acroform::blank_acroform_with(&[pdf::acroform::FieldSpec::Radio {
+            name: "service".into(),
+            options: vec!["Consultation".into()],
+        }]);
+        for (value, outcome) in [
+            ("Consultation", Ok(())),
+            ("Representation", Err("field_selection")),
+        ] {
+            let mapping = Mapping {
+                source: "consultation".into(),
+                field: "service".into(),
+                kind: MappingKind::Button,
+                values: vec![value.into()],
+            };
+            assert_eq!(validate_fields(&blank, &[mapping]), outcome);
+        }
     }
 
     #[test]

@@ -732,7 +732,7 @@ mod tests {
             store::test_support::accept_writes(&pg, "notation").await;
             store::test_support::hide_table(&pg, "signature").await;
             assert_eq!(
-                attempt(Some(session)).await.status(),
+                attempt(Some(session.clone())).await.status(),
                 StatusCode::INTERNAL_SERVER_ERROR
             );
             store::test_support::restore_table(&pg, "signature").await;
@@ -741,6 +741,31 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(current.superseded_at.is_none());
+
+            // No failed statement opens a next attempt, and a signature that
+            // cannot be read is an error, never taken as absent.
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let mut state = state.clone();
+                state.application_store = db;
+                let session = session.clone();
+                Box::pin(async move {
+                    let answer =
+                        rerender_post(State(state), AxumPath(id), Some(Extension(session))).await;
+                    assert!(!answer.status().is_redirection());
+                    answer.status().is_server_error()
+                })
+            })
+            .await;
+            assert!(!unreported.iter().any(|sql| sql.contains("FROM signature")));
+            let current = store::notations::find_by_id(&db, id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(current.superseded_at.is_none());
+            let attempts = store::notations::list_by_project(&db, project.id)
+                .await
+                .unwrap();
+            assert_eq!(attempts.len(), 1);
         })
         .await;
     }

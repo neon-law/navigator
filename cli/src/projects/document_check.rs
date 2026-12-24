@@ -5430,6 +5430,57 @@ mod tests {
         assert_eq!(errors[0].location, "blobs/pleadings/summons.pdf.yaml");
     }
 
+    /// A CI check outlives its short session by minting another one from the
+    /// same runner identity.
+    #[tokio::test]
+    async fn a_ci_check_mints_a_second_session_when_the_first_is_refused() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_ci_check_mints_a_second_session_when_the_first_is_refused"
+        )) {
+            return;
+        }
+        let project_id = Uuid::from_u128(1);
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": project_id, "code": "sample-matter"}
+        ]))
+        .await;
+        let issuer = MockServer::start().await;
+        std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", issuer.uri());
+        std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runner-request");
+        let answer = crate::projects::test_login::answer;
+        answer(&issuer, "GET", "/", 200, serde_json::json!({"value": "id"})).await;
+        for (session, uses) in [("first", 1), ("second", 5)] {
+            Mock::given(method("POST"))
+                .and(path(crate::remote::DOCUMENT_MINT_PATH))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "token": session, "exp": 1, "project_code": "sample-matter",
+                })))
+                .up_to_n_times(uses)
+                .mount(&server)
+                .await;
+        }
+        let integrity = format!("/app/api/projects/{project_id}/documents/integrity");
+        for (session, status) in [("first", 401), ("second", 200)] {
+            Mock::given(method("GET"))
+                .and(path(integrity.clone()))
+                .and(header("authorization", format!("Bearer {session}")))
+                .respond_with(
+                    ResponseTemplate::new(status).set_body_json(serde_json::json!({"assets": []})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        let manifest = format!("project: sample-matter\nhost: {}\n", server.uri());
+        write_tree(dir.path(), "navigator.yaml", &manifest);
+        let checked = run(dir.path(), true, false).await.unwrap();
+        assert!(!checked.rejects(true));
+        server.verify().await;
+    }
+
     #[test]
     fn a_revision_the_integrity_report_omits_is_not_healthy_storage() {
         let mut errors = Vec::new();

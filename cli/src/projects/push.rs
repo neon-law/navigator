@@ -2568,6 +2568,11 @@ mod tests {
     }
 
     async fn filing_lane() -> FilingLane {
+        filing_lane_on(None).await
+    }
+
+    /// A manifest names `host`, which the site serves, or the site itself.
+    async fn filing_lane_on(host: Option<&str>) -> FilingLane {
         use crate::projects::test_login::{answer, site};
         use serde_json::json;
         let bytes = b"synthetic filing";
@@ -2609,11 +2614,17 @@ mod tests {
             .mount(&site)
             .await;
         test_forge::document_named(&site, project, asset, "letter.txt", bytes, filed).await;
+        let handles = host.map_or("", |_| {
+            "  private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n"
+        });
         let manifest = format!(
-            "version: \"{}\"\nproject:\n  host: {}\n  name: sample\n  firm: {firm}\n  brand: {brand}\n",
+            "version: \"{}\"\nproject:\n  host: {}\n  name: sample\n  firm: {firm}\n  brand: {brand}\n{handles}",
             env!("CARGO_PKG_VERSION"),
-            site.uri()
+            host.map_or_else(|| site.uri(), str::to_owned)
         );
+        if let Some(host) = host {
+            crate::projects::test_login::serve(host, &site.uri());
+        }
         let root = forge.checkout(
             "sample",
             &[
@@ -2778,5 +2789,145 @@ mod tests {
             warnings: Vec::new(),
         };
         assert!(super::report_document_preflight(dir.path(), &outcome).is_err());
+    }
+
+    /// A named document is filed, carried by the review with the refreshed
+    /// manifest, and proven at the merge.
+    #[tokio::test]
+    async fn a_filed_document_lands_with_its_exact_pointer() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_filed_document_lands_with_its_exact_pointer"
+        )) {
+            return;
+        }
+        let lane = filing_lane_on(Some("firm.example.test")).await;
+        let documents = [PathBuf::from("documents/letter.txt")];
+        let deliver = |title: &'static str, documents: &'static [PathBuf]| {
+            let root = lane.root.clone();
+            async move {
+                super::dispatch_with_documents(&root, "main", None, title, None, false, documents)
+                    .await
+            }
+        };
+        deliver("File the letter", Vec::leak(documents.to_vec()))
+            .await
+            .unwrap();
+        let main = lane.forge.main();
+        assert!(test_forge::holds(
+            &lane.forge.bare,
+            &main,
+            "blobs/letter.txt.yaml"
+        ));
+        let manifest = super::git_text(&lane.forge.bare, &["show", "main:navigator.yaml"]).unwrap();
+        assert!(manifest.contains("client@example.com"));
+        {
+            let state = lane.forge.state.lock().unwrap();
+            assert!(state.pulls[0]["body"]
+                .as_str()
+                .unwrap()
+                .contains("## navigator.yaml"));
+        }
+
+        // A later change without documents verifies no Pointer.
+        git_sh(Some(&lane.root), &["checkout", "--quiet", "main"]);
+        git_sh(
+            Some(&lane.root),
+            &["pull", "--quiet", "--ff-only", "origin", "main"],
+        );
+        std::fs::write(lane.root.join("notes.md"), "# Notes\n").unwrap();
+        deliver("Add the notes", &[]).await.unwrap();
+        assert_eq!(lane.forge.titles(), ["File the letter", "Add the notes"]);
+    }
+
+    /// `jj` over a detached working copy: reading `@` snapshots edits into
+    /// the one change, and a push publishes it.
+    const SNAPSHOTTING_JJ: &str = r#"#!/bin/sh
+set -eu
+case "$*" in
+  *"git push"*--dry-run) exit 0 ;;
+  *"git push"*) exec git push --quiet --force origin HEAD:refs/heads/push/filing ;;
+  "new main@origin") exec git checkout --quiet --detach origin/main ;;
+  "describe -m "*) exit 0 ;;
+  "log --no-graph --no-pager -r "*)
+    if [ -n "$(git status --porcelain)" ]; then
+      git add -A
+      if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
+        git commit --quiet -m Edit
+      else
+        git commit --quiet --amend --no-edit
+      fi
+    fi
+    printf '{"commit_id":"%s","change_id":"filing","description":"%s","signed":true,"conflict":false,"divergent":false}\n' \
+      "$(git rev-parse HEAD)" "$(git log -1 --format=%s)" ;;
+  *) exec "STANDIN" "$@" ;;
+esac
+"#;
+
+    /// A Jujutsu delivery snapshots the filed Pointer into the selected
+    /// change and proves it at the merge, then a document edit follows.
+    #[tokio::test]
+    async fn a_jujutsu_filing_snapshots_its_pointer_and_an_edit_follows_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_jujutsu_filing_snapshots_its_pointer_and_an_edit_follows_it"
+        )) {
+            return;
+        }
+        let lane = filing_lane().await;
+        let root = &lane.root;
+        git_sh(Some(root), &["checkout", "--quiet", "--detach"]);
+        git_sh(
+            Some(root),
+            &["commit", "--quiet", "--allow-empty", "-m", "File"],
+        );
+        std::fs::create_dir(root.join(".jj")).unwrap();
+        std::fs::write(root.join(".jj/.gitignore"), "/*\n").unwrap();
+        let stand_in = super::super::test_login::jj_stand_in();
+        let jj = stand_in.path().join("snapshotting");
+        let delegate = stand_in.path().join("jj");
+        let script = SNAPSHOTTING_JJ.replace("STANDIN", delegate.to_str().unwrap());
+        std::fs::write(&jj, script).unwrap();
+        std::fs::set_permissions(&jj, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _jj = crate::test_paths::Override::new(&crate::test_paths::JJ, jj);
+
+        let documents = [PathBuf::from("documents/letter.txt")];
+        super::dispatch_jj(root, "@", &documents, false)
+            .await
+            .unwrap();
+        let pointer = "blobs/letter.txt.yaml";
+        assert!(test_forge::holds(&lane.forge.bare, "main", pointer));
+
+        std::fs::write(root.join("notes.md"), "# Notes\n").unwrap();
+        super::land_document_edit(root, "Edit").await.unwrap();
+        assert!(test_forge::holds(&lane.forge.bare, "main", "notes.md"));
+        assert_eq!(lane.forge.titles(), ["File", "Edit"]);
+        assert_eq!(
+            super::git_text(root, &["rev-parse", "HEAD"]).unwrap(),
+            lane.forge.main()
+        );
+    }
+
+    /// A filing whose document is gone, or whose stored revision holds other
+    /// bytes, never reaches a review.
+    #[tokio::test]
+    async fn a_missing_or_superseded_document_is_not_filed() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_missing_or_superseded_document_is_not_filed"
+        )) {
+            return;
+        }
+        let lane = filing_lane().await;
+        let documents = [PathBuf::from("documents/letter.txt")];
+        std::fs::remove_file(lane.root.join("documents/letter.txt")).unwrap();
+        let error = super::prepare_selected_pointers(&lane.root, &documents)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("read documents/letter.txt"));
+        assert!(super::verify_review_pointers(&lane.root, &"0".repeat(40), &[]).is_err());
+        assert!(lane.forge.titles().is_empty());
     }
 }

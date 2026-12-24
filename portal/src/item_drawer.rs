@@ -1330,6 +1330,12 @@ pub(crate) mod drawer_tests {
             ] {
                 assert!(shown.contains(line));
             }
+            let away = Box::pin(async {
+                let path = Path(("task".into(), task.id));
+                let lost = show(State(state.clone()), LawyerSession(session.clone()), path).await;
+                matches!(lost, Err(ApiError::Db(_)))
+            });
+            assert!(store::faulty_postgres::refused_while_unavailable(&pg, away).await);
             store::tasks::delete(&pg, project.id, task.id, actor)
                 .await
                 .unwrap();
@@ -1582,6 +1588,27 @@ pub(crate) mod drawer_tests {
             let unread = save(&state, &session, item, body).await;
             store::test_support::restore_table(&pg, "project_task").await;
             assert!(matches!(unread, Err(ApiError::NotFound)));
+
+            // The assignee leaves the task between its save and its assignment.
+            store::tasks::assign(&pg, task.id, lawyer, None)
+                .await
+                .unwrap();
+            let mut left = state.clone();
+            let refused = store::faulty_postgres::refused_after_interleaving(
+                &pg,
+                "SELECT id FROM person_project_role WHERE project_id=$1 AND person_id=$2",
+                "DELETE FROM person_project_role",
+                &mut |db, _| {
+                    left.application_store = db;
+                    let (state, session) = (left.clone(), session.clone());
+                    Box::pin(async move {
+                        let saved = save(&state, &session, item, body).await;
+                        matches!(saved, Err(ApiError::DeadlineInvalid(_)))
+                    })
+                },
+            )
+            .await;
+            assert!(refused);
         })
         .await;
     }

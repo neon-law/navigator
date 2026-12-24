@@ -196,7 +196,7 @@ pub(super) async fn link(
 
 #[cfg(test)]
 mod tests {
-    use super::filing_evidence;
+    use super::*;
 
     #[test]
     fn accepted_copy_requires_the_matching_case_and_filed_date() {
@@ -220,5 +220,120 @@ mod tests {
         assert!(filing_evidence(&unnumbered, "SAMPLE-42", "2026-12-04")
             .unwrap()
             .is_none());
+    }
+    /// A court copy is linked once every record it depends on was read and
+    /// written. Until then each failure is an error, and a contradiction asks
+    /// for review.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_court_copy_links_only_when_every_record_it_needs_is_read_and_written() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Court copy matter",
+                "court-copy@example.test",
+            )
+            .await;
+            let actor = session.person_id.unwrap();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let case = cases::open_case(
+                &db,
+                &cases::NewCase {
+                    project_id: project.id,
+                    caption: "Synthetic case",
+                    forum: None,
+                    jurisdiction: None,
+                    docket_number: Some("SAMPLE-42"),
+                    judge: None,
+                    posture: "unknown",
+                },
+            )
+            .await
+            .unwrap();
+            let bytes =
+                pdf::render("Case SAMPLE-42 Document 17 Filed 12/04/26 Page 1 of 1").unwrap();
+            let copy = documents::ingest_bytes(
+                &db,
+                &state.storage,
+                &documents::IngestArgs {
+                    project_id: project.id,
+                    source: "upload",
+                    filename: "2026.12.04_synthetic-filing.pdf",
+                    kind: "filing",
+                    content_type: "application/pdf",
+                    description: None,
+                    visibility: documents::visibility::INTERNAL,
+                    secondary_storage_key: None,
+                },
+                &bytes,
+            )
+            .await
+            .unwrap();
+            let filing =
+                |filed_on: &str, document: Uuid| -> efiling_transactions::EfilingTransaction {
+                    serde_json::from_value(serde_json::json!({
+                        "id": Uuid::new_v4(), "project_id": project.id, "transaction_id": "sample",
+                        "efsp": "sample", "court": "Synthetic Court", "case_number": "SAMPLE-42",
+                        "submitted_document_id": null, "status": "accepted", "filed_on": filed_on,
+                        "accepted_on": null, "conformed_document_id": document,
+                        "needs_entered_order": false, "note": "",
+                        "inserted_at": "2026-12-04T00:00:00Z", "updated_at": "2026-12-04T00:00:00Z",
+                    }))
+                    .unwrap()
+                };
+            let reason = |link: Link| match link {
+                Link::NeedsReview { reason } => reason,
+                Link::Linked { .. } => "linked",
+            };
+            let gone = link(&state, &filing("2026-12-04", Uuid::new_v4()), actor).await;
+            assert_eq!(
+                reason(gone.unwrap()),
+                "the conformed copy no longer resolves"
+            );
+            let late = link(&state, &filing("2026-12-05", copy.asset_id), actor).await;
+            assert_eq!(
+                reason(late.unwrap()),
+                "the court stamp contradicts the recorded case or filing date"
+            );
+            let mut unstored = state.clone();
+            unstored.storage = std::sync::Arc::new(store::test_support::MemoryStorage::default());
+            let unread = link(&unstored, &filing("2026-12-04", copy.asset_id), actor).await;
+            assert!(matches!(unread, Err(ApiError::Db(_))));
+
+            // A lawyer already filed this copy under an unnumbered entry; the
+            // stamp numbers it and keeps the lawyer's words.
+            cases::record_entry(
+                &db,
+                &cases::NewDocketEntry {
+                    case_id: case.id,
+                    entry_number: None,
+                    kind: cases::EntryKind::Motion,
+                    title: "Synthetic motion",
+                    party: Some("Plaintiff"),
+                    filed_or_served_on: Some("2026-12-04"),
+                    scheduled_on: None,
+                    supersedes: None,
+                    document_asset_id: Some(copy.asset_id),
+                    notation_id: None,
+                },
+            )
+            .await
+            .unwrap();
+            let accepted = filing("2026-12-04", copy.asset_id);
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let mut state = state.clone();
+                state.application_store = db;
+                let accepted = accepted.clone();
+                Box::pin(async move { link(&state, &accepted, actor).await.is_err() })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+            let entries = cases::docket(&db, case.id).await.unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].entry_number.as_deref(), Some("17"));
+            assert_eq!(entries[0].title, "Synthetic motion");
+            assert_eq!(entries[0].party.as_deref(), Some("Plaintiff"));
+        })
+        .await;
     }
 }

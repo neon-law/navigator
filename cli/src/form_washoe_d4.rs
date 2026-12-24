@@ -66,14 +66,31 @@ pub(crate) fn run(
     answers: &Path,
     out: Option<&Path>,
 ) -> Result<String> {
-    let manifest = local_project(&std::env::current_dir()?, project)?;
+    review(
+        (&std::env::current_dir()?, SOURCE_SHA256.trim()),
+        project,
+        source,
+        answers,
+        out,
+    )
+}
+
+/// Fill the blank `pin` admits for the Project checkout around `here`.
+fn review(
+    (here, pin): (&Path, &str),
+    project: &str,
+    source: &Path,
+    answers: &Path,
+    out: Option<&Path>,
+) -> Result<String> {
+    let manifest = local_project(here, project)?;
     let case = manifest
         .get("matter")
         .and_then(|matter| matter.get("case_number"))
         .and_then(serde_yaml::Value::as_str)
         .unwrap_or_default();
     let blank = std::fs::read(source).context("read the official Washoe D-4 blank")?;
-    verify_source(&blank, SOURCE_SHA256.trim())?;
+    verify_source(&blank, pin)?;
     let answers = std::fs::read(answers).context("read the private D-4 Answers")?;
     let rendered = prepare_review(&blank, &read_answers(&answers)?, case)?;
     let path = super::form_command::write_review_copy("washoe-d4-", out, &rendered)?;
@@ -642,6 +659,35 @@ mod tests {
         assert_eq!(
             pdf::passage::occurrence_count(&review, "Synthetic Child 4").unwrap(),
             1
+        );
+
+        // The command writes that copy with the checkout's case number.
+        let checkout = tempfile::tempdir().unwrap();
+        let at = |name: &str| checkout.path().join(name);
+        std::fs::write(
+            at("navigator.yaml"),
+            "project:\n  name: sample\n  host: navigator.example.test\nmatter:\n  case_number: SAMPLE-42\n",
+        )
+        .unwrap();
+        std::fs::write(at("blank.pdf"), &blank).unwrap();
+        let pin = forms::sha256_hex(&blank);
+        let out = at("review.pdf");
+        let write = || {
+            super::review(
+                (checkout.path(), &pin),
+                "sample",
+                &at("blank.pdf"),
+                &at("answers.json"),
+                Some(&out),
+            )
+        };
+        assert!(write().unwrap_err().to_string().contains("private D-4"));
+        std::fs::write(at("answers.json"), serde_json::to_vec(&fixture).unwrap()).unwrap();
+        assert!(write().unwrap().ends_with("review.pdf"));
+        let written = std::fs::read(&out).unwrap();
+        assert_eq!(
+            pdf::acroform::read_field_value(&written, "Case number").as_deref(),
+            Some("SAMPLE-42")
         );
     }
 }

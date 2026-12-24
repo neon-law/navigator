@@ -129,7 +129,10 @@ impl Mercury {
         {
             return Err(MercuryError::Invalid);
         }
-        // Signed receipt URLs are separate requests without the Mercury token.
+        self.download(url).await
+    }
+    /// Signed receipt URLs are separate requests without the Mercury token.
+    async fn download(&self, url: reqwest::Url) -> Result<Vec<u8>, MercuryError> {
         let response = self
             .client
             .get(url)
@@ -740,5 +743,29 @@ mod tests {
             client.transaction(Uuid::nil(), Uuid::nil()).await,
             Err(MercuryError::Transport)
         ));
+    }
+
+    #[tokio::test]
+    async fn receipt_downloads_carry_no_bank_token_and_report_refusals() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/receipt.pdf"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"receipt".to_vec()))
+            .mount(&server)
+            .await;
+        let client = Mercury::new("synthetic-read-token").unwrap();
+        let url = |name: &str| reqwest::Url::parse(&format!("{}/{name}", server.uri())).unwrap();
+        assert_eq!(
+            client.download(url("receipt.pdf")).await.unwrap(),
+            b"receipt"
+        );
+        assert!(matches!(
+            client.download(url("expired.pdf")).await,
+            Err(MercuryError::Http(status)) if status == 404
+        ));
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| !request.headers.contains_key("authorization")));
     }
 }

@@ -39,10 +39,7 @@ pub async fn run(
         })
         .await??;
         if record {
-            let client = crate::remote::DocumentClient::connect(Some(&copy.host), &project).await?;
-            file_copy(&client, &copy)
-                .await
-                .context("the local PDF was saved; document recording did not finish")?;
+            record_copy(&project, &copy).await?;
         }
         Ok::<(), anyhow::Error>(())
     }
@@ -54,6 +51,13 @@ pub async fn run(
             ExitCode::from(2)
         }
     }
+}
+
+async fn record_copy(project: &str, copy: &DistributionCopy) -> Result<()> {
+    let client = crate::remote::DocumentClient::connect(Some(&copy.host), project).await?;
+    file_copy(&client, copy)
+        .await
+        .context("the local PDF was saved; document recording did not finish")
 }
 
 struct DistributionCopy {
@@ -1409,5 +1413,91 @@ mod tests {
                     .as_dict()
                     .is_ok_and(|dict| !dict.has(b"Annots") && !dict.has(b"Names"))
         }));
+    }
+
+    /// The command saves the copy with the tools on the path; recording needs
+    /// the Project's own site, and refuses an identity that holds other bytes.
+    #[tokio::test]
+    async fn the_command_saves_a_copy_and_records_it_only_under_a_free_identity() {
+        use crate::projects::test_login::{answer, site};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_command_saves_a_copy_and_records_it_only_under_a_free_identity"
+        )) {
+            return;
+        }
+        let project = uuid::Uuid::now_v7();
+        let (server, _login) = site(serde_json::json!([
+            {"id": project, "code": "sample-matter"}
+        ]))
+        .await;
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let checkout = base.join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let brand = views::brand::BrandKey::Neon.as_str();
+        std::fs::write(
+            checkout.join("navigator.yaml"),
+            format!("project:\n  name: sample-matter\n  host: www.neonlaw.com\n  brand: {brand}\n"),
+        )
+        .unwrap();
+        let source = base.join("source.pdf");
+        let proof = base.join("proof.pdf");
+        fixture(&source, "Original synthetic letter.");
+        fixture(&proof, "Letterhead template.");
+        let firm = crate::rendering_letterhead::for_project(Some(brand), Some("www.neonlaw.com"))
+            .unwrap()
+            .name;
+        let tools = fake_tools(&base, "Letter text", &format!("{firm} Letter text"), LETTER);
+        let system = std::env::var_os("PATH").unwrap();
+        let path = std::iter::once(tools).chain(std::env::split_paths(&system));
+        std::env::set_var("PATH", std::env::join_paths(path).unwrap());
+        std::env::set_current_dir(&checkout).unwrap();
+        let sanitize = |name: &str, record: bool| {
+            run(
+                "sample-matter".into(),
+                source.clone(),
+                base.join(name),
+                proof.clone(),
+                None,
+                record,
+            )
+        };
+        assert_eq!(sanitize("copy.pdf", false).await, ExitCode::SUCCESS);
+        let copied = std::fs::read(base.join("copy.pdf")).unwrap();
+        let source_sha = model::documents::sha256_hex(&std::fs::read(&source).unwrap());
+        let copy = DistributionCopy {
+            root: checkout.clone(),
+            host: server.uri(),
+            path: base.join("copy.pdf"),
+            output_sha: model::documents::sha256_hex(&copied),
+            source_sha,
+        };
+        let slug = format!(
+            "Correspondence (Served)/Distribution Copies/{}_distribution-copy-{}-{}.pdf",
+            chrono::Utc::now().format("%Y.%m.%d"),
+            copy.source_sha,
+            copy.output_sha
+        );
+        let door = format!("/app/api/projects/{project}/documents");
+        answer(
+            &server,
+            "GET",
+            &door,
+            200,
+            serde_json::json!([{
+                "id": uuid::Uuid::now_v7(), "slug": slug, "filename": "copy.pdf",
+                "kind": "letter", "visibility": "internal", "byte_size": 1,
+                "sha256_hex": "0".repeat(64), "inserted_at": "2026-12-01T00:00:00Z"
+            }]),
+        )
+        .await;
+        let error = format!(
+            "{:#}",
+            record_copy("sample-matter", &copy).await.unwrap_err()
+        );
+        assert!(error.contains("already holds a different document"));
+        assert_eq!(sanitize("other.pdf", true).await, ExitCode::from(2));
+        assert!(base.join("other.pdf").is_file());
     }
 }

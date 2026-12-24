@@ -1471,6 +1471,21 @@ mod tests {
                 undo_done(&pg, straight.id, actor).await,
                 Err(ProjectTaskError::Invalid(_))
             ));
+            // An imported Task that arrived done has no check-off to undo.
+            sqlx::raw_sql(
+                "ALTER TABLE project_task_events DISABLE TRIGGER project_task_events_immutable; \
+                 DELETE FROM project_task_events; \
+                 ALTER TABLE project_task_events ENABLE TRIGGER project_task_events_immutable",
+            )
+            .execute(&pg.0)
+            .await
+            .unwrap();
+            assert!(matches!(
+                undo_done(&pg, straight.id, actor).await,
+                Err(ProjectTaskError::Invalid(
+                    "this task was not checked off here"
+                ))
+            ));
         }
 
         /// A filed Document on `project_id`, the evidence a Resolution cites.

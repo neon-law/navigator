@@ -932,6 +932,11 @@ mod tests {
         USER_ENV,
     };
 
+    /// A bot whose Slack origin refuses every connection.
+    pub(super) fn unreachable_slack() -> crate::SlackBotClient {
+        crate::SlackBotClient::with_base_url("synthetic-token", "http://127.0.0.1:1")
+    }
+
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let pairs: Vec<(String, String)> = pairs
             .iter()

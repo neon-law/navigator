@@ -7021,6 +7021,11 @@ mod tests {
             dead.acl_rules("cal").await,
             Err(CalendarError::Request { action, .. }) if action == "listing calendar sharing"
         ));
+        assert!(matches!(
+            dead.list_events::<serde_json::Value>("cal", "listing events", &[])
+                .await,
+            Err(CalendarError::Request { action, .. }) if action == "listing events"
+        ));
 
         let server = MockServer::start().await;
         Mock::given(wiremock::matchers::any())

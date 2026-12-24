@@ -866,4 +866,70 @@ mod tests {
         finish_checkout(root).unwrap();
         assert!(!stale_checkout(root));
     }
+
+    /// A review that merged while its worktree could not be removed says
+    /// where the worktree is and leaves the source checkout for a retry.
+    #[tokio::test]
+    async fn a_worktree_that_cannot_be_removed_is_named_after_the_merge() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_worktree_that_cannot_be_removed_is_named_after_the_merge"
+        )) {
+            return;
+        }
+        let bound = bound().await;
+        let root = &bound.root;
+        generate(root).await;
+        let hooks = tempfile::tempdir().unwrap();
+        let hook = hooks.path().join("post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\ngit worktree lock \"$PWD\" || true\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hooks = hooks.path().to_str().unwrap();
+        git_text(root, &["config", "core.hooksPath", hooks]).unwrap();
+        let head = git_text(root, &["rev-parse", "HEAD"]).unwrap();
+        let error = land(root, &[PathBuf::from("blobs/memo.pdf.yaml")])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("isolated worktree retained at"));
+        let main = bound.forge.main();
+        assert!(test_forge::holds(
+            &bound.forge.bare,
+            &main,
+            "blobs/memo.pdf.yaml"
+        ));
+        assert_eq!(git_text(root, &["rev-parse", "HEAD"]).unwrap(), head);
+        assert!(root.join("blobs/memo.pdf.yaml").is_file());
+        let worktrees = git_text(root, &["worktree", "list", "--porcelain"]).unwrap();
+        let retained = worktrees
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .next_back()
+            .unwrap();
+        std::fs::remove_dir_all(Path::new(retained).parent().unwrap()).unwrap();
+    }
+
+    /// A fast-forward Git refuses puts the backed-up local work back.
+    #[test]
+    fn a_refused_fast_forward_restores_the_local_work_it_backed_up() {
+        let fixture = setup();
+        let root = fixture.path();
+        let base = git_text(root, &["rev-parse", "HEAD"]).unwrap();
+        git_text(root, &["switch", "-c", "reviewed"]).unwrap();
+        std::fs::write(root.join("other.txt"), "reviewed\n").unwrap();
+        git_text(root, &["add", "other.txt"]).unwrap();
+        git_text(root, &["commit", "-m", "merged"]).unwrap();
+        git_text(root, &["update-ref", MAIN, "HEAD"]).unwrap();
+        git_text(root, &["switch", "main"]).unwrap();
+        // This checkout takes only signed commits, and the fixture's is unsigned.
+        git_text(root, &["config", "merge.verifySignatures", "true"]).unwrap();
+        std::fs::write(root.join("other.txt"), "reviewed\n").unwrap();
+        let error = finish_checkout(root).unwrap_err();
+        assert!(error.to_string().contains("could not fast-forward"));
+        assert_eq!(git_text(root, &["rev-parse", "HEAD"]).unwrap(), base);
+        assert_eq!(
+            std::fs::read_to_string(root.join("other.txt")).unwrap(),
+            "reviewed\n"
+        );
+    }
 }

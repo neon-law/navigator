@@ -1316,6 +1316,18 @@ mod tests {
     use webapp::marketing_page::Band as RenderedBand;
 
     #[test]
+    fn authored_marks_and_skins_render_as_themselves() {
+        assert!(matches!(
+            practice_mark(PracticeMark::Technology),
+            webapp::components::PracticeMark::Technology
+        ));
+        assert!(matches!(
+            page_skin(PageSkin::Home),
+            webapp::marketing_page::PageSkin::Home
+        ));
+    }
+
+    #[test]
     fn only_a_published_bill_denomination_earns_a_day_rate_badge() {
         for (amount, photo) in [(50, "fifty"), (10, "ten"), (5, "five"), (1, "one")] {
             let badge = resolve_day_rate(Some(amount)).expect("published denomination");

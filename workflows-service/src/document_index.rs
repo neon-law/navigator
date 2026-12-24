@@ -588,3 +588,52 @@ async fn schedule(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failure the reader named is recorded for the Firm; an interruption is
+    /// not, so its request stands and runs again.
+    #[test]
+    fn only_the_readers_own_failure_is_recorded() {
+        let own = dbos::Error::Application(IndexError::Ocr);
+        assert_eq!(reason(&own), Some(IndexError::Ocr));
+        assert_eq!(
+            reason(&dbos::Error::Application(database(
+                sqlx::Error::PoolTimedOut
+            ))),
+            Some(IndexError::Database)
+        );
+        assert_eq!(
+            reason(&dbos::Error::WorkflowNotFound {
+                workflow_id: "synthetic".into()
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn a_document_with_nothing_to_quote_says_what_to_do() {
+        let file = |filename: &str, content_type: &str, transcribed: bool| File {
+            asset_id: uuid::Uuid::nil(),
+            storage_key: "assets/test".into(),
+            byte_size: 1,
+            content_type: content_type.into(),
+            filename: filename.into(),
+            from_mail: false,
+            transcript: transcribed.then(|| (uuid::Uuid::nil(), "assets/test".into())),
+        };
+        let scan = file("scan.pdf", "application/pdf", false);
+        assert!(no_text(&scan, Some(3)).starts_with("Scan with no transcript, 3 page(s)."));
+        assert!(no_text(&scan, None).contains(" 1 page(s)."));
+        assert_eq!(
+            no_text(&file("scan.pdf", "application/pdf", true), Some(3)),
+            "Scan with no readable words."
+        );
+        assert_eq!(
+            no_text(&file("sample.zip", "application/zip", false), None),
+            "application/zip file with no indexed text."
+        );
+    }
+}

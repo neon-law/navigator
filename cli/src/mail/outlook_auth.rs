@@ -10,11 +10,25 @@ use tokio::net::TcpListener;
 use url::Url;
 use uuid::Uuid;
 
-use super::{keychain_read, keychain_write, login, provider_settings::SiteMail};
+use super::{login, provider_settings::SiteMail, Keychain, SecretStore};
 
 const TOKEN_SERVICE: &str = "com.neonlaw.navigator.outlook.refresh-token";
 const SCOPES: &str = "Mail.ReadWrite offline_access User.Read";
+const IDENTITY_API: &str = "https://login.microsoftonline.com";
 pub(super) const GRAPH_API: &str = "https://graph.microsoft.com/v1.0";
+
+/// Where a mailbox signs in and keeps its refresh credential.
+struct Doors<'a> {
+    store: &'a dyn SecretStore,
+    identity: &'a str,
+    graph: &'a str,
+}
+
+const PRODUCTION: Doors<'static> = Doors {
+    store: &Keychain,
+    identity: IDENTITY_API,
+    graph: GRAPH_API,
+};
 
 pub(super) struct Binding {
     pub firm_id: Uuid,
@@ -61,15 +75,16 @@ impl Binding {
         )
     }
 
-    fn identity_endpoint(&self, action: &str) -> String {
-        format!(
-            "https://login.microsoftonline.com/{}/oauth2/v2.0/{action}",
-            self.tenant_id
-        )
+    fn identity_endpoint(&self, identity: &str, action: &str) -> String {
+        format!("{identity}/{}/oauth2/v2.0/{action}", self.tenant_id)
     }
 
     pub fn setup(&self) -> Result<()> {
-        let stored = saved_credential(&self.storage_key())?.is_some();
+        self.setup_in(&Keychain)
+    }
+
+    fn setup_in(&self, store: &dyn SecretStore) -> Result<()> {
+        let stored = saved_credential(store, &self.storage_key())?.is_some();
         println!(
             "Outlook draft-only setup for navigator mail\n  Tenant: {}\n  Public client: {}\n  Refresh credential: {}",
             self.tenant_id,
@@ -80,19 +95,23 @@ impl Binding {
     }
 
     pub async fn access(&self, client: &reqwest::Client) -> Result<String> {
+        self.access_through(&PRODUCTION, client).await
+    }
+
+    async fn access_through(&self, doors: &Doors<'_>, client: &reqwest::Client) -> Result<String> {
         let account = self.storage_key();
-        let refresh = saved_credential(&account)?
+        let refresh = saved_credential(doors.store, &account)?
             .context("Outlook authorization is missing; run navigator mail login")?;
         let grant = self
             .refresh(
                 client,
-                &self.identity_endpoint("token"),
-                GRAPH_API,
+                &self.identity_endpoint(doors.identity, "token"),
+                doors.graph,
                 &refresh,
             )
             .await?;
         if let Some(rotated) = grant.refresh_token {
-            keychain_write(TOKEN_SERVICE, &account, &rotated)?;
+            doors.store.write(TOKEN_SERVICE, &account, &rotated)?;
         }
         Ok(grant.access_token)
     }
@@ -145,6 +164,12 @@ impl Binding {
             std::io::stdin().is_terminal(),
             "Outlook login requires an interactive terminal"
         );
+        self.sign_in(&PRODUCTION, &crate::host::open_browser).await
+    }
+
+    /// The browser round trip, up to a refresh credential verified for the
+    /// bound mailbox. `open` reports whether the browser opened.
+    async fn sign_in(&self, doors: &Doors<'_>, open: &(dyn Fn(&str) -> bool + Sync)) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .context("open the Outlook loopback listener")?;
@@ -153,7 +178,7 @@ impl Binding {
         let state = login::random_state();
         let id = self.client_id.to_string();
         let authorization = Url::parse_with_params(
-            &self.identity_endpoint("authorize"),
+            &self.identity_endpoint(doors.identity, "authorize"),
             &[
                 ("client_id", id.as_str()),
                 ("redirect_uri", &redirect),
@@ -167,15 +192,15 @@ impl Binding {
             ],
         )?;
         ensure!(
-            crate::host::open_browser(authorization.as_str()),
+            open(authorization.as_str()),
             "could not open the Outlook authorization page"
         );
         let code = login::wait_for_provider_code(&listener, &state, "Outlook").await?;
         let refresh_token = self
             .redeem(
                 &http_client()?,
-                &self.identity_endpoint("token"),
-                GRAPH_API,
+                &self.identity_endpoint(doors.identity, "token"),
+                doors.graph,
                 &[
                     ("code", &code),
                     ("redirect_uri", &redirect),
@@ -183,19 +208,21 @@ impl Binding {
                 ],
             )
             .await?;
-        keychain_write(TOKEN_SERVICE, &self.storage_key(), &refresh_token)?;
+        doors
+            .store
+            .write(TOKEN_SERVICE, &self.storage_key(), &refresh_token)?;
         println!("Outlook draft-only authorization stored for the verified Navigator mailbox.");
         Ok(())
     }
 }
 
-fn saved_credential(key: &str) -> Result<Option<String>> {
+fn saved_credential(store: &dyn SecretStore, key: &str) -> Result<Option<String>> {
     #[cfg(target_os = "macos")]
     let _interaction_disabled = (!std::io::stdin().is_terminal())
         .then(security_framework::os::macos::keychain::SecKeychain::disable_user_interaction)
         .transpose()
         .context("Outlook Keychain access unavailable; run navigator mail login interactively")?;
-    keychain_read(TOKEN_SERVICE, key)
+    store.read(TOKEN_SERVICE, key)
 }
 
 pub(super) fn http_client() -> Result<reqwest::Client> {
@@ -308,6 +335,7 @@ async fn verify_mailbox(
 
 #[cfg(test)]
 mod tests {
+    use super::super::MemoryStore;
     use super::*;
     use wiremock::{
         matchers::{body_string_contains, header, method, path},
@@ -515,7 +543,7 @@ mod tests {
             .unwrap();
         assert_eq!(binding.mailbox, "owner@example.test");
         assert_eq!(
-            binding.identity_endpoint("token"),
+            binding.identity_endpoint(PRODUCTION.identity, "token"),
             format!(
                 "https://login.microsoftonline.com/{}/oauth2/v2.0/token",
                 Uuid::from_u128(2)
@@ -537,6 +565,127 @@ mod tests {
         let binding = Binding::from_site(Some(&site)).unwrap().unwrap();
         assert!(binding.setup().is_err());
         assert!(binding.access(&http_client().unwrap()).await.is_err());
+    }
+
+    fn owner_binding() -> Binding {
+        let site = SiteMail {
+            firm_id: Uuid::from_u128(1),
+            mail: MailProvider::Outlook {
+                tenant_id: Uuid::from_u128(2),
+                client_id: Uuid::from_u128(3),
+            },
+            mailbox: Some("owner@example.test".into()),
+        };
+        Binding::from_site(Some(&site)).unwrap().unwrap()
+    }
+
+    /// Microsoft's token door for the bound tenant and the Graph profile.
+    async fn microsoft(refresh: Option<&str>, mailbox: &str) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/{}/oauth2/v2.0/token", Uuid::from_u128(2))))
+            .respond_with(grant("Bearer", refresh))
+            .mount(&server)
+            .await;
+        Mock::given(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "mail": mailbox })),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn access_needs_a_stored_credential_and_keeps_only_a_verified_rotation() {
+        let binding = owner_binding();
+        let http = http_client().unwrap();
+        let account = binding.storage_key();
+        let store = MemoryStore::default();
+        let server = microsoft(Some("rotated-refresh"), "owner@example.test").await;
+        let doors = |uri| Doors {
+            store: &store,
+            identity: uri,
+            graph: uri,
+        };
+        let uri = server.uri();
+        let missing = binding.access_through(&doors(&uri), &http).await;
+        assert!(missing.unwrap_err().to_string().contains("mail login"));
+        binding.setup_in(&store).unwrap();
+        assert!(binding.setup_in(&MemoryStore::locked()).is_err());
+
+        store
+            .write(TOKEN_SERVICE, &account, "stored-refresh")
+            .unwrap();
+        binding.setup_in(&store).unwrap();
+        let other = microsoft(Some("foreign-refresh"), "other@example.test").await;
+        let foreign = other.uri();
+        assert!(binding
+            .access_through(&doors(&foreign), &http)
+            .await
+            .is_err());
+        let kept = store.stored(TOKEN_SERVICE, &account);
+        assert_eq!(kept.as_deref(), Some("stored-refresh"));
+
+        let access = binding.access_through(&doors(&uri), &http).await.unwrap();
+        assert_eq!(access, "fake-access");
+        let rotated = store.stored(TOKEN_SERVICE, &account);
+        assert_eq!(rotated.as_deref(), Some("rotated-refresh"));
+    }
+
+    /// Plays the lawyer's browser: checks the request and follows it back to
+    /// the loopback redirect.
+    fn consenting_browser(url: &str) -> bool {
+        let url = Url::parse(url).unwrap();
+        let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(pairs["code_challenge_method"], "S256");
+        assert_eq!(pairs["login_hint"], "owner@example.test");
+        assert_eq!(pairs["scope"], SCOPES);
+        let port = Url::parse(&pairs["redirect_uri"]).unwrap().port().unwrap();
+        let back = format!(
+            "http://127.0.0.1:{port}/?state={}&code=synthetic-code",
+            pairs["state"]
+        );
+        tokio::spawn(async move { reqwest::get(back).await });
+        true
+    }
+
+    #[tokio::test]
+    async fn sign_in_stores_a_credential_only_for_the_bound_mailbox() {
+        let binding = owner_binding();
+        let account = binding.storage_key();
+        let store = MemoryStore::default();
+        for (refresh, mailbox) in [
+            (Some("fake-refresh"), "other@example.test"),
+            (None, "owner@example.test"),
+        ] {
+            let server = microsoft(refresh, mailbox).await;
+            let uri = server.uri();
+            let doors = Doors {
+                store: &store,
+                identity: &uri,
+                graph: &uri,
+            };
+            assert!(binding.sign_in(&doors, &consenting_browser).await.is_err());
+            let unopened = binding.sign_in(&doors, &|_| false).await.unwrap_err();
+            assert!(unopened.to_string().contains("could not open"));
+            assert!(store.stored(TOKEN_SERVICE, &account).is_none());
+        }
+        let server = microsoft(Some("fake-refresh"), "owner@example.test").await;
+        let uri = server.uri();
+        let doors = Doors {
+            store: &store,
+            identity: &uri,
+            graph: &uri,
+        };
+        binding.sign_in(&doors, &consenting_browser).await.unwrap();
+        let kept = store.stored(TOKEN_SERVICE, &account);
+        assert_eq!(kept.as_deref(), Some("fake-refresh"));
+        let request = &server.received_requests().await.unwrap()[0];
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(body.contains("code=synthetic-code"));
+        assert!(body.contains("code_verifier="));
+        assert!(body.contains("redirect_uri=http%3A%2F%2Flocalhost"));
     }
 
     #[tokio::test]

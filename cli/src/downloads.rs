@@ -993,7 +993,8 @@ fn clean_confirmed(dir: &Path, matches: &[&Candidate], trash_root: Option<&Path>
     let mut failed = 0;
     for candidate in matches {
         let path = dir.join(&candidate.filename);
-        match checked_cleanup_move(&path, candidate, trash_root) {
+        let to_trash = |path: &Path| move_to_trash(path, trash_root);
+        match checked_cleanup_move(&path, candidate, &to_trash) {
             Ok(destination) => println!(
                 "  moved `{}` to `{}`",
                 path.display(),
@@ -1015,7 +1016,7 @@ fn clean_confirmed(dir: &Path, matches: &[&Candidate], trash_root: Option<&Path>
 fn checked_cleanup_move(
     path: &Path,
     candidate: &Candidate,
-    trash_root: Option<&Path>,
+    to_trash: &dyn Fn(&Path) -> Result<PathBuf>,
 ) -> Result<PathBuf> {
     use rustix::fs::{open, Mode, OFlags};
 
@@ -1028,7 +1029,7 @@ fn checked_cleanup_move(
         .context("open the current download without following links")?,
     );
     verify_cleanup_file(&mut file, path, candidate)?;
-    let destination = move_to_trash(path, trash_root)?;
+    let destination = to_trash(path)?;
     if let Err(error) = verify_cleanup_file(&mut file, &destination, candidate) {
         let restored = rename_no_replace(&destination, path);
         return match restored {
@@ -1545,13 +1546,14 @@ mod tests {
         let original = write_file(downloads.path(), "filed.pdf", b"filed");
         let mut scanned = super::scan_dir(downloads.path(), None).unwrap();
         let candidate = scanned.pop().unwrap();
+        let to_trash = |path: &Path| super::move_to_trash(path, Some(trash.path()));
         std::fs::write(&original, b"changed").unwrap();
-        assert!(super::checked_cleanup_move(&original, &candidate, Some(trash.path())).is_err());
+        assert!(super::checked_cleanup_move(&original, &candidate, &to_trash).is_err());
         assert_eq!(std::fs::read(&original).unwrap(), b"changed");
 
         let replacement = write_file(downloads.path(), "replacement.pdf", b"filed");
         std::fs::rename(replacement, &original).unwrap();
-        assert!(super::checked_cleanup_move(&original, &candidate, Some(trash.path())).is_err());
+        assert!(super::checked_cleanup_move(&original, &candidate, &to_trash).is_err());
         assert_eq!(std::fs::read(&original).unwrap(), b"filed");
         assert!(std::fs::read_dir(trash.path()).unwrap().next().is_none());
     }
@@ -1730,5 +1732,41 @@ mod tests {
             .iter()
             .any(|request| request.url.path().contains(&other)));
         assert!(dir.path().join("loose.pdf").is_file());
+    }
+
+    /// Bytes that change while they move are put back, and when the original
+    /// path was taken meanwhile the error names where the download is.
+    #[test]
+    fn a_download_that_changes_in_transit_is_restored_or_located() {
+        let downloads = tempfile::tempdir().unwrap();
+        let trash = tempfile::tempdir().unwrap();
+        let original = write_file(downloads.path(), "filed.pdf", b"filed");
+        let candidate = scanned(downloads.path(), "filed.pdf");
+        let changed_in_transit = |path: &Path| {
+            let destination = super::move_to_trash(path, Some(trash.path()))?;
+            std::fs::write(&destination, b"later")?;
+            Ok(destination)
+        };
+        let error =
+            super::checked_cleanup_move(&original, &candidate, &changed_in_transit).unwrap_err();
+        assert!(error.to_string().contains("restored the download"));
+        assert_eq!(std::fs::read(&original).unwrap(), b"later");
+        assert!(std::fs::read_dir(trash.path()).unwrap().next().is_none());
+
+        std::fs::remove_file(&original).unwrap();
+        write_file(downloads.path(), "filed.pdf", b"filed");
+        let candidate = scanned(downloads.path(), "filed.pdf");
+        let path_taken = |path: &Path| {
+            let destination = changed_in_transit(path)?;
+            std::fs::write(path, b"newer download")?;
+            Ok(destination)
+        };
+        let error = super::checked_cleanup_move(&original, &candidate, &path_taken).unwrap_err();
+        assert!(error.to_string().contains("could not restore the download"));
+        assert_eq!(std::fs::read(&original).unwrap(), b"newer download");
+        assert_eq!(
+            std::fs::read(trash.path().join("filed.pdf")).unwrap(),
+            b"later"
+        );
     }
 }

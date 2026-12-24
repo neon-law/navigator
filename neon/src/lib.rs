@@ -472,4 +472,51 @@ mod tests {
             assert!(!index.title.is_empty());
         }
     }
+
+    async fn contact_status(state: &portal::AppState) -> axum::http::StatusCode {
+        use tower::ServiceExt as _;
+        let request = axum::http::Request::get("/contact")
+            .extension(BrandKey::Neon)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        super::firm_pages::firm_public_dioxus_routers(state)
+            .into_iter()
+            .fold(axum::Router::new(), axum::Router::merge)
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status()
+    }
+
+    /// A deployment that names its own Firm has no Guieb & Shook family to send a reader to, so it indexes its
+    /// own contact page and never redirects it.
+    #[tokio::test]
+    async fn a_single_firm_deployment_keeps_and_indexes_its_own_contact_page() {
+        let mut state = portal::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        assert!(!super::sitemap_paths(&state, BrandKey::Neon).contains("/contact"));
+        assert!(contact_status(&state).await.is_redirection());
+        let manifest = views::brand_bundle::BrandManifest {
+            version: views::brand_bundle::SCHEMA_VERSION,
+            brand: views::brand_bundle::Brand {
+                firm: Some("Example Firm".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let branding = views::brand::Branding::from_manifest(&manifest);
+        state.brand_bundle = Some(views::brand_bundle::BrandBundle {
+            manifest,
+            directory: std::path::PathBuf::new(),
+        });
+        views::brand::scope(branding, async {
+            assert!(super::sitemap_paths(&state, BrandKey::Neon).contains("/contact"));
+            let index = super::llms_txt(&state, BrandKey::Neon);
+            assert!(index.pages.iter().any(|page| page.path == "/contact"));
+            assert!(!contact_status(&state).await.is_redirection());
+        })
+        .await;
+    }
 }

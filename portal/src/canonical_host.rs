@@ -639,6 +639,16 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), expected, "{host}{path}");
         }
+        // The redirect keeps the page the reader asked for.
+        let moved = Request::get("/about?from=card")
+            .header(header::HOST, "other.example.test")
+            .body(Body::empty())
+            .unwrap();
+        let moved = app.oneshot(moved).await.unwrap();
+        assert_eq!(
+            moved.headers()[header::LOCATION],
+            "https://www.example.test/about?from=card"
+        );
     }
 
     /// Production: the workspace and CLI sign-in answer on the canonical

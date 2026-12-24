@@ -338,18 +338,7 @@ async fn deliver(
             let token = github_token()?;
             let github =
                 NavigatorGitHub::new("https://api.github.com", "neon-law", "navigator", &token)?;
-            push(
-                checkout.path(),
-                RELEASE_REPO,
-                "x-access-token",
-                &token,
-                &branch,
-                name,
-                SKILLS,
-                snapshot,
-                true,
-            )?;
-            Ok(github.open_draft(request).await?.url)
+            propose_release(&github, RELEASE_REPO, &token, name, snapshot, request).await
         }
         Destination::Firm(slug) => {
             let local = root.join(FIRM_DIRECTORY).join(slug);
@@ -375,6 +364,30 @@ async fn deliver(
             Ok(forge.open_review(request).await?.url)
         }
     }
+}
+
+/// Push the skill to a branch of Navigator's source and open its draft.
+async fn propose_release(
+    github: &NavigatorGitHub,
+    remote: &str,
+    token: &str,
+    name: &str,
+    snapshot: &Snapshot,
+    request: ReviewRequest,
+) -> Result<String> {
+    let checkout = tempfile::tempdir()?;
+    push(
+        checkout.path(),
+        remote,
+        "x-access-token",
+        token,
+        &request.head_branch,
+        name,
+        SKILLS,
+        snapshot,
+        true,
+    )?;
+    Ok(github.open_draft(request).await?.url)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -587,6 +600,23 @@ mod tests {
             .await;
         std::env::set_var("NAVIGATOR_PII_ANALYZER_URL", analyzer.uri());
         let host = server.uri();
+        // The whole move stops there: nothing is recorded or pushed.
+        let workspace = workspace_with("synthetic-skill", SKILL, &[]);
+        let moved = move_skill(
+            "synthetic-skill",
+            LayerTarget::Release,
+            Some(workspace.path()),
+            None,
+            Some(&host),
+            false,
+        )
+        .await;
+        assert!(moved.is_err());
+        assert!(!workspace
+            .path()
+            .join(SKILLS)
+            .join(super::super::LEDGER)
+            .exists());
         let error = scan_release(
             root.path(),
             "demo",
@@ -1090,8 +1120,8 @@ mod tests {
         assert!(attempt(&remote).contains("already has a skill named synthetic-skill"));
     }
 
-    #[test]
-    fn a_release_move_pushes_a_signed_branch_with_the_skill_and_its_catalog_entry() {
+    #[tokio::test]
+    async fn a_release_move_pushes_a_signed_branch_with_the_skill_and_its_catalog_entry() {
         if crate::test_paths::run_in_subprocess(concat!(
             module_path!(),
             "::a_release_move_pushes_a_signed_branch_with_the_skill_and_its_catalog_entry"
@@ -1130,21 +1160,36 @@ mod tests {
                 key.display()
             ),
         );
-        let checkout = tempfile::tempdir().unwrap();
         let branch = "navigator/skill-move-synthetic";
-        let pushed = push(
-            checkout.path(),
+        let server = wiremock::MockServer::start().await;
+        let answer = crate::projects::test_login::answer;
+        let pulls = "/repos/sample/source/pulls";
+        answer(&server, "GET", pulls, 200, serde_json::json!([])).await;
+        let opened = serde_json::json!({
+            "number": 7, "html_url": "https://forge.example.test/pulls/7",
+            "head": {"ref": branch, "sha": "abc", "repo": {"full_name": "sample/source"}},
+            "base": {"ref": "main"},
+        });
+        answer(&server, "POST", pulls, 201, opened).await;
+        let github = NavigatorGitHub::new(&server.uri(), "sample", "source", "synthetic").unwrap();
+        let request = ReviewRequest {
+            head_branch: branch.into(),
+            base_branch: "main".into(),
+            title: "Add the skill".into(),
+            body: String::new(),
+        };
+        let snapshot = Snapshot::single(SKILL);
+        let proposed = propose_release(
+            &github,
             &remote,
-            "x-access-token",
             "synthetic",
-            branch,
             "synthetic-skill",
-            SKILLS,
-            &Snapshot::single(SKILL),
-            true,
-        );
+            &snapshot,
+            request,
+        )
+        .await;
         std::env::remove_var("GIT_CONFIG_PARAMETERS");
-        pushed.unwrap();
+        assert_eq!(proposed.unwrap(), "https://forge.example.test/pulls/7");
         let show = |path: &str| {
             git_text(destination.path(), &["show", &format!("{branch}:{path}")]).unwrap()
         };
@@ -1165,5 +1210,35 @@ mod tests {
         );
         let commit = git_text(destination.path(), &["cat-file", "-p", branch]).unwrap();
         assert!(commit.contains("gpgsig"), "{commit}");
+    }
+
+    /// A release move reads the private terms of the one stored session when
+    /// no checkout names a host, and refuses when any Project's are withheld.
+    #[tokio::test]
+    async fn a_release_scan_needs_every_projects_private_terms() {
+        use crate::projects::test_login::{answer, site};
+        let root = tempfile::tempdir().unwrap();
+        let id = Uuid::from_u128(5);
+        let (server, _login) = site(serde_json::json!([{"id": id, "code": "sample"}])).await;
+        let scan = |text: &'static str| scan_release(root.path(), "demo", text, None);
+        let error = scan("Run the procedure.").await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("could not resolve all private terms"));
+        let route = format!("/app/api/projects/{id}/private-terms");
+        let terms = serde_json::json!({
+            "code": "sample", "name": "synthetic marker", "participants": [], "identifiers": []
+        });
+        answer(&server, "GET", &route, 200, terms).await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/firm-libraries",
+            200,
+            serde_json::json!([]),
+        )
+        .await;
+        let error = scan("This names the synthetic marker.").await.unwrap_err();
+        assert!(error.to_string().contains("refused by the PII check"));
     }
 }

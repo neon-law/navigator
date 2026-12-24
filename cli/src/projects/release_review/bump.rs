@@ -1,7 +1,8 @@
 //! Prepare signed release topics and resume the protected review lane.
 
 use super::{
-    fetch, git, git_text, pin_at, review_checkout, skip_reason, verify_staging_review, Ledger, Mode,
+    fetch, git, git_text, pin_at, review_checkout, skip_reason, verify_staging_review, Ledger,
+    Mode, Progress, Upstream,
 };
 use crate::{
     credentials,
@@ -35,7 +36,17 @@ struct Fleet {
 }
 
 impl Fleet {
+    #[cfg(test)]
     fn read(root: &Path, excluded: &[String], staging: Option<&Path>) -> Result<Self> {
+        Self::read_with(root, excluded, staging, super::staging_host_url)
+    }
+
+    fn read_with(
+        root: &Path,
+        excluded: &[String],
+        staging: Option<&Path>,
+        is_staging_site: fn(&str) -> bool,
+    ) -> Result<Self> {
         ensure!(
             root.symlink_metadata()?.is_dir(),
             "release workspace must be a directory"
@@ -69,7 +80,7 @@ impl Fleet {
             if excluded.contains(&code) {
                 continue;
             }
-            let project = Coordinates::read(&dir, &code)?;
+            let project = Coordinates::read_with(&dir, &code, is_staging_site)?;
             site_sessions
                 .entry(project.host.clone())
                 .or_default()
@@ -100,7 +111,7 @@ impl Fleet {
             staging.parent() != Some(&root) || !excluded.iter().any(|name| name == code),
             "the selected staging Project is excluded"
         );
-        let canary = Coordinates::read(&staging, code)?;
+        let canary = Coordinates::read_with(&staging, code, is_staging_site)?;
         ensure!(
             canary.staging,
             "the selected staging Project must target staging"
@@ -187,6 +198,10 @@ struct Coordinates {
 
 impl Coordinates {
     fn read(dir: &Path, code: &str) -> Result<Self> {
+        Self::read_with(dir, code, super::staging_host_url)
+    }
+
+    fn read_with(dir: &Path, code: &str, is_staging_site: fn(&str) -> bool) -> Result<Self> {
         let manifest =
             manifest::read(dir).with_context(|| format!("{code}: read navigator.yaml"))?;
         ensure!(
@@ -209,7 +224,7 @@ impl Coordinates {
                 && url.fragment().is_none(),
             "{code}: invalid Project host"
         );
-        let staging = url.host_str().is_some_and(views::brand::is_staging_host);
+        let staging = is_staging_site(&host);
         let brand = manifest
             .brand
             .as_deref()
@@ -383,6 +398,7 @@ pub(crate) async fn run_approved(
         staging_project,
         &rollout_id,
         approved_head,
+        Upstream::default(),
     )
     .await
     {
@@ -417,6 +433,7 @@ async fn bump(
         staging_project,
         rollout_id,
         None,
+        Upstream::default(),
     )
     .await
 }
@@ -431,6 +448,7 @@ async fn bump_approved(
     staging_project: Option<&Path>,
     rollout_id: &str,
     approved_head: Option<&str>,
+    upstream: Upstream,
 ) -> Result<bool> {
     if let Some(head) = approved_head {
         ensure!(
@@ -445,7 +463,7 @@ async fn bump_approved(
     );
     let root = workspace_root::selected(dir)?;
     crate::serving_host::learn(crate::projects::repoint::checkout_hosts(&root)).await;
-    let mut fleet = Fleet::read(&root, excluded, staging_project)?;
+    let mut fleet = Fleet::read_with(&root, excluded, staging_project, upstream.is_staging)?;
     if let Some(head) = approved_head {
         let object = format!("{head}^{{commit}}");
         let matching = std::iter::once(&fleet.staging)
@@ -518,6 +536,7 @@ async fn bump_approved(
     )?;
     ledger.start_scratch()?;
     ledger.approved_head = approved_head.map(str::to_owned);
+    ledger.upstream = upstream;
     if !draft {
         let mut attention = BTreeMap::new();
         for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
@@ -1154,7 +1173,7 @@ async fn verify_staging_delivery(
 ) -> Result<Option<Value>> {
     let (_, inventory) = super::workspace::checkout_remotes(&fleet.staging).await?;
     if draft {
-        verify_staging_review(&fleet.staging, tag, inventory).await?;
+        verify_staging_review(&fleet.staging, tag, inventory, ledger.upstream).await?;
         return Ok(None);
     }
     let primary = inventory
@@ -1163,7 +1182,9 @@ async fn verify_staging_delivery(
         .context("the staging Project has no recorded forge")?;
     let forge = super::ForgejoForge::from_remote(primary)?;
     let registry = forge.release_registry()?;
-    if let Err(err) = super::read_with_backoff(|| registry.verify_archive(tag)).await {
+    if let Err(err) =
+        super::read_with_backoff(|| (ledger.upstream.archive_digest)(&registry, tag)).await
+    {
         return Ok(Some(json!({
             "issue":"ENG-1449","package":format!("{err:#}"),
             "publisher":"check the standing release publisher",
@@ -1175,7 +1196,7 @@ async fn verify_staging_delivery(
         return Ok(Some(stage));
     }
     if stage.get("delivery").is_none() {
-        verify_staging_review(&fleet.staging, tag, inventory).await?;
+        verify_staging_review(&fleet.staging, tag, inventory, ledger.upstream).await?;
     }
     Ok(None)
 }
@@ -1252,7 +1273,7 @@ pub(super) async fn prepare(
     dir: &Path,
     base: &str,
     tag: &str,
-    scratch: Option<&Path>,
+    progress: &Progress,
 ) -> Result<String> {
     let reference = prepared_ref(tag);
     let saved = git(dir, &["show-ref", "--verify", "--quiet", &reference])?;
@@ -1269,7 +1290,10 @@ pub(super) async fn prepare(
         "could not read the saved proposal"
     );
 
-    let temp = scratch.map_or_else(tempfile::tempdir, tempfile::tempdir_in)?;
+    let temp = progress
+        .scratch
+        .as_ref()
+        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)?;
     let root = temp.path();
     let root_text = root.to_str().context("invalid scratch path")?;
     git_text(
@@ -1299,7 +1323,7 @@ pub(super) async fn prepare(
         "release preparation requires regular repository files"
     );
     let head = prepare_commit(dir, root, tag).await?;
-    verify_prepared(root, &head).await?;
+    verify_prepared(root, &head, progress.upstream.preflight).await?;
     fetch(dir, root_text, "HEAD").await?;
     git_text(dir, &["update-ref", &reference, &head, ""])?;
     Ok(head)
@@ -1363,14 +1387,20 @@ fn copy_signing_configuration(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn preflight_report(dir: &Path, head: &str) -> Result<Value> {
+type Preflight = fn(&Path, &str) -> Result<Value>;
+
+pub(super) fn preflight_report(
+    dir: &Path,
+    head: &str,
+    preflight: Preflight,
+) -> impl std::future::Future<Output = Result<Value>> + Send + 'static {
     let dir = dir.to_owned();
     let head = head.to_owned();
-    tokio::task::spawn_blocking(move || release_preflight::report(&dir, &head)).await?
+    async move { tokio::task::spawn_blocking(move || preflight(&dir, &head)).await? }
 }
 
-pub(super) async fn verify_prepared(dir: &Path, head: &str) -> Result<()> {
-    let report = preflight_report(dir, head).await?;
+pub(super) async fn verify_prepared(dir: &Path, head: &str, preflight: Preflight) -> Result<()> {
+    let report = preflight_report(dir, head, preflight).await?;
     ensure!(
         report["passed"] == true,
         "release gate needs attention: {report}"
@@ -1430,7 +1460,7 @@ fn update_tree(root: &Path, tag: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::projects::test_forge;
 
@@ -2082,7 +2112,9 @@ mod tests {
             .all(|request| request.method.as_str() == "GET"));
         // The release gate runs the Navigator binary, which a test harness is
         // not, so the signed proposal is never recorded as prepared.
-        let error = prepare(&dir, &base, "26.12.3", None).await.unwrap_err();
+        let error = prepare(&dir, &base, "26.12.3", &Progress::default())
+            .await
+            .unwrap_err();
         assert!(format!("{error:#}").contains("release gate"), "{error:#}");
         let saved = git(
             &dir,
@@ -2091,11 +2123,29 @@ mod tests {
         .unwrap();
         assert_eq!(saved.status.code(), Some(1));
 
+        // A proposal that passes its gate is kept under the private ref.
+        let mut progress = Progress {
+            scratch: Some(root.clone()),
+            ..Progress::default()
+        };
+        progress.upstream.preflight = |_, _| Ok(json!({"passed": true}));
+        let head = prepare(&dir, &base, "26.12.3", &progress).await?;
+        assert_eq!(
+            git_text(&dir, &["rev-parse", &prepared_ref("26.12.3")])?,
+            head
+        );
+        assert_eq!(pin_at(&dir, &head)?, "26.12.3");
+
         // A proposal saved before an interruption is reused when it pins the tag.
         git_text(&dir, &["update-ref", &prepared_ref("26.11.25"), &base])?;
-        assert_eq!(prepare(&dir, &base, "26.11.25", None).await?, base);
+        assert_eq!(
+            prepare(&dir, &base, "26.11.25", &Progress::default()).await?,
+            base
+        );
         git_text(&dir, &["update-ref", &prepared_ref("26.12.4"), &base])?;
-        let error = prepare(&dir, &base, "26.12.4", None).await.unwrap_err();
+        let error = prepare(&dir, &base, "26.12.4", &Progress::default())
+            .await
+            .unwrap_err();
         assert!(
             error.to_string().contains("pins another release"),
             "{error:#}"
@@ -2529,6 +2579,7 @@ mod tests {
                     None,
                     rollout,
                     head,
+                    Upstream::default(),
                 )
                 .await
                 .unwrap_err()
@@ -2830,15 +2881,26 @@ mod tests {
 
     /// A pinned Project on a loopback forge, bound to a live site holding one
     /// document whose Pointer main already carries.
-    struct Pinned {
-        forge: test_forge::TestForge,
-        root: PathBuf,
+    pub(crate) struct Pinned {
+        pub(crate) forge: test_forge::TestForge,
+        pub(crate) root: PathBuf,
         slug: std::sync::Arc<std::sync::Mutex<String>>,
-        site: wiremock::MockServer,
+        pub(crate) site: wiremock::MockServer,
         _login: crate::projects::test_login::Login,
     }
 
-    async fn pinned(tag: &str) -> Pinned {
+    /// Replace the Projects `site` lists for the signed-in lawyer.
+    pub(crate) async fn visible(site: &wiremock::MockServer, projects: &Value) {
+        use wiremock::matchers::{method, path};
+        wiremock::Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(projects))
+            .with_priority(1)
+            .mount(site)
+            .await;
+    }
+
+    pub(crate) async fn pinned(tag: &str) -> Pinned {
         let id = uuid::Uuid::from_u128(1);
         let (site, login) = crate::projects::test_login::site(json!([
             {"id": id, "code": "matter", "status": "open"}
@@ -3067,6 +3129,209 @@ mod tests {
         let (verified, drafts) = deliver(&fleet, tag, true, &ledger, &mut attention).await;
         assert_eq!((verified, drafts.len()), (0, 0));
         assert_eq!(attention["matter"]["status"], "unresolved");
+        Ok(())
+    }
+
+    /// A fleet over the staging Project `matter` alone, whose release already
+    /// merged, with every credential a bump reads.
+    async fn staged_fleet(tag: &str) -> Pinned {
+        use crate::projects::test_login::answer;
+        let project = pinned(tag).await;
+        project.forge.land(&format!("release/{tag}"), "Release");
+        answer(
+            &project.site,
+            "GET",
+            "/version",
+            200,
+            json!({"staging": true}),
+        )
+        .await;
+        let library = json!([{"firm_id": uuid::Uuid::from_u128(8), "slug": "sample",
+            "repository_url": null, "rules_repository_url": null}]);
+        answer(
+            &project.site,
+            "GET",
+            "/app/api/firm-libraries",
+            200,
+            library,
+        )
+        .await;
+        let forge = &project.forge.server;
+        answer(
+            forge,
+            "GET",
+            "/api/v1/user",
+            200,
+            json!({"login": "synthetic"}),
+        )
+        .await;
+        let member = "/api/v1/orgs/firm/members/synthetic";
+        answer(forge, "GET", member, 204, json!(null)).await;
+        project
+    }
+
+    async fn publish_archive(forge: &wiremock::MockServer) {
+        use wiremock::matchers::{method, path_regex};
+        wiremock::Mock::given(method("GET"))
+            .and(path_regex("^/api/packages/"))
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .mount(forge)
+            .await;
+    }
+
+    async fn bump_staged(
+        project: &Pinned,
+        root: &Path,
+        draft: bool,
+        rollout: &str,
+        upstream: Upstream,
+    ) -> Result<bool> {
+        let tag = crate::cli_version();
+        let staging = Some(project.root.as_path());
+        bump_approved(
+            Some(root),
+            tag,
+            draft,
+            false,
+            &[],
+            staging,
+            rollout,
+            None,
+            upstream,
+        )
+        .await
+    }
+
+    /// The rollout order: Project teams, the release registry, the staging
+    /// archive, then staging's delivery. Each that fails stops the bump before
+    /// production is asked for anything.
+    #[tokio::test]
+    async fn a_bump_stops_at_the_first_unproven_rollout_step() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_bump_stops_at_the_first_unproven_rollout_step"
+        )) {
+            return Ok(());
+        }
+        let tag = crate::cli_version();
+        let project = staged_fleet(tag).await;
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path().canonicalize()?;
+        let upstream = super::super::tests::loopback();
+        let team = format!("/app/api/project-forgejo-team/{}", uuid::Uuid::from_u128(1));
+        let refused = |requests: Vec<wiremock::Request>| {
+            requests
+                .iter()
+                .all(|request| !request.url.path().contains("archive-receipts"))
+        };
+        {
+            use wiremock::matchers::{method, path};
+            let absent = json!({"team": "matter", "missing_member": true});
+            let _team = wiremock::Mock::given(method("POST"))
+                .and(path(team))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(absent))
+                .mount_as_scoped(&project.site)
+                .await;
+            assert!(!bump_staged(&project, &root, false, "rollout-team", upstream).await?);
+        }
+        assert!(!bump_staged(&project, &root, false, "rollout-registry", upstream).await?);
+        publish_archive(&project.forge.server).await;
+        let unverified = Upstream {
+            archive_digest: |_, _| Box::pin(async { anyhow::bail!("digest differs") }),
+            ..upstream
+        };
+        assert!(!bump_staged(&project, &root, false, "rollout-archive", unverified).await?);
+        project.forge.state.lock().unwrap().deployment = "failure";
+        assert!(!bump_staged(&project, &root, false, "rollout-deploy", upstream).await?);
+        assert!(refused(project.site.received_requests().await.unwrap()));
+
+        // A failed deployment that is rerun lets the same release finish.
+        project.forge.state.lock().unwrap().deployment = "success";
+        assert!(bump_staged(&project, &root, false, "rollout-done", upstream).await?);
+        assert!(bump_staged(&project, &root, true, "rollout-draft", upstream).await?);
+        assert_eq!(project.forge.titles(), ["Release"]);
+        Ok(())
+    }
+
+    /// Production waits for its verified pre-rollout receipt, and a Project
+    /// whose checkout cannot synchronize keeps the rollout incomplete.
+    #[tokio::test]
+    async fn a_production_project_waits_for_its_receipt_and_its_checkout() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_production_project_waits_for_its_receipt_and_its_checkout"
+        )) {
+            return Ok(());
+        }
+        let tag = crate::cli_version();
+        let project = staged_fleet(tag).await;
+        publish_archive(&project.forge.server).await;
+        // The other loopback name is this fleet's production deployment.
+        let production = project.site.uri().replace("127.0.0.1", "localhost");
+        let store = credentials::default_credentials_path();
+        let mut sessions = credentials::load(&store)?;
+        let session = sessions.get(&project.site.uri()).unwrap().clone();
+        sessions.set(&production, session);
+        credentials::save(&store, &sessions)?;
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path().canonicalize()?;
+        let sample = checkout(&root, "sample", &production)?;
+        let bound = fs::read_to_string(sample.join(manifest::FILE))? + "  firm: sample\n";
+        fs::write(sample.join(manifest::FILE), bound)?;
+        let ignored = ".claude/skills/\n.claude/rules/\n";
+        fs::write(sample.join(".gitignore"), ignored)?;
+        visible(
+            &project.site,
+            &json!([
+                {"id": uuid::Uuid::from_u128(1), "code": "matter", "status": "open"},
+                {"id": uuid::Uuid::from_u128(4), "code": "sample", "status": "open"},
+            ]),
+        )
+        .await;
+        let upstream = super::super::tests::loopback();
+        let receipt = |state: Value| {
+            let mut receipt = state;
+            receipt["release"] = json!(tag);
+            receipt
+        };
+        let requests = || async {
+            let requests = project.site.received_requests().await.unwrap();
+            requests
+                .iter()
+                .filter(|request| request.url.path() == "/app/api/archive-receipts")
+                .map(|request| request.body_json::<Value>().unwrap()["phase"].clone())
+                .collect::<Vec<_>>()
+        };
+        for (rollout, state) in [
+            (ROLLOUT, pending_receipt("pre")),
+            (ROLLOUT, verified_receipt("pre", 1)),
+        ] {
+            use wiremock::matchers::{method, path};
+            let _receipt = wiremock::Mock::given(method("POST"))
+                .and(path("/app/api/archive-receipts"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(receipt(state)))
+                .mount_as_scoped(&project.site)
+                .await;
+            assert!(!bump_staged(&project, &root, false, rollout, upstream).await?);
+        }
+        // No post-rollout capture is requested while a Project needs attention.
+        assert_eq!(requests().await, ["pre", "pre"]);
+        Ok(())
+    }
+
+    /// A workspace whose Firm library cannot be read is named before delivery.
+    #[tokio::test]
+    async fn synchronization_names_the_workspace_skills_it_cannot_resolve() -> Result<()> {
+        let (site, _login) = crate::projects::test_login::site(json!([])).await;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let mut fleet = bare_fleet(&root);
+        checkout(&root, "sample", &site.uri())?;
+        fleet.hosts = BTreeMap::from([(site.uri(), BTreeSet::from(["sample".to_owned()]))]);
+        let error = synchronize(&fleet).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("workspace skills need attention"));
         Ok(())
     }
 }

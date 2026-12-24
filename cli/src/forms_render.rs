@@ -248,6 +248,25 @@ fn resolve_blank(
     origin_url: &str,
     ci: bool,
 ) -> Result<Vec<u8>, String> {
+    resolve_from(
+        (&fetch_from_assets, &fetch_official_blank),
+        file,
+        form,
+        origin_url,
+        ci,
+    )
+}
+
+/// One download lane: a form code or an official URL, answered with bytes.
+type Lane<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, String>;
+
+fn resolve_from(
+    (assets, official): (Lane<'_>, Lane<'_>),
+    file: &Path,
+    form: &forms::FormMeta,
+    origin_url: &str,
+    ci: bool,
+) -> Result<Vec<u8>, String> {
     let workspace = workspace_root(file);
     let working_copy = workspace.as_ref().map(|root| {
         root.join("templates")
@@ -283,7 +302,7 @@ fn resolve_blank(
         ));
     }
 
-    let bytes = match fetch_from_assets(form.code) {
+    let bytes = match assets(form.code) {
         Ok(bytes) => {
             verify_pin(&pin, &bytes, form)?;
             bytes
@@ -292,7 +311,7 @@ fn resolve_blank(
             let Some((source_pin, layout)) = forms::washington::source_layout(form.code) else {
                 return Err(error);
             };
-            let official = fetch_official_blank(form.origin_url)
+            let official = official(form.origin_url)
                 .map_err(|source_error| format!("assets unavailable ({error}); {source_error}"))?;
             author_pinned_source(form.code, &official, source_pin, layout, &pin)?
         }
@@ -337,26 +356,34 @@ fn fetch_official_blank(url: &str) -> Result<Vec<u8>, String> {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|error| error.to_string())?;
-        let mut response = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|error| format!("fetch the official blank: {error}"))?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "official blank download returned {}",
-                response.status()
-            ));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-            if bytes.len() + chunk.len() > MAX_OFFICIAL_BYTES {
-                return Err("official blank exceeds the 32 MiB limit".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+        read_official_blank(&client, url, MAX_OFFICIAL_BYTES).await
     })
+}
+
+async fn read_official_blank(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| format!("fetch the official blank: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "official blank download returned {}",
+            response.status()
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if bytes.len() + chunk.len() > limit {
+            return Err("official blank exceeds the 32 MiB limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// Verify `bytes` against the effective pin — the content hash the
@@ -839,5 +866,66 @@ rect = [40.0, 550.0, 200.0, 560.0]
         std::env::remove_var(super::CACHE_ROOT_ENV);
         assert!(blocked.contains(&path.display().to_string()), "{blocked}");
         assert!(below.contains(&file.display().to_string()), "{below}");
+    }
+
+    #[tokio::test]
+    async fn an_official_blank_is_read_whole_within_the_limit_or_refused() {
+        use wiremock::matchers::path;
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(path("/blank.pdf"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(b"%PDF-official"))
+            .mount(&server)
+            .await;
+        let client = reqwest::Client::new();
+        let blank = format!("{}/blank.pdf", server.uri());
+        let read = |limit| super::read_official_blank(&client, &blank, limit);
+        assert_eq!(read(13).await.unwrap(), b"%PDF-official");
+        assert!(read(12).await.unwrap_err().contains("exceeds the 32 MiB"));
+        let absent = format!("{}/absent.pdf", server.uri());
+        let error = super::read_official_blank(&client, &absent, 13).await;
+        assert!(error.unwrap_err().contains("returned 404"));
+    }
+
+    /// Without a working copy the blank comes from the assets lane, then from
+    /// the reviewed layout's official source, and only pinned bytes are cached.
+    #[test]
+    fn a_downloaded_blank_is_cached_only_after_it_matches_its_pin() {
+        let cache = tempfile::tempdir().unwrap();
+        std::env::set_var(super::CACHE_ROOT_ENV, cache.path());
+        let blank = pdf::blank_acroform(&[]);
+        let workspace = workspace_with_working_copy(&blank, Some(&forms::sha256_hex(&blank)));
+        let form = forms::get("us__form_w9").unwrap().unwrap();
+        let shelf = workspace.path().join("templates/notations");
+        std::fs::remove_file(shelf.join(form.object_path)).unwrap();
+        let file = workspace.path().join("form.md");
+        let refused = |_: &str| -> Result<Vec<u8>, String> { Err("lane closed".into()) };
+        let resolve = |assets: super::Lane<'_>, official: super::Lane<'_>| {
+            super::resolve_from((assets, official), &file, &form, form.origin_url, false)
+        };
+        let changed = |_: &str| Ok(b"%PDF-changed".to_vec());
+        assert!(resolve(&changed, &refused)
+            .unwrap_err()
+            .contains("re-vendor it"));
+        // The W-9 has no reviewed layout, so the assets refusal stands.
+        assert_eq!(resolve(&refused, &changed).unwrap_err(), "lane closed");
+        assert_eq!(resolve(&|_| Ok(blank.clone()), &refused).unwrap(), blank);
+        assert_eq!(resolve(&refused, &refused).unwrap(), blank);
+
+        let pattern = forms::get("wa__fl_all_family_185").unwrap().unwrap();
+        let resolve = |official: super::Lane<'_>| {
+            super::resolve_from(
+                (&refused, official),
+                &file,
+                &pattern,
+                pattern.origin_url,
+                false,
+            )
+        };
+        let error = resolve(&|_| Err("source closed".into())).unwrap_err();
+        assert_eq!(error, "assets unavailable (lane closed); source closed");
+        assert!(resolve(&changed)
+            .unwrap_err()
+            .contains("official source changed"));
+        std::env::remove_var(super::CACHE_ROOT_ENV);
     }
 }

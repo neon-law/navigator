@@ -357,9 +357,17 @@ fn slot(day: NaiveDate) -> DateTime<Utc> {
 }
 
 pub(super) async fn schedule(workflow: Workflow, stop: CancellationToken) {
-    let mut day = Utc::now().with_timezone(&New_York).date_naive();
+    schedule_by(workflow, Utc::now, stop).await;
+}
+
+async fn schedule_by(
+    workflow: Workflow,
+    clock: impl Fn() -> DateTime<Utc>,
+    stop: CancellationToken,
+) {
+    let mut day = clock().with_timezone(&New_York).date_naive();
     loop {
-        let delay = (slot(day) - Utc::now()).to_std().unwrap_or_default();
+        let delay = (slot(day) - clock()).to_std().unwrap_or_default();
         tokio::select! {
             () = stop.cancelled() => return,
             () = tokio::time::sleep(delay) => {}
@@ -880,5 +888,44 @@ mod tests {
             context(Some("C012BACKLOG"), Some("line\nbreak")),
             Err(super::super::SettingsError::Invalid(API_KEY))
         ));
+    }
+
+    /// An executor that starts after nine in New York runs that day once,
+    /// then waits for the next morning.
+    #[tokio::test]
+    async fn a_late_executor_starts_the_new_york_day_once_and_then_waits() {
+        use sqlx::ConnectOptions;
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let runtime = DBOS::new(super::super::config(url.as_str(), "linear-backlog-test"));
+            let (started, mut days) = tokio::sync::mpsc::unbounded_channel();
+            let workflow: Workflow = runtime
+                .register_workflow(WORKFLOW, move |day: NaiveDate| {
+                    let started = started.clone();
+                    async move {
+                        started.send(day).unwrap();
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            runtime.launch().await.unwrap();
+            // 01:00 UTC on the 18th is still the evening of the 17th there.
+            let evening = NaiveDate::from_ymd_opt(2026, 12, 18)
+                .and_then(|day| day.and_hms_opt(1, 0, 0))
+                .unwrap()
+                .and_utc();
+            let stop = CancellationToken::new();
+            let running = tokio::spawn(schedule_by(workflow, move || evening, stop.clone()));
+            let first = tokio::time::timeout(Duration::from_secs(30), days.recv())
+                .await
+                .unwrap();
+            assert_eq!(first, NaiveDate::from_ymd_opt(2026, 12, 17));
+            stop.cancel();
+            running.await.unwrap();
+            assert!(days.try_recv().is_err());
+            runtime.shutdown().await;
+        })
+        .await;
     }
 }

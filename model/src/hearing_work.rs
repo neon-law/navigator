@@ -284,10 +284,19 @@ mod tests {
         .is_err());
         assert!(BriefInput {
             paper_ids: vec![doc, doc],
-            ..input
+            ..input.clone()
         }
         .validate()
         .is_err());
+        assert_eq!(
+            BriefInput {
+                opposition: Some("first line\nsecond line".into()),
+                ..input
+            }
+            .validate()
+            .unwrap_err(),
+            "use short, single-line hearing details"
+        );
     }
 
     #[test]

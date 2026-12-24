@@ -783,6 +783,28 @@ mod ownership_tests {
         .unwrap();
         std::env::set_current_dir(checkout.path()).unwrap();
         assert_eq!(run(None, None, true, false, false).await, ExitCode::SUCCESS);
+
+        // Local edits that already merged are reported and left in place.
+        let git = |args: &[&str]| {
+            let output = super::super::lifecycle::git(checkout.path(), args).unwrap();
+            assert!(output.status.success());
+        };
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        git(&["config", "user.name", "Synthetic"]);
+        git(&["config", "user.email", "synthetic@example.test"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        git(&["switch", "--quiet", "-c", "reviewed"]);
+        std::fs::write("notes.md", "# Notes\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "merged"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["switch", "--quiet", "main"]);
+        std::fs::write("notes.md", "# Notes\n").unwrap();
+        assert!(super::super::pointer_land::stale_checkout(checkout.path()));
+        assert_eq!(run(None, None, true, false, false).await, ExitCode::SUCCESS);
+        assert!(super::super::pointer_land::stale_checkout(checkout.path()));
     }
 
     /// A role that cannot list Firms still sees the id and brand.
@@ -849,6 +871,7 @@ mod ownership_tests {
     #[test]
     fn a_project_with_no_owner_says_so() {
         assert_eq!(ownership_line(&json!({})), "Firm: none; brand: none");
+        assert_eq!(super::mail_line(&json!({"mail": null})), None);
     }
 
     #[test]

@@ -144,6 +144,7 @@ mod tests {
             )
             .await;
             let person = session.person_id.unwrap();
+            let viewer = session.clone();
             store::test_support::refuse_writes(&pg, "project_stars").await;
             let refused = super::star(
                 State(db.clone()),
@@ -167,6 +168,20 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(starred, 0);
+            let answers = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                Box::pin(async {
+                    let form = Form(super::StarForm {
+                        on: "1".into(),
+                        return_to: String::new(),
+                    });
+                    let (state, code) = (State(db.clone()), Path(project.code.clone()));
+                    let viewer = Some(Extension(viewer.clone()));
+                    let answer = super::star(state, viewer, code, form).await;
+                    answer.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE
+                })
+            })
+            .await;
+            assert!(answers.contains(&true));
         })
         .await;
     }

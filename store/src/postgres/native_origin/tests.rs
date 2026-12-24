@@ -3,7 +3,7 @@ use sha2::Digest as _;
 use sqlx::postgres::PgSslMode;
 use sqlx::SqlSafeStr;
 
-fn options() -> PgConnectOptions {
+pub(super) fn options() -> PgConnectOptions {
     PgConnectOptions::new()
         .host("127.0.0.1")
         .port(crate::test_support::postgres_test_port())
@@ -16,7 +16,7 @@ fn options() -> PgConnectOptions {
         .options([("session_preload_libraries", "age")])
 }
 
-fn tier() -> TierBinding {
+pub(super) fn tier() -> TierBinding {
     TierBinding {
         tier_id: Uuid::new_v4(),
         namespace_uid: Uuid::new_v4(),
@@ -24,7 +24,7 @@ fn tier() -> TierBinding {
     }
 }
 
-async fn cleanup(options: PgConnectOptions, pg: PostgresDb, operation: Uuid) {
+pub(super) async fn cleanup(options: PgConnectOptions, pg: PostgresDb, operation: Uuid) {
     pg.pool().close().await;
     let admin = PostgresDb::connect(options).await.unwrap();
     // Only the exact UUID name this case created, never the shared test database.

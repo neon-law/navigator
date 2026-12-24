@@ -134,3 +134,165 @@ pub(super) async fn call(
         "structuredContent": {"url": url.as_str()}
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::FirmMatter;
+
+    struct Handoff {
+        matter: FirmMatter,
+        state: McpState,
+        template: Uuid,
+        client: Identity,
+    }
+
+    /// A Firm matter with one client participant and one published Template.
+    async fn handoff() -> Handoff {
+        let matter = crate::test_fixtures::firm_matter().await;
+        crate::test_fixtures::wear_published_brand(&matter).await;
+        let client = store::persons::create(
+            &matter.db,
+            &store::persons::NewPerson::with_role(
+                "Sample Client",
+                crate::test_fixtures::email(),
+                Role::Client,
+            ),
+        )
+        .await
+        .unwrap()
+        .id;
+        crate::test_fixtures::participate(&matter.db, matter.project, client).await;
+        let template = store::templates::save_version(
+            &matter.db,
+            None,
+            "sample__handoff",
+            store::templates::Version {
+                title: "Sample Handoff".into(),
+                respondent_type: "person".into(),
+                asset_id: None,
+                form_code: None,
+                kind: Some("onboarding".into()),
+                source_commit_sha: None,
+            },
+        )
+        .await
+        .unwrap()
+        .into_model()
+        .id;
+        let state = McpState::new(
+            matter.db.clone(),
+            std::sync::Arc::new(workflows::InMemoryRuntime::new()),
+        );
+        Handoff {
+            matter,
+            state,
+            template,
+            client: Identity {
+                person_id: client,
+                role: Role::Client,
+            },
+        }
+    }
+
+    impl Handoff {
+        fn lawyer(&self) -> Identity {
+            Identity {
+                person_id: self.matter.lawyer,
+                role: Role::Lawyer,
+            }
+        }
+
+        async fn notation(&self, respondent: Uuid) -> Uuid {
+            store::notations::create(
+                &self.matter.db,
+                &store::notations::NewNotation::new(
+                    self.template,
+                    respondent,
+                    self.matter.project,
+                    "BEGIN",
+                ),
+            )
+            .await
+            .unwrap()
+            .id
+        }
+
+        async fn open(&self, actor: Identity, target: Value) -> Result<String, ToolError> {
+            let project = self.matter.project;
+            call(
+                &self.state,
+                actor,
+                Some(project),
+                &json!({"project_id": project, "target": target}),
+            )
+            .await
+            .map(|opened| {
+                let url = opened["structuredContent"]["url"].as_str().unwrap();
+                Url::parse(url).unwrap().path().to_owned()
+            })
+        }
+    }
+
+    /// The Firm's side opens the run, the respondent opens the intake, and
+    /// nobody else on the matter learns the Notation exists.
+    #[tokio::test]
+    async fn each_side_is_sent_to_its_own_page_for_a_notation() {
+        store::test_support::with_postgres(async {
+            let h = handoff().await;
+            let theirs = h.notation(h.client.person_id).await;
+            let other = h.notation(h.matter.lawyer).await;
+            assert_eq!(
+                h.open(h.lawyer(), json!({"notation_id": theirs}))
+                    .await
+                    .unwrap(),
+                format!("/app/lawyer/notations/{theirs}/run")
+            );
+            let intake = h
+                .open(h.client, json!({"notation_id": theirs}))
+                .await
+                .unwrap();
+            assert!(intake.starts_with("/portal/projects/"));
+            assert!(intake.ends_with(&format!("/intake/{theirs}")));
+            for target in [
+                json!({"notation_id": other}),
+                json!({"template_code": "sample__handoff"}),
+            ] {
+                assert!(matches!(
+                    h.open(h.client, target).await,
+                    Err(ToolError::NotFound(_))
+                ));
+            }
+            assert!(
+                matches!(
+                    h.open(h.lawyer(), json!({"template_code": "sample__handoff"}))
+                        .await,
+                    Err(ToolError::NotFound(_))
+                ),
+                "a Template with no published document cannot start a Notation"
+            );
+        })
+        .await;
+    }
+
+    /// A failed read is a database error, never "no such handoff".
+    #[tokio::test]
+    async fn an_unreadable_record_is_not_reported_as_missing() {
+        store::test_support::with_postgres(async {
+            let h = handoff().await;
+            let notation = h.notation(h.client.person_id).await;
+            for (table, target) in [
+                ("notation", json!({"notation_id": notation})),
+                ("template", json!({"template_code": "sample__handoff"})),
+            ] {
+                store::test_support::hide_table(&h.matter.pg, table).await;
+                assert!(matches!(
+                    h.open(h.lawyer(), target).await,
+                    Err(ToolError::Database(_))
+                ));
+                store::test_support::restore_table(&h.matter.pg, table).await;
+            }
+        })
+        .await;
+    }
+}

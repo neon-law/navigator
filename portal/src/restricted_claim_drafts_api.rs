@@ -270,6 +270,12 @@ mod tests {
         .unwrap();
         let (fields, missing) = mapped_fields(&mapping, &sample_packet(), None).unwrap();
         assert_eq!(missing, ["attorney_minutes", "date_of_birth"]);
+        let timed = ClaimPacket {
+            attorney_minutes: Some(30),
+            ..sample_packet()
+        };
+        let (timed, _) = mapped_fields(&mapping, &timed, None).unwrap();
+        assert_eq!(timed["minutes"], "30");
         assert!(!fields.contains_key("signature"));
         let text = |name: &str| FieldSpec::Text { name: name.into() };
         let blank = blank_acroform_with(&[

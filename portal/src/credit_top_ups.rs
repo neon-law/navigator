@@ -621,6 +621,53 @@ mod tests {
             assert!(matches!(expired, Ok(false)));
             let closed = credit_top_ups::get(&pg, purchase).await.unwrap().unwrap();
             assert!(closed.state != "invoiced" && closed.state != "active");
+
+            // A second checkout stays open until Stripe reports it paid in full.
+            server.reset().await;
+            Mock::given(path("/v1/account"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": account})))
+                .mount(&server)
+                .await;
+            assert!(submit(20).await.contains("top_up=unavailable"));
+            let second: Uuid = sqlx::query_scalar("SELECT id FROM purchase WHERE id<>$1")
+                .bind(purchase)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            let reserved = credit_top_ups::get(&pg, second).await.unwrap().unwrap();
+            let state_of = |status: &str, paid: &str| {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "cs_test_second", "status": status, "payment_status": paid,
+                    "livemode": false, "client_reference_id": second, "url": checkout,
+                    "currency": "usd", "amount_total": reserved.charge_cents(),
+                    "payment_intent": {"id": "pi_synthetic", "latest_charge": {
+                        "id": "ch_synthetic", "balance_transaction": {
+                            "id": "txn_synthetic", "fee": 100, "currency": "usd"
+                        }
+                    }}
+                }))
+            };
+            Mock::given(path("/v1/checkout/sessions"))
+                .respond_with(state_of("open", "unpaid"))
+                .mount(&server)
+                .await;
+            assert_eq!(submit(20).await, checkout);
+            let opened = credit_top_ups::get(&pg, second).await.unwrap().unwrap();
+            Mock::given(path("/v1/checkout/sessions/cs_test_second"))
+                .respond_with(state_of("open", "unpaid"))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            let still_open = refresh(&db, &pg, kms.as_ref(), &opened).await;
+            assert!(matches!(still_open, Ok(false)));
+            Mock::given(path("/v1/checkout/sessions/cs_test_second"))
+                .respond_with(state_of("complete", "paid"))
+                .mount(&server)
+                .await;
+            let paid = refresh(&db, &pg, kms.as_ref(), &opened).await;
+            assert!(matches!(paid, Ok(true)));
+            let credited = credit_top_ups::get(&pg, second).await.unwrap().unwrap();
+            assert_eq!(credited.state, "active");
             std::env::remove_var("NAVIGATOR_STRIPE_TRUST_ROUTES");
         })
         .await;

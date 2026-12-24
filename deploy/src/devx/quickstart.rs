@@ -244,14 +244,29 @@ pub(super) fn run(base_cfg: &KindConfig) -> Result<()> {
     // Rebuild incrementally before any tier resources or watcher start. Existing
     // asset files are not evidence that this checkout's client is current.
     super::webapp::build(false)?;
-    super::worktree_env::up_kind(&root, base_cfg)?;
+    bring_up(
+        &root,
+        &|| super::worktree_env::up_kind(&root, base_cfg),
+        &super::forgejo::up,
+        &super::serve::run_opening,
+    )
+}
+
+/// Start the tier, then the forge and the website on the ports it assigned.
+fn bring_up(
+    root: &Path,
+    tier: &dyn Fn() -> Result<()>,
+    forge: &dyn Fn(&KindConfig) -> Result<()>,
+    website: &dyn Fn(bool) -> Result<()>,
+) -> Result<()> {
+    tier()?;
     // `forgejo up` and `serve` read the slot this checkout was just given.
     dotenvy::from_path_override(root.join(".devx/env")).context("load .devx/env")?;
     let cfg = KindConfig::from_env();
-    super::forgejo::up(&cfg)?;
-    eprintln!("\n{}\n", summary(&cfg, &root));
+    forge(&cfg)?;
+    eprintln!("\n{}\n", summary(&cfg, root));
     let get = |key: &str| std::env::var(key).ok();
-    super::serve::run_opening(opens_browser(&get))
+    website(opens_browser(&get))
 }
 
 #[cfg(test)]
@@ -544,5 +559,51 @@ mod tests {
             "{absent}"
         );
         assert!(absent.contains("  brew install kind\n"), "{absent}");
+    }
+
+    /// The forge starts on the ports the tier just wrote, not the ones this
+    /// process began with, and a stage that fails stops the ones after it.
+    #[test]
+    fn each_stage_waits_for_the_one_before_and_reads_the_slot_it_was_given() {
+        let root = tempfile::tempdir().unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let note = |stage: String| seen.borrow_mut().push(stage);
+        let tier = || {
+            std::fs::create_dir_all(root.path().join(".devx"))?;
+            std::fs::write(
+                root.path().join(".devx/env"),
+                "NAVIGATOR_KIND_WEB_PORT=20637\nCI=true\n",
+            )?;
+            Ok(())
+        };
+        let refuse_tier = || anyhow::bail!("no cluster");
+        let forge = |cfg: &KindConfig| {
+            note(format!("forge {}", cfg.web_port));
+            Ok(())
+        };
+        let refuse_forge = |_: &KindConfig| anyhow::bail!("no forge");
+        let website = |browser: bool| {
+            note(format!("website {browser}"));
+            Ok(())
+        };
+        for (error, message) in [
+            (
+                bring_up(root.path(), &refuse_tier, &forge, &website),
+                "no cluster",
+            ),
+            (
+                bring_up(root.path(), &|| Ok(()), &forge, &website),
+                "load .devx/env",
+            ),
+            (
+                bring_up(root.path(), &tier, &refuse_forge, &website),
+                "no forge",
+            ),
+        ] {
+            assert_eq!(error.unwrap_err().to_string(), message);
+        }
+        assert!(seen.borrow().is_empty());
+        bring_up(root.path(), &tier, &forge, &website).unwrap();
+        assert_eq!(*seen.borrow(), ["forge 20637", "website false"]);
     }
 }

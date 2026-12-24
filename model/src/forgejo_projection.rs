@@ -127,6 +127,27 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_reads_a_single_audience_and_refuses_a_token_without_one() {
+        let binding = Binding {
+            origin: "https://forge.example.test".into(),
+            issuer: "test-issuer".into(),
+            subject: "test-worker".into(),
+            audience: "test-integration".into(),
+            service_account_uid: None,
+        };
+        let now = chrono::Utc::now().timestamp();
+        let mut claims = json!({"iat":now, "exp":now+590, "iss":"test-issuer",
+            "sub":"test-worker", "aud":"test-integration"});
+        let check = |claims: &serde_json::Value| {
+            let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+            validate(&format!("fixture.{payload}.fixture"), Some(&binding))
+        };
+        assert!(check(&claims).is_ok());
+        claims.as_object_mut().unwrap().remove("aud");
+        assert!(check(&claims).is_err());
+    }
+
+    #[test]
     fn workload_grant_requires_its_issuer_subject_and_only_its_audience() {
         let binding = Binding {
             origin: "https://forge.example.test".into(),

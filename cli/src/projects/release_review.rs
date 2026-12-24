@@ -12,6 +12,7 @@ use super::{
 };
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
+use futures::future::BoxFuture;
 use ledger::{Ledger, Progress};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -98,6 +99,45 @@ pub(super) trait ReleaseForge: Forge {
     async fn standing_runner_queue(&self) -> Result<Value>;
 }
 
+type ArchiveDigest =
+    for<'a> fn(&'a crate::forgejo_release::Registry, &'a str) -> BoxFuture<'a, Result<String>>;
+
+/// What a release asks beyond its checkouts, their hosts, and their forge.
+#[derive(Clone, Copy)]
+struct Upstream {
+    /// Whether a deployment URL is the staging deployment's.
+    is_staging: fn(&str) -> bool,
+    /// Prove a forge's release archive against the published checksum.
+    archive_digest: ArchiveDigest,
+    /// Run the release gate over one commit of a checkout.
+    preflight: fn(&Path, &str) -> Result<Value>,
+    check_wait: CheckWait,
+}
+
+/// How long a review's required checks are watched.
+#[derive(Clone, Copy)]
+struct CheckWait {
+    poll: Duration,
+    /// How often a pending check is asked why it is held.
+    hold: Duration,
+    limit: Duration,
+}
+
+impl Default for Upstream {
+    fn default() -> Self {
+        Self {
+            is_staging: staging_host_url,
+            archive_digest: |registry, tag| Box::pin(registry.verify_archive(tag)),
+            preflight: super::release_preflight::report,
+            check_wait: CheckWait {
+                poll: push::CHECK_POLL,
+                hold: Duration::from_secs(60),
+                limit: push::CHECK_TIMEOUT,
+            },
+        }
+    }
+}
+
 /// The Project's recorded Forgejo repository, which carries the review.
 struct Targets {
     primary: String,
@@ -129,6 +169,26 @@ pub(crate) async fn run(
     staging_project: &Path,
     dry_run: bool,
 ) -> Result<bool> {
+    run_with(
+        dir,
+        tag,
+        land,
+        staging_project,
+        dry_run,
+        Upstream::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_lines)] // Keep the ordered fleet checks together.
+async fn run_with(
+    dir: Option<&Path>,
+    tag: &str,
+    land: bool,
+    staging_project: &Path,
+    dry_run: bool,
+    upstream: Upstream,
+) -> Result<bool> {
     crate::release::parse(tag)?;
     let root = workspace_root::selected(dir)?;
     ensure!(root.is_dir(), "workspace is not a directory");
@@ -146,16 +206,17 @@ pub(crate) async fn run(
         .as_deref()
         .context("the staging Project needs a host")?;
     ensure!(
-        staging_host_url(&crate::credentials::base_url(staging_host)),
+        (upstream.is_staging)(&crate::credentials::base_url(staging_host)),
         "the staging Project must target a staging deployment"
     );
     workspace_sessions::check(&root, Some(staging_host), dry_run).await?;
     if dry_run {
         return Ok(true);
     }
-    let (checksum, canary) = staging(&staging_project, tag).await?;
+    let (checksum, canary) = staging(&staging_project, tag, upstream).await?;
     let home = std::env::home_dir().context("cannot locate the private release ledger")?;
-    let ledger = Ledger::open(&home, tag)?;
+    let mut ledger = Ledger::open(&home, tag)?;
+    ledger.upstream = upstream;
     let mut rows = BTreeMap::new();
     let mut complete = true;
     let mut live = BTreeMap::new();
@@ -208,22 +269,23 @@ pub(crate) async fn run(
     Ok(complete)
 }
 
-async fn staging(dir: &Path, tag: &str) -> Result<(String, Value)> {
+async fn staging(dir: &Path, tag: &str, upstream: Upstream) -> Result<(String, Value)> {
     let (_, inventory) = workspace::checkout_remotes(dir).await?;
-    verify_staging_review(dir, tag, inventory).await
+    verify_staging_review(dir, tag, inventory, upstream).await
 }
 
 async fn verify_staging_review(
     dir: &Path,
     tag: &str,
     inventory: workspace::Remotes,
+    upstream: Upstream,
 ) -> Result<(String, Value)> {
     let primary = inventory
         .origin
         .context("the staging Project has no recorded forge")?;
     let forge = ForgejoForge::from_remote(&primary)?;
     let registry = forge.release_registry()?;
-    let digest = read_with_backoff(|| registry.verify_archive(tag))
+    let digest = read_with_backoff(|| (upstream.archive_digest)(&registry, tag))
         .await
         .context("verify the exact staging release archive")?;
     // This preflight only inspects a completed staging review. The operator
@@ -633,19 +695,19 @@ async fn checks(
     review: &ReviewRef,
     base: &str,
     tag: &str,
+    wait: CheckWait,
 ) -> Result<Option<Value>> {
-    let hold_interval = Duration::from_secs(60);
-    let mut hold_after = tokio::time::Instant::now() + hold_interval;
-    let result = tokio::time::timeout(push::CHECK_TIMEOUT, async {
+    let mut hold_after = tokio::time::Instant::now() + wait.hold;
+    let result = tokio::time::timeout(wait.limit, async {
         while !read_with_backoff(|| forge.checks(review, base)).await? {
             if tokio::time::Instant::now() >= hold_after {
-                hold_after = tokio::time::Instant::now() + hold_interval;
+                hold_after = tokio::time::Instant::now() + wait.hold;
                 let hold = forge.pending_hold(review, tag).await;
                 if hold.is_some() {
                     return Ok(hold);
                 }
             }
-            tokio::time::sleep(push::CHECK_POLL).await;
+            tokio::time::sleep(wait.poll).await;
         }
         Ok(None)
     })
@@ -796,6 +858,7 @@ async fn advance_review(
     head: &str,
     progress: &mut Progress,
 ) -> Result<()> {
+    let preflight = progress.upstream.preflight;
     planned_advance(
         dir,
         targets,
@@ -804,11 +867,7 @@ async fn advance_review(
         saved,
         head,
         progress,
-        |dir, head| {
-            let dir = dir.to_owned();
-            let head = head.to_owned();
-            async move { bump::preflight_report(&dir, &head).await }
-        },
+        |dir, head| bump::preflight_report(dir, head, preflight),
     )
     .await
 }
@@ -1046,7 +1105,7 @@ async fn review(
             );
             return Ok(json!({"status":"already_current","base_sha":base_sha}));
         }
-        Some(bump::prepare(dir, &base_sha, tag, progress.scratch.as_deref()).await?)
+        Some(bump::prepare(dir, &base_sha, tag, progress).await?)
     } else {
         head
     };
@@ -1103,7 +1162,7 @@ async fn review(
                 .context("verify the outgoing release signature")?;
         }
         if mode.prepares() && !prepare {
-            bump::verify_prepared(dir, &head).await?;
+            bump::verify_prepared(dir, &head, progress.upstream.preflight).await?;
         }
         if mode.prepares() {
             bump::recheck_sessions(dir, &targets.primary)?;
@@ -1167,13 +1226,22 @@ async fn review(
     let check = if already_merged {
         Ok(None)
     } else {
-        checks(forge, &review, &source.default_branch, tag).await
+        checks(
+            forge,
+            &review,
+            &source.default_branch,
+            tag,
+            progress.upstream.check_wait,
+        )
+        .await
     };
     match check {
         Err(err) => {
             row["error"] = json!(format!("required checks for {head}: {err:#}"));
             if mode.prepares() {
-                if let Ok(report) = bump::preflight_report(dir, &head).await {
+                if let Ok(report) =
+                    bump::preflight_report(dir, &head, progress.upstream.preflight).await
+                {
                     row["pointer_delta"] = report["live_documents"].clone();
                 }
             }
@@ -1949,12 +2017,26 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        assert!(checks(&forge, &review, "main", "26.12.2")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("another commit"));
-        assert!(checks(&forge, &review, "main", "26.12.2").await.is_err());
+        assert!(checks(
+            &forge,
+            &review,
+            "main",
+            "26.12.2",
+            Upstream::default().check_wait
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("another commit"));
+        assert!(checks(
+            &forge,
+            &review,
+            "main",
+            "26.12.2",
+            Upstream::default().check_wait
+        )
+        .await
+        .is_err());
         Ok(())
     }
 
@@ -3434,5 +3516,218 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// A loopback deployment stands in for staging, the release archive is
+    /// verified, and the release gate passes.
+    pub(super) fn loopback() -> Upstream {
+        Upstream {
+            is_staging: |host| host.starts_with("http://127.0.0.1"),
+            archive_digest: |_, _| Box::pin(async { Ok("a".repeat(64)) }),
+            preflight: |_, _| Ok(json!({"passed": true})),
+            check_wait: CheckWait {
+                poll: Duration::from_millis(5),
+                hold: Duration::ZERO,
+                limit: Duration::from_millis(400),
+            },
+        }
+    }
+
+    /// The fleet opens only over a staging review that merged, passed its
+    /// check, and deployed; each missing proof is refused by name.
+    #[tokio::test]
+    async fn the_staging_review_must_be_merged_checked_and_deployed() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_staging_review_must_be_merged_checked_and_deployed"
+        )) {
+            return Ok(());
+        }
+        let tag = "26.12.3";
+        let project = bump::tests::pinned(tag).await;
+        let dir = &project.root;
+        let refusal = |result: Result<(String, Value)>| format!("{:#}", result.unwrap_err());
+        let unverified = Upstream {
+            archive_digest: |_, _| Box::pin(async { anyhow::bail!("digest differs") }),
+            ..loopback()
+        };
+        assert!(refusal(staging(dir, tag, unverified).await).contains("staging release archive"));
+        assert!(refusal(staging(dir, tag, loopback()).await).contains("must merge before"));
+        assert!(refusal(staging(dir, "26.12.9", loopback()).await).contains("retain its signed"));
+        git_text(dir, &["branch", "release/26.12.8", "release/26.12.3"])?;
+        assert!(refusal(staging(dir, "26.12.8", loopback()).await).contains("pins another release"));
+
+        let merge = project.forge.land(&format!("release/{tag}"), "Release");
+        project.forge.state.lock().unwrap().check = "pending";
+        assert!(refusal(staging(dir, tag, loopback()).await).contains("required checks"));
+        project.forge.state.lock().unwrap().check = "success";
+        project.forge.state.lock().unwrap().deployment = "failure";
+        assert!(refusal(staging(dir, tag, loopback()).await).contains("must succeed"));
+        project.forge.state.lock().unwrap().deployment = "success";
+        let (digest, review) = staging(dir, tag, loopback()).await?;
+        assert_eq!(digest.len(), 64);
+        assert_eq!(review["merge"], merge);
+
+        // The topic branch may be gone; the prepared proposal proves the head.
+        let head = git_text(dir, &["rev-parse", &format!("release/{tag}")])?;
+        git_text(dir, &["branch", "-D", &format!("release/{tag}")])?;
+        git_text(dir, &["update-ref", &bump::prepared_ref(tag), &head])?;
+        assert_eq!(staging(dir, tag, loopback()).await?.1["merge"], merge);
+
+        let archived = json!({"full_name": "firm/matter", "private": true, "archived": true,
+            "default_branch": "main", "permissions": {"push": true}});
+        project.forge.answer("", 200, archived).await;
+        assert!(refusal(staging(dir, tag, loopback()).await).contains("active private"));
+        Ok(())
+    }
+
+    /// A prepared batch skips closed Projects, reports an archived source,
+    /// and holds every later repository after the first that needs attention.
+    #[tokio::test]
+    async fn a_prepared_batch_stops_after_the_first_repository_that_needs_attention() -> Result<()>
+    {
+        use crate::projects::test_login::answer;
+
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_prepared_batch_stops_after_the_first_repository_that_needs_attention"
+        )) {
+            return Ok(());
+        }
+        let tag = "26.12.3";
+        let project = bump::tests::pinned(tag).await;
+        project.forge.land(&format!("release/{tag}"), "Release");
+        let root = project.root.parent().unwrap();
+        let archived = uuid::Uuid::from_u128(11);
+        bump::tests::visible(
+            &project.site,
+            &json!([
+                {"id": uuid::Uuid::from_u128(1), "code": "matter", "status": "open"},
+                {"id": archived, "code": "a-archived", "status": "open"},
+                {"id": uuid::Uuid::from_u128(12), "code": "b-closed", "status": "closed"},
+                {"id": uuid::Uuid::from_u128(13), "code": "n-loose", "status": "open"},
+                {"id": uuid::Uuid::from_u128(14), "code": "z-later", "status": "open"},
+            ]),
+        )
+        .await;
+        let checkout = |code: &str| -> Result<std::path::PathBuf> {
+            let dir = root.join(code);
+            std::fs::create_dir(&dir)?;
+            let host = project.site.uri();
+            let text = format!("version: {tag}\nproject:\n  host: {host}\n  name: {code}\n");
+            std::fs::write(dir.join(manifest::FILE), text)?;
+            Ok(dir)
+        };
+        let origin = format!("{}/firm/a-archived.git", project.forge.server.uri());
+        let dir = checkout("a-archived")?;
+        git_text(&dir, &["init", "--quiet", "-b", "main"])?;
+        git_text(&dir, &["remote", "add", "origin", &origin])?;
+        crate::projects::test_forge::bind(&project.site, archived, "a-archived", &origin).await;
+        answer(
+            &project.forge.server,
+            "GET",
+            "/api/v1/repos/firm/a-archived",
+            200,
+            json!({"full_name": "firm/a-archived", "private": true, "archived": true,
+                "default_branch": "main", "permissions": {"push": true}}),
+        )
+        .await;
+        checkout("b-closed")?;
+        let batch = || run_with(Some(root), tag, true, &project.root, false, loopback());
+        assert!(batch().await?);
+
+        // A checkout without its own repository stops the batch there.
+        let loose = checkout("n-loose")?;
+        checkout("z-later")?;
+        assert!(!batch().await?);
+        std::fs::remove_dir_all(loose)?;
+        // So does a Project the site does not list.
+        checkout("c-unlisted")?;
+        assert!(!batch().await?);
+        assert_eq!(project.forge.titles(), ["Release"]);
+        Ok(())
+    }
+
+    /// A pending check names the missing runner that holds it, and a check
+    /// that never settles is unconfirmed when the wait ends.
+    #[tokio::test]
+    async fn a_pending_check_reports_its_hold_or_stays_unconfirmed() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_pending_check_reports_its_hold_or_stays_unconfirmed"
+        )) {
+            return Ok(());
+        }
+        let tag = "26.12.3";
+        let project = bump::tests::pinned(tag).await;
+        let dir = &project.root;
+        project.forge.state.lock().unwrap().check = "pending";
+        let home = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(home.path(), tag)?;
+        ledger.upstream = loopback();
+        ledger.upstream.check_wait.limit = Duration::from_millis(60);
+        let row = review_checkout(dir, tag, Mode::Bump { draft: false }, &ledger).await?;
+        assert!(row["error"]
+            .as_str()
+            .unwrap()
+            .contains("remain unconfirmed"));
+        assert!(row.get("delivery").is_none());
+
+        let head = git_text(dir, &["rev-parse", &format!("release/{tag}")])?;
+        let waiting = json!({"workflow_runs": [{"id": 9, "commit_sha": head, "status": "waiting",
+            "event": "pull_request", "workflow_id": "gate.yml"}]});
+        project.forge.answer("/actions/runs", 200, waiting).await;
+        project
+            .forge
+            .answer("/actions/runners", 200, json!([]))
+            .await;
+        for hold in [Duration::ZERO, Duration::from_secs(60)] {
+            ledger.upstream.check_wait.hold = hold;
+            let row = review_checkout(dir, tag, Mode::Bump { draft: false }, &ledger).await?;
+            assert_eq!(row["status"], "held");
+            assert_eq!(row["hold"]["reason"], "no runner registered");
+            assert_eq!(row["hold"]["package"], "missing");
+        }
+        assert_eq!(project.forge.titles().len(), 1);
+        Ok(())
+    }
+
+    /// A signed topic with no review yet passes its gate, opens a ready
+    /// review, merges, and follows the merge's deployment to completion.
+    #[tokio::test]
+    async fn an_unmerged_topic_is_reviewed_merged_and_delivered() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_unmerged_topic_is_reviewed_merged_and_delivered"
+        )) {
+            return Ok(());
+        }
+        let tag = "26.12.3";
+        let project = bump::tests::pinned(tag).await;
+        let home = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(home.path(), tag)?;
+        ledger.upstream = Upstream {
+            preflight: |_, _| Ok(json!({"passed": false})),
+            ..loopback()
+        };
+        let mode = Mode::Bump { draft: false };
+        let row = review_checkout(&project.root, tag, mode, &ledger).await?;
+        assert!(row["error"].as_str().unwrap().contains("release gate"));
+        assert!(project.forge.titles().is_empty());
+        ledger.upstream = loopback();
+        let row = review_checkout(&project.root, tag, mode, &ledger).await?;
+        assert_eq!(row["delivery"]["merge"], project.forge.main());
+        assert_eq!(row["draft"], false);
+        assert_eq!(
+            project.forge.titles(),
+            [format!("Update Navigator to {tag}")]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_review_body_names_only_a_changed_manifest() {
+        assert_eq!(manifest_review_diff(""), "");
+        assert!(manifest_review_diff("+version").contains("## navigator.yaml"));
     }
 }

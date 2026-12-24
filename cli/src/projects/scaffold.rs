@@ -45,7 +45,7 @@ impl Prompter for TerminalPrompter {
     }
 }
 
-fn collect(prompter: &mut impl Prompter) -> Result<Option<ScaffoldPlan>> {
+fn collect(prompter: &mut dyn Prompter) -> Result<Option<ScaffoldPlan>> {
     let Some(name) = prompter.ask("Project name")? else {
         return Ok(None);
     };
@@ -163,6 +163,7 @@ fn validate_scaffold_start(
     directory: &Path,
     resume: Option<&str>,
     options: &ScaffoldOptions,
+    interactive: bool,
 ) -> Result<bool> {
     // A checkout opened with an empty source holds only untracked remnants, so
     // a resume writes the whole scaffold into it as it would an empty directory.
@@ -194,7 +195,7 @@ fn validate_scaffold_start(
         );
     }
     if resume.is_none() {
-        if !io::stdin().is_terminal() {
+        if !interactive {
             bail!(
                 "interactive Project scaffold requires a terminal. For non-interactive use, run \
                  `navigator project create`, then `navigator project scaffold --resume <code>`."
@@ -215,7 +216,20 @@ async fn run_inner(
     resume: Option<&str>,
     options: ScaffoldOptions,
 ) -> Result<ExitCode> {
-    let empty = validate_scaffold_start(directory, resume, &options)?;
+    let interactive = io::stdin().is_terminal();
+    let prompter = &mut TerminalPrompter;
+    run_prompted(host, directory, resume, options, interactive, prompter).await
+}
+
+async fn run_prompted(
+    host: Option<&str>,
+    directory: &Path,
+    resume: Option<&str>,
+    options: ScaffoldOptions,
+    interactive: bool,
+    prompter: &mut (dyn Prompter + Send),
+) -> Result<ExitCode> {
+    let empty = validate_scaffold_start(directory, resume, &options, interactive)?;
     let (base, _) = crate::remote::resolve(host)?;
     let code = if let Some(code) = resume {
         if !crate::remote::project_code_exists(host, code).await? {
@@ -223,7 +237,7 @@ async fn run_inner(
         }
         code.to_string()
     } else {
-        let Some(plan) = collect(&mut TerminalPrompter)? else {
+        let Some(plan) = collect(prompter)? else {
             eprintln!("navigator: Project scaffold cancelled before writes");
             return Ok(ExitCode::SUCCESS);
         };
@@ -788,6 +802,7 @@ mod tests {
                 provision_repository: false,
                 client_email: None,
             },
+            false,
         )
         .unwrap();
         assert!(empty);
@@ -946,14 +961,16 @@ mod tests {
     fn resume_treats_a_checkout_with_an_empty_source_as_fresh_but_not_one_with_content() {
         let dir = half_opened();
         assert!(
-            validate_scaffold_start(dir.path(), Some("pitch-acme"), &resume_options()).unwrap()
+            validate_scaffold_start(dir.path(), Some("pitch-acme"), &resume_options(), false)
+                .unwrap()
         );
         // Without --resume it is still a used directory.
-        assert!(validate_scaffold_start(dir.path(), None, &resume_options()).is_err());
+        assert!(validate_scaffold_start(dir.path(), None, &resume_options(), false).is_err());
 
         git_in(dir.path(), &["add", "LICENSE"]);
         let error =
-            validate_scaffold_start(dir.path(), Some("pitch-acme"), &resume_options()).unwrap_err();
+            validate_scaffold_start(dir.path(), Some("pitch-acme"), &resume_options(), false)
+                .unwrap_err();
         assert!(
             error.to_string().contains("something other than"),
             "{error}"
@@ -1146,5 +1163,101 @@ mod tests {
             assert_eq!(manifest.firm.as_deref(), Some(FIRM));
             assert_eq!(manifest.legal_plan.as_deref(), recorded);
         }
+    }
+
+    /// The interactive form opens the Project, writes its tree for the live
+    /// row, and stops before a checkout when the source import is refused.
+    #[tokio::test]
+    async fn an_answered_form_opens_the_project_and_writes_its_tree() {
+        use crate::projects::test_login::{answer, signed_in};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use wiremock::matchers::{method, path};
+        let id = uuid::Uuid::from_u128(1);
+        let contact = uuid::Uuid::from_u128(2);
+        let entity = uuid::Uuid::from_u128(3);
+        let server = wiremock::MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        let opened = std::sync::Arc::new(AtomicBool::new(false));
+        let live = opened.clone();
+        wiremock::Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(move |_: &wiremock::Request| {
+                let row = serde_json::json!({"id": id, "code": "matter-one", "status": "open",
+                    "firm_id": uuid::Uuid::from_u128(4), "brand": views::brand::BrandKey::Neon.as_str()});
+                let rows = if live.load(Ordering::SeqCst) { vec![row] } else { vec![] };
+                wiremock::ResponseTemplate::new(200).set_body_json(rows)
+            })
+            .mount(&server)
+            .await;
+        let created = opened.clone();
+        wiremock::Mock::given(method("POST"))
+            .and(path("/app/api/projects"))
+            .respond_with(move |_: &wiremock::Request| {
+                created.store(true, Ordering::SeqCst);
+                wiremock::ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                    "id": id, "name": "Matter", "code": "matter-one", "status": "open",
+                    "entity_id": entity,
+                }))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let people = serde_json::json!([
+            {"id": contact, "name": "Sample Contact", "email": "client@example.com", "role": "client"}
+        ]);
+        answer(&server, "GET", "/app/api/people", 200, people).await;
+        let entities = serde_json::json!([{"id": entity, "name": "Example LLC"}]);
+        answer(&server, "GET", "/app/api/entities", 200, entities).await;
+        let surfaces = format!("/app/api/project-surfaces/{id}");
+        let provisioned = serde_json::json!({
+            "code": "matter-one", "documents_prefix": "projects/matter-one/documents",
+            "drive_folder_id": null, "drive_status": "skipped",
+            "repository_url": null, "repository_status": "skipped",
+        });
+        answer(&server, "POST", &surfaces, 200, provisioned).await;
+        let answers = [
+            Some("Matter"),
+            Some("matter-one"),
+            Some("Sample Contact"),
+            Some("client@example.com"),
+            Some("Example LLC"),
+            Some("yes"),
+        ];
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("matter-one");
+        let host = server.uri();
+        let options = ScaffoldOptions {
+            provision_repository: true,
+            ..resume_options()
+        };
+        let mut prompts = scripted(&answers);
+        let refused = run_prompted(Some(&host), &dir, None, options.clone(), true, &mut prompts)
+            .await
+            .unwrap();
+        assert_eq!(refused, ExitCode::from(2));
+        let manifest = crate::projects::manifest::read(&dir).unwrap();
+        assert_eq!(manifest.project.as_deref(), Some("matter-one"));
+        assert_eq!(manifest.firm, Some(uuid::Uuid::from_u128(4).to_string()));
+
+        // The code is now taken, and a cancelled form writes nothing.
+        let second = temp.path().join("second");
+        let mut prompts = scripted(&answers);
+        let error = run_prompted(
+            Some(&host),
+            &second,
+            None,
+            options.clone(),
+            true,
+            &mut prompts,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("already exists"));
+        let mut prompts = scripted(&[]);
+        let cancelled = run_prompted(Some(&host), &second, None, options, true, &mut prompts)
+            .await
+            .unwrap();
+        assert_eq!(cancelled, ExitCode::SUCCESS);
+        assert!(!second.exists());
     }
 }

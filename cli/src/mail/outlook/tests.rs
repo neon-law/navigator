@@ -1789,3 +1789,103 @@ fn a_reference_that_is_neither_an_id_nor_a_link_is_refused() {
     let error = message_id("not a link").unwrap_err();
     assert!(error.to_string().starts_with("use an Outlook message link"));
 }
+
+#[tokio::test]
+async fn a_mime_copy_cut_short_is_refused() {
+    let server = MockServer::start().await;
+    let base = crate::test_paths::hangs_up_mid_body().await;
+    let short = Client {
+        base: Url::parse(&format!("{base}/v1.0")).unwrap(),
+        ..client(&server)
+    };
+    let error = short.raw_message_bytes("message-one").await.err().unwrap();
+    assert!(error
+        .to_string()
+        .contains("could not read the Outlook MIME"));
+}
+
+/// A reply that also changes its subject saves the reply first and then edits
+/// that same draft.
+#[tokio::test]
+async fn a_reply_with_a_new_subject_edits_the_draft_it_created() {
+    let graph = MockServer::start().await;
+    serve(
+        &graph,
+        "/v1.0/me/messages/source-message",
+        record("source-message"),
+    )
+    .await;
+    let edited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = edited.clone();
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/reply-draft"))
+        .respond_with(move |_: &wiremock::Request| {
+            let mut draft = unsent("reply-draft");
+            if seen.load(std::sync::atomic::Ordering::SeqCst) {
+                draft["subject"] = json!("Revised subject");
+            }
+            ResponseTemplate::new(200).set_body_json(draft)
+        })
+        .mount(&graph)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages/source-message/createReply"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"reply-draft"})))
+        .mount(&graph)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/v1.0/me/messages/reply-draft"))
+        .and(wiremock::matchers::body_json(
+            json!({"subject":"Revised subject"}),
+        ))
+        .respond_with(move |_: &wiremock::Request| {
+            edited.store(true, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(json!({}))
+        })
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let body = dir.path().join("reply.txt");
+    std::fs::write(&body, "Draft text").unwrap();
+    dispatched(
+        &graph,
+        &[
+            "draft",
+            "--thread",
+            "source-message",
+            "--body-file",
+            body.to_str().unwrap(),
+            "--subject",
+            "Revised subject",
+            "--no-signature",
+        ],
+    )
+    .await
+    .unwrap();
+    graph.verify().await;
+}
+
+/// Outlook keeps the draft even when it reads back differently, so the error
+/// names the draft to review.
+#[tokio::test]
+async fn a_new_draft_that_reads_back_differently_names_the_saved_draft() {
+    let graph = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"new-draft"})))
+        .mount(&graph)
+        .await;
+    serve(&graph, "/v1.0/me/messages/new-draft", unsent("new-draft")).await;
+    let changes = drafts::DraftChanges::prepare(
+        Some("Other text".into()),
+        Some("Example"),
+        &["sender@example.test".into()],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let error = client(&graph).create_draft(changes).await.err().unwrap();
+    assert!(format!("{error:#}").contains("draft new-draft could not be confirmed"));
+}

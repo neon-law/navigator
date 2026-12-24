@@ -14,6 +14,7 @@ use std::io::{self, IsTerminal};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
+use futures::{future::BoxFuture, FutureExt as _};
 use project_scaffold::forgejo_release::GIT_CREDENTIAL_PATH;
 use serde_json::json;
 
@@ -33,16 +34,47 @@ const MINT_TIMEOUT: Duration = Duration::from_secs(30);
 /// # Errors
 /// Session resolution, sign-in, remote resolution, and mint refusals.
 pub(crate) async fn run(host: Option<&str>, extra: &[String]) -> Result<()> {
+    let workstation = Workstation {
+        interactive: io::stdin().is_terminal(),
+        sign_in: &site_sign_in,
+        cached: &cached_expiry,
+        store: &store_minted,
+    };
+    run_on(&workstation, host, extra).await
+}
+
+/// What the exchange reaches on the operator's machine: the terminal, the
+/// browser sign-in, and git's credential helper.
+struct Workstation<'a> {
+    interactive: bool,
+    sign_in: &'a (dyn Fn(&str) -> BoxFuture<'_, Result<String>> + Sync),
+    cached: &'a (dyn Fn(&str) -> Option<i64> + Sync),
+    store: &'a (dyn Fn(&str, &str, &str, i64) -> Result<()> + Sync),
+}
+
+fn site_sign_in(base: &str) -> BoxFuture<'_, Result<String>> {
+    async move { login::login_inner(base, false, &mut io::stderr()).await }.boxed()
+}
+
+fn cached_expiry(host: &str) -> Option<i64> {
+    cached_git_credential(host).ok().map(|(_, expires)| expires)
+}
+
+fn store_minted(host: &str, username: &str, password: &str, expires_at: i64) -> Result<()> {
+    approve_git_credential(host, username, password, expires_at, &[])
+}
+
+async fn run_on(workstation: &Workstation<'_>, host: Option<&str>, extra: &[String]) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     let creds = credentials::load(&credentials::default_credentials_path())?;
     let base = login::resolve_base(host, &creds)?;
     if exchange_session_needed(creds.get(&base), now) {
-        if !io::stdin().is_terminal() {
+        if !workstation.interactive {
             bail!(
                 "no current Navigator session for {base}: run `navigator site login --host {base}`"
             );
         }
-        login::login_inner(&base, false, &mut io::stderr()).await?;
+        (workstation.sign_in)(&base).await?;
     }
     // The one interactive sign-in is spent; the door mints the rest.
     let (site, session) = remote::resolve(host)?;
@@ -58,10 +90,8 @@ pub(crate) async fn run(host: Option<&str>, extra: &[String]) -> Result<()> {
         &site,
         &session,
         &hosts,
-        |host| cached_git_credential(host).ok().map(|(_, expires)| expires),
-        |host, username, password, expires_at| {
-            approve_git_credential(host, username, password, expires_at, &[])
-        },
+        workstation.cached,
+        workstation.store,
     )
     .await?;
     for line in &report {
@@ -628,6 +658,59 @@ mod tests {
             let error = format!("{:#}", expired.unwrap_err());
             assert!(error.contains("no current Navigator session"), "{error}");
         }
+    }
+
+    /// An expired session signs in once, through the terminal only; the
+    /// exchange then mints for the named forge with the renewed session.
+    #[tokio::test]
+    async fn an_expired_session_signs_in_once_and_the_exchange_continues() {
+        let site = MockServer::start().await;
+        mount_door(&site, FORGE_A, &minted_password(&site)).await;
+        let base = site.uri();
+        let _session = stored_session(&base, 0);
+        let signed_in = std::sync::atomic::AtomicUsize::new(0);
+        let sign_in: &(dyn Fn(&str) -> BoxFuture<'_, Result<String>> + Sync) = &|base: &str| {
+            signed_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut renewed = credentials::Credentials::default();
+            renewed.set(
+                base,
+                credentials::HostCredential {
+                    token: "renewed-token".into(),
+                    person_email: None,
+                    role: None,
+                    expires_at: chrono::Utc::now().timestamp() + 3600,
+                },
+            );
+            let saved = credentials::save(&credentials::default_credentials_path(), &renewed);
+            async move { saved.map(|()| "signed in".to_owned()) }.boxed()
+        };
+        let (stored, store) = recording_store();
+        let workstation = |interactive: bool| Workstation {
+            interactive,
+            sign_in,
+            cached: &|_| None,
+            store: &store,
+        };
+        let forges = [FORGE_A.to_owned()];
+        let piped = run_on(&workstation(false), Some(&base), &forges).await;
+        assert!(piped.unwrap_err().to_string().contains("site login"));
+        assert_eq!(signed_in.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        run_on(&workstation(true), Some(&base), &forges)
+            .await
+            .unwrap();
+        assert_eq!(signed_in.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(*stored.lock().unwrap(), forges);
+        let mint = &site.received_requests().await.unwrap()[0];
+        assert_eq!(mint.headers["authorization"], "Bearer renewed-token");
+    }
+
+    #[test]
+    fn a_host_that_is_no_forge_origin_has_no_cached_or_stored_credential() {
+        let plain = "http://forge-a.example.test";
+        assert!(cached_expiry(plain).is_none());
+        let minted = uuid::Uuid::new_v4().to_string();
+        assert!(store_minted(plain, "synthetic-lawyer", &minted, 1).is_err());
     }
 
     /// The stored session must outlast the exchange before any browser opens.

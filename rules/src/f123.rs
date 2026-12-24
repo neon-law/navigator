@@ -1663,6 +1663,11 @@ mod tests {
             "{mixed:?}"
         );
 
+        let numerals = messages("## 1. Grant\n\n## II. Payment\n\n## 2. Term\n");
+        assert!(numerals
+            .iter()
+            .any(|m| m.contains("uses Roman numerals") && m.contains("whole decimal numbers")));
+
         let decimal = messages("## 1.1 Grant\n\n### (b) Scope\n\n### Amount\n\n## 2.1 Term\n");
         assert!(
             decimal.iter().any(

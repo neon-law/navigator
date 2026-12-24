@@ -1332,4 +1332,68 @@ mod tests {
             Path::new("/m/a/b")
         );
     }
+
+    /// `get` run inside a checkout: the managed copy takes only the pointer's
+    /// own revision, and a destination that cannot be written is named.
+    #[tokio::test]
+    async fn get_refreshes_the_managed_copy_only_with_the_pointers_revision() {
+        use super::{get, read_pointer};
+        use crate::projects::test_login::{answer, site};
+        use std::process::ExitCode;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::get_refreshes_the_managed_copy_only_with_the_pointers_revision"
+        )) {
+            return;
+        }
+        let project = Uuid::now_v7();
+        let (server, _login) =
+            site(serde_json::json!([{"id": project, "code": "sample-matter"}])).await;
+        let checkout = checkout();
+        std::fs::write(
+            checkout.path().join("navigator.yaml"),
+            format!(
+                "project:\n  name: sample-matter\n  host: {}\n",
+                server.uri()
+            ),
+        )
+        .unwrap();
+        std::env::set_current_dir(checkout.path()).unwrap();
+        let door = format!("/app/api/projects/{project}/documents/revisions");
+        let replaced = Uuid::now_v7();
+        let pointer = Path::new("blobs/pleadings/motion.pdf.yaml");
+        let mut local = read_pointer(pointer).unwrap().unwrap();
+        local.current_version.version = 2;
+        local.previous_version = Some(replaced);
+        std::fs::write(pointer, local.to_yaml().unwrap()).unwrap();
+        let mut held = serde_json::to_value(&local.current_version).unwrap();
+        held["filename"] = "motion.pdf".into();
+        held["operative"] = true.into();
+        let earlier = serde_json::json!({
+            "version": 1, "asset_id": replaced, "operative": false,
+            "filename": "motion.pdf", "created_at": "2025-12-01T00:00:00Z",
+            "sha256": "b".repeat(64), "size_bytes": 5
+        });
+        let chain = serde_json::json!({"kind": "pleading", "revisions": [held, earlier]});
+        answer(&server, "GET", &door, 200, chain).await;
+        let managed = crate::document_layout::document_path(
+            Path::new(""),
+            Path::new("pleadings/motion.pdf"),
+            &local,
+        );
+        assert_ne!(get(pointer, Some(1), &managed).await, ExitCode::SUCCESS);
+        assert!(!managed.exists());
+        let downloads = || async {
+            let asked = server.received_requests().await.unwrap();
+            let door = replaced.to_string();
+            asked
+                .iter()
+                .filter(|request| request.url.path().contains(&door))
+                .count()
+        };
+        assert_eq!(downloads().await, 0);
+        // The same revision may be fetched to a path outside documents/.
+        let _ = get(pointer, Some(1), Path::new("earlier.pdf")).await;
+        assert_eq!(downloads().await, 1);
+    }
 }

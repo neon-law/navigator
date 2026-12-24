@@ -898,6 +898,11 @@ mod tests {
                 .await
                 .unwrap();
             assert!(clerk.clerk && clerk.projects.is_empty());
+            let nobody = serve(ViewerRole::Admin, None, "", db.clone(), dashboard())
+                .await
+                .unwrap();
+            assert!(nobody.projects.is_empty() && nobody.timer.is_none());
+            assert_eq!(nobody.week_minutes, 0);
             let too_long = serve(
                 ViewerRole::Admin,
                 Some(lawyer),

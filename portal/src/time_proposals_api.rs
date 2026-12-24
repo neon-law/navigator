@@ -748,6 +748,42 @@ mod tests {
                 store::test_support::restore_table(&pg, table).await;
                 assert!(matches!(lost, Err(ApiError::Db(_))));
             }
+            let away = Box::pin(async {
+                let door = || (State(state.clone()), LawyerSession(session.clone()));
+                let one = || Path((project.id, Uuid::now_v7()));
+                let listed = {
+                    let (state, lawyer) = door();
+                    let query = Query(ListQuery { status: None });
+                    list(state, lawyer, Path(project.id), query).await
+                };
+                let recorded = record("minutes", serde_json::json!(30)).await;
+                let edited = {
+                    let (state, lawyer) = door();
+                    let change = serde_json::from_value(serde_json::json!({"minutes": 12}));
+                    edit(state, lawyer, one(), Json(change.unwrap())).await
+                };
+                let approved = {
+                    let (state, lawyer) = door();
+                    let approval = serde_json::from_value(serde_json::json!({"decision": "bill"}));
+                    approve(state, lawyer, one(), Json(approval.unwrap())).await
+                };
+                let discarded = {
+                    let (state, lawyer) = door();
+                    discard(state, lawyer, one(), Json(DiscardInput::default())).await
+                };
+                let filled = {
+                    let (state, lawyer) = door();
+                    let input = BackfillInput {
+                        since: None,
+                        dry_run: true,
+                    };
+                    backfill(state, lawyer, Path(project.id), Json(input)).await
+                };
+                [listed, recorded, edited, approved, discarded, filled]
+                    .into_iter()
+                    .all(|answer| answer.unwrap().status() == StatusCode::SERVICE_UNAVAILABLE)
+            });
+            assert!(store::faulty_postgres::refused_while_unconfigured(&pg, away).await);
         })
         .await;
     }

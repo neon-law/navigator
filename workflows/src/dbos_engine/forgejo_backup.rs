@@ -560,16 +560,31 @@ async fn store_manifest(
 }
 
 async fn capture(context: &Context, selected_slot: DateTime<Utc>) -> dbos::Result<(), BackupError> {
+    capture_into(context, selected_slot, || async {
+        let (writer, reader) = git_bundle::archive_clients().await?;
+        cloud::archives_project::verify_archives_project(&reader, |key| std::env::var(key).ok())
+            .await?;
+        Ok((writer, reader))
+    })
+    .await
+}
+
+async fn capture_into<Open, Opened>(
+    context: &Context,
+    selected_slot: DateTime<Utc>,
+    open_archive: Open,
+) -> dbos::Result<(), BackupError>
+where
+    Open: FnOnce() -> Opened,
+    Opened: std::future::Future<Output = anyhow::Result<(GcsStorage, GcsStorage)>>,
+{
     let inventory = dbos::step_with("read-forgejo-backup-inventory", retries(), || async {
         inventory(context)
             .await
             .map_err(|_| dbos::Error::Application(BackupError::Inventory))
     })
     .await?;
-    let (writer, reader) = git_bundle::archive_clients()
-        .await
-        .map_err(|_| dbos::Error::Application(BackupError::Archive))?;
-    cloud::archives_project::verify_archives_project(&reader, |key| std::env::var(key).ok())
+    let (writer, reader) = open_archive()
         .await
         .map_err(|_| dbos::Error::Application(BackupError::Archive))?;
     let manifest = capture_inventory(inventory, selected_slot, &writer, &reader, |source| {

@@ -1379,6 +1379,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn public_links_preserve_manual_precedence_and_reject_unconfirmed_or_invalid_receipts() {
         test_support::with_required_postgres(async {
             let db = crate::application_store::ApplicationStore::uninitialized();
@@ -1417,6 +1418,19 @@ mod tests {
                 inserted_at: now,
                 updated_at: now,
             };
+            // Two receipts for one provider publish the newer; a tie is
+            // settled the same way every time.
+            let sibling = |id: &str, age: i64| crate::social_publications::SocialPublication {
+                id: id.into(),
+                permalink: Some(format!("https://www.facebook.com/synthetic/posts/{id}")),
+                updated_at: now - chrono::Duration::hours(age),
+                ..receipt.clone()
+            };
+            let mut bare = post.clone();
+            bare.social_links.clear();
+            let newest = |receipts: &[_]| public_social_links(&bare, receipts).remove(0).permalink;
+            assert!(newest(&[sibling("old", 2), sibling("new", 1)]).ends_with("/new"));
+            assert!(newest(&[sibling("b", 1), sibling("a", 1)]).ends_with("/a"));
             assert_eq!(
                 public_social_links(&post, std::slice::from_ref(&receipt)),
                 vec![PublicSocialLink {
@@ -2032,6 +2046,20 @@ mod tests {
                 }
                 other => panic!("expected the confirmed URL to win, got {other:?}"),
             }
+
+            // Instagram's URL names no account, so its receipt is exported
+            // only once the Post itself carries the same link.
+            let url = Some("https://www.instagram.com/p/remote-7/");
+            encode_social_link(&db, from, "instagram", "remote-7", url)
+                .await
+                .unwrap();
+            let exported = export_receipts(&db, "neon", "receipts").await.unwrap();
+            let providers: Vec<_> = exported
+                .social_links
+                .iter()
+                .map(|link| link.provider.as_str())
+                .collect();
+            assert_eq!(providers, ["facebook", "instagram"]);
         })
         .await;
     }
@@ -2463,7 +2491,16 @@ mod tests {
                 Some("https://x.com/NeonLawUSA/status/1850000000000000000")
             );
             let stored = find_by_id(&db, id).await.unwrap().unwrap();
-            assert_eq!(stored.social_links, vec![link]);
+            assert_eq!(stored.social_links, vec![link.clone()]);
+            crate::social_handles::set(&db, "neon", "facebook", "synthetic")
+                .await
+                .unwrap();
+            let url = Some("https://www.facebook.com/synthetic/posts/sample");
+            let earlier = encode_social_link(&db, id, "facebook", "sample", url)
+                .await
+                .unwrap();
+            let stored = find_by_id(&db, id).await.unwrap().unwrap();
+            assert_eq!(stored.social_links, vec![earlier, link]);
             assert!(matches!(
                 encode_social_link(&db, id, "tiktok", "1", None).await,
                 Err(PostError::UnknownSocialHandle { .. })

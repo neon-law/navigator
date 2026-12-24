@@ -160,7 +160,16 @@ impl EphemerisReferenceTable {
         if manifest.files.len() != 1 {
             return Err(ReferenceTableError::InvalidSource);
         }
-        let loaded = crate::load(store, &manifest)?;
+        Self::from_source(store, &manifest, from, to_exclusive)
+    }
+
+    fn from_source(
+        store: &dyn EphemerisStore,
+        manifest: &EphemerisManifest,
+        from: NaiveDate,
+        to_exclusive: NaiveDate,
+    ) -> Result<Self, ReferenceTableError> {
+        let loaded = crate::load(store, manifest)?;
         let mut rows = Vec::new();
         let mut date = from;
         while date < to_exclusive {
@@ -405,5 +414,54 @@ mod tests {
             ReferenceTableError::InvalidSource.to_string(),
             "eligible reference source declaration is unavailable"
         );
+    }
+
+    #[test]
+    fn each_day_lists_every_body_in_order_with_its_clock_readings() {
+        let (store, manifest) = crate::chart_provider::tests::synthetic_source();
+        let table = EphemerisReferenceTable::from_source(
+            &store,
+            &manifest,
+            "1971-12-31".parse().unwrap(),
+            "1972-01-02".parse().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(table.rows.len(), 2 * BODIES.len());
+        let (before, after) = table.rows.split_at(BODIES.len());
+        for day in [before, after] {
+            assert!(day
+                .iter()
+                .zip(BODIES)
+                .all(|(row, body)| row.position.body == body.name()));
+            let node = &day[BODIES.len() - 1].position;
+            assert!(node.source_id.is_none() && node.distance_km.is_none());
+            assert!(day[0].position.distance_km.is_some_and(|km| km > 0.0));
+        }
+        assert_eq!(before[0].reference_scale, BirthTimeScale::Ut1);
+        assert!(before[0].julian_day_utc.is_none());
+        assert_eq!(after[0].reference_scale, BirthTimeScale::Utc);
+        assert!(after[0].julian_day_utc.is_some());
+        assert!(after[0].tt_nanoseconds_since_j2000 > before[0].tt_nanoseconds_since_j2000);
+        assert_eq!(
+            table.metadata.source_manifest.files.len(),
+            manifest.files.len()
+        );
+        assert!(!table.metadata.interpolation_supported);
+        assert!(!table.metadata.delta_t_sources.is_empty());
+        assert_eq!(table.metadata.north_node, NorthNode::Mean);
+    }
+
+    #[test]
+    fn a_date_outside_the_kernel_returns_no_partial_table() {
+        let (store, manifest) = crate::chart_provider::tests::synthetic_source();
+        assert!(matches!(
+            EphemerisReferenceTable::from_source(
+                &store,
+                &manifest,
+                "1700-01-01".parse().unwrap(),
+                "1700-01-02".parse().unwrap(),
+            ),
+            Err(ReferenceTableError::Calculation(_))
+        ));
     }
 }

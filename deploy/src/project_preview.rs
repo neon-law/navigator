@@ -1836,4 +1836,16 @@ mod tests {
         let draft = super::local_page_draft(dir.path(), None).await;
         assert!(matches!(draft, webapp::sections::PageDraft::Missing));
     }
+
+    /// A tree the preview cannot read is a finding on the page, not an empty
+    /// clean report.
+    #[test]
+    fn an_unreadable_tree_is_reported_as_a_finding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let findings = super::offline_findings(&dir.path().join("absent"));
+        let unreadable = findings.iter().find(|finding| finding.code == "F001");
+        assert!(unreadable.is_some_and(|finding| {
+            !finding.warning && finding.message.contains("could not read the tree")
+        }));
+    }
 }

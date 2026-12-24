@@ -89,6 +89,16 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
 /// Delegate before the installed release reads or fixes Project content. A
 /// matching release (or a repository without a pin) keeps the normal gate.
 async fn run(root: &Path, running_release: &str, arguments: &[&str]) -> Result<Option<ExitCode>> {
+    let base = project_scaffold::RELEASE_DOWNLOAD_BASE;
+    run_from(base, root, running_release, arguments).await
+}
+
+async fn run_from(
+    release_base: &str,
+    root: &Path,
+    running_release: &str,
+    arguments: &[&str],
+) -> Result<Option<ExitCode>> {
     let manifest = root.join(super::manifest::FILE);
     let contents = match std::fs::read_to_string(&manifest) {
         Ok(contents) => contents,
@@ -140,7 +150,7 @@ async fn run(root: &Path, running_release: &str, arguments: &[&str]) -> Result<O
         .join("navigator");
     if !binary.exists() {
         eprintln!("navigator: downloading gate release {pin}");
-        download(&pin, platform, &binary).await?;
+        download(release_base, &pin, platform, &binary).await?;
     }
     verify_version(&binary, &pin).await?;
     let status = tokio::process::Command::new(&binary)
@@ -190,19 +200,12 @@ async fn verify_version(binary: &Path, pin: &str) -> Result<()> {
     Ok(())
 }
 
-async fn download(pin: &str, platform: &str, destination: &Path) -> Result<()> {
+async fn download(release_base: &str, pin: &str, platform: &str, destination: &Path) -> Result<()> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .user_agent("navigator-cli")
         .build()?;
-    download_from(
-        &client,
-        project_scaffold::RELEASE_DOWNLOAD_BASE,
-        pin,
-        platform,
-        destination,
-    )
-    .await
+    download_from(&client, release_base, pin, platform, destination).await
 }
 
 async fn download_from(
@@ -466,32 +469,38 @@ mod tests {
         assert!(!destination.exists());
     }
 
-    #[tokio::test]
-    async fn a_verified_download_is_published_as_an_executable() {
+    /// Serve `script` as the published release `version`, with its checksum.
+    async fn published(version: &str, platform: &str, script: &[u8]) -> wiremock::MockServer {
         use wiremock::{matchers::path, Mock, ResponseTemplate};
         let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut archive = tar::Builder::new(encoder);
-        let script = b"#!/bin/sh\nprintf 'navigator 26.10.24\\n'\n";
         let mut header = tar::Header::new_gnu();
         header.set_size(script.len() as u64);
         header.set_mode(0o755);
         header.set_cksum();
         archive
-            .append_data(&mut header, "navigator", script.as_slice())
+            .append_data(&mut header, "navigator", script)
             .unwrap();
         let bytes = archive.into_inner().unwrap().finish().unwrap();
         let server = wiremock::MockServer::start().await;
-        let asset = "navigator-26.10.24-macos.tar.gz";
-        Mock::given(path(format!("/26.10.24/{asset}.sha256")))
+        let asset = format!("navigator-{version}-{platform}.tar.gz");
+        Mock::given(path(format!("/{version}/{asset}.sha256")))
             .respond_with(
                 ResponseTemplate::new(200).set_body_string(format!("{}  {asset}", sha256(&bytes))),
             )
             .mount(&server)
             .await;
-        Mock::given(path(format!("/26.10.24/{asset}")))
+        Mock::given(path(format!("/{version}/{asset}")))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
             .mount(&server)
             .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_verified_download_is_published_as_an_executable() {
+        let script = b"#!/bin/sh\nprintf 'navigator 26.10.24\\n'\n";
+        let server = published("26.10.24", "macos", script).await;
         let temporary = tempfile::tempdir().unwrap();
         let destination = temporary.path().join("releases/navigator");
         download_from(
@@ -505,6 +514,21 @@ mod tests {
         .unwrap();
         verify_version(&destination, "26.10.24").await.unwrap();
         assert_eq!(std::fs::read(&destination).unwrap(), script);
+        // Another process that published first keeps its copy.
+        std::fs::write(&destination, "published first").unwrap();
+        let again = |to: PathBuf| {
+            let base = server.uri();
+            async move { download(&base, "26.10.24", "macos", &to).await }
+        };
+        again(destination.clone()).await.unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"published first");
+        // A name the cache cannot hold is reported.
+        let too_long = temporary.path().join("n".repeat(300));
+        let error = again(too_long).await.unwrap_err();
+        assert!(error.to_string().contains("publish the pinned gate"));
+        assert!(verify_version(&temporary.path().join("absent"), "26.10.24")
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -554,6 +578,17 @@ mod tests {
         );
         let outcome = run(project.path(), "26.10.24", &["--ci"]).await.unwrap();
         assert_eq!(outcome, Some(ExitCode::from(7)));
+
+        // With nothing cached, the pinned release is downloaded and kept.
+        std::fs::remove_file(&binary).unwrap();
+        let script =
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo navigator 26.10.23 && exit 0\nexit 5\n";
+        let server = published("26.10.23", platform, script.as_bytes()).await;
+        let outcome = run_from(&server.uri(), project.path(), "26.10.24", &[])
+            .await
+            .unwrap();
+        assert_eq!(outcome, Some(ExitCode::from(5)));
+        assert!(binary.is_file());
 
         std::env::set_var(DELEGATED_RELEASE, "26.10.24");
         let error = run(project.path(), "26.10.24", &[]).await.unwrap_err();

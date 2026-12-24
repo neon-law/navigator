@@ -145,4 +145,64 @@ mod tests {
         })
         .await;
     }
+
+    /// Contact books in which one member's book refuses to open.
+    struct OneClosedBook(FakeContactBooks);
+
+    #[async_trait::async_trait]
+    impl cloud::contacts::ContactBooks for OneClosedBook {
+        async fn book(
+            &self,
+            member_email: &str,
+        ) -> Result<Arc<dyn cloud::contacts::ContactBook>, cloud::contacts::ContactsError> {
+            if member_email.starts_with("closed") {
+                return Err(cloud::contacts::ContactsError::Authentication);
+            }
+            self.0.book(member_email).await
+        }
+    }
+
+    /// One member's failure fails the run for a retry, after every other
+    /// member's book is already current.
+    #[tokio::test]
+    async fn one_closed_book_fails_the_run_without_stopping_the_other_members() {
+        store::test_support::with_postgres(async {
+            use store::persons::{self, NewPerson, Role};
+            use store::projects::{designate_dri, DriSide};
+            let pg = PostgresDb::application().await.unwrap();
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "contacts").await;
+            let project = store::test_support::seed_project_on_firm(&db, Some(firm), "Contacts")
+                .await
+                .id;
+            for (email, role, side) in [
+                ("closed@example.test", Role::Lawyer, DriSide::Lawyer),
+                ("open@example.test", Role::Lawyer, DriSide::Lawyer),
+                ("client@example.test", Role::Client, DriSide::Client),
+            ] {
+                let person = persons::create(&db, &NewPerson::with_role("Sample", email, role))
+                    .await
+                    .unwrap();
+                designate_dri(&db, project, person.id, side).await.unwrap();
+            }
+            let books = FakeContactBooks::default();
+            let closed = Context {
+                pg: pg.clone(),
+                books: Arc::new(OneClosedBook(books.clone())),
+            };
+            assert!(reconcile(&closed).await.is_err());
+            let current = books.contacts("open@example.test").len();
+            assert!(current > 0);
+
+            let working = Context {
+                pg,
+                books: Arc::new(books.clone()),
+            };
+            let report = reconcile(&working).await.unwrap();
+            assert_eq!(report.members, 2);
+            assert_eq!(report.created, current);
+            assert_eq!(books.contacts("closed@example.test").len(), current);
+        })
+        .await;
+    }
 }

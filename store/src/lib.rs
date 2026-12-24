@@ -258,6 +258,8 @@ pub mod workspace_credit;
 pub mod workspace_search;
 
 #[cfg(feature = "test-support")]
+pub mod faulty_postgres;
+#[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod verifications;
 pub mod wal_archive;

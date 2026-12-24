@@ -255,6 +255,20 @@ mod tests {
         assert!(points[1][1].abs() < 1e-14);
     }
 
+    #[test]
+    fn unprojectable_points_and_edges_are_refused_and_empty_lines_draw_nothing() {
+        assert!(project([0.0, f64::NAN]).is_err());
+        for segment in [
+            vec![[0.0, 0.0]],
+            vec![[0.0, 0.0], [0.0, f64::NAN]],
+            vec![[-170.0, 0.0], [170.0, 0.0]],
+        ] {
+            assert!(project_segments(&[segment]).is_err());
+        }
+        let polar = project_segments(&[vec![[0.0, 88.0], [10.0, 89.0]]]).unwrap();
+        assert!(polar.is_empty());
+    }
+
     fn inverse(point: [f64; 2]) -> [f64; 2] {
         [
             point[0] * 360.0 - 180.0,

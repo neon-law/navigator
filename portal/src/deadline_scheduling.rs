@@ -1,6 +1,7 @@
 //! Read the responsible attorney's free hours and project a Deadline work plan.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -236,6 +237,22 @@ async fn project_schedule_inputs(
     })
 }
 
+type BookingWriter = futures::future::BoxFuture<'static, PlanResult<Arc<dyn CalendarService>>>;
+
+/// The attorney's own Google Calendar, once `target` is proven private to them.
+fn google_booking(attorney: String, target: String) -> BookingWriter {
+    Box::pin(async move {
+        let writer = cloud::calendar::GoogleCalendar::for_owner(&attorney)
+            .await
+            .map_err(|e| e.to_string())?;
+        writer
+            .verify_booking_calendar(&target)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Arc::new(writer) as Arc<dyn CalendarService>)
+    })
+}
+
 /// Reconcile the private booking calendar against a complete availability read.
 pub(crate) async fn sync(
     db: &ApplicationStore,
@@ -243,6 +260,17 @@ pub(crate) async fn sync(
     person: Uuid,
     zone: Tz,
     base_url: Option<&str>,
+) -> PlanResult<Plan> {
+    sync_through(db, providers, person, zone, base_url, google_booking).await
+}
+
+async fn sync_through(
+    db: &ApplicationStore,
+    providers: &dyn IntegrationProviders,
+    person: Uuid,
+    zone: Tz,
+    base_url: Option<&str>,
+    booking: fn(String, String) -> BookingWriter,
 ) -> PlanResult<Plan> {
     let _guard = crate::integrations_api::calendar_lock(person)
         .await
@@ -262,14 +290,8 @@ pub(crate) async fn sync(
         .map_err(|e| e.to_string())?
         .filter(|person| person.email_confirmed)
         .ok_or_else(|| "the attorney's mailbox is unverified".to_string())?;
-    let writer = cloud::calendar::GoogleCalendar::for_owner(&attorney.email)
-        .await
-        .map_err(|e| e.to_string())?;
-    writer
-        .verify_booking_calendar(&target)
-        .await
-        .map_err(|e| e.to_string())?;
-    reconcile_work_blocks(&writer, &target, &plan, base_url).await?;
+    let writer = booking(attorney.email, target.clone()).await?;
+    reconcile_work_blocks(writer.as_ref(), &target, &plan, base_url).await?;
     plan.booked = true;
     Ok(plan)
 }
@@ -483,8 +505,6 @@ async fn check_appearance_by(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use crate::api::ApiError;
     use chrono::FixedOffset;
@@ -821,6 +841,53 @@ mod tests {
             .await
             .unwrap();
             assert!(!synced.booked);
+
+            // Every failed read stops the plan instead of planning around it.
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let providers = providers.clone();
+                Box::pin(async move {
+                    sync(&db, &providers, attorney.id, zone(), None)
+                        .await
+                        .is_err()
+                })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+
+            // The first calendar the fake creates, as if already registered.
+            sqlx::query("INSERT INTO person_calendar (person_id,calendar_id,kind) VALUES ($1,'c_1@group.calendar.test','booking')")
+                .bind(attorney.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let shared = sync_through(&db, &providers, attorney.id, zone(), None, |_, _| {
+                Box::pin(async { Err("the booking calendar is shared".to_string()) })
+            })
+            .await;
+            assert_eq!(shared.err().unwrap(), "the booking calendar is shared");
+            let missing = sync_through(&db, &providers, attorney.id, zone(), None, |_, _| {
+                Box::pin(async {
+                    Ok(Arc::new(cloud::FakeCalendar::default()) as Arc<dyn CalendarService>)
+                })
+            })
+            .await;
+            assert!(missing.is_err());
+            let booked = sync_through(&db, &providers, attorney.id, zone(), None, |owner, id| {
+                Box::pin(async move {
+                    assert_eq!(owner, "responsible@calendar.test");
+                    let calendar = cloud::FakeCalendar::default();
+                    let own = calendar.create_calendar("Synthetic focus", "UTC").await;
+                    assert_eq!(own.unwrap().id, id);
+                    Ok(Arc::new(calendar) as Arc<dyn CalendarService>)
+                })
+            })
+            .await
+            .unwrap();
+            assert!(booked.booked);
+            sqlx::query("DELETE FROM person_calendar WHERE kind='booking'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
 
             if std::env::var("NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT")
                 .ok()

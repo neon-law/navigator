@@ -75,7 +75,11 @@ pub async fn archive_storage() -> Result<crate::GcsStorage> {
     let config = bundle_bucket()?;
     let path = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS")
         .context("configure the dedicated Git archive verifier credential")?;
-    let reader = crate::GcsStorage::archive_from_credentials(config, Path::new(&path)).await?;
+    verified_reader(crate::GcsStorage::archive_from_credentials(config, Path::new(&path)).await?)
+        .await
+}
+
+async fn verified_reader(reader: crate::GcsStorage) -> Result<crate::GcsStorage> {
     verify_object_permissions(&reader.archive_object_permissions().await?, false)?;
     Ok(reader)
 }
@@ -91,14 +95,19 @@ fn bundle_bucket() -> Result<String> {
 }
 
 pub async fn archive_clients() -> Result<(crate::GcsStorage, crate::GcsStorage)> {
-    use crate::StorageService as _;
     let bucket = bundle_bucket()?;
     // Never the pod's own Workload Identity: that principal is not the
     // create-only uploader the bucket grants.
     let path = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVE_UPLOADER_CREDENTIALS")
         .context("configure the dedicated Git archive uploader credential")?;
     let writer = crate::GcsStorage::archive_from_credentials(bucket, Path::new(&path)).await?;
-    let reader = archive_storage().await?;
+    verified_clients(writer, archive_storage().await?).await
+}
+
+async fn verified_clients(
+    writer: crate::GcsStorage,
+    reader: crate::GcsStorage,
+) -> Result<(crate::GcsStorage, crate::GcsStorage)> {
     verify_object_permissions(&writer.archive_object_permissions().await?, true)?;
     ensure!(
         reader.retention_locked().await?,
@@ -594,5 +603,104 @@ mod tests {
         let incomplete = b"refs/heads/main aaaa\nrefs/tags/v1 cccc\n";
         assert!(check_advertised_refs(remote, incomplete, head).is_err());
         assert!(check_advertised_refs(remote, complete, b"refs/heads/another\n").is_err());
+    }
+
+    /// A loopback bucket named for its caller's role, holding `permissions`.
+    async fn bucket(
+        server: &wiremock::MockServer,
+        name: &str,
+        permissions: &[&str],
+        locked: bool,
+    ) -> crate::GcsStorage {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        Mock::given(method("GET"))
+            .and(path(format!("/storage/v1/b/{name}/iam/testPermissions")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"kind": "storage#testIamPermissionsResponse", "permissions": permissions}),
+            ))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/storage/v1/b/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": name,
+                "name": name,
+                "projectNumber": "1",
+                "metageneration": "1",
+                "location": "US",
+                "locationType": "multi-region",
+                "storageClass": "STANDARD",
+                "etag": "CAE=",
+                "requesterPays": false,
+                "retentionPolicy": {"retentionPeriod": "1", "isLocked": locked}
+            })))
+            .mount(server)
+            .await;
+        crate::GcsStorage::new_from_config(crate::GcsStorageConfig {
+            bucket: name.into(),
+            endpoint: Some(server.uri()),
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn archive_clients_need_least_privilege_and_a_locked_bucket() {
+        const CREATE: &[&str] = &["storage.objects.create"];
+        const READ: &[&str] = &["storage.objects.get", "storage.objects.list"];
+        let server = wiremock::MockServer::start().await;
+        let uploader = bucket(&server, "uploader", CREATE, true).await;
+        let verifier = bucket(&server, "verifier", READ, true).await;
+        let unlocked = bucket(&server, "unlocked", READ, false).await;
+        assert!(verified_reader(verifier.clone()).await.is_ok());
+        assert!(verified_reader(uploader.clone()).await.is_err());
+        let accepted = verified_clients(uploader.clone(), verifier.clone()).await;
+        assert!(accepted.is_ok());
+        assert!(verified_clients(verifier.clone(), verifier.clone())
+            .await
+            .is_err());
+        let refusal = verified_clients(uploader, unlocked).await.err().unwrap();
+        assert!(refusal.to_string().contains("locked retention"));
+        assert!(read_prepared_upload(&verifier, "assets/test", None)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn archive_storage_refuses_ambient_configuration() {
+        const BUCKET: &str = "NAVIGATOR_FORGEJO_ARCHIVES_BUCKET";
+        const VERIFIER: &str = "NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS";
+        const UPLOADER: &str = "NAVIGATOR_FORGEJO_ARCHIVE_UPLOADER_CREDENTIALS";
+        let refusal = |result: Result<()>| result.err().unwrap().to_string();
+        std::env::remove_var(BUCKET);
+        assert!(refusal(archive_storage().await.map(drop)).contains("private Git archive bucket"));
+        std::env::set_var(BUCKET, "example-archive");
+        std::env::set_var("NAVIGATOR_STORAGE_ENDPOINT", "http://127.0.0.1:1");
+        assert!(refusal(archive_storage().await.map(drop)).contains("real storage endpoint"));
+        std::env::remove_var("NAVIGATOR_STORAGE_ENDPOINT");
+        std::env::remove_var(VERIFIER);
+        std::env::remove_var(UPLOADER);
+        assert!(refusal(archive_storage().await.map(drop)).contains("archive verifier credential"));
+        assert!(refusal(archive_clients().await.map(drop)).contains("archive uploader credential"));
+        // A named credential file that is absent never falls back to the ambient identity.
+        for name in [VERIFIER, UPLOADER] {
+            std::env::set_var(name, "/nonexistent/credentials.json");
+        }
+        assert!(archive_storage().await.is_err());
+        assert!(archive_clients().await.is_err());
+        for name in [BUCKET, VERIFIER, UPLOADER] {
+            std::env::remove_var(name);
+        }
+    }
+
+    #[test]
+    fn a_corrupt_bundle_or_a_plain_repository_is_not_a_backup() {
+        let scratch = tempfile::tempdir().unwrap();
+        assert!(verify_bundle_bytes(b"not a bundle", scratch.path(), b"", b"").is_err());
+        let absent = scratch.path().join("absent");
+        assert!(prepared_bundle(&absent, scratch.path()).is_err());
+        assert!(!scratch.path().join("prepared.bundle").exists());
     }
 }

@@ -238,6 +238,20 @@ mod tests {
         assert_eq!(clean.body, "Example Attorney\nConfidential notice.");
     }
 
+    #[tokio::test]
+    async fn an_unknown_person_has_no_signature_to_save_or_read() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = PostgresDb::application().await.unwrap();
+            let stranger = Uuid::now_v7();
+            let input = fields("Example Attorney");
+            let saved = save_for_actor(&db, &pg, stranger, stranger, &input).await;
+            assert!(matches!(saved, Err(MailSignatureError::NotFound)));
+            assert!(for_person(&db, &pg, stranger).await.unwrap().is_none());
+        })
+        .await;
+    }
+
     #[test]
     fn a_blank_signature_is_refused() {
         for body in ["", "   ", "\n"] {

@@ -383,6 +383,18 @@ mod tests {
                     Err(ToolError::NotFound(m)) if m == "readable document text"
                 ));
             }
+            // The same document named under another Project is not found.
+            assert!(matches!(
+                read(
+                    &state,
+                    who(&m),
+                    m.firm,
+                    None,
+                    &json!({"project_id":Uuid::new_v4(),"document_id":words.asset_id}),
+                )
+                .await,
+                Err(ToolError::NotFound(m)) if m == "visible document"
+            ));
             memory.remove(&words.storage_key);
             assert!(matches!(
                 read_one(&state, words.asset_id).await,

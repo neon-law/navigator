@@ -4412,6 +4412,50 @@ mod tests {
         assert!(!plans[0].pointer_changed);
     }
 
+    /// The live row's own notarization and service records win over the local
+    /// pointer's, and a row with no kind stays unclassified.
+    #[test]
+    fn live_notarization_service_and_kind_fill_the_synced_pointer() {
+        let root = tempfile::tempdir().unwrap();
+        let mut live = live_signed_letter(Uuid::now_v7());
+        live.kind = None;
+        live.notarization = vec![store::documents::Notarization {
+            method: store::documents::NotarizationMethod::RemoteOnline,
+            acknowledged_on: chrono::NaiveDate::from_ymd_opt(2026, 9, 4).unwrap(),
+            state: "NV".into(),
+            county: "Clark".into(),
+            commission_expires: chrono::NaiveDate::from_ymd_opt(2029, 1, 31).unwrap(),
+        }];
+        let served = |recipient: &str, on: &str| -> model::project_service::ServiceRecord {
+            serde_json::from_value(serde_json::json!({
+                "recipient": recipient, "method": "mail", "served_on": on,
+                "address": "100 Example Way", "declarant": "Sample Declarant"
+            }))
+            .unwrap()
+        };
+        let service = super::LiveService::from([(
+            live.id,
+            vec![
+                served("Second Recipient", "2026-10-02"),
+                served("First Recipient", "2026-10-01"),
+            ],
+        )]);
+        let notarization = live.notarization.clone();
+        let plans = super::project_sync_plans_scoped(
+            root.path(),
+            vec![live],
+            &RemovedPointers::default(),
+            &super::DocumentScope(None),
+            &service,
+        )
+        .unwrap();
+        let pointer = &plans[0].pointer;
+        assert_eq!(pointer.kind, "unclassified");
+        assert_eq!(pointer.notarization, notarization);
+        let recipients: Vec<_> = pointer.service.iter().map(|s| &s.recipient).collect();
+        assert_eq!(recipients, ["First Recipient", "Second Recipient"]);
+    }
+
     /// A pointer's `folder:` key is the lawyer's stated intent, and sync
     /// moves the live row to agree (LAW-241). These tests pin the
     /// reconciliation decisions from committed pointer + live row pairs.
@@ -5666,6 +5710,76 @@ mod tests {
         );
         plan.live_folder = Some("Licenses and Renewals".into());
         assert_eq!(super::live_folder_note(&plan), "Licenses and Renewals");
+    }
+
+    /// An opted-in checkout takes a record from each live Docket Entry; a dry
+    /// run writes nothing.
+    #[tokio::test]
+    async fn live_docket_entries_become_timeline_records() {
+        let server = wiremock::MockServer::start().await;
+        let project = Uuid::now_v7();
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project}/docket"),
+            200,
+            serde_json::json!({"entries": [{
+                "id": Uuid::now_v7(), "entry_number": "4", "kind": "hearing",
+                "title": "Notice of Hearing", "party": "Court",
+                "filed_or_served_on": "2026-03-05",
+                "scheduled_on": "2026-04-01T16:00:00Z",
+                "supersedes": null, "document_asset_id": null
+            }]}),
+        )
+        .await;
+        let client = crate::remote::DocumentClient::for_check_tests(server.uri(), project);
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("documents/Case Timeline");
+        std::fs::create_dir_all(&folder).unwrap();
+        let records = || std::fs::read_dir(&folder).unwrap().count();
+        for (dry_run, expected) in [(true, 0), (false, 1)] {
+            super::sync_case_timeline(root.path(), &client, "sample", dry_run, false)
+                .await
+                .unwrap();
+            assert_eq!(records(), expected);
+        }
+    }
+
+    /// A live receipt carries its own details and checkout placement into the
+    /// pointer, and one that breaks the receipt rules is refused.
+    #[test]
+    fn live_receipt_metadata_is_checked_and_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = |amount: i64| {
+            let mut live = live_signed_letter(Uuid::now_v7());
+            live.kind = Some("receipt".into());
+            live.slug = Some("fees.pdf".into());
+            live.filename = live.slug.clone();
+            live.metadata = Some(serde_json::json!({"receipt": {
+                "amount_cents": amount, "currency": "USD",
+                "payee": "Sample Court", "category": "court_filing_fee"
+            }}));
+            project_sync_plans(root.path(), vec![live], &RemovedPointers::default())
+        };
+        let plans = plan(1250).unwrap();
+        let receipt = plans[0].pointer.receipt.as_ref().unwrap();
+        assert_eq!(receipt.amount_cents, 1250);
+        assert!(plan(0).is_err());
+    }
+
+    #[test]
+    fn a_numbered_invoice_capture_is_a_new_document() {
+        let root = tempfile::tempdir().unwrap();
+        write_under(root.path(), "documents/invoices/INV-1.pdf", "synthetic");
+        let local = super::local_only_documents(
+            root.path(),
+            &[],
+            &RemovedPointers::default(),
+            &super::DocumentScope(None),
+        )
+        .unwrap();
+        assert!(local.notices.is_empty());
+        assert_eq!(local.new_files.len(), 1);
     }
 }
 

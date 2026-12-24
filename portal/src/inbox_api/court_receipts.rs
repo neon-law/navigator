@@ -356,6 +356,17 @@ mod tests {
         assert_eq!(steps[2].step, TriageStep::JevScoped);
         assert_eq!(steps[2].jurisdiction, Some(CLARK.jurisdiction));
         assert_eq!(steps[2].reason, Some(LeftReason::JevGateClosed));
+
+        // With no jurisdiction to narrow by, every matter is a candidate.
+        decision.choices = None;
+        decision.case_lookup = false;
+        let steps = decision.steps(&left, false, true);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[1].step, TriageStep::JevFull);
+        // A calendar message ends at the rule that recognized its sender.
+        let steps = decision.steps(&left, true, true);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].step, TriageStep::SenderRule);
     }
 
     #[test]
@@ -418,6 +429,7 @@ mod tests {
             receipt_kind("Received E-filing 01/01/2000 (ID: 123)"),
             ReceiptKind::Received
         );
+        assert_eq!(receipt_kind("Office closure"), ReceiptKind::Unknown);
         assert_eq!(receipt_kind("Conformed Copy"), ReceiptKind::Conformed);
         assert_eq!(receipt_kind("E-filing rejected"), ReceiptKind::Rejected);
         assert_eq!(

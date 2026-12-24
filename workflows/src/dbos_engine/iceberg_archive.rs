@@ -459,4 +459,152 @@ mod tests {
         assert_eq!(slot(at(13, 17, 55)), at(13, 17, 55));
         assert_eq!(slot(at(13, 23, 59)), at(13, 17, 55));
     }
+
+    async fn context(slack: Arc<dyn SlackBot>) -> Context {
+        Context::new(
+            PostgresDb::application().await.unwrap(),
+            "staging",
+            "26.12.13".into(),
+            slack,
+            "synthetic-ops".into(),
+        )
+    }
+
+    /// Verify one scheduled generation and return its id.
+    async fn verified_generation(postgres: &PostgresDb, cutoff: DateTime<Utc>) -> Uuid {
+        archive_receipts::request_scheduled(postgres, "staging", "26.12.13", slot(cutoff))
+            .await
+            .unwrap();
+        let claim = archive_receipts::claim_next(postgres, cutoff)
+            .await
+            .unwrap()
+            .unwrap();
+        let generation = Uuid::now_v7();
+        archive_receipts::record_verified(
+            postgres,
+            claim.id,
+            &VerifiedFacts {
+                generation_id: generation,
+                inventory_sha256: "0".repeat(64),
+                navigator_cutoff_at: cutoff,
+                forgejo_cutoff_at: cutoff,
+                verified_at: cutoff,
+                objects: 3,
+                tables: 2,
+                rows: 1,
+                verification_scope: archive_receipts::VerificationScope::Offsite,
+            },
+            cutoff,
+        )
+        .await
+        .unwrap();
+        generation
+    }
+
+    /// A notice Slack does not acknowledge stays queued for the next run.
+    #[tokio::test]
+    async fn a_verified_generation_stays_queued_until_slack_acknowledges_it() {
+        store::test_support::with_postgres(async {
+            let cutoff = Utc.with_ymd_and_hms(2026, 12, 13, 6, 0, 0).unwrap();
+            let refused = context(Arc::new(crate::dbos_engine::tests::unreachable_slack())).await;
+            let generation = verified_generation(&refused.postgres, cutoff).await;
+            assert!(matches!(
+                deliver(&refused, generation).await,
+                Err(dbos::Error::Application(ArchiveError::Slack))
+            ));
+            let queued =
+                archive_receipts::slack_delivery_receipt(&refused.postgres, "staging", generation)
+                    .await
+                    .unwrap();
+            assert!(queued.is_some());
+
+            // A generation nobody verified has nothing to announce.
+            deliver(&refused, Uuid::now_v7()).await.unwrap();
+            refused.postgres.pool().close().await;
+            assert!(matches!(
+                deliver(&refused, generation).await,
+                Err(dbos::Error::Application(ArchiveError::Store))
+            ));
+        })
+        .await;
+    }
+
+    /// A fresh archive is quiet; a stale one fails the check until Slack
+    /// acknowledges the alert.
+    #[tokio::test]
+    async fn freshness_is_quiet_after_a_recent_generation_and_alerts_after_a_gap() {
+        store::test_support::with_postgres(async {
+            let cutoff = Utc.with_ymd_and_hms(2026, 12, 13, 6, 0, 0).unwrap();
+            let refused = context(Arc::new(crate::dbos_engine::tests::unreachable_slack())).await;
+            verified_generation(&refused.postgres, cutoff).await;
+            check_freshness(&refused, cutoff + chrono::TimeDelta::hours(1))
+                .await
+                .unwrap();
+            assert!(matches!(
+                check_freshness(&refused, cutoff + chrono::TimeDelta::hours(14)).await,
+                Err(dbos::Error::Application(ArchiveError::StaleAlert))
+            ));
+        })
+        .await;
+    }
+
+    /// With no executor and no database, one pass admits nothing and still
+    /// stops with its token.
+    #[tokio::test]
+    async fn a_schedule_that_can_admit_nothing_still_stops() {
+        store::test_support::with_postgres(async {
+            let bot = crate::CapturingSlackBot::new();
+            let context = context(Arc::new(bot.clone())).await;
+            context.postgres.pool().close().await;
+            let runtime = DBOS::new(super::super::config(
+                "postgres://example.invalid/navigator",
+                "iceberg-schedule-test",
+            ));
+            let stop = CancellationToken::new();
+            stop.cancel();
+            let running = register(&runtime, context).unwrap()(stop);
+            tokio::time::timeout(Duration::from_secs(30), running)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(bot.posted_messages().is_empty());
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_notice_names_what_asked_for_the_capture() {
+        let at = Utc.with_ymd_and_hms(2026, 12, 13, 6, 0, 0).unwrap();
+        let facts = VerifiedFacts {
+            generation_id: Uuid::from_u128(7),
+            inventory_sha256: "0".repeat(64),
+            navigator_cutoff_at: at,
+            forgejo_cutoff_at: at,
+            verified_at: at,
+            objects: 3,
+            tables: 2,
+            rows: 1,
+            verification_scope: archive_receipts::VerificationScope::Offsite,
+        };
+        for (phase, trigger) in [
+            (Phase::Pre, "| pre-rollout |"),
+            (Phase::Post, "| post-rollout |"),
+            (Phase::Scheduled, "| scheduled |"),
+        ] {
+            let receipt = ArchiveReceipt {
+                environment: "staging".into(),
+                release: "26.12.13".into(),
+                rollout_id: "sample-rollout".into(),
+                phase,
+                attempt: 1,
+                state: archive_receipts::State::Verified,
+                requested_at: at,
+                verified: None,
+                failure: None,
+            };
+            let text = message(&receipt, &facts);
+            assert!(text.contains(trigger));
+            assert!(text.contains("2 tables, 1 rows, 3 objects"));
+        }
+    }
 }

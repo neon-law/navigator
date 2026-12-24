@@ -212,6 +212,19 @@ mod tests {
             },
         };
         assert_eq!(add(args(None)).await.unwrap().id, id);
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "subject": "person", "subject_id": entity, "project_id": project
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": id})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let person = Add {
+            entity: None,
+            ..args(Some(entity))
+        };
+        assert_eq!(add(person).await.unwrap().id, id);
         let both = add(args(Some(id))).await.err().unwrap().to_string();
         assert!(both.contains("exactly one of"), "{both}");
     }

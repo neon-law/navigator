@@ -165,6 +165,17 @@ mod cache {
             assert!(cache.begin_refresh(expired + FAILURE_BACKOFF, PRESENTATION_MAX_AGE));
         }
 
+        #[tokio::test]
+        async fn a_just_recorded_count_answers_every_reader_without_a_refresh() {
+            settle(41);
+            assert_eq!(crate::source_repository::stars().await, Some(41));
+            assert_eq!(
+                crate::source_repository::presentation_stars().await,
+                Some(41)
+            );
+            assert_eq!(crate::source_repository::known_stars(), Some(41));
+        }
+
         #[test]
         fn refresh_retains_known_counts_and_backs_off_after_failure() {
             let now = Instant::now();

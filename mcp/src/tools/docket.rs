@@ -216,6 +216,13 @@ mod tests {
                 .await
                 .unwrap();
             entry["filed_or_served_on"] = json!("2026-01-15");
+            // An unreadable document is not reported as a missing one.
+            store::test_support::hide_table(&m.pg, "asset").await;
+            assert!(matches!(
+                record(&m.db, who, m.firm, &entry).await,
+                Err(ToolError::Database(_))
+            ));
+            store::test_support::restore_table(&m.pg, "asset").await;
             store::test_support::refuse_writes(&m.pg, "case_docket_entry").await;
             assert!(matches!(
                 record(&m.db, who, m.firm, &entry).await,

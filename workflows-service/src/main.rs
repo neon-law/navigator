@@ -29,3 +29,20 @@ async fn shutdown_signal() -> anyhow::Result<()> {
         tokio::signal::ctrl_c().await.context("waiting for Ctrl-C")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// A rolling update sends SIGTERM, which is an orderly stop.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_termination_signal_is_an_orderly_stop() {
+        let (stopped, sent) = tokio::join!(super::shutdown_signal(), async {
+            tokio::process::Command::new("kill")
+                .args(["-TERM", &std::process::id().to_string()])
+                .status()
+                .await
+        });
+        assert!(sent.unwrap().success());
+        stopped.unwrap();
+    }
+}

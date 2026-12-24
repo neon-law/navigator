@@ -223,41 +223,43 @@ pub(crate) fn check_host<R: CommandRunner>(
         };
     }
     let status = parse_status_code(&outcome.stdout);
-    if key.is_live() {
-        if status == Some(200) && declares_brand(&outcome.stdout, expected_site_name) {
-            return HostReport {
-                key,
-                name: host,
-                verdict: Verdict::Ready,
-                detail: format!("200, og:site_name={expected_site_name:?}"),
-            };
-        }
+    if !key.is_live() {
+        return held_out(key, host, status);
+    }
+    if status == Some(200) && declares_brand(&outcome.stdout, expected_site_name) {
         return HostReport {
             key,
             name: host,
-            verdict: Verdict::WrongBrandContent,
-            detail: format!("expected 200 branded {expected_site_name:?}, got status {status:?}"),
+            verdict: Verdict::Ready,
+            detail: format!("200, og:site_name={expected_site_name:?}"),
         };
     }
-    match status {
-        Some(404) => HostReport {
-            key,
-            name: host,
-            verdict: Verdict::Ready,
-            detail: "404 (held out, as expected)".to_string(),
-        },
-        Some(200) => HostReport {
-            key,
-            name: host,
-            verdict: Verdict::UnexpectedlyLive,
-            detail: "held-out brand served 200 — host-admission regression".to_string(),
-        },
-        _ => HostReport {
-            key,
-            name: host,
-            verdict: Verdict::UnexpectedStatus,
-            detail: format!("expected 404 (held out), got {status:?}"),
-        },
+    HostReport {
+        key,
+        name: host,
+        verdict: Verdict::WrongBrandContent,
+        detail: format!("expected 200 branded {expected_site_name:?}, got status {status:?}"),
+    }
+}
+
+/// A brand registered ahead of its launch must answer 404 on its host.
+fn held_out(key: BrandKey, host: &'static str, status: Option<u16>) -> HostReport {
+    let (verdict, detail) = match status {
+        Some(404) => (Verdict::Ready, "404 (held out, as expected)".to_string()),
+        Some(200) => (
+            Verdict::UnexpectedlyLive,
+            "held-out brand served 200 — host-admission regression".to_string(),
+        ),
+        _ => (
+            Verdict::UnexpectedStatus,
+            format!("expected 404 (held out), got {status:?}"),
+        ),
+    };
+    HostReport {
+        key,
+        name: host,
+        verdict,
+        detail,
     }
 }
 
@@ -268,17 +270,9 @@ pub(crate) fn check_host<R: CommandRunner>(
 pub(crate) fn check_apex_redirect<R: CommandRunner>(
     runner: &mut R,
     key: BrandKey,
+    apex: &'static str,
     timeout_secs: u32,
 ) -> HostReport {
-    // A brand on a `neonlaw.com` subdomain has no naked domain to redirect.
-    let Some(apex) = key.apex() else {
-        return HostReport {
-            key,
-            name: key.canonical_host(),
-            verdict: Verdict::Ready,
-            detail: "no naked domain of its own".to_string(),
-        };
-    };
     let url = format!("https://{apex}/");
     let outcome = runner.run(
         "curl",
@@ -351,8 +345,8 @@ pub(crate) fn run_with<R: CommandRunner>(
     // Each apex redirects to its key's own `www` host, so the environment
     // serving that host owns the check.
     for (key, _) in targets {
-        if key.is_live() && key.apex().is_some() {
-            reports.push(check_apex_redirect(runner, key, timeout_secs));
+        if let Some(apex) = key.apex().filter(|_| key.is_live()) {
+            reports.push(check_apex_redirect(runner, key, apex, timeout_secs));
         }
     }
     reports
@@ -513,7 +507,7 @@ mod tests {
     #[test]
     fn a_dead_apex_is_reported() {
         let mut runner = ScriptedRunner::new(vec![transport_failure(60, "certificate problem")]);
-        let dead = check_apex_redirect(&mut runner, BrandKey::GuiebShook, 5);
+        let dead = check_apex_redirect(&mut runner, BrandKey::GuiebShook, "guiebshook.com", 5);
         assert_eq!(dead.verdict, Verdict::CertificateNotReady);
         assert!(dead.detail.contains("certificate problem"));
     }
@@ -776,7 +770,7 @@ mod tests {
             "Neon Law",
             10,
         );
-        check_apex_redirect(&mut runner, BrandKey::Neon, 10);
+        check_apex_redirect(&mut runner, BrandKey::Neon, "neonlaw.com", 10);
         for (_, args) in &runner.calls {
             assert!(
                 !args.iter().any(|arg| arg == "-k" || arg == "--insecure"),
@@ -795,7 +789,7 @@ mod tests {
             ),
             stderr: String::new(),
         }]);
-        let report = check_apex_redirect(&mut runner, BrandKey::Neon, 10);
+        let report = check_apex_redirect(&mut runner, BrandKey::Neon, "neonlaw.com", 10);
         assert_eq!(report.verdict, Verdict::Ready);
     }
 
@@ -808,14 +802,14 @@ mod tests {
                     .to_string(),
             stderr: String::new(),
         }]);
-        let report = check_apex_redirect(&mut runner, BrandKey::Neon, 10);
+        let report = check_apex_redirect(&mut runner, BrandKey::Neon, "neonlaw.com", 10);
         assert_eq!(report.verdict, Verdict::RedirectFailure);
     }
 
     #[test]
     fn a_missing_redirect_fails() {
         let mut runner = ScriptedRunner::new(vec![ok_headers_and_body(200, "no redirect here")]);
-        let report = check_apex_redirect(&mut runner, BrandKey::Neon, 10);
+        let report = check_apex_redirect(&mut runner, BrandKey::Neon, "neonlaw.com", 10);
         assert_eq!(report.verdict, Verdict::RedirectFailure);
     }
 
@@ -939,5 +933,21 @@ mod tests {
             "{log}"
         );
         assert!(!log.contains("-k") && !log.contains("--insecure"), "{log}");
+    }
+
+    /// Before launch only a 404 is ready: serving the brand early and any
+    /// other answer are both failures, and distinct ones.
+    #[test]
+    fn a_held_out_brand_is_ready_only_while_its_host_answers_not_found() {
+        for (status, verdict) in [
+            (Some(404), Verdict::Ready),
+            (Some(200), Verdict::UnexpectedlyLive),
+            (Some(503), Verdict::UnexpectedStatus),
+            (None, Verdict::UnexpectedStatus),
+        ] {
+            let report = held_out(BrandKey::Neon, "held-out.example.test", status);
+            assert_eq!(report.verdict, verdict);
+            assert_eq!(report.name, "held-out.example.test");
+        }
     }
 }

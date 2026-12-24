@@ -305,6 +305,22 @@ mod tests {
             for refused in [pinned, unpinned] {
                 assert!(location(&refused).contains("error="));
             }
+            for pinning in [true, false] {
+                let answers = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                    Box::pin(async {
+                        let (state, session, code) = door();
+                        let answer = if pinning {
+                            super::pin(state, session, code, form()).await
+                        } else {
+                            super::unpin(state, session, code, form()).await
+                        };
+                        let to = answer.headers().get("location");
+                        to.is_some_and(|to| to.to_str().unwrap().contains("error="))
+                    })
+                })
+                .await;
+                assert!(answers.contains(&true));
+            }
             assert!(store::pinned_tabs::list(&pg, project.id)
                 .await
                 .unwrap()

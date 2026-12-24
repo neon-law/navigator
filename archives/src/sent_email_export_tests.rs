@@ -735,3 +735,27 @@ async fn a_refused_write_names_the_object_it_could_not_persist() {
     let refused = persist(&open, false, rel, b"one").await;
     assert!(refused.unwrap_err().to_string().contains(rel));
 }
+
+#[tokio::test]
+async fn from_env_opens_the_configured_archive_bucket_and_database() {
+    store::test_support::with_postgres(async {
+        let root = tempfile::tempdir().unwrap();
+        let settings = [
+            ("NAVIGATOR_ARCHIVES_BUCKET", "example-archives"),
+            ("NAVIGATOR_STORAGE_BACKEND", "fs"),
+            ("NAVIGATOR_STORAGE_FS_ROOT", root.path().to_str().unwrap()),
+        ];
+        for (name, value) in settings {
+            std::env::set_var(name, value);
+        }
+        let source = StoreExportSource::from_env().await;
+        for (name, _) in settings {
+            std::env::remove_var(name);
+        }
+        let source = source.unwrap();
+        assert_eq!(source.location_base, "gs://example-archives");
+        assert!(source.pending(Utc::now()).await.unwrap().is_empty());
+        assert!(source.storage.list("").await.unwrap().is_empty());
+    })
+    .await;
+}

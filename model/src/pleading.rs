@@ -379,5 +379,15 @@ mod tests {
             "name: sample signer, signed_on: 2030-01-02, signature: /s/ another signer"
         ))
         .contains("must match /s/"));
+        assert!(refused(&row("name: sample signer, signed_on: soon")).contains("signed_on"));
+    }
+
+    #[test]
+    fn a_draft_that_is_not_a_stipulation_keeps_its_body() {
+        let body = "Sample motion body".to_string();
+        assert_eq!(
+            compose_stipulation("---\ntitle: Sample motion\n---\n", body.clone()),
+            Ok(body)
+        );
     }
 }

@@ -1657,11 +1657,12 @@ mod tests {
     /// holds one credential: no keychain, no prompt, nothing printed.
     #[test]
     fn git_credential_fill_reads_the_helper_for_the_forge_host_only() {
+        let minted = chrono::Utc::now().timestamp();
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("gitconfig");
         std::fs::write(
             &config,
-            format!("[credential \"https://forge.example.test\"]\n\thelper = \"!f() {{ echo username=oauth; echo password=oauth-token; echo password_expiry_utc={}; }}; f\"\n", chrono::Utc::now().timestamp() + 300),
+            format!("[credential \"https://forge.example.test\"]\n\thelper = \"!f() {{ echo username=oauth; echo password=oauth-token; echo password_expiry_utc={}; }}; f\"\n", minted + 300),
         )
         .unwrap();
         let env = [
@@ -1684,10 +1685,7 @@ mod tests {
         std::fs::write(&config, mismatched).unwrap();
         assert!(git_credential_token("https://forge.example.test", &env).is_err());
         // The standing token carries no expiry; a minted one past an hour is refused.
-        let expiry = format!(
-            "; echo password_expiry_utc={}",
-            chrono::Utc::now().timestamp() + 300
-        );
+        let expiry = format!("; echo password_expiry_utc={}", minted + 300);
         let standing = std::fs::read_to_string(&config)
             .unwrap()
             .replace("echo host=other.example.test; ", "");

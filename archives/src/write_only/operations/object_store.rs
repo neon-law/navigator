@@ -708,45 +708,43 @@ pub(crate) async fn capture_native(
     captured
 }
 
-pub(super) async fn execute(request: &super::Request) -> Result<super::Report> {
+pub(super) async fn execute(
+    request: &super::Request,
+    open: &super::OpenTarget,
+) -> Result<super::Report> {
     request.validate()?;
+    let store = connect(settings(&request.config)?).await?;
+    deliver(request, store.as_ref(), open).await
+}
+
+async fn deliver(
+    request: &super::Request,
+    store: &dyn Store,
+    open: &super::OpenTarget,
+) -> Result<super::Report> {
     let config = &request.config;
-    let store = connect(settings(config)?).await?;
     let id = request
         .capture_id
         .as_deref()
         .context("object capture requires an explicit capture identity")?;
-    let local = prepare(
-        store.as_ref(),
-        config,
-        id,
-        request.reuse_local.as_ref(),
-        || async {
-            let pg = store::postgres::PostgresDb::application().await?;
-            capture_native(&pg, config).await
-        },
-    )
+    let local = prepare(store, config, id, request.reuse_local.as_ref(), || async {
+        let pg = store::postgres::PostgresDb::application().await?;
+        capture_native(&pg, config).await
+    })
     .await?;
     let mut destinations = Vec::new();
     for destination in 0..config.destinations.len() {
-        let prepared = prepare_destination(
-            store.as_ref(),
-            config,
-            &local,
-            destination,
-            request.delivery_attempt,
-        )
-        .await?;
-        let target =
-            cloud::GcsStorage::archive_from_adc(config.destinations[destination].bucket.clone())
+        let prepared =
+            prepare_destination(store, config, &local, destination, request.delivery_attempt)
                 .await?;
+        let target = open(config.destinations[destination].bucket.clone()).await?;
         let outcome = upload(
-            store.as_ref(),
+            store,
             config,
             &prepared,
             destination,
             &local.inventory_sha256,
-            &target,
+            target.as_ref(),
         )
         .await?;
         destinations.push(super::DestinationReport {

@@ -852,3 +852,140 @@ async fn a_claimed_submission_is_never_posted_again() {
     })
     .await;
 }
+
+/// The consent answer ends in a saved draft, or in an erased reply and a
+/// message; a record failure is never reported as a saved draft.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_returned_consent_saves_one_draft_or_reports_why_it_did_not() {
+    use axum::http::header;
+
+    store::test_support::with_native_application_fixture(|db, pg| async move {
+        let fixture = archive_fixture(db).await;
+        let target = &fixture.target;
+        let (server, _) = gmail_server("owner@example.test").await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "synthetic-token", "scope": super::SCOPES.join(" ")
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/drafts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"provider-draft",
+                "message":{"id":"draft-message","threadId":"thread","labelIds":["DRAFT"]}
+            })))
+            .mount(&server)
+            .await;
+        let root = server.uri();
+        let config = move || super::Config {
+            client_id: "synthetic-client".into(),
+            client_secret: "synthetic".into(),
+            redirect_uri: url::Url::parse("https://example.test/callback").unwrap(),
+            token_endpoint: format!("{root}/token"),
+            gmail_root: root.clone(),
+        };
+        let consent = {
+            let (actor, conversation) = (fixture.owner, target.conversation.id);
+            let (message, mailbox) = (target.messages[0].id, target.conversation.mailbox_id);
+            let thread = target.thread_id.clone();
+            move || super::Consent {
+                actor,
+                conversation,
+                submission: Uuid::now_v7(),
+                message,
+                mailbox: mailbox.unwrap(),
+                thread: thread.clone(),
+                nonce: super::random_token_32(),
+                verifier: crate::oauth::pkce_verifier(),
+                expires: super::now_unix_secs() + 60,
+                authenticated_at_micros: 0,
+            }
+        };
+        let code = || Some("synthetic-code".to_string());
+        let location = |response: &axum::response::Response| {
+            response.headers()[header::LOCATION].to_str().unwrap().to_owned()
+        };
+
+        let saved = consent();
+        submissions::begin(saved.scope(), "Synthetic reply").await.unwrap();
+        let response = super::conclude(&fixture.state, &saved, Some(config()), code()).await;
+        assert_eq!(location(&response), super::result_path(saved.scope()));
+
+        // Two answers race for the same reply; the loser reports the winner's result.
+        for (sql, refused) in [
+            ("UPDATE inbox_draft_submission SET body=NULL", true),
+            (
+                "UPDATE inbox_draft_submission SET body=NULL, gmail_message_id=COALESCE(gmail_message_id, 'other-draft')",
+                false,
+            ),
+        ] {
+            let raced = consent();
+            submissions::begin(raced.scope(), "Synthetic reply").await.unwrap();
+            let state = fixture.state.clone();
+            let config = config();
+            let mut run = Some((raced, state, config));
+            let outcome = store::faulty_postgres::refused_after_interleaving(
+                &pg,
+                "WITH pending AS",
+                sql,
+                &mut |_, _| {
+                    let (raced, state, config) = run.take().unwrap();
+                    Box::pin(async move {
+                        super::create(&state, &raced, &config, "synthetic-code").await.is_err()
+                    })
+                },
+            )
+            .await;
+            assert_eq!(outcome, refused);
+        }
+
+        let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+            let mut state = fixture.state.clone();
+            state.application_store = db;
+            let (consent, config) = (consent(), config());
+            let saved = super::result_path(consent.scope());
+            Box::pin(async move {
+                if submissions::begin(consent.scope(), "Synthetic reply").await.is_err() {
+                    return true;
+                }
+                let response =
+                    super::conclude(&state, &consent, Some(config), Some("synthetic-code".into()))
+                        .await;
+                location(&response) != saved
+            })
+        })
+        .await;
+        assert_eq!(unreported, [""; 0]);
+
+        // An unanswered consent also erases the reply, and says so when it cannot.
+        let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+            let mut state = fixture.state.clone();
+            state.application_store = db;
+            let consent = consent();
+            Box::pin(async move {
+                let response = super::conclude(&state, &consent, None, None).await;
+                !location(&response).contains("not+completed")
+                    && !location(&response).contains("not%20completed")
+            })
+        })
+        .await;
+        assert_eq!(unreported, [""; 0]);
+
+        // The original changed while Google was asked for consent.
+        let edited = consent();
+        submissions::begin(edited.scope(), "Synthetic reply").await.unwrap();
+        sqlx::query("UPDATE message SET provider_message_id='replaced' WHERE id=$1")
+            .bind(edited.message)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let (_server, gmail) = gmail_server("owner@example.test").await;
+        let refused =
+            super::create_verified(&fixture.state, edited.scope(), target, &gmail).await;
+        assert!(matches!(refused, Err(super::DraftError::Original)));
+    })
+    .await;
+}

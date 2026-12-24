@@ -173,5 +173,18 @@ mod tests {
         let Action::Check { json, .. } = &mut table;
         *json = false;
         assert!(check(table).await.unwrap());
+
+        server.reset().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id": uuid::Uuid::nil(), "matches": []})),
+            )
+            .mount(&server)
+            .await;
+        let mut clear = sample(&server.uri());
+        let Action::Check { json, .. } = &mut clear;
+        *json = false;
+        assert!(!check(clear).await.unwrap(), "no match is a clear check");
     }
 }

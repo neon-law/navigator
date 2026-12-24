@@ -1765,8 +1765,8 @@ pub(crate) async fn seed_notation_catalog(
     storage: &std::sync::Arc<dyn cloud::StorageService>,
 ) -> anyhow::Result<()> {
     let mut report = SeedReport::default();
-    seed_questions(application_store, &mut report).await?;
-    seed_templates(application_store, storage, &mut report).await
+    seed_questions(application_store, canonical::QUESTION, &mut report).await?;
+    seed_templates(application_store, storage, SEEDED_TEMPLATES, &mut report).await
 }
 
 /// Apply the compiled sample-matter fixture on top of the canonical seed.
@@ -1950,7 +1950,7 @@ async fn seed_canonical_into(
     // Admin DRI (ENG-499: creation is atomic with one), so persons and their
     // roles must be seeded first.
     seed_persons(application_store, r).await?;
-    seed_user_roles(application_store, r).await?;
+    seed_user_roles(application_store, canonical::USER, r).await?;
     // `seed_practice` resolves/creates the practice Firm, then migrates the
     // compiled house-brand keys into `brand` rows scoped to it before
     // attaching each one: `store::firms::attach_brand` validates a key
@@ -1961,11 +1961,11 @@ async fn seed_canonical_into(
     seed_practice(application_store, neon_law.id, simulated_staging).await?;
     seed_firm_memberships(application_store, SeedMembers::Seeded).await?;
     seed_e2e_bot_intake_access(application_store).await?;
-    seed_questions(application_store, r).await?;
-    seed_person_entity_roles(application_store, r).await?;
+    seed_questions(application_store, canonical::QUESTION, r).await?;
+    seed_person_entity_roles(application_store, canonical::PERSON_ENTITY_ROLE, r).await?;
     seed_credentials(application_store, r).await?;
-    seed_templates(application_store, storage, r).await?;
-    seed_testimonials(application_store, r).await?;
+    seed_templates(application_store, storage, SEEDED_TEMPLATES, r).await?;
+    seed_testimonials(application_store, canonical::TESTIMONIAL, r).await?;
     seed_glossary_terms(application_store, r).await?;
     Ok(())
 }
@@ -1983,12 +1983,19 @@ async fn seed_sample_portfolio_into(
         r,
     )
     .await?;
-    seed_role_matrix_sample(application_store, storage, r, sample_stage).await?;
+    seed_role_matrix_sample(
+        application_store,
+        storage,
+        r,
+        sample_stage,
+        &bootstrap_owner_email(),
+    )
+    .await?;
     seed_firm_memberships(application_store, SeedMembers::Everyone).await?;
     seed_git_repositories(application_store, r).await?;
     seed_letters(application_store, r).await?;
     seed_answers(application_store, r).await?;
-    seed_person_project_roles(application_store, r).await?;
+    seed_person_project_roles(application_store, sample_seeds::PERSON_PROJECT_ROLE, r).await?;
     seed_project_firm_ownership(application_store).await?;
     seed_fixture_intake_access(application_store).await?;
     seed_sample_invoices(application_store).await?;
@@ -2172,8 +2179,11 @@ const DEFAULT_BOOTSTRAP_OWNER_EMAIL: &str = "owner@neonlaw.com";
 /// treated as unset rather than as an empty address.
 #[must_use]
 pub fn bootstrap_owner_email() -> String {
-    std::env::var(BOOTSTRAP_OWNER_EMAIL_ENV)
-        .ok()
+    bootstrap_owner_email_from(std::env::var(BOOTSTRAP_OWNER_EMAIL_ENV).ok())
+}
+
+fn bootstrap_owner_email_from(configured: Option<String>) -> String {
+    configured
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_BOOTSTRAP_OWNER_EMAIL.to_string())
@@ -2242,6 +2252,7 @@ async fn seed_role_matrix_sample(
     storage: &std::sync::Arc<dyn cloud::StorageService>,
     report: &mut SeedReport,
     sample_stage: Option<&str>,
+    dri_email: &str,
 ) -> anyhow::Result<()> {
     let nevada = jurisdictions::find_by_name(application_store, "Nevada")
         .await?
@@ -2297,7 +2308,6 @@ async fn seed_role_matrix_sample(
     // is seeded. A local tier resolves it to the fixture Owner, so the
     // accountable side of a sample matter stays an account a developer can
     // sign in as.
-    let dri_email = bootstrap_owner_email();
     let dri_id = if dri_email.eq_ignore_ascii_case("owner@neonlaw.com") {
         owner_id
     } else {
@@ -2305,7 +2315,7 @@ async fn seed_role_matrix_sample(
             application_store,
             report,
             "Navigator Owner",
-            &dri_email,
+            dri_email,
             crate::persons::Role::Owner,
         )
         .await?
@@ -2738,8 +2748,12 @@ pub struct PublicTemplate {
 
 /// List bundled Templates explicitly marked public, without bodies or questionnaires.
 pub fn public_seeded_templates() -> anyhow::Result<Vec<PublicTemplate>> {
+    public_templates(SEEDED_TEMPLATES)
+}
+
+fn public_templates(sources: &[SeededTemplate]) -> anyhow::Result<Vec<PublicTemplate>> {
     let mut templates = Vec::new();
-    for template in SEEDED_TEMPLATES {
+    for template in sources {
         let (frontmatter, _) = split_template(template.markdown)
             .ok_or_else(|| anyhow::anyhow!("{}: missing frontmatter", template.label))?;
         let metadata: TemplateFrontmatter = serde_yaml::from_str(frontmatter)?;
@@ -2917,9 +2931,10 @@ fn normalized_body_bytes(body: &str) -> std::borrow::Cow<'_, [u8]> {
 async fn seed_templates(
     application_store: &ApplicationStore,
     storage: &std::sync::Arc<dyn cloud::StorageService>,
+    templates: &[SeededTemplate],
     report: &mut SeedReport,
 ) -> anyhow::Result<()> {
-    for template in SEEDED_TEMPLATES {
+    for template in templates {
         let label = template.label;
         let composed = rules::clauses::compile(template.markdown).map_err(anyhow::Error::msg)?;
         let md = composed.as_str();
@@ -3962,9 +3977,10 @@ struct TestimonialRec {
 
 async fn seed_testimonials(
     application_store: &ApplicationStore,
+    yaml: &str,
     report: &mut SeedReport,
 ) -> anyhow::Result<()> {
-    for rec in parse::<TestimonialRec>(canonical::TESTIMONIAL, "Testimonial.yaml")? {
+    for rec in parse::<TestimonialRec>(yaml, "Testimonial.yaml")? {
         let Some(project) =
             crate::projects::find_by_name(application_store, &rec.project.codename).await?
         else {
@@ -4052,6 +4068,7 @@ fn require_firm_domain(email: &str, role: crate::persons::Role) -> anyhow::Resul
 /// what's already stored. The ladder is owner > admin > lawyer > clerk > client.
 async fn seed_user_roles(
     application_store: &ApplicationStore,
+    yaml: &str,
     report: &mut SeedReport,
 ) -> anyhow::Result<()> {
     use crate::persons::Role;
@@ -4065,7 +4082,7 @@ async fn seed_user_roles(
             _ => Role::Client,
         }
     }
-    for rec in parse::<UserRec>(canonical::USER, "User.yaml")? {
+    for rec in parse::<UserRec>(yaml, "User.yaml")? {
         let requested = parse_role_token(&rec.role);
         require_firm_domain(&rec.person.email, requested)?;
         let Some(p) =
@@ -4138,9 +4155,10 @@ struct QuestionRec {
 
 async fn seed_questions(
     application_store: &ApplicationStore,
+    yaml: &str,
     report: &mut SeedReport,
 ) -> anyhow::Result<()> {
-    for rec in parse::<QuestionRec>(canonical::QUESTION, "Question.yaml")? {
+    for rec in parse::<QuestionRec>(yaml, "Question.yaml")? {
         // `find_or_create` rather than read-then-insert: the cucumber
         // suites run scenarios concurrently against one shared engine, so a
         // seeder that assumed exclusivity would lose the race and surface
@@ -4534,10 +4552,10 @@ struct PersonEntityRoleRec {
 
 async fn seed_person_entity_roles(
     application_store: &ApplicationStore,
+    yaml: &str,
     report: &mut SeedReport,
 ) -> anyhow::Result<()> {
-    for rec in parse::<PersonEntityRoleRec>(canonical::PERSON_ENTITY_ROLE, "PersonEntityRole.yaml")?
-    {
+    for rec in parse::<PersonEntityRoleRec>(yaml, "PersonEntityRole.yaml")? {
         let Some(p) =
             crate::persons::find_by_any_email(application_store, &rec.person.email).await?
         else {
@@ -4573,12 +4591,10 @@ struct ProjectCodenameRef {
 
 async fn seed_person_project_roles(
     application_store: &ApplicationStore,
+    yaml: &str,
     report: &mut SeedReport,
 ) -> anyhow::Result<()> {
-    for rec in parse::<PersonProjectRoleRec>(
-        sample_seeds::PERSON_PROJECT_ROLE,
-        "sample/PersonProjectRole.yaml",
-    )? {
+    for rec in parse::<PersonProjectRoleRec>(yaml, "sample/PersonProjectRole.yaml")? {
         let Some(p) =
             crate::persons::find_by_any_email(application_store, &rec.person.email).await?
         else {
@@ -4828,7 +4844,9 @@ mod tests {
                 super::seed_glossary_terms(&db, &mut report).await.unwrap();
                 super::seed_jurisdictions(&db, &mut report).await.unwrap();
                 super::seed_entity_types(&db, &mut report).await.unwrap();
-                super::seed_questions(&db, &mut report).await.unwrap();
+                super::seed_questions(&db, super::canonical::QUESTION, &mut report)
+                    .await
+                    .unwrap();
                 report
             };
             let (first, second) = crate::postgres::catalog::with_test_db(pg.clone(), async {
