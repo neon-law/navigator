@@ -416,6 +416,7 @@ mod tests {
             (BrandKey::GuiebShook, "guiebshook.com"),
             (BrandKey::Daybridge, "daybridgedivorce.com"),
             (BrandKey::Cinch, "cinchcompliance.com"),
+            (BrandKey::Signals, "signals.law"),
         ] {
             assert_eq!(conversion_domain(key), domain, "{key:?}");
         }

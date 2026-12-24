@@ -786,14 +786,14 @@ pub static SIGNALS_BRANDING: Branding = Branding {
         tagline: "by Guieb & Shook P.C.",
         logo_href: "/public/brand/signals/logo.svg",
         social_image: "",
-        nav: &[NavLink::leaf("Sign up for the beta", "/#beta"), NavLink::leaf("Try the demo", "/#demo")],
+        nav: &[NavLink::leaf("Join the beta", "/#beta")],
         ..GUIEB_SHOOK_BRANDING.firm
     },
     primary_domain: "signals.law",
     support_domain: "signals.law",
-    firm_email: "contact@signals.example",
+    firm_email: "contact@signals.law",
     mission_description: "Signals by Guieb & Shook P.C. is developing credit and privacy monitoring and support for families after a death.",
-    service_description: "Sign up for the Signals beta or try a sample credit alert.",
+    service_description: "Join the Signals beta for credit and privacy monitoring.",
     consultation_url: "/#beta",
     brand_key: BrandKey::Signals,
     ..GUIEB_SHOOK_BRANDING
@@ -1068,6 +1068,7 @@ impl BrandKey {
     pub const LIVE: &'static [Self] = &[
         Self::Neon,
         Self::DeleteYourData,
+        Self::Signals,
         Self::Vesta,
         Self::Abhaya,
         Self::Daybridge,
@@ -1253,7 +1254,7 @@ impl BrandKey {
             Self::DeleteYourData => model::brand_hosts::DELETE_YOUR_DATA.0,
             Self::Vesta => model::brand_hosts::VESTA.0,
             Self::Abhaya => model::brand_hosts::ABHAYA.0,
-            Self::Signals => "signals.law",
+            Self::Signals => model::brand_hosts::SIGNALS.0,
             Self::Daybridge => model::brand_hosts::DAYBRIDGE.0,
             Self::Cinch => model::brand_hosts::CINCH.0,
             Self::GuiebShook => model::brand_hosts::GUIEB_SHOOK.0,
@@ -1296,7 +1297,7 @@ impl BrandKey {
             Self::DeleteYourData => &[model::brand_hosts::DELETE_YOUR_DATA.1],
             Self::Vesta => &[model::brand_hosts::VESTA.1],
             Self::Abhaya => &[model::brand_hosts::ABHAYA.1],
-            Self::Signals => &["www.signals.law"],
+            Self::Signals => &[model::brand_hosts::SIGNALS.1],
             Self::Daybridge => &[model::brand_hosts::DAYBRIDGE.1],
             Self::Cinch => &[model::brand_hosts::CINCH.1],
             Self::GuiebShook => &[model::brand_hosts::GUIEB_SHOOK.1],
@@ -3289,14 +3290,14 @@ mod tests {
     use super::{registered_brand_key, BrandKey, DELETE_YOUR_DATA_BRANDING};
 
     #[test]
-    fn signals_is_a_registered_guieb_shook_preview() {
+    fn signals_is_a_live_guieb_shook_brand() {
         let key = registered_brand_key("www.signals.law").expect("Signals host");
         assert!(BrandKey::GUIEB_SHOOK_FAMILY.contains(&key));
         assert_eq!(key.as_str(), "signals");
         assert_eq!(super::brand_key_for_apex("signals.law"), Some(key));
-        assert!(!key.is_live());
-        assert_eq!(super::admitted_brand_key("www.signals.law"), None);
-        assert!(!super::release_brand_hosts()
+        assert!(key.is_live());
+        assert_eq!(super::admitted_brand_key("www.signals.law"), Some(key));
+        assert!(super::release_brand_hosts()
             .iter()
             .any(|&(brand, _)| brand == key));
     }

@@ -323,7 +323,7 @@ verification and orphan-scan contracts.
 | `source-sans-3` | Source Sans 3 | Vesta Estate Planning (body) |
 | `source-serif-4` | Source Serif 4 | Daybridge Divorce |
 | `mukta` | Mukta | Abhaya Immigration |
-| `public-sans` | Public Sans | catalog typeface |
+| `public-sans` | Public Sans | Signals |
 | `libre-franklin` | Libre Franklin | catalog typeface |
 | `fira-sans` | Fira Sans | Cinch Compliance |
 

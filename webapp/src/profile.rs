@@ -316,9 +316,11 @@ pub struct ProfileFields {
 }
 
 /// The viewer's personal Project at this Firm: its address, or `None` before it is opened.
+/// `signals` names it for a Firm that wears the Signals Brand.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 struct PersonalProjectCard {
     href: Option<String>,
+    signals: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -390,22 +392,45 @@ async fn load_personal_project(
             .map_err(server_error)?,
         None => None,
     };
-    let area = if client { "portal" } else { "app" };
-    let href = project.map(|project| format!("/{area}/projects/{}", project.code));
-    Ok((client || href.is_some()).then_some(PersonalProjectCard { href }))
+    let signals = store::firms::firm_id_for_brand_key(db, views::brand::BrandKey::Signals.as_str())
+        .await
+        .map_err(server_error)?
+        == Some(firm);
+    let headers = dioxus_fullstack_core::FullstackContext::extract::<axum::http::HeaderMap, _>()
+        .await
+        .unwrap_or_default();
+    let authority = headers
+        .get(axum::http::header::HOST)
+        .and_then(|host| host.to_str().ok());
+    let href = project.map(|project| {
+        if !client {
+            return format!("/app/projects/{}", project.code);
+        }
+        // The Project opens only on the Brand that holds it.
+        (project.brand != brand.as_str())
+            .then(|| views::brand::project_portal_href(&project.brand, &project.code, authority))
+            .flatten()
+            .unwrap_or_else(|| format!("/portal/projects/{}", project.code))
+    });
+    Ok((client || href.is_some()).then_some(PersonalProjectCard { href, signals }))
 }
 
 fn personal_project_card(card: &PersonalProjectCard, csrf: &str) -> Element {
+    let (heading, open) = if card.signals {
+        ("Signals", "Open Signals")
+    } else {
+        ("Your personal Project", "Open your Project")
+    };
     rsx! {
-        section { id: "personal-project", class: "nav-card", aria_label: "Your personal Project",
-            h2 { "Your personal Project" }
+        section { id: "personal-project", class: "nav-card", aria_label: heading,
+            h2 { {heading} }
             p { "Your own Project at this Firm. It holds your Workspace Credit." }
             if let Some(href) = &card.href {
-                a { class: "nav-btn nav-btn--primary", href: "{href}", "Open your Project" }
+                a { class: "nav-btn nav-btn--primary", href: "{href}", {open} }
             } else {
                 form { method: "post", action: PERSONAL_PROJECT_PATH,
                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                    button { r#type: "submit", class: "nav-btn nav-btn--primary", "Open your Project" }
+                    button { r#type: "submit", class: "nav-btn nav-btn--primary", {open} }
                 }
             }
         }
@@ -1064,12 +1089,27 @@ mod tests {
     fn the_personal_project_card_links_or_opens_the_project() {
         let existing = ssr(|| {
             let href = Some("/portal/projects/navigator-synthetic".to_string());
-            personal_project_card(&PersonalProjectCard { href }, "csrf-token")
+            personal_project_card(
+                &PersonalProjectCard {
+                    href,
+                    signals: false,
+                },
+                "csrf-token",
+            )
         });
         assert!(existing.contains(r#"href="/portal/projects/navigator-synthetic""#));
         assert!(!existing.contains("<form"), "{existing}");
-        let first =
-            ssr(|| personal_project_card(&PersonalProjectCard { href: None }, "csrf-token"));
+        assert!(existing.contains("Your personal Project"));
+        let first = ssr(|| {
+            personal_project_card(
+                &PersonalProjectCard {
+                    href: None,
+                    signals: true,
+                },
+                "csrf-token",
+            )
+        });
+        assert!(first.contains("<h2>Signals</h2>"), "{first}");
         assert!(first.contains(r#"action="/portal/profile/personal-project""#));
         assert!(first.contains(r#"value="csrf-token""#), "{first}");
     }

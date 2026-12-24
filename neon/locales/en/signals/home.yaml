@@ -1,48 +1,13 @@
 head_title: "{site_name} | Credit and privacy"
-meta_description: Sign up for the Signals beta or try a sample credit alert.
-heading: Credit monitoring and alerts
+meta_description: Join the Signals beta for credit and privacy monitoring.
+heading: A calm watch over your credit and privacy
 tagline: by Guieb & Shook P.C.
-lead: Sign up for the Signals beta, or try a sample credit alert to see how it works.
-contact_label: Sign up for the beta
-notice: The demo uses sample data only.
-demo_label: Try the demo
-beta_heading: Join the Signals beta
+lead: Signals is in beta. Join the list and we’ll write when you can enroll.
+price: "Planned price: $50 a month for a limited scope of services. Joining the beta list takes no payment."
+contact_label: Join the beta
+beta_heading: Join the beta
 beta_lead: Leave your email for updates about beta access. Signing up does not start credit monitoring.
 beta_disclosure: By signing up, you agree to receive emails about the Signals beta. Read our Privacy Policy.
 beta_receipt: Thank you for your interest in Signals. We’ll use the email address you provided to follow up.
-family_heading: Has someone died?
-family_body: Ask the firm about getting certified copies of a death certificate and handling estate paperwork. Please leave sensitive documents out of your first message.
+family_body: Has someone died? Ask about death certificates and estate paperwork.
 family_action: Contact the firm
-demo: Interactive demo
-sample: Sample alert
-inquiry: New credit inquiry
-question: Did you apply for credit with Example Bank?
-start: Start sample enrollment
-account: Sample account
-person: Sample client · client@example.test
-next: Continue
-consent: Review your consent
-authorization: I authorize the simulated identity check and credit monitoring for this demo. No credit report will be requested and no payment will be taken.
-verify: Check identity
-provider: Simulated identity check
-prompt: Which street did the sample client live on? Choose Maple Street to continue or Oak Street to try a failed check.
-correct: Maple Street
-incorrect: Oak Street
-failure: We couldn’t verify this sample identity.
-retry: Try again
-support: Contact demo support
-verified: Identity verified
-activate: Activate sample monitoring
-status: Monitoring active
-alert: Example Bank requested a credit report today. An inquiry alone doesn’t tell you whether someone opened an account.
-yes: Yes, I applied
-no: I don’t recognize this
-recognized: Reviewed · You recognized this inquiry.
-guidance: Contact the lender using its official website to ask about the inquiry. Review your credit report for other unfamiliar activity.
-manage: Manage monitoring
-cancel: Cancel monitoring
-confirm: End monitoring and stop new alerts for this sample account?
-keep: Keep monitoring
-stopped: Monitoring canceled. No new alerts will appear.
-reset: Reset demo
-terms: Demo only · No credit report or payment.

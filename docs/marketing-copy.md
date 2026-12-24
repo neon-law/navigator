@@ -96,6 +96,15 @@ nothing. Each "Book a call" link opens the Brand's own consultation page, and bo
 relationship. The FedRAMP add-on follows the [FedRAMP Consolidated Rules for 2026](https://www.fedramp.gov/); recheck
 its wording there before changing it.
 
+Signals (`signals/`):
+
+| File | Page |
+| --- | --- |
+| `neon/locales/en/signals/home.yaml` | `/` planned price and beta signup |
+
+Signals is the consumer Brand for credit and privacy monitoring. The page states one planned monthly price for a limited
+scope of services. The beta form collects an email address only; it takes no payment and starts no monitoring.
+
 Daybridge's homepage offers a contact form dialog and consultation booking for agreed or contested divorce. The contact
 page offers booking, phone, and email. The homepage links to Vesta Estate Planning for a review after divorce under a
 separate engagement. The service sections explain the limits on joint representation and identify expenses that are

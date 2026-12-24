@@ -586,3 +586,41 @@ async fn cinch_serves_its_one_page_only_on_its_own_host() {
     }
     assert_eq!(get(host, "/notations").await.unwrap().status(), 404);
 }
+
+#[tokio::test]
+async fn signals_serves_its_priced_beta_page_on_its_own_host() {
+    let app = public_app().await;
+    let get = |host: &'static str, path: &'static str| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", host)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let host = views::brand::SIGNALS_BRANDING.brand_key.canonical_host();
+
+    let response = get(host, "/").await.unwrap();
+    assert_eq!(response.status(), 200);
+    let html = body(response).await;
+    for expected in [
+        "$50 a month",
+        r#"action="/leads""#,
+        r#"href="/public/css/signals.css""#,
+        &views::assets::asset_url("fonts/public-sans/PublicSans-Regular.woff2"),
+        "Attorney advertisement.",
+    ] {
+        assert!(html.contains(expected), "{expected}");
+    }
+
+    for path in ["/contact", "/privacy", "/terms"] {
+        let response = get(host, path).await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        assert!(
+            body(response).await.contains("Guieb &#38; Shook P.C."),
+            "{path}"
+        );
+    }
+    assert_eq!(get(host, "/notations").await.unwrap().status(), 404);
+}

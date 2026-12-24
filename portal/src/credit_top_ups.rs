@@ -302,6 +302,7 @@ async fn open_personal_project(
     State(state): State<ProfileCredit>,
     Extension(session): Extension<crate::SessionData>,
     Extension(brand): Extension<BrandKey>,
+    headers: HeaderMap,
 ) -> Response {
     let Some((person, firm, pg)) = profile_context(&state, &session, brand).await else {
         return StatusCode::NOT_FOUND.into_response();
@@ -321,7 +322,16 @@ async fn open_personal_project(
         };
     match project {
         Some(project) => {
-            Redirect::to(&format!("/portal/projects/{}", project.code)).into_response()
+            let authority = headers
+                .get(header::HOST)
+                .and_then(|host| host.to_str().ok());
+            let sibling = (project.brand != brand.as_str())
+                .then(|| {
+                    views::brand::project_portal_href(&project.brand, &project.code, authority)
+                })
+                .flatten();
+            Redirect::to(&sibling.unwrap_or_else(|| format!("/portal/projects/{}", project.code)))
+                .into_response()
         }
         None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
@@ -453,6 +463,7 @@ mod tests {
                     State(state.clone()),
                     Extension(session.clone()),
                     Extension(brand),
+                    HeaderMap::new(),
                 )
             };
             let returned = |session: &crate::SessionData| {

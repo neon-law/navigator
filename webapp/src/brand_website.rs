@@ -40,7 +40,7 @@ const COMPILED_SITES: &[CompiledSite] = &[
     CompiledSite {
         key: "signals",
         www: "www.signals.law",
-        live: false,
+        live: true,
     },
     CompiledSite {
         key: "daybridge",
