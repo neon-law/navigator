@@ -75,6 +75,8 @@ pub struct FieldRule {
 /// Errors parsing a field map or resolving a re-authored manifest.
 #[derive(Debug, thiserror::Error)]
 pub enum FieldMapError {
+    #[error("use `{0}`")]
+    ProjectReview(&'static str),
     #[error("field `{field}`: {reason}")]
     InvalidAnswer {
         field: &'static str,

@@ -1477,19 +1477,19 @@ form_number: None,
             fee_waiver_code: None,
 
             },
-        ],
-        surveyed_forms: vec![
-            SurveyedForm {
-                key: "WASHOED4".into(),
+            CourtForm {
+                code: "nv__washoe_d4_joint_petition".into(),
                 title: "Joint Petition for Divorce with Minor Children (D-4)".into(),
                 form_number: Some("D-4".into()),
                 source_url: "https://www.washoecourts.com/Forms/Family/Divorces%2C%20Annulments%2C%20Legal%20Separations/D-4%20Joint%20Petition%20for%20Divorce%20with%20Minor%20Children/2.%20Joint%20Petition%20for%20Summary%20Decree%20of%20Divorce%20with%20Children.pdf".into(),
-                sha256: include_str!("../../templates/notations/forms/united_states/nevada/second_judicial_district_court/nv__washoe_d4_joint_petition.source.sha256").trim().into(),
+                sha256: include_str!("../../templates/notations/forms/united_states/nevada/second_judicial_district_court/nv__washoe_d4_joint_petition.sha256").trim().into(),
                 filing_office: "Family Division Clerk's Office, Second Judicial District Court".into(),
                 filing_fee: None,
                 fee_note: None,
-                fillability: Some(Fillability::Fillable),
+                fee_waiver_code: None,
             },
+        ],
+        surveyed_forms: vec![
             SurveyedForm {
             key: "WASHOENA".into(),
             title: "Petition for Adult Name Change (Washoe NA packet)".into(),
@@ -2974,15 +2974,14 @@ mod tests {
             .map(|court| court.surveyed_forms.len())
             .sum();
         assert_eq!(COURT_SEEDS.len(), 22, "court records");
-        assert_eq!(forms, 41, "template-backed form entries");
-        assert_eq!(surveyed, 166, "surveyed-only entries");
+        assert_eq!(forms, 42, "template-backed form entries");
+        assert_eq!(surveyed, 165, "surveyed-only entries");
         let source = COURT_SEEDS
             .iter()
-            .flat_map(|court| &court.surveyed_forms)
-            .find(|form| form.key == "WASHOED4")
+            .flat_map(|court| &court.forms)
+            .find(|form| form.code == "nv__washoe_d4_joint_petition")
             .expect("the Washoe D-4 source is registered");
         assert_eq!(source.form_number.as_deref(), Some("D-4"));
-        assert_eq!(source.fillability, Some(super::Fillability::Fillable));
         assert!(source
             .source_url
             .starts_with("https://www.washoecourts.com/"));

@@ -108,8 +108,10 @@ Complete the form's page-two proof of service after mailing.
 
 ## Prepare a Washoe D-4 review copy
 
-Download the official D-4 joint petition blank from the [Washoe Courts forms and packets page][washoe-forms]. From the
-Project checkout, pass the blank and the private Answer file to the local form command:
+Download the D-4 blank from the [Washoe Courts forms and packets page][washoe-forms]. The catalog uses its original
+AcroForm fields.
+
+Run the local form command from the Project checkout:
 
 ```bash
 navigator form fill washoe-d4 --project <code> --source <blank.pdf> \
@@ -120,9 +122,11 @@ The Answer file supplies `nevada_residency` and a `children` list with each chil
 and `residences`. Each residence has `moved_on`, `address`, `occupant` (the person's name and current address), and
 `relationship`. Use `text_fields` and `checked_boxes` for the other reviewed PDF fields, including the income and
 child-support worksheets. Enter the exact field names on the pinned blank. The court case comes from the checkout. The
-command checks the source checksum. Child continuation pages come before the income worksheets. The petitioners use the
-original initials and signature lines. Prepare the separate family information sheet and resident-witness declaration
-individually.
+command checks the catalog pin and official field types. The D-4 catalog directs generic rendering requests to this
+command.
+
+Child continuation pages come before the income worksheets. The petitioners use the original initials and signature
+lines. Prepare the Family Court Information Sheet and Declaration of Resident Witness separately.
 
 [washoe-forms]: <https://www.washoecourts.com/Main/FormsAndPackets/divorce1>
 
@@ -218,11 +222,9 @@ before signature or filing.
 
 ## Field Maps and Manifests
 
-Every fillable form is **re-authored** (`nv__llc_formation`, `nv__profit_corp_formation`,
-`nv__business_trust_formation`, and `us__naturalization`): it carries a `.fields` manifest — its blank's actual `/T`
-names, one per line — and fills with no map at all. `forms::resolve_reauthored` reads each name as its own data path
-(`entity__company.name`, `people__managing_members.0.title`, a bare `custom_single_choice__*` radio state), skipping the
-`unmapped__` namespace, and hands the result to `pdf::fill_acroform`.
+Each re-authored form carries a `.fields` manifest listing the blank's `/T` names. The resolver reads each name as an
+answer path such as `entity__company.name`, `people__managing_members.0.title`, or a `custom_single_choice__*` state. It
+skips names in the `unmapped__` namespace and passes the result to `pdf::fill_acroform`.
 
 Re-authoring is a one-time transform. A `<code>.fields.toml` map records how each hostile AcroForm `/T` name — real
 government field names can be hostile (`undefined`, `City_5`, misspellings baked into the official file), so the map is

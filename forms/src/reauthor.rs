@@ -227,6 +227,12 @@ const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
         ),
     ),
     (
+        crate::WASHOE_D4,
+        include_str!(
+            "../../templates/notations/forms/united_states/nevada/second_judicial_district_court/nv__washoe_d4_joint_petition.fields"
+        ),
+    ),
+    (
         "nv__clark_family_court_cover_sheet",
         include_str!(
             "../../templates/notations/forms/united_states/nevada/eighth_judicial_district_court/nv__clark_family_court_cover_sheet.fields"
@@ -288,8 +294,7 @@ const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The re-authored field manifest for one form, or `None` when the form
-/// still fills through a `.fields.toml`.
+/// The field names on a form's pinned blank, or `None` when no manifest is tracked.
 #[must_use]
 pub fn manifest(form_code: &str) -> Option<Vec<&'static str>> {
     BUNDLED_MANIFESTS

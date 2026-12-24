@@ -24,17 +24,31 @@ pub mod washington;
 pub use fieldmap::{parse_field_map, FieldMap, FieldMapError, FieldRule};
 pub use reauthor::{manifest, resolve_reauthored, ReauthorPlanError, UNMAPPED_PREFIX};
 
+/// Washoe County's joint petition for divorce with minor children.
+pub const WASHOE_D4: &str = "nv__washoe_d4_joint_petition";
+
+/// The Project command for a form that requires its own counsel-review renderer.
+#[must_use]
+pub fn project_review_command(form_code: &str) -> Option<&'static str> {
+    (form_code == WASHOE_D4).then_some(
+        "navigator form fill washoe-d4 --project <code> --source <blank.pdf> --answers-file <private-answers.yaml>",
+    )
+}
+
 /// Fill values for one form through its re-authored `.fields` manifest —
 /// each `/T` name *is* its data path. `Ok(None)` when the form carries no
 /// manifest — a reference document nothing fills.
 ///
 /// # Errors
 ///
-/// [`FieldMapError`] from manifest resolution.
+/// [`FieldMapError`] from manifest resolution or when a Project review command is required.
 pub fn fill_values(
     form_code: &str,
     answers: &std::collections::BTreeMap<String, String>,
 ) -> Result<Option<std::collections::BTreeMap<String, String>>, FieldMapError> {
+    if let Some(command) = project_review_command(form_code) {
+        return Err(FieldMapError::ProjectReview(command));
+    }
     match reauthor::manifest(form_code) {
         Some(names) => {
             let normalized = if washington::is_family_form(form_code) {
@@ -608,6 +622,18 @@ const BUNDLED: &[FormMeta] = &[
     },
 
     FormMeta {
+        code: WASHOE_D4,
+        jurisdiction: "NV",
+        title: "Joint Petition for Divorce with Minor Children (D-4)",
+        origin_url: "https://www.washoecourts.com/Forms/Family/Divorces%2C%20Annulments%2C%20Legal%20Separations/D-4%20Joint%20Petition%20for%20Divorce%20with%20Minor%20Children/2.%20Joint%20Petition%20for%20Summary%20Decree%20of%20Divorce%20with%20Children.pdf",
+        object_path: "forms/united_states/nevada/second_judicial_district_court/nv__washoe_d4_joint_petition.pdf",
+        sha256_pin: include_str!(
+            "../../templates/notations/forms/united_states/nevada/second_judicial_district_court/nv__washoe_d4_joint_petition.sha256"
+        ),
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
+    FormMeta {
         code: "nv__clark_family_court_cover_sheet",
         jurisdiction: "NV",
         title: "Family Court Cover Sheet (Clark County)",
@@ -811,6 +837,26 @@ mod tests {
     fn get_finds_known_and_misses_unknown() {
         assert!(get("nv__llc_formation").expect("registry loads").is_some());
         assert!(get("nv__annual_list").expect("registry loads").is_none());
+    }
+
+    #[test]
+    fn washoe_d4_uses_its_pinned_counsel_review_renderer() {
+        let code = "nv__washoe_d4_joint_petition";
+        let form = get(code).unwrap().expect("registered D-4");
+        let answers = std::collections::BTreeMap::new();
+        assert!(form.origin_url.contains("D-4"));
+        let source_pin = include_str!(
+            "../../templates/notations/forms/united_states/nevada/second_judicial_district_court/nv__washoe_d4_joint_petition.source.sha256"
+        );
+        assert_eq!(form.pinned_sha256(), source_pin.trim());
+        let names = super::manifest(code).unwrap();
+        assert!(names.contains(&"Date of Petitioner 1's signature"));
+        assert!(names.contains(&"Date of Petitioner 2's signature"));
+        assert!(names.contains(&"Parent 1's TOTAL gross monthly income_zz"));
+        assert_eq!(
+            fill_values(code, &answers).unwrap_err().to_string(),
+            "use `navigator form fill washoe-d4 --project <code> --source <blank.pdf> --answers-file <private-answers.yaml>`"
+        );
     }
 
     #[test]
