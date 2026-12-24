@@ -613,6 +613,25 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn sign_in_links_to_the_brands_phone_number() {
+        use views::brand::{scope, BrandKey, DEFAULT_BRANDING};
+
+        for &key in BrandKey::ALL {
+            let expected = if key == BrandKey::GuiebShook {
+                r#"href="tel:+19296796909""#
+            } else {
+                r#"href="tel:+15108002090""#
+            };
+            let branding = key.resolve_branding(&DEFAULT_BRANDING);
+            let html = scope(branding, async {
+                login("/app", "csrf", &[], true, None, None).0
+            })
+            .await;
+            assert!(html.contains(expected), "{key:?} is missing {expected}");
+        }
+    }
+
     /// The ordinary chooser is unchanged by the portal framing: no portal
     /// copy, no Contact us door.
     #[test]

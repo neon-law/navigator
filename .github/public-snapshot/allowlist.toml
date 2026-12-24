@@ -30,6 +30,12 @@ reason = "Guieb & Shook's published New York office line, on its website's conta
 
 [[allow]]
 class = "phone"
+match = "9296796909"
+paths = ["views/src/brand.rs", "webapp/src/auth_pages.rs"]
+reason = "The same published New York office line, in the sign-in brand settings and regression test."
+
+[[allow]]
+class = "phone"
 match = "(?:8662724529|8662085143)"
 paths = ["docs/legal-plans.md", ".github/pii/allowlist.toml"]
 reason = "Legal-plan provider-support lines published on araglegal.com/attorneys and legaleaseplan.com/provider-info."
