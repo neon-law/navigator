@@ -151,6 +151,17 @@ See [Forgejo deployment][forgejo-publisher] for the publisher projection.
 
 [forgejo-publisher]: forgejo-deployment.md#releases-come-from-forgejos-own-package-registry
 
+## Fleet release report
+
+Run `navigator release report --tag <tag>` for one Markdown table covering the Project checkouts in `~/Navigator`. Use
+`--json` for the same report as structured data. Held, blocked, pending and unobserved rows make the command exit
+nonzero.
+
+The report reads the private release ledger and local checkout refs. It shows the observed review head, merge revision
+and exact-revision deployment in separate columns. A missing observation appears as unavailable. Integration columns
+describe the local Project manifest. Mirror parity uses the last fetched local refs for a checkout with a configured
+mirror. Run the read-only report during a rollout or after it finishes.
+
 ## Empty repositories in the fleet bump
 
 `navigator sync --bump` reports a Project whose repository has no tracked files on any branch as `needs scaffold resume`

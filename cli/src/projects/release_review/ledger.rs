@@ -1,7 +1,7 @@
 use super::{DeploymentRun, ReviewRef, Upstream};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -21,9 +21,12 @@ pub(super) struct Ledger {
 
 impl Ledger {
     pub(super) fn open(home: &Path, tag: &str) -> Result<Self> {
-        let root = home.join(".navigator-release-reviews");
-        private_dir(&root)?;
-        let directory = root.join(tag);
+        let directory = Self::directory(home, tag)?;
+        private_dir(
+            directory
+                .parent()
+                .context("release ledger needs a parent")?,
+        )?;
         private_dir(&directory)?;
         let lock = OpenOptions::new()
             .create(true)
@@ -40,6 +43,67 @@ impl Ledger {
             approved_head: None,
             upstream: Upstream::default(),
         })
+    }
+
+    pub(super) fn directory(home: &Path, tag: &str) -> Result<PathBuf> {
+        crate::release::parse(tag)?;
+        Ok(home.join(".navigator-release-reviews").join(tag))
+    }
+
+    pub(super) fn report_directory(home: &Path, tag: &str) -> Result<PathBuf> {
+        let directory = Self::directory(home, tag)?;
+        let parent = directory
+            .parent()
+            .context("release ledger needs a parent")?;
+        for path in [parent, directory.as_path()] {
+            match path.symlink_metadata() {
+                Ok(metadata) => ensure_private_directory(&metadata)?,
+                Err(error) if error.kind() == ErrorKind::NotFound => break,
+                Err(error) => return Err(error).context("open the private release ledger"),
+            }
+        }
+        Ok(directory)
+    }
+
+    pub(super) fn read_receipt(directory: &Path, repository: &str) -> Result<Option<Receipt>> {
+        read_record(&receipt_path(directory, repository), "progress")
+    }
+
+    pub(super) fn read_observation(directory: &Path, checkout: &Path) -> Result<Value> {
+        Ok(
+            read_record(&observation_path(directory, checkout)?, "observation")?
+                .unwrap_or(Value::Null),
+        )
+    }
+
+    pub(super) fn record_observation(&self, checkout: &Path, row: &Value) {
+        if let Err(error) = self.save_observation(checkout, row) {
+            eprintln!(
+                "navigator release report: {}: {error:#}",
+                checkout.display()
+            );
+        }
+    }
+
+    pub(super) fn save_observation(&self, checkout: &Path, row: &Value) -> Result<()> {
+        let path = observation_path(&self.directory, checkout)?;
+        let previous: Option<Value> = read_record(&path, "observation")?;
+        let base = previous
+            .as_ref()
+            .and_then(|observation| observation["base_sha"].as_str())
+            .or_else(|| row["base_sha"].as_str());
+        // Only the fields the report renders. Diagnostic details such as
+        // proposed pointer changes are already available in the live gate.
+        let observation = serde_json::json!({
+            "status":row["status"],
+            "reason":row["reason"],
+            "error":row["error"],
+            "base_sha":base,
+            "head":row["head"],
+            "checks":row["checks"],
+            "draft":row["draft"],
+        });
+        save_record(&path, &observation).context("save release observation")
     }
 
     pub(super) fn start_scratch(&mut self) -> Result<()> {
@@ -75,13 +139,8 @@ impl Ledger {
     }
 
     pub(super) fn repository(&self, repository: &str) -> Result<Progress> {
-        let key = URL_SAFE_NO_PAD.encode(Sha256::digest(repository.as_bytes()));
-        let path = self.directory.join(format!("{key}.json"));
-        let receipt = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("read saved release progress")?,
-            Err(error) if error.kind() == ErrorKind::NotFound => Receipt::default(),
-            Err(error) => return Err(error).context("open saved release progress"),
-        };
+        let path = receipt_path(&self.directory, repository);
+        let receipt = read_record(&path, "progress")?.unwrap_or_default();
         Ok(Progress {
             receipt,
             path: Some(path),
@@ -95,13 +154,48 @@ impl Ledger {
     }
 }
 
+fn receipt_path(directory: &Path, repository: &str) -> PathBuf {
+    let key = URL_SAFE_NO_PAD.encode(Sha256::digest(repository.as_bytes()));
+    directory.join(format!("{key}.json"))
+}
+
+fn observation_path(directory: &Path, checkout: &Path) -> Result<PathBuf> {
+    let canonical = checkout.canonicalize().context("open Project checkout")?;
+    let key = URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.as_os_str().as_encoded_bytes()));
+    Ok(directory.join(format!("observation-{key}.json")))
+}
+
+fn read_record<T: DeserializeOwned>(path: &Path, kind: &str) -> Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .with_context(|| format!("read saved release {kind}")),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("open saved release {kind}")),
+    }
+}
+
+fn save_record(path: &Path, value: &impl Serialize) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(
+        path.parent().context("release ledger needs a directory")?,
+    )?;
+    serde_json::to_writer(&mut file, value)?;
+    file.flush()?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
 fn private_dir(path: &Path) -> Result<()> {
     match DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => (),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error).context("create the private release ledger"),
     }
-    let metadata = path.symlink_metadata()?;
+    ensure_private_directory(&path.symlink_metadata()?)
+}
+
+fn ensure_private_directory(metadata: &fs::Metadata) -> Result<()> {
     // The low six permission bits cover the group and other users.
     ensure!(
         metadata.is_dir() && metadata.permissions().mode().trailing_zeros() >= 6,
@@ -137,14 +231,7 @@ impl Progress {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let mut file = tempfile::NamedTempFile::new_in(
-            path.parent().context("release ledger needs a directory")?,
-        )?;
-        serde_json::to_writer(&mut file, &self.receipt)?;
-        file.flush()?;
-        file.as_file().sync_all()?;
-        file.persist(path).context("save release progress")?;
-        Ok(())
+        save_record(path, &self.receipt).context("save release progress")
     }
 
     pub(super) fn deployment(&mut self, run: &DeploymentRun) -> Result<()> {

@@ -3,6 +3,7 @@ pub(crate) mod bump;
 mod forgejo_credentials;
 pub(crate) use forgejo_credentials::TOKEN_NAME;
 mod ledger;
+pub(crate) mod report;
 
 use super::{
     forge::{ArmOutcome, DeploymentRun, Forge, ReviewRef, ReviewRequest},

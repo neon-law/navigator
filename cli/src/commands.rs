@@ -303,6 +303,14 @@ enum ReleaseCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Report the last observed fleet review and deployment from the private release ledger.
+    Report {
+        #[arg(long)]
+        tag: String,
+        /// Print JSON instead of a Markdown table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check a Project commit and its live document pointers. Prints JSON.
     Preflight {
         #[arg(long, default_value = ".")]
@@ -425,6 +433,7 @@ async fn run_release(action: ReleaseCmd) -> ExitCode {
                 }
             }
         }
+        ReleaseCmd::Report { tag, json } => projects::release_review::report::run(&tag, json),
         ReleaseCmd::Preflight { repo, revision } => {
             projects::release_preflight::run(&repo, &revision)
         }

@@ -534,6 +534,18 @@ async fn bump_approved(
         "staging":fleet.staging.file_name().and_then(|name| name.to_str())}),
     )?;
     ledger.start_scratch()?;
+    for (code, reason) in &skipped {
+        ledger.record_observation(
+            &fleet.root.join(code),
+            &json!({"status":"skipped","reason":reason}),
+        );
+    }
+    for code in excluded {
+        ledger.record_observation(
+            &fleet.root.join(code),
+            &json!({"status":"skipped","reason":"excluded from rollout"}),
+        );
+    }
     ledger.approved_head = approved_head.map(str::to_owned);
     ledger.upstream = upstream;
     if !draft {
@@ -559,6 +571,13 @@ async fn bump_approved(
         }
     }
     let mut attention = synchronize(&fleet).await?;
+    for (code, observation) in &attention {
+        if let Some(dir) = fleet.projects.get(code) {
+            ledger.record_observation(dir, observation);
+        } else if fleet.staging.file_name().and_then(|name| name.to_str()) == Some(code.as_str()) {
+            ledger.record_observation(&fleet.staging, observation);
+        }
+    }
     let staging_code = fleet
         .staging
         .file_name()
@@ -584,6 +603,11 @@ async fn bump_approved(
     }
 
     if let Some(stage) = verify_staging_delivery(&fleet, tag, draft, &ledger).await? {
+        let reason = stage["reason"]
+            .as_str()
+            .or_else(|| stage["package"].as_str())
+            .unwrap_or("staging delivery is unverified");
+        ledger.record_observation(&fleet.staging, &json!({"status":"held","reason":reason}));
         attention.insert("staging".into(), stage);
         println!("{}", json!({"release":tag,"attention":attention}));
         return Ok(false);
@@ -645,6 +669,7 @@ async fn deliver<'a>(
                 Err(err) => json!({"status":"held","error":format!("{err:#}")}),
             }
         };
+        ledger.record_observation(dir, &row);
         match classify(&row) {
             RowOutcome::Verified => verified += 1,
             RowOutcome::Draft => {
@@ -1202,6 +1227,7 @@ async fn verify_staging_delivery(
     let (_, inventory) = super::workspace::checkout_remotes(&fleet.staging).await?;
     if draft {
         verify_staging_review(&fleet.staging, tag, inventory, ledger.upstream).await?;
+        ledger.record_observation(&fleet.staging, &json!({"status":"already_current"}));
         return Ok(None);
     }
     let primary = inventory
@@ -1220,6 +1246,7 @@ async fn verify_staging_delivery(
         })));
     }
     let stage = review_checkout(&fleet.staging, tag, Mode::Bump { draft: false }, ledger).await?;
+    ledger.record_observation(&fleet.staging, &stage);
     if stage.get("error").is_some() {
         return Ok(Some(stage));
     }
