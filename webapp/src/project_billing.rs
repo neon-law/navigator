@@ -2118,6 +2118,25 @@ pub(crate) fn trust_routes(firm: Option<uuid::Uuid>) -> Vec<store::firm_secrets:
         .unwrap_or_default()
 }
 
+/// Where this invoice was drafted to collect, naming its state from the Firm's trust `routes`. `None` for money recorded
+/// outside Stripe.
+#[cfg(feature = "server")]
+pub(crate) fn paid_into(
+    invoice: &store::matter_invoices::MatterInvoice,
+    routes: &[store::firm_secrets::TrustRoute],
+) -> Option<PaidInto> {
+    let account = invoice.stripe_account_id.as_deref()?;
+    let state = routes
+        .iter()
+        .find(|route| route.account == account)
+        .map(|route| route.state.clone());
+    match invoice.destination.as_deref() {
+        Some("operating") => Some(PaidInto::Operating),
+        Some("trust") => Some(PaidInto::Trust(state)),
+        _ => state.map(|state| PaidInto::Trust(Some(state))),
+    }
+}
+
 /// The Stripe dashboard page of an invoice, on the account that holds it: without the account, Stripe opens whichever
 /// one the lawyer last used.
 #[cfg(feature = "server")]
@@ -2173,7 +2192,7 @@ pub(crate) async fn ledger_invoice_rows(
                 .map(|on| on.format("%Y-%m-%d").to_string())
                 .unwrap_or_default(),
             settled: row.status == Status::Paid,
-            paid_into: PaidInto::of_invoice(row, &routes),
+            paid_into: paid_into(row, &routes),
         })
         .collect())
 }
@@ -3408,6 +3427,41 @@ mod tests {
         assert!(html.contains("Create advance draft"));
         assert!(html.contains("reviewed the amount, description, and CA trust destination"));
         assert!(html.contains("name=\"advance_account\" value=\"acct_State\""));
+    }
+
+    #[test]
+    #[cfg(feature = "server")]
+    fn an_invoice_is_placed_by_its_destination_and_account() {
+        let routes: Vec<store::firm_secrets::TrustRoute> = serde_json::from_value(serde_json::json!([
+            {"firm": uuid::Uuid::nil(), "state": "WA", "account": "acct_Washington", "dedicated": true}
+        ]))
+        .unwrap();
+        let placed = |destination: Option<&str>, account: Option<&str>| {
+            let now = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+            let invoice = serde_json::from_value(serde_json::json!({
+                "id": uuid::Uuid::nil(), "project_id": uuid::Uuid::nil(), "source": "stripe",
+                "external_id": null, "reference": "INV-1", "status": "draft", "amount_cents": 100,
+                "amount_paid_cents": 0, "currency": "USD", "issued_on": null, "due_on": null, "payer": null,
+                "memo": null, "status_reason": null, "client_visible": false, "stripe_account_id": account,
+                "destination": destination, "inserted_at": now, "updated_at": now
+            }))
+            .unwrap();
+            paid_into(&invoice, &routes)
+        };
+        let washington = Some(PaidInto::trust(Some("WA")));
+        assert_eq!(placed(Some("trust"), Some("acct_Washington")), washington);
+        // An imported invoice carries no destination; its account still names the IOLTA.
+        assert_eq!(placed(None, Some("acct_Washington")), washington);
+        assert_eq!(
+            placed(Some("trust"), Some("acct_Retired")),
+            Some(PaidInto::Trust(None))
+        );
+        assert_eq!(
+            placed(Some("operating"), Some("acct_Firm")),
+            Some(PaidInto::Operating)
+        );
+        assert_eq!(placed(None, Some("acct_Firm")), None);
+        assert_eq!(placed(None, None), None);
     }
 
     #[test]

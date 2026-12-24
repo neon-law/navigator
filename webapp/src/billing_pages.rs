@@ -654,7 +654,7 @@ pub async fn get_billing_invoices() -> Result<InvoicesView, ServerFnError> {
             total_cents: invoice.amount_cents,
             balance_cents: balance,
             status: status.into(),
-            paid_into: PaidInto::of_invoice(
+            paid_into: crate::project_billing::paid_into(
                 invoice,
                 routes
                     .entry(project.firm_id)

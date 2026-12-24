@@ -117,7 +117,8 @@ impl Respond for FakeStripe {
                 *self.0.lock().unwrap().totals.entry(invoice).or_default() += amount;
                 ok(json!({"id": format!("ii_{}", Uuid::now_v7().simple()), "livemode": false}))
             }
-            ("GET", ["invoices", id]) => ok(self.invoice(id)),
+            // Sending posts here to limit the draft to ACH before it is finalized.
+            ("GET" | "POST", ["invoices", id]) => ok(self.invoice(id)),
             ("POST", ["invoices", id, verb]) => {
                 let status = match *verb {
                     "finalize" => {
@@ -343,6 +344,9 @@ async fn invoices_are_drafted_into_their_account_sent_on_review_and_closed_with_
         assert_eq!((sent["status"].as_str(), sent["client_visible"].as_bool()), (Some("sent"), Some(true)));
         assert_eq!(site.json(&["invoice", "send", &retainer_id])["status"], "sent");
         assert_eq!(writes(&server, "invoices/in_1/send").await.len(), 1);
+        let limits = writes(&server, "invoices/in_1").await;
+        assert!(limits.iter().all(|(_, body)| body.contains("us_bank_account")));
+        assert_eq!(limits.len(), 1);
 
         // A partial payment by check, then a void with its reason.
         let paid = site.json(&[
