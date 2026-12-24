@@ -407,16 +407,19 @@ fn nv_clark_family_answers() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// One provider-neutral store, every vendored form, the whole pipeline: stage the
+/// One provider-neutral store, every generic packet, the whole pipeline: stage the
 /// blank, pull it back through the trait, verify its pin, resolve the
 /// map, fill, read every resolved value back, then flatten and confirm
 /// nothing interactive survives while the filled text does.
 #[tokio::test]
-async fn every_packet_round_trips_from_the_storage_seam() {
+async fn every_generic_packet_round_trips_from_the_storage_seam() {
     let (storage, _root) = test_storage().await;
     let storage: &dyn StorageService = &storage;
 
     for form in forms::registry().expect("registry loads") {
+        if forms::project_review_command(form.code).is_some() {
+            continue;
+        }
         let staged = synthetic_blank(form.code, form.object_path);
         storage
             .put(form.object_path, &staged, "application/pdf")

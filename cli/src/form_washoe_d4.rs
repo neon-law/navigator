@@ -7,8 +7,7 @@ use chrono::NaiveDate;
 use lopdf::{Document, Object};
 use serde::Deserialize;
 
-pub(crate) const CODE: &str = "nv__washoe_d4_joint_petition";
-const SOURCE_SHA256: &str = include_str!("../../templates/notations/forms/united_states/nevada/second_judicial_district_court/nv__washoe_d4_joint_petition.source.sha256");
+pub(crate) const CODE: &str = forms::WASHOE_D4;
 const APPENDIX_PAGE: u32 = 29;
 
 #[derive(Deserialize)]
@@ -66,8 +65,9 @@ pub(crate) fn run(
     answers: &Path,
     out: Option<&Path>,
 ) -> Result<String> {
+    let form = forms::get(CODE)?.context("Washoe D-4 is missing from the forms registry")?;
     review(
-        (&std::env::current_dir()?, SOURCE_SHA256.trim()),
+        (&std::env::current_dir()?, form.pinned_sha256()),
         project,
         source,
         answers,
@@ -578,12 +578,13 @@ mod tests {
             .to_string();
         assert!(disclosure.contains("Answers schema at line"));
         assert!(!disclosure.contains("SyntheticPrivateMarker"));
-        assert!(
-            verify_source(b"changed synthetic blank", SOURCE_SHA256.trim())
-                .unwrap_err()
-                .to_string()
-                .contains("source revision changed")
-        );
+        assert!(verify_source(
+            b"changed synthetic blank",
+            forms::get(CODE).unwrap().unwrap().pinned_sha256()
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("source revision changed"));
     }
 
     #[test]

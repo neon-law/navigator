@@ -88,6 +88,9 @@ fn every_notation_state_is_a_canonical_question_type() {
 fn every_reauthored_field_name_is_a_declared_state_path_or_unmapped() {
     let mut reauthored = 0usize;
     for form in forms::registry().expect("registry loads") {
+        if forms::project_review_command(form.code).is_some() {
+            continue;
+        }
         reauthored += 1;
         let manifest = forms::manifest(form.code)
             .unwrap_or_else(|| panic!("{}: form has no .fields manifest", form.code));

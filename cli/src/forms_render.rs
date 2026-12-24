@@ -128,6 +128,9 @@ fn render(
                 at the blank's canonical government page (N109 requires the pair)",
         )?;
 
+    if let Some(command) = forms::project_review_command(&code) {
+        return Err(format!("use `{command}`"));
+    }
     let form =
         forms::get(&code).map_err(|e| format!("loading the vendored forms registry: {e}"))?;
     let blank = match form.as_ref() {
@@ -577,6 +580,32 @@ rect = [40.0, 550.0, 200.0, 560.0]
         std::fs::remove_file(&blank_path).unwrap();
         std::fs::write(&blank_path, b"edited").unwrap();
         assert!(render(&source, &contents, &output, &answers, "pdf", true).is_err());
+    }
+
+    #[test]
+    fn washoe_d4_requires_project_review_before_resolving_the_blank() {
+        let template = include_str!(
+            "../../templates/notations/forms/united_states/nevada/second_judicial_district_court/nv__washoe_d4_joint_petition.md"
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("review.pdf");
+        let error = render(
+            &temp.path().join("petition.md"),
+            template,
+            &output,
+            &[],
+            "pdf",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "use `{}`",
+                forms::project_review_command(forms::WASHOE_D4).unwrap()
+            )
+        );
+        assert!(!output.exists());
     }
 
     fn workspace_with_working_copy(bytes: &[u8], pin: Option<&str>) -> tempfile::TempDir {

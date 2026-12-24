@@ -57,7 +57,7 @@ fn every_template_form_binding_points_at_a_vendored_form() {
         );
         assert!(
             forms::manifest(&form_code).is_some(),
-            "{}: `form: {form_code}` has no re-authored `.fields` manifest",
+            "{}: `form: {form_code}` has no `.fields` manifest",
             path.display()
         );
     }
