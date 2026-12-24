@@ -1,8 +1,0 @@
-load("//bazel:crate.bzl", "navigator_lib")
-
-navigator_lib(
-    crate_name = "document_text",
-    deps = ["//model", "//word"],
-)
-
-exports_files(["Cargo.toml"])

@@ -1,8 +1,0 @@
-load("//bazel:crate.bzl", "navigator_lib")
-
-navigator_lib(
-    crate_name = "gateway",
-    deps = ["//sandbox-skills", "//store"],
-)
-
-exports_files(["Cargo.toml"])
