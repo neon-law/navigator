@@ -297,7 +297,8 @@ fn projects_help_lists_the_project_workspace_verbs() {
         ]
     );
     let catch_up = unwrapped(&help(&["project", "catch-up", "--help"]));
-    assert!(catch_up.contains("--workspace <DIR>"));
+    assert!(catch_up.contains("--workspace"));
+    assert!(!catch_up.contains("--workspace <DIR>"));
     let notations = unwrapped(&help(&["project", "notations", "--help"]));
     assert!(notations.contains("--stale"));
     assert!(notations.contains("--json"));
