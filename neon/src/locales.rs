@@ -34,23 +34,17 @@ const NEON_NOTATIONS_YAML: &str = include_str!("../locales/en/neon/notations.yam
 const NEON_LEGAL_AID_YAML: &str = include_str!("../locales/en/neon/legal-aid.yaml");
 const NEON_LAWYERS_YAML: &str = include_str!("../locales/en/neon/lawyers.yaml");
 const NEON_FREE_RESOURCES_YAML: &str = include_str!("../locales/en/neon/free-resources.yaml");
-/// `/delete-your-debt` — Neon's own gateway to the DeleteYourDebt.com
-/// practice. The first of a family of Neon-only practice gateways; see
-/// [`views::locales::KNOWN_PAGES`].
-const NEON_GATEWAY_DELETE_YOUR_DEBT_YAML: &str =
-    include_str!("../locales/en/neon/gateway-delete-your-debt.yaml");
 /// `/delete-your-data` — Neon's own gateway to the DeleteYourData.com
-/// practice. Same family as [`NEON_GATEWAY_DELETE_YOUR_DEBT_YAML`].
+/// practice.
 const NEON_GATEWAY_DELETE_YOUR_DATA_YAML: &str =
     include_str!("../locales/en/neon/gateway-delete-your-data.yaml");
 /// Neon's home: agentic lawyering for everyone.
 const NEON_HOME_MARKETING_YAML: &str = include_str!("../locales/en/neon/home-marketing.yaml");
 /// `/estate-planning` — Neon's own gateway to the Vesta Estate Planning
-/// practice. Same family as [`NEON_GATEWAY_DELETE_YOUR_DEBT_YAML`].
+/// practice.
 const NEON_GATEWAY_ESTATE_PLANNING_YAML: &str =
     include_str!("../locales/en/neon/gateway-estate-planning.yaml");
 /// `/divorce` — Neon's own gateway to the Daybridge Divorce practice.
-/// Same family as [`NEON_GATEWAY_DELETE_YOUR_DEBT_YAML`].
 const NEON_GATEWAY_DIVORCE_YAML: &str = include_str!("../locales/en/neon/gateway-divorce.yaml");
 /// Neon's individual service records supply the public start routes.
 const NEON_SERVICES_CATALOG_YAML: &str = include_str!("../locales/en/neon/services-catalog.yaml");
@@ -62,9 +56,6 @@ const ABHAYA_HOME_YAML: &str = include_str!("../locales/en/abhaya/home.yaml");
 const ABHAYA_SERVICES_YAML: &str = include_str!("../locales/en/abhaya/services.yaml");
 const ABHAYA_SERVICES_CATALOG_YAML: &str =
     include_str!("../locales/en/abhaya/services-catalog.yaml");
-const DELETE_YOUR_DEBT_HOME_YAML: &str = include_str!("../locales/en/delete-your-debt/home.yaml");
-const DELETE_YOUR_DEBT_SERVICES_YAML: &str =
-    include_str!("../locales/en/delete-your-debt/services.yaml");
 const GUIEB_SHOOK_HOME_YAML: &str = include_str!("../locales/en/guieb-shook/home.yaml");
 const DAYBRIDGE_HOME_YAML: &str = include_str!("../locales/en/daybridge/home.yaml");
 const DAYBRIDGE_SERVICES_YAML: &str = include_str!("../locales/en/daybridge/services.yaml");
@@ -103,8 +94,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Abhaya, views::locales::services::SERVICES_CATALOG_STEM) => {
             Some(ABHAYA_SERVICES_CATALOG_YAML)
         }
-        (BrandKey::DeleteYourDebt, "home") => Some(DELETE_YOUR_DEBT_HOME_YAML),
-        (BrandKey::DeleteYourDebt, "services") => Some(DELETE_YOUR_DEBT_SERVICES_YAML),
         (BrandKey::GuiebShook, "home") => Some(GUIEB_SHOOK_HOME_YAML),
         (BrandKey::GuiebShook, "team") => Some(include_str!("../locales/en/guieb-shook/team.yaml")),
         (BrandKey::Daybridge, "home") => Some(DAYBRIDGE_HOME_YAML),
@@ -115,7 +104,6 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Neon, "legal-aid") => Some(NEON_LEGAL_AID_YAML),
         (BrandKey::Neon, "lawyers") => Some(NEON_LAWYERS_YAML),
         (BrandKey::Neon, "home-marketing") => Some(NEON_HOME_MARKETING_YAML),
-        (BrandKey::Neon, "gateway-delete-your-debt") => Some(NEON_GATEWAY_DELETE_YOUR_DEBT_YAML),
         (BrandKey::Neon, "gateway-delete-your-data") => Some(NEON_GATEWAY_DELETE_YOUR_DATA_YAML),
         (BrandKey::Neon, "gateway-estate-planning") => Some(NEON_GATEWAY_ESTATE_PLANNING_YAML),
         (BrandKey::Neon, "gateway-divorce") => Some(NEON_GATEWAY_DIVORCE_YAML),
@@ -1050,10 +1038,7 @@ pub fn home_for_host(branding: &views::brand::Branding) -> webapp::home::HomeCon
     webapp::home::HomeContent {
         path: String::new(),
         marketing_page: None,
-        service_bands: if matches!(
-            branding.brand_key,
-            BrandKey::Abhaya | BrandKey::DeleteYourDebt
-        ) {
+        service_bands: if branding.brand_key == BrandKey::Abhaya {
             legal_services(branding).bands
         } else {
             Vec::new()
@@ -1267,30 +1252,7 @@ pub(crate) fn apple_estate_plan(fee_dollars: Option<u32>) -> PageContent {
     marketing_page(copy, None, branding)
 }
 
-/// `/delete-your-debt` — Neon's own gateway page naming DeleteYourDebt.com as
-/// a way to work with `PandA` Law on debt relief.
-///
-/// The hero CTA's `href` comes from [`sibling_practice_href`], the same way
-/// [`home_for_host`] fills a sibling practice's address, so a held-out
-/// practice publishes no link. The YAML's own `hero_cta.href` only satisfies
-/// the typed schema; every render overwrites it.
-pub fn delete_your_debt_gateway(branding: &views::brand::Branding) -> PageContent {
-    let mut content = marketing_page(
-        load_page(branding, "gateway-delete-your-debt"),
-        None,
-        branding,
-    );
-    if let Some(href) = sibling_practice_href(views::brand::BrandKey::DeleteYourDebt) {
-        if let Some(cta) = content.hero_cta.as_mut() {
-            cta.href = href;
-        }
-    }
-    content
-}
-
-/// `/delete-your-data` — Neon's own gateway page naming DeleteYourData.com as
-/// the destination for data-removal and privacy-protection work. See
-/// [`delete_your_debt_gateway`], whose CTA-resolution shape this mirrors.
+/// Neon's privacy gateway resolves its destination through the practice registry.
 pub fn delete_your_data_gateway(branding: &views::brand::Branding) -> PageContent {
     let mut content = marketing_page(
         load_page(branding, "gateway-delete-your-data"),
@@ -1312,7 +1274,7 @@ pub fn neon_home(branding: &views::brand::Branding) -> PageContent {
 
 /// `/estate-planning` — Neon's own gateway page naming Vesta Estate Planning
 /// as the destination for estate-planning work. See
-/// [`delete_your_debt_gateway`], whose CTA-resolution shape this mirrors.
+/// [`delete_your_data_gateway`], whose CTA-resolution shape this mirrors.
 pub fn estate_planning_gateway(branding: &views::brand::Branding) -> PageContent {
     let mut content = marketing_page(
         load_page(branding, "gateway-estate-planning"),
@@ -1328,7 +1290,7 @@ pub fn estate_planning_gateway(branding: &views::brand::Branding) -> PageContent
 }
 
 /// `/divorce` — Neon's own gateway page naming Daybridge Divorce as the
-/// destination for divorce representation. See [`delete_your_debt_gateway`],
+/// destination for divorce representation. See [`delete_your_data_gateway`],
 /// whose CTA-resolution shape this mirrors.
 pub fn divorce_gateway(branding: &views::brand::Branding) -> PageContent {
     let mut content = marketing_page(load_page(branding, "gateway-divorce"), None, branding);
@@ -1381,13 +1343,11 @@ mod tests {
     }
 
     #[test]
-    fn architectural_photos_cover_the_homepages_without_substantive_art() {
-        for key in [BrandKey::Neon, BrandKey::DeleteYourDebt] {
-            let content = home(key.resolve_branding(&views::brand::DEFAULT_BRANDING));
-            let photo = content.photo.expect("a catalogued photograph");
-            assert!(photo.src.contains("img/architecture/"));
-            assert!(!photo.alt.is_empty());
-        }
+    fn neon_home_has_an_architectural_photo() {
+        let content = home(&views::brand::DEFAULT_BRANDING);
+        let photo = content.photo.expect("a catalogued photograph");
+        assert!(photo.src.contains("img/architecture/"));
+        assert!(!photo.alt.is_empty());
     }
 
     #[test]
@@ -2244,8 +2204,6 @@ mod tests {
             !text.contains("Neon Law also helps you find the right Guieb & Shook P.C. practice")
         );
         for retired in [
-            "Debt-collection defense",
-            "/delete-your-debt",
             "/immigration",
             "/delete-your-data",
             "/estate-planning",
@@ -2258,39 +2216,6 @@ mod tests {
         }
     }
 
-    /// The gateway's CTA resolves from the registry, the same way
-    /// `home_for_host`'s sibling links do — not from the YAML.
-    #[test]
-    fn delete_your_debt_gateway_resolves_the_cta_from_the_registry() {
-        let production = delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING);
-        assert_eq!(
-            production
-                .hero_cta
-                .as_ref()
-                .expect("gateway carries a hero CTA")
-                .href,
-            "https://www.deleteyourdebt.com"
-        );
-    }
-
-    /// The gateway's label names the destination, and it is Neon's own
-    /// `MarketingPageCopy` (the practice skin, so its hero CTA actually
-    /// renders — see `webapp::marketing_page`'s skin-gated hero).
-    #[test]
-    fn delete_your_debt_gateway_wears_the_practice_skin_and_names_the_destination() {
-        let content = delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING);
-        assert!(matches!(
-            content.skin,
-            webapp::marketing_page::PageSkin::Practice
-        ));
-        assert_eq!(
-            content.hero_cta.as_ref().expect("hero CTA").label,
-            "Visit DeleteYourDebt.com"
-        );
-    }
-
-    /// The `/delete-your-data` gateway's CTA resolves from the registry, the
-    /// same way `/delete-your-debt`'s does.
     #[test]
     fn delete_your_data_gateway_resolves_the_cta_from_the_registry() {
         let production = delete_your_data_gateway(&views::brand::DEFAULT_BRANDING);
@@ -2440,7 +2365,6 @@ mod tests {
     const PRACTICE_BRANDS: &[views::brand::BrandKey] = &[
         views::brand::BrandKey::Vesta,
         views::brand::BrandKey::Abhaya,
-        views::brand::BrandKey::DeleteYourDebt,
     ];
 
     /// Every practice brand loads every catalog it declares. A missing file
@@ -2512,35 +2436,6 @@ mod tests {
             text.contains("cannot promise"),
             "and says so plainly: {text}"
         );
-    }
-
-    /// The debt site connects visitors to `PandA` without promising an outcome.
-    #[test]
-    fn delete_your_debt_connects_four_states_to_panda() {
-        let branding = &views::brand::DELETE_YOUR_DEBT_BRANDING;
-        let text = brand_text(views::brand::BrandKey::DeleteYourDebt);
-        for required in [
-            "PandA Law",
-            "Nevada",
-            "Washington",
-            "New York",
-            "California",
-            "Brooklyn",
-        ] {
-            assert!(text.contains(required), "missing {required}");
-        }
-        for obsolete in [
-            "We do not settle debts",
-            "We are not a debt settlement",
-            "We defend, we do not settle",
-        ] {
-            assert!(!text.contains(obsolete), "obsolete scope: {obsolete}");
-        }
-        assert_eq!(
-            home(branding).contact_href,
-            "https://www.pandalawfirm.com/contact/"
-        );
-        assert!(text.contains("does not guarantee"));
     }
 
     /// Every public brand says whose practice it is. That disclosure is what

@@ -77,7 +77,6 @@ pub const fn script_id(key: BrandKey) -> Option<&'static str> {
         BrandKey::Vesta => Some("pa-0NXcwgtQALjMsqFs8YbfN"),
         BrandKey::DeleteYourData => Some("pa-h5nRTkQB8L0g9LJDlCctG"),
         BrandKey::Abhaya => Some("pa-VFh7XqWwYjyX-p1k26flH"),
-        BrandKey::DeleteYourDebt => Some("pa-S3SbSActjysFwN64GUe6D"),
         BrandKey::Daybridge => Some("pa-j2JWmqoBTNJPRb64xIZ2o"),
     }
 }
@@ -414,7 +413,6 @@ mod tests {
             (BrandKey::Vesta, "vestaestateplanning.com"),
             (BrandKey::Abhaya, "abhayaimmigration.com"),
             (BrandKey::GuiebShook, "guiebshook.com"),
-            (BrandKey::DeleteYourDebt, "deleteyourdebt.com"),
             (BrandKey::Daybridge, "daybridgedivorce.com"),
         ] {
             assert_eq!(conversion_domain(key), domain, "{key:?}");

@@ -874,44 +874,6 @@ pub static ABHAYA_BRANDING: Branding = Branding {
     brand_key: BrandKey::Abhaya,
 };
 
-/// The `delete-your-debt` house brand. Page copy lives in `neon/locales/en/delete-your-debt/`;
-/// the strings here are the chrome and crawler descriptions for the same
-/// practice. Trademark fields stay empty until that brand's registration
-/// status is decided.
-pub static DELETE_YOUR_DEBT_BRANDING: Branding = Branding {
-    firm: SiteBrand {
-        site_name: "DeleteYourDebt.com",
-        home_href: "/",
-        tagline: "Work with PandA Law on debt relief in Nevada, Washington, New York, and California.",
-        postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
-        logo_href: "/public/brand/delete-your-debt/logo.svg",
-        social_image: "",
-        share_image: "",
-        nav: &[NavLink::leaf("How it works", "/#states"), NavLink::leaf("Talk to PandA Law", "https://www.pandalawfirm.com/contact/")],
-        is_law_firm: true,
-        legal_entity: DEFAULT_BRANDING.firm.legal_entity,
-        site_operator: "",
-    },
-    firm_email: "contact@deleteyourdebt.com",
-    support_domain: "deleteyourdebt.com",
-    firm_phone: "+1 510 800 2090",
-    firm_offices: FIRM_OFFICES,
-    firm_attorneys: &[],
-    firm_memberships: FIRM_MEMBERSHIPS,
-    firm_social: SHARED_SOCIAL,
-    firm_family: BrandKey::GUIEB_SHOOK_FAMILY,
-    consultation_url: "https://www.pandalawfirm.com/contact/",
-    terms_url: "/terms",
-    privacy_url: "/privacy",
-    base_url: "",
-    primary_domain: "deleteyourdebt.com",
-    firm_disclaimer: "Attorney advertisement. Legal services are provided by PandA Law Firm. Nothing here is legal advice without a signed engagement with PandA Law Firm. Past results do not guarantee future outcomes.",
-    mission_description: "DeleteYourDebt.com is operated by Guieb & Shook P.C.; legal services are provided by PandA Law Firm. It connects people with PandA Law for debt relief in Nevada, Washington, New York, and California. Our team works across the country, with in-person meetings in Brooklyn. Attorney advertisement. No result is promised.",
-    service_description: "Work with PandA Law on debt relief in Nevada, Washington, New York, and California. Remote conversations and in-person meetings in Brooklyn. Scope and fees are agreed in writing before representation begins.",
-    portal_only: false,
-    brand_key: BrandKey::DeleteYourDebt,
-};
-
 /// The `daybridge` house brand. Page copy lives in
 /// `neon/locales/en/daybridge/`.
 pub static DAYBRIDGE_BRANDING: Branding = Branding {
@@ -965,7 +927,6 @@ pub enum BrandKey {
     DeleteYourData,
     Vesta,
     Abhaya,
-    DeleteYourDebt,
     /// The mutual-split divorce practice.
     Daybridge,
     /// The Guieb & Shook P.C. holding page.
@@ -989,7 +950,6 @@ impl BrandKey {
     pub const ALL: &'static [Self] = &[
         Self::Neon,
         Self::DeleteYourData,
-        Self::DeleteYourDebt,
         Self::Vesta,
         Self::Abhaya,
         Self::Daybridge,
@@ -1001,7 +961,6 @@ impl BrandKey {
         Self::Neon,
         Self::GuiebShook,
         Self::DeleteYourData,
-        Self::DeleteYourDebt,
         Self::Vesta,
         Self::Abhaya,
         Self::Daybridge,
@@ -1013,7 +972,6 @@ impl BrandKey {
     pub const LIVE: &'static [Self] = &[
         Self::Neon,
         Self::DeleteYourData,
-        Self::DeleteYourDebt,
         Self::Vesta,
         Self::Abhaya,
         Self::Daybridge,
@@ -1033,7 +991,6 @@ impl BrandKey {
             Self::DeleteYourData => "delete-your-data",
             Self::Vesta => "vesta",
             Self::Abhaya => "abhaya",
-            Self::DeleteYourDebt => "delete-your-debt",
             Self::Daybridge => "daybridge",
             Self::GuiebShook => "guieb-shook",
         }
@@ -1100,9 +1057,7 @@ impl BrandKey {
             Self::Neon => crate::locales::KNOWN_PAGES,
             Self::Vesta => &["home", "services", "free-resources", "probate"],
             Self::GuiebShook => &["home", "team"],
-            Self::Daybridge | Self::DeleteYourData | Self::Abhaya | Self::DeleteYourDebt => {
-                &["home", "services"]
-            }
+            Self::Daybridge | Self::DeleteYourData | Self::Abhaya => &["home", "services"],
         }
     }
 
@@ -1159,11 +1114,7 @@ impl BrandKey {
         match self {
             Self::Neon => !matches!(path.trim_end_matches('/'), "/disputes" | "/services"),
             Self::DeleteYourData => matches!(path, "/" | "/contact" | "/testimonials"),
-            Self::GuiebShook
-            | Self::Daybridge
-            | Self::Vesta
-            | Self::Abhaya
-            | Self::DeleteYourDebt => {
+            Self::GuiebShook | Self::Daybridge | Self::Vesta | Self::Abhaya => {
                 matches!(path, "/" | "/contact" | "/testimonials")
             }
         }
@@ -1189,7 +1140,6 @@ impl BrandKey {
             Self::DeleteYourData => "deleteyourdata.com",
             Self::Vesta => "vestaestateplanning.com",
             Self::Abhaya => "abhayaimmigration.com",
-            Self::DeleteYourDebt => "deleteyourdebt.com",
             Self::Daybridge => "daybridgedivorce.com",
             Self::GuiebShook => "guiebshook.com",
         })
@@ -1239,7 +1189,6 @@ impl BrandKey {
             Self::DeleteYourData => &["www.deleteyourdata.com"],
             Self::Vesta => &["www.vestaestateplanning.com"],
             Self::Abhaya => &["www.abhayaimmigration.com"],
-            Self::DeleteYourDebt => &["www.deleteyourdebt.com"],
             Self::Daybridge => &["www.daybridgedivorce.com"],
             Self::GuiebShook => &["www.guiebshook.com"],
         }
@@ -1257,7 +1206,6 @@ impl BrandKey {
             Self::DeleteYourData => &DELETE_YOUR_DATA_BRANDING,
             Self::Vesta => &VESTA_BRANDING,
             Self::Abhaya => &ABHAYA_BRANDING,
-            Self::DeleteYourDebt => &DELETE_YOUR_DEBT_BRANDING,
             Self::Daybridge => &DAYBRIDGE_BRANDING,
             Self::GuiebShook => &GUIEB_SHOOK_BRANDING,
         }
@@ -1285,7 +1233,6 @@ impl BrandKey {
             Self::DeleteYourData => Some("NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT"),
             Self::Vesta => Some("NAVIGATOR_LOCAL_VESTA_PORT"),
             Self::Abhaya => Some("NAVIGATOR_LOCAL_ABHAYA_PORT"),
-            Self::DeleteYourDebt => Some("NAVIGATOR_LOCAL_DELETE_YOUR_DEBT_PORT"),
             Self::Daybridge => Some("NAVIGATOR_LOCAL_DAYBRIDGE_PORT"),
             Self::GuiebShook => Some("NAVIGATOR_LOCAL_GUIEB_SHOOK_PORT"),
         }
@@ -1449,7 +1396,10 @@ pub fn live_brand_apexes() -> Vec<(BrandKey, &'static str)> {
         .collect()
 }
 
-/// Every production and staging host managed by a Navigator release. This
+/// Production serves this standalone page outside the House Brand registry.
+pub const DOMAIN_SALE_HOST: &str = "www.deleteyourdebt.com";
+
+/// Every production and staging brand host managed by a Navigator release. This
 /// inventory drives certificates, ingress rules, and readiness checks.
 #[must_use]
 pub fn release_brand_hosts() -> Vec<(BrandKey, &'static str)> {
@@ -3541,12 +3491,7 @@ mod tests {
                 "{key:?} serves the JSON endpoint"
             );
         }
-        for key in [BrandKey::DeleteYourData, BrandKey::DeleteYourDebt] {
-            assert!(
-                !key.publishes_firm_path("/free-legal-resources"),
-                "{key:?} has no catalog to serve"
-            );
-        }
+        assert!(!BrandKey::DeleteYourData.publishes_firm_path("/free-legal-resources"));
     }
 
     /// A mounted white-label manifest replaces the *default* brand's identity,
@@ -3577,7 +3522,6 @@ mod tests {
             ("staging.daybridgedivorce.com", None),
             ("WWW.NEONLAW.COM:443", Some("staging@neonlaw.com")),
             ("www.guiebshook.com", Some("support@guiebshook.com")),
-            ("deleteyourdebt.com", Some("support@deleteyourdebt.com")),
             ("localhost:3000", None),
             ("www.example.com", None),
         ] {
@@ -3768,15 +3712,15 @@ mod letterhead_and_path_tests {
                 "/free-legal-resources/nv",
                 &[BrandKey::Neon, BrandKey::Vesta],
             ),
-            ("/blog/post", &BRAND_KEYS[..]),
+            ("/blog/post", BrandKey::ALL),
             ("/pricing", &[BrandKey::Daybridge]),
             ("/ppp", &[BrandKey::Daybridge, BrandKey::Vesta]),
-            ("/contact/sent", &BRAND_KEYS[..]),
+            ("/contact/sent", BrandKey::ALL),
             ("/world/resolve_birth_data", &[BrandKey::Vesta]),
             ("/team/someone", &[BrandKey::GuiebShook]),
             ("/practice/estates", &[BrandKey::GuiebShook]),
         ] {
-            for key in BRAND_KEYS {
+            for &key in BrandKey::ALL {
                 assert_eq!(
                     key.publishes_firm_path(path),
                     publishing.contains(&key),
@@ -3788,16 +3732,6 @@ mod letterhead_and_path_tests {
             .client_portal_href()
             .ends_with("/portal/projects"));
     }
-
-    const BRAND_KEYS: [BrandKey; 7] = [
-        BrandKey::Neon,
-        BrandKey::DeleteYourData,
-        BrandKey::Vesta,
-        BrandKey::Abhaya,
-        BrandKey::DeleteYourDebt,
-        BrandKey::Daybridge,
-        BrandKey::GuiebShook,
-    ];
 
     #[test]
     fn a_live_brand_host_names_its_project_portal() {

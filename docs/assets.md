@@ -323,7 +323,7 @@ verification and orphan-scan contracts.
 | `source-sans-3` | Source Sans 3 | Vesta Estate Planning (body) |
 | `source-serif-4` | Source Serif 4 | Daybridge Divorce |
 | `mukta` | Mukta | Abhaya Immigration |
-| `public-sans` | Public Sans | DeleteYourDebt.com |
+| `public-sans` | Public Sans | catalog typeface |
 | `libre-franklin` | Libre Franklin | catalog typeface |
 
 Each value is spelled as the bucket directory it publishes to, and the directory holds `<Stem>-Regular.woff2` and

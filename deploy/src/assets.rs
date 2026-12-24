@@ -128,7 +128,7 @@ pub const MUKTA: FontFamily = FontFamily {
     weights: REGULAR_AND_BOLD,
 };
 
-/// DeleteYourDebt.com's single face.
+/// Public Sans, a catalog typeface any Brand may choose.
 pub const PUBLIC_SANS: FontFamily = FontFamily {
     label: "Public Sans",
     dir: "public-sans",

@@ -9244,3 +9244,29 @@ ALTER TABLE message ADD COLUMN correspondence_facts JSONB;
 
 -- Migration: 20261223041743_firm_shared_folder.sql
 ALTER TABLE firm_drive_settings ADD COLUMN shared_folder TEXT CHECK (shared_folder IS NULL OR (length(shared_folder) BETWEEN 1 AND 128 AND shared_folder = btrim(shared_folder) AND shared_folder NOT IN ('.', '..') AND shared_folder !~ '[/[:cntrl:]]'));
+
+-- Migration: 20261223234000_retire_domain.sql
+DO $$
+DECLARE
+    retired CONSTANT TEXT := 'delete-your-debt';
+BEGIN
+    -- A domain for sale must not admit accounts, even when a Project still needs its Brand.
+    UPDATE brand SET website_url = NULL, updated_at = now()
+    WHERE website_url IN ('https://deleteyourdebt.com', 'https://www.deleteyourdebt.com');
+
+    -- Retire only the unused seeded identity. Preserve ownership with linked records.
+    IF EXISTS (SELECT 1 FROM brand WHERE brand_key = retired AND name = 'DeleteYourDebt.com' AND website_url IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM project WHERE brand = retired)
+       AND NOT EXISTS (SELECT 1 FROM firm WHERE portal_theme_brand_key = retired)
+       AND NOT EXISTS (SELECT 1 FROM brand_phone_number WHERE brand_key = retired)
+       AND NOT EXISTS (SELECT 1 FROM brand_letterhead l JOIN brand b ON b.id = l.brand_id WHERE b.brand_key = retired)
+       AND NOT EXISTS (SELECT 1 FROM post WHERE brand_key = retired)
+       AND NOT EXISTS (SELECT 1 FROM social_handle WHERE brand_key = retired)
+       AND NOT EXISTS (SELECT 1 FROM social_account WHERE brand_key = retired)
+       AND NOT EXISTS (SELECT 1 FROM social_account_selection WHERE brand_key = retired)
+       AND NOT EXISTS (SELECT 1 FROM blog_video WHERE brand_key = retired)
+    THEN
+        DELETE FROM firm_brand WHERE brand_key = retired;
+        DELETE FROM brand WHERE brand_key = retired;
+    END IF;
+END $$;

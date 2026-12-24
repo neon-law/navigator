@@ -1112,18 +1112,15 @@ fn marketing_headings_use_the_brands_display_face() {
     let css = std::fs::read_to_string(public_dir().join("css/brand-firm.css")).unwrap();
     assert!(css.contains("--firm-serif: var(--brand-font-display, var(--nav-font-family));"));
     assert!(!css.contains("GORP"));
-    let key = views::brand::BrandKey::DeleteYourDebt;
+    let key = views::brand::BrandKey::Abhaya;
     let tokens = views::brand_presentation::tokens_stylesheet(
         key.default_typeface(),
         key.display_typeface(),
         key.default_palette(),
     );
+    assert!(tokens.contains("--nav-font-family: \"Mukta\""), "{key:?}");
     assert!(
-        tokens.contains("--nav-font-family: \"Public Sans\""),
-        "{key:?}"
-    );
-    assert!(
-        tokens.contains("--brand-font-display: \"Public Sans\""),
+        tokens.contains("--brand-font-display: \"Mukta\""),
         "{key:?}"
     );
     assert!(!tokens.contains("GORP"), "{key:?}");
