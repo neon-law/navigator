@@ -675,9 +675,10 @@ because no test here will catch it.
 **The Linux archive job runs on `ubuntu-24.04`; the macOS job runs on `blacksmith-6vcpu-macos-latest`.** The `navigator`
 and `navigator-lsp` macOS archives gate the Release and the rollout, and GitHub cancels a hosted macOS job it cannot
 place within 15 minutes, so they build on Blacksmith's M4 runner at $0.08 a minute, about eight warm minutes a release.
-The weekly `scorpio` macOS archive builds on the standard `macos-latest` runner, which is free for this public
-repository. Compiling `portal` runs out of memory on both standard runners, so the Linux `hudson` archive runs on
-`blacksmith-8vcpu-ubuntu-2404` (32 GB baseline) and the macOS one on `blacksmith-6vcpu-macos-latest` (M4, 24 GB).
+The Homebrew install check runs there for the same reason. The weekly `scorpio` macOS archive builds on the standard
+`macos-latest` runner, which is free for this public repository. Compiling `portal` runs out of memory on both standard
+runners, so the Linux `hudson` archive runs on `blacksmith-8vcpu-ubuntu-2404` (32 GB baseline) and the macOS one on
+`blacksmith-6vcpu-macos-latest` (M4, 24 GB).
 
 **The macOS `hudson` archive and the `scorpio` archives ship weekly.** `release-hudson-schedule` reads the tag's date: a
 release dated on a Sunday builds and attaches the macOS `hudson` archive and both `scorpio` archives, and tells the tap

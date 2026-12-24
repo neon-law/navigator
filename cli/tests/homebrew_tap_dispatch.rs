@@ -561,7 +561,7 @@ fn the_weekly_archives_ship_on_sundays_and_the_tap_is_told_which_formulas_move()
 #[test]
 fn the_report_waits_for_the_homebrew_probe_and_can_publish_archive_instructions() {
     let proof = deploy_job("release-homebrew-verify");
-    assert_eq!(proof["runs-on"], "macos-latest");
+    assert_eq!(proof["runs-on"], "blacksmith-6vcpu-macos-latest");
     assert!(job_needs("release-homebrew-verify").contains(&JOB.to_string()));
     assert!(job_needs("notify").contains(&"release-homebrew-verify".to_string()));
     assert!(job_needs("notify-failure").contains(&"release-homebrew-verify".to_string()));
