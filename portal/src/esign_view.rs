@@ -50,7 +50,7 @@
 //!
 //! [recipient view]: https://developers.docusign.com/docs/esign-rest-api/reference/envelopes/envelopeviews/createrecipient/
 
-use axum::extract::{OriginalUri, Path as AxumPath, Query, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::Extension;
@@ -321,7 +321,6 @@ pub async fn sender_view_get(
     State(state): State<AdminState>,
     Extension(session): Extension<SessionData>,
     headers: HeaderMap,
-    OriginalUri(uri): OriginalUri,
     AxumPath(notation_id): AxumPath<Uuid>,
     Query(query): Query<std::collections::BTreeMap<String, String>>,
 ) -> Response {
@@ -395,10 +394,17 @@ pub async fn sender_view_get(
         return response;
     }
 
-    let return_url = match sender_return_origin(&state, &headers, &uri, &notation_row).await {
-        Ok(origin) => format!("{origin}/app/lawyer/notations/{notation_id}/sender-view?returned=1"),
-        Err(error) => return sender_view_failure(notation_id, &error),
-    };
+    // The sender view is a workspace page, so it returns to the workspace's own
+    // address: the Project's Brand host answers `/app` with a 404.
+    let base = crate::openapi::base_url_for(
+        headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok()),
+    );
+    let return_url = format!(
+        "{}/app/lawyer/notations/{notation_id}/sender-view?returned=1",
+        base.trim_end_matches('/')
+    );
     match provider.create_sender_view(&request_id, &return_url).await {
         Ok(view_url) => redirect_to_provider(&view_url).unwrap_or_else(|| {
             tracing::error!(
@@ -460,48 +466,6 @@ async fn check_declaration_sender_view(
         Ok(_) => Err((StatusCode::CONFLICT, refusal).into_response()),
         Err(error) => Err(sender_view_failure(notation.id, &error)),
     }
-}
-
-async fn sender_return_origin(
-    state: &AdminState,
-    headers: &HeaderMap,
-    uri: &axum::http::Uri,
-    notation: &store::notations::Notation,
-) -> Result<String, String> {
-    use views::brand::{self, BrandKey};
-
-    let project = store::projects::find_by_id(&state.application_store, notation.project_id)
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "Project not found".to_owned())?;
-    let key = BrandKey::parse(&project.brand)
-        .filter(|key| key.is_live())
-        .ok_or_else(|| "Project Brand has no serving host".to_owned())?;
-    let authority = uri.authority().cloned().or_else(|| {
-        headers
-            .get(header::HOST)?
-            .to_str()
-            .ok()?
-            .parse::<axum::http::uri::Authority>()
-            .ok()
-    });
-    if let Some(authority) = authority.as_ref() {
-        let host = authority.host();
-        if brand::admitted_brand_key(host) == Some(key) {
-            return Ok(format!("https://{authority}"));
-        }
-        if matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
-            let local = format!("http://{authority}");
-            return Ok(brand::project_origin(&project.brand, &local).unwrap_or(local));
-        }
-        if let Some(origin) = brand::project_origin(&project.brand, &format!("https://{authority}"))
-        {
-            return Ok(origin);
-        }
-    }
-    let base =
-        crate::openapi::base_url_for(authority.as_ref().map(axum::http::uri::Authority::as_str));
-    Ok(brand::project_origin(&project.brand, &base).unwrap_or_else(|| key.public_home_href()))
 }
 
 async fn sender_return(

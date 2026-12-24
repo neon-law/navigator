@@ -528,6 +528,9 @@ async fn seed_sibling_brand(fx: &Fixture) -> (store::projects::Project, store::p
         .unwrap()
         .unwrap();
     let firm = project.firm_id.unwrap();
+    // The workspace host names the Firm wearing its Brand.
+    store::test_support::seed_project_brand(&pg, firm, views::brand::BrandKey::GuiebShook.as_str())
+        .await;
     sqlx::query("INSERT INTO brand(name,brand_key) VALUES ('Sibling Brand','delete-your-data')")
         .execute(pg.pool())
         .await
@@ -1392,7 +1395,12 @@ async fn check_two_brand_portal() {
             .unwrap(),
     )
     .await;
-    let detail = response_text(request(invited_host, &preview_path, &lawyer).await.unwrap()).await;
+    let detail = response_text(
+        request(WORKSPACE_HOST, &preview_path, &lawyer)
+            .await
+            .unwrap(),
+    )
+    .await;
     assert!(detail.contains("Work Product") && detail.contains(r#"aria-current="page""#));
     // The preview wears the client's frame, not the matter's Brand or the
     // lawyer's workbench.
@@ -1405,11 +1413,13 @@ async fn check_two_brand_portal() {
     assert!(!detail.contains("C0FIRMONLY"), "{detail}");
     // Only a firm-side participant may ask: a clerk keeps the clerk page and a
     // stranger still finds no matter.
-    let clerk_page = request(invited_host, &preview_path, &clerk).await.unwrap();
+    let clerk_page = request(WORKSPACE_HOST, &preview_path, &clerk)
+        .await
+        .unwrap();
     assert_eq!(clerk_page.status(), StatusCode::OK);
     assert!(!response_text(clerk_page).await.contains("Work Product"));
     assert_eq!(
-        request(invited_host, &preview_path, &login(&fx.outsider))
+        request(WORKSPACE_HOST, &preview_path, &login(&fx.outsider))
             .await
             .unwrap()
             .status(),
@@ -1428,7 +1438,7 @@ async fn check_two_brand_portal() {
     let audit = AuditCapture::default();
     let shared = {
         let _guard = tracing::subscriber::set_default(audit.subscriber());
-        request(invited_host, &workspace, &lawyer).await.unwrap()
+        request(WORKSPACE_HOST, &workspace, &lawyer).await.unwrap()
     };
     assert_eq!(shared.status(), StatusCode::OK);
     let logged = audit.text();
@@ -1570,7 +1580,7 @@ async fn check_two_brand_portal() {
     for (host, path, reader) in [
         (invited_host, folder_path.clone(), &client),
         (
-            invited_host,
+            WORKSPACE_HOST,
             format!("{firm_path}/documents?folder=Work%20Product&as=client"),
             &lawyer,
         ),
@@ -1608,25 +1618,34 @@ async fn check_two_brand_portal() {
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        request(invited_host, &invitation_path, &login(&fx.outsider))
+        request(WORKSPACE_HOST, &invitation_path, &login(&fx.outsider))
             .await
             .unwrap()
             .status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        request(invited_host, &invitation_path, &client)
-            .await
-            .unwrap()
-            .status(),
+        request(
+            "www.neonlaw.com",
+            &format!("/app/api/projects/{}/portal-invitation", project.id),
+            &client,
+        )
+        .await
+        .unwrap()
+        .status(),
         StatusCode::FORBIDDEN
     );
     for (host, visible, hidden) in [
         ("www.neonlaw.com", &project, &sibling),
         ("www.deleteyourdata.com", &sibling, &project),
     ] {
+        let serves_app = host == "www.neonlaw.com";
         for path in ["/portal/projects?brand=all", "/app/api/projects"] {
             let response = request(host, path, &client).await.unwrap();
+            if !serves_app && path.starts_with("/app") {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{host}{path}");
+                continue;
+            }
             assert_eq!(response.status(), StatusCode::OK, "{host}{path}");
             let body = response_text(response).await;
             assert!(
@@ -1654,7 +1673,11 @@ async fn check_two_brand_portal() {
                 .await
                 .unwrap()
                 .status(),
-            StatusCode::OK
+            if serves_app {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            }
         );
     }
     let attorney_id = lawyer.person_id.unwrap();
@@ -1684,7 +1707,7 @@ async fn check_two_brand_portal() {
     for (firm, has_billing_activity) in [(sibling.firm_id.unwrap(), true), (Uuid::new_v4(), false)]
     {
         let response = request(
-            invited_host,
+            WORKSPACE_HOST,
             &format!("{reports_path}?firm={firm}"),
             &lawyer,
         )
@@ -1705,7 +1728,7 @@ async fn check_two_brand_portal() {
     }
     for lower_tier in [&client, &clerk] {
         assert_ne!(
-            request(invited_host, reports_path, lower_tier)
+            request(WORKSPACE_HOST, reports_path, lower_tier)
                 .await
                 .unwrap()
                 .status(),
@@ -1718,7 +1741,7 @@ async fn check_two_brand_portal() {
         &login(&fx.participating_admin),
         &login(&fx.unassigned_owner),
     ] {
-        for host in ["www.neonlaw.com", invited_host] {
+        for host in ["www.neonlaw.com", WORKSPACE_HOST] {
             let response = request(host, "/app/projects", role).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let body = response_text(response).await;
@@ -3385,7 +3408,7 @@ async fn lawyer_can_merge_an_eligible_client_into_a_lawyer_identity() {
     .await;
 }
 
-const WORKSPACE_HOST: &str = "www.daybridgedivorce.com";
+const WORKSPACE_HOST: &str = "www.guiebshook.com";
 
 /// Closing a Workspace matter settles its credit: the balance is refunded
 /// when no invoice is open, and repeating the close moves nothing.

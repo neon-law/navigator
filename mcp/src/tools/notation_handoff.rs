@@ -84,8 +84,7 @@ pub(super) async fn call(
     if !store::projects::is_valid_code(&project.code) {
         return Err(not_found());
     }
-    let origin = views::brand::project_origin(&project.brand, &state.site_origin)
-        .unwrap_or_else(|| state.site_origin.clone());
+    let origin = origin_for(actor.role, &project.brand, &state.site_origin);
     let mut url = Url::parse(&origin).map_err(|error| ToolError::Internal(error.to_string()))?;
 
     let message = match args.target {
@@ -133,6 +132,15 @@ pub(super) async fn call(
         "content": [{"type": "text", "text": format!("{message} {url}")}],
         "structuredContent": {"url": url.as_str()}
     }))
+}
+
+/// A client's `/portal` is on the Project's Brand host. Everyone else opens
+/// `/app`, which only the site's own host serves.
+fn origin_for(role: Role, brand: &str, site_origin: &str) -> String {
+    if role != Role::Client {
+        return site_origin.to_owned();
+    }
+    views::brand::project_origin(brand, site_origin).unwrap_or_else(|| site_origin.to_owned())
 }
 
 #[cfg(test)]
@@ -232,6 +240,16 @@ mod tests {
                 Url::parse(url).unwrap().path().to_owned()
             })
         }
+    }
+
+    #[test]
+    fn only_a_client_is_sent_to_the_project_brand_host() {
+        let site = "https://www.guiebshook.com";
+        assert_eq!(origin_for(Role::Lawyer, "vesta", site), site);
+        assert_eq!(
+            origin_for(Role::Client, "vesta", site),
+            "https://www.vestaestateplanning.com"
+        );
     }
 
     /// The Firm's side opens the run, the respondent opens the intake, and
