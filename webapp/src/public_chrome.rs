@@ -553,7 +553,7 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
 fn footer_firm_name(brand: &views::brand::SiteBrand) -> String {
     use views::brand::{BrandKey, FIRM_BRAND};
     match views::brand::brand_key() {
-        BrandKey::Vesta | BrandKey::Abhaya => FIRM_BRAND.legal_entity.to_string(),
+        BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Cinch => FIRM_BRAND.legal_entity.to_string(),
         _ => brand.site_name.to_string(),
     }
 }

@@ -914,6 +914,50 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
     brand_key: BrandKey::Daybridge,
 };
 
+/// The booking calendar Cinch Compliance publishes as its own.
+pub const CINCH_CONSULTATION_URL: &str = "https://calendar.notion.com/meet/nick-shook/legal-chat";
+
+/// The `cinch` house brand. Page copy lives in `neon/locales/en/cinch/`,
+/// including the one published price.
+pub static CINCH_BRANDING: Branding = Branding {
+    firm: SiteBrand {
+        site_name: "Cinch Compliance",
+        home_href: "/",
+        tagline: "Built for cloud-native companies.",
+        postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
+        logo_href: "/public/brand/cinch/logo.svg",
+        social_image: "",
+        share_image: "",
+        nav: &[
+            NavLink::leaf("What's included", "/#included"),
+            NavLink::leaf("Add-ons", "/#extras"),
+            NavLink::leaf("Questions", "/#questions"),
+            NavLink::leaf("Book a call", CINCH_CONSULTATION_URL),
+        ],
+        is_law_firm: true,
+        legal_entity: DEFAULT_BRANDING.firm.legal_entity,
+        site_operator: "",
+    },
+    firm_email: "contact@cinchcompliance.com",
+    support_domain: "cinchcompliance.com",
+    firm_phone: "+1 510 800 2090",
+    firm_offices: FIRM_OFFICES,
+    firm_attorneys: &[],
+    firm_memberships: FIRM_MEMBERSHIPS,
+    firm_social: SHARED_SOCIAL,
+    firm_family: BrandKey::GUIEB_SHOOK_FAMILY,
+    consultation_url: CINCH_CONSULTATION_URL,
+    terms_url: "/terms",
+    privacy_url: "/privacy",
+    base_url: "",
+    primary_domain: "cinchcompliance.com",
+    firm_disclaimer: "Attorney advertisement. Nothing here is legal advice without a signed retainer for an active project. Booking a call does not create an attorney-client relationship. Past results do not guarantee future outcomes.",
+    mission_description: "Cinch Compliance is a service of Guieb & Shook P.C. It prepares cloud-native companies for SOC 2, ISO 27001, HIPAA and CCPA for one flat fee: a cloud review, a gap list, policies, evidence preparation, and audit support. An independent CPA firm issues a SOC 2 report and a certification body issues an ISO 27001 certificate; HIPAA and CCPA have no official government certification. Attorney advertisement. No result is promised.",
+    service_description: "Readiness and audit support for SOC 2, ISO 27001, HIPAA and CCPA from Cinch Compliance, a service of Guieb & Shook P.C. Outside auditor and certification fees are separate. Add-on frameworks are quoted separately.",
+    portal_only: false,
+    brand_key: BrandKey::Cinch,
+};
+
 /// A closed key naming which house brand a request resolves to. Distinct
 /// from `portal::hosting::Site`, which names the *binary*: a `BrandKey`
 /// names one request's resolved identity, and one running binary can resolve
@@ -929,6 +973,8 @@ pub enum BrandKey {
     Abhaya,
     /// The mutual-split divorce practice.
     Daybridge,
+    /// The flat-fee compliance-readiness service.
+    Cinch,
     /// The Guieb & Shook P.C. holding page.
     GuiebShook,
 }
@@ -953,6 +999,7 @@ impl BrandKey {
         Self::Vesta,
         Self::Abhaya,
         Self::Daybridge,
+        Self::Cinch,
         Self::GuiebShook,
     ];
 
@@ -964,6 +1011,7 @@ impl BrandKey {
         Self::Vesta,
         Self::Abhaya,
         Self::Daybridge,
+        Self::Cinch,
     ];
 
     /// The compiled keys whose hosts currently serve a public site. The
@@ -975,6 +1023,7 @@ impl BrandKey {
         Self::Vesta,
         Self::Abhaya,
         Self::Daybridge,
+        Self::Cinch,
         Self::GuiebShook,
     ];
 
@@ -992,6 +1041,7 @@ impl BrandKey {
             Self::Vesta => "vesta",
             Self::Abhaya => "abhaya",
             Self::Daybridge => "daybridge",
+            Self::Cinch => "cinch",
             Self::GuiebShook => "guieb-shook",
         }
     }
@@ -1057,6 +1107,7 @@ impl BrandKey {
             Self::Neon => crate::locales::KNOWN_PAGES,
             Self::Vesta => &["home", "services", "free-resources", "probate"],
             Self::GuiebShook => &["home", "team"],
+            Self::Cinch => &["home"],
             Self::Daybridge | Self::DeleteYourData | Self::Abhaya => &["home", "services"],
         }
     }
@@ -1114,7 +1165,7 @@ impl BrandKey {
         match self {
             Self::Neon => !matches!(path.trim_end_matches('/'), "/disputes" | "/services"),
             Self::DeleteYourData => matches!(path, "/" | "/contact" | "/testimonials"),
-            Self::GuiebShook | Self::Daybridge | Self::Vesta | Self::Abhaya => {
+            Self::GuiebShook | Self::Daybridge | Self::Vesta | Self::Abhaya | Self::Cinch => {
                 matches!(path, "/" | "/contact" | "/testimonials")
             }
         }
@@ -1141,6 +1192,7 @@ impl BrandKey {
             Self::Vesta => "vestaestateplanning.com",
             Self::Abhaya => "abhayaimmigration.com",
             Self::Daybridge => "daybridgedivorce.com",
+            Self::Cinch => "cinchcompliance.com",
             Self::GuiebShook => "guiebshook.com",
         })
     }
@@ -1190,6 +1242,7 @@ impl BrandKey {
             Self::Vesta => &["www.vestaestateplanning.com"],
             Self::Abhaya => &["www.abhayaimmigration.com"],
             Self::Daybridge => &["www.daybridgedivorce.com"],
+            Self::Cinch => &["www.cinchcompliance.com"],
             Self::GuiebShook => &["www.guiebshook.com"],
         }
     }
@@ -1207,6 +1260,7 @@ impl BrandKey {
             Self::Vesta => &VESTA_BRANDING,
             Self::Abhaya => &ABHAYA_BRANDING,
             Self::Daybridge => &DAYBRIDGE_BRANDING,
+            Self::Cinch => &CINCH_BRANDING,
             Self::GuiebShook => &GUIEB_SHOOK_BRANDING,
         }
     }
@@ -1234,6 +1288,7 @@ impl BrandKey {
             Self::Vesta => Some("NAVIGATOR_LOCAL_VESTA_PORT"),
             Self::Abhaya => Some("NAVIGATOR_LOCAL_ABHAYA_PORT"),
             Self::Daybridge => Some("NAVIGATOR_LOCAL_DAYBRIDGE_PORT"),
+            Self::Cinch => Some("NAVIGATOR_LOCAL_CINCH_PORT"),
             Self::GuiebShook => Some("NAVIGATOR_LOCAL_GUIEB_SHOOK_PORT"),
         }
     }

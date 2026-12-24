@@ -2768,6 +2768,8 @@ enum FontFamilyArg {
     PublicSans,
     /// Libre Franklin, a catalog face.
     LibreFranklin,
+    /// Cinch Compliance's face.
+    FiraSans,
 }
 
 impl FontFamilyArg {
@@ -2781,6 +2783,7 @@ impl FontFamilyArg {
             Self::Mukta => &assets::MUKTA,
             Self::PublicSans => &assets::PUBLIC_SANS,
             Self::LibreFranklin => &assets::LIBRE_FRANKLIN,
+            Self::FiraSans => &assets::FIRA_SANS,
         }
     }
 }

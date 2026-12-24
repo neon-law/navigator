@@ -1868,6 +1868,7 @@ async fn retired_services(req: Request) -> Response {
             .uri()
             .query()
             .map_or_else(|| "/".to_string(), |query| format!("/?{query}")),
+        BrandKey::Cinch => "/#included".to_string(),
         BrandKey::Neon => "/".to_string(),
         BrandKey::DeleteYourData => {
             return (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response();
@@ -1911,7 +1912,7 @@ fn resolve_firm_contact_content(
              Attorney advertisement. Nothing here is legal advice without a signed retainer for \
              an active project."
         ),
-        BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge => {
+        BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge | BrandKey::Cinch => {
             format!(
                 "Reach {firm_name}, a practice of {legal_entity}, about legal services. \
              Attorney advertisement. Nothing here is legal advice without a signed retainer for \
@@ -1981,9 +1982,11 @@ pub(crate) fn resolve_firm_home_content(
             content.signup = None;
             content
         }
-        BrandKey::DeleteYourData | BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge => {
-            locales::home_for_host(branding)
-        }
+        BrandKey::DeleteYourData
+        | BrandKey::Vesta
+        | BrandKey::Abhaya
+        | BrandKey::Daybridge
+        | BrandKey::Cinch => locales::home_for_host(branding),
     }
 }
 
@@ -2011,6 +2014,7 @@ mod home_page_tests {
                         || content.privacy.is_some()
                         || content.company.is_some()
                         || content.daybridge.is_some()
+                        || content.compliance.is_some()
                         || !content.practices.is_empty());
             let holding_design = content
                 .bare

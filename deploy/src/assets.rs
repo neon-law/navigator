@@ -144,6 +144,14 @@ pub const LIBRE_FRANKLIN: FontFamily = FontFamily {
     weights: REGULAR_AND_BOLD,
 };
 
+/// Cinch Compliance's single face.
+pub const FIRA_SANS: FontFamily = FontFamily {
+    label: "Fira Sans",
+    dir: "fira-sans",
+    stem: "FiraSans",
+    weights: REGULAR_AND_BOLD,
+};
+
 /// Every family this binary publishes and verifies — the one list both halves
 /// of the font lane read.
 ///
@@ -162,6 +170,7 @@ pub const BUCKET_FONT_FAMILIES: &[&FontFamily] = &[
     &MUKTA,
     &PUBLIC_SANS,
     &LIBRE_FRANKLIN,
+    &FIRA_SANS,
 ];
 
 /// Slide markdown is embedded in the release binary so `ops ship` can discover

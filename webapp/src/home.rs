@@ -13,6 +13,8 @@ use crate::public_chrome::{PublicChrome, PublicFooter, PublicHeader};
 pub use crate::components::PracticeMark;
 mod company;
 pub use company::CompanyContent;
+mod compliance;
+pub use compliance::{fit, ComplianceContent, Fit, FitCheckContent, FitQuestion, FitResult};
 mod daybridge;
 pub use daybridge::DaybridgeContent;
 mod estate;
@@ -197,6 +199,9 @@ pub struct HomeContent {
     /// The Daybridge divorce practice homepage.
     #[serde(default)]
     pub daybridge: Option<DaybridgeContent>,
+    /// The flat-fee compliance-readiness homepage.
+    #[serde(default)]
+    pub compliance: Option<ComplianceContent>,
 }
 
 impl HomeContent {
@@ -655,6 +660,9 @@ fn HomePageBody(
         if content.daybridge.is_some() {
             document::Stylesheet { href: "/public/css/daybridge.css" }
         }
+        if content.compliance.is_some() {
+            document::Stylesheet { href: "/public/css/cinch.css" }
+        }
         PublicShell { header, footer,
             if let Some(company) = content.company.as_ref() {
                 company::CompanyHome {
@@ -687,7 +695,11 @@ fn HomePageBody(
                     signed_in: chrome.utility.iter().any(|link| link.href == "/auth/logout"),
                 }
                 if let Some(photo) = content.photo.clone() { HomePhotograph { photo } }
-                if let Some(photo) = content.photo.clone() { HomePhotograph { photo } }
+            } else if let Some(compliance) = content.compliance.as_ref() {
+                compliance::ComplianceHome {
+                    content: content.clone(),
+                    compliance: compliance.clone(),
+                }
             } else {
             // The page opens on the question. No photograph above it and no
             // glow behind it: the question is the page, so it is the first
@@ -754,10 +766,13 @@ fn HomePageBody(
                     lead_copy: lead_capture.clone().unwrap_or_default(),
                 }
             }
-            // Company, estate, and Daybridge homes link to the brand's
-            // `/contact` form instead of repeating it.
+            // Company, estate, Daybridge, and compliance homes link to the
+            // brand's `/contact` form or booking page instead of repeating it.
             if let Some(copy) = lead_capture.filter(|_| {
-                content.company.is_none() && content.estate.is_none() && content.daybridge.is_none()
+                content.company.is_none()
+                    && content.estate.is_none()
+                    && content.daybridge.is_none()
+                    && content.compliance.is_none()
             }) {
                 HomeLeadSection {
                     copy,

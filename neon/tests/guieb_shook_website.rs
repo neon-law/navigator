@@ -286,6 +286,7 @@ async fn retired_services_redirects_to_the_brand_homepage() {
         ("www.neonlaw.com", "/"),
         ("www.guiebshook.com", "/#practice"),
         ("www.abhayaimmigration.com", "/"),
+        ("www.cinchcompliance.com", "/#included"),
     ] {
         let response = get(host, "/services").await.unwrap();
         assert_eq!(response.status(), 301, "{host}");
@@ -456,4 +457,79 @@ async fn assert_vesta_one_page(app: axum::Router) {
     let sitemap = neon::sitemap_for(&[], views::brand::BrandKey::Vesta);
     assert!(sitemap.contains("/testimonials"));
     assert!(!sitemap.contains("/services") && !sitemap.contains("/ppp"));
+}
+
+async fn body(response: axum::response::Response) -> String {
+    let bytes = axum::body::to_bytes(response.into_body(), 600_000)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn cinch_serves_its_one_page_only_on_its_own_host() {
+    let app = public_app().await;
+    let get = |host: &'static str, path: &'static str| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", host)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let brand = &views::brand::CINCH_BRANDING;
+    let host = brand.brand_key.canonical_host();
+    let catalog = include_str!("../locales/en/cinch/home.yaml");
+    let price = "$5,555";
+    assert_eq!(
+        catalog.matches("5,555").count(),
+        1,
+        "one catalog value holds the price"
+    );
+
+    let response = get(host, "/").await.unwrap();
+    assert_eq!(response.status(), 200);
+    let html = body(response).await;
+    for expected in [
+        "One project gets you ready for all four",
+        "we strongly prefer Kubernetes",
+        &format!("In the {price}"),
+        &format!("Not in the {price}"),
+        r#"role="status""#,
+        r#"href="/public/css/cinch.css""#,
+        &views::assets::asset_url("fonts/fira-sans/FiraSans-Regular.woff2"),
+        &views::assets::asset_url("fonts/fira-sans/FiraSans-Bold.woff2"),
+        "Cinch Compliance is a service of Guieb &#38; Shook P.C.",
+        "Attorney advertisement.",
+        "Booking a call does not create an attorney-client relationship.",
+        "We do not issue SOC 2 reports or ISO 27001 certificates.",
+    ] {
+        assert!(html.contains(expected), "{expected}");
+    }
+    assert!(!html.contains("fonts.googleapis.com") && !html.contains("EB Garamond"));
+    assert!(
+        html.matches(&format!(r#"href="{}""#, brand.consultation_url))
+            .count()
+            >= 3,
+        "the header, the fit check and the closing band each book a call"
+    );
+
+    for path in ["/contact", "/privacy", "/terms"] {
+        let response = get(host, path).await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        let html = body(response).await;
+        assert!(html.contains("Guieb &#38; Shook P.C."), "{path}");
+        assert!(html.contains("Attorney advertisement."), "{path}");
+    }
+    for other in [
+        "www.neonlaw.com",
+        "www.daybridgedivorce.com",
+        "www.guiebshook.com",
+    ] {
+        let html = body(get(other, "/").await.unwrap()).await;
+        assert!(!html.contains("Cinch Compliance"), "{other}");
+        assert!(!html.contains("5,555"), "{other}");
+    }
+    assert_eq!(get(host, "/notations").await.unwrap().status(), 404);
 }
