@@ -91,7 +91,7 @@ pub(super) struct SetupProgress {
 /// policy, an exact secondary main where needed, and a usable local checkout.
 #[cfg(test)]
 async fn finish(base: &str, token: &str, id: Uuid, code: &str) -> Result<bool> {
-    finish_at(base, token, id, code, None, &mut SetupProgress::default()).await
+    finish_at(base, token, id, code, &mut SetupProgress::default()).await
 }
 
 #[allow(clippy::too_many_lines)] // Verify each step before advancing the same Project.
@@ -100,7 +100,6 @@ pub(super) async fn finish_at(
     token: &str,
     id: Uuid,
     code: &str,
-    workspace: Option<&Path>,
     progress: &mut SetupProgress,
 ) -> Result<bool> {
     let project = get(base, token, id).await?;
@@ -134,9 +133,8 @@ pub(super) async fn finish_at(
         .await
         .context("Forgejo primary review protection or Actions is incomplete")?;
     progress.verified.push("branch_protection");
-    let roots = super::workspace_root::for_host(workspace, Some(base), true).await?;
-    let workspace = roots.for_firm(project.firm_id)?;
-    watch::sync_project(Some(base), code, Some(workspace))
+    let workspace = super::workspace_root::root()?;
+    watch::sync_project(Some(base), code, &workspace)
         .await
         .context("local Jujutsu checkout is incomplete")?;
     progress.checkout = Some(workspace.join(code));
@@ -164,7 +162,10 @@ pub(super) async fn inspect(status: &serde_json::Value) -> serde_json::Value {
     let code = status["code"]
         .as_str()
         .filter(|code| model::projects::is_valid_code(code));
-    let checkout = code.and_then(|code| super::workspace_root::checkout(code).ok());
+    let checkout = super::workspace_root::root()
+        .ok()
+        .zip(code)
+        .map(|(root, code)| root.join(code));
     let cwd = Path::new(".");
     let source = match remotes["origin"].as_str() {
         Some(origin) => tokio::time::timeout(Duration::from_secs(10), observed_main(cwd, origin))
@@ -901,9 +902,9 @@ mod tests {
             return;
         }
         let workspace = tempfile::tempdir().unwrap();
-        std::env::set_var(
-            super::super::workspace_root::WORKSPACE_ROOT_ENV,
-            workspace.path(),
+        let _root = crate::test_paths::Override::new(
+            &crate::test_paths::WORKSPACE,
+            workspace.path().into(),
         );
         let checkout = workspace.path().join("sample-matter");
         std::fs::create_dir_all(checkout.join(".jj")).unwrap();

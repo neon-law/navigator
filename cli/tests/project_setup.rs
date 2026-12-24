@@ -568,13 +568,13 @@ async fn forgejo_first_create_reports_completed_steps_and_setup_retries_the_same
         let credential_helper = format!(
             "!f() {{ echo username=fixture; echo password=fixture-token; echo password_expiry_utc={fixture_token_expiry}; }}; f"
         );
-        let workspace = dir.join("checkouts");
+        let workspace = dir.join("Navigator");
         let checkout = workspace.join("acme");
         let cli = || {
             let mut cli = command();
             cli.current_dir(&dir)
                 .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
-                .env("NAVIGATOR_WORKSPACE_ROOT", &workspace)
+                .env("HOME", &dir)
                 .env("NAVIGATOR_FORGEJO_ROOT_URL", &forge_host)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_COUNT", "2")

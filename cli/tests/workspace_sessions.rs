@@ -68,7 +68,7 @@ impl Workspace {
     }
 
     fn root(&self) -> PathBuf {
-        self.temp.path().join("workspace")
+        self.temp.path().join("home/Navigator")
     }
 
     fn manifest(&self, name: &str, host: &str) {
@@ -104,7 +104,11 @@ impl Workspace {
         dry_run: bool,
         interactive: bool,
     ) -> (Child, Option<std::os::fd::OwnedFd>) {
-        command.arg("--dir").arg(self.root());
+        // Only the home folder selects the workspace.
+        command.env("HOME", self.temp.path().join("home")).env(
+            "NAVIGATOR_WORKSPACE_ROOT",
+            self.temp.path().join("elsewhere"),
+        );
         if dry_run {
             command.arg("--dry-run");
         }
@@ -355,6 +359,21 @@ async fn fleet_bump_completes_site_logins_before_invoking_any_forge_helper() {
         std::fs::read_to_string(helper_log).unwrap().lines().count(),
         1
     );
+}
+
+/// The preflight reads the checkouts in `~/Navigator` without asking a
+/// deployment where they are.
+#[tokio::test]
+async fn an_expired_session_still_resolves_to_the_home_workspace() {
+    let workspace = Workspace::new().await;
+    workspace.manifest("home-only", NEW_HOST);
+    let (child, _terminal) = workspace.spawn(false, true, false);
+    let output = finish(child).await;
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("session expired"), "{stderr}");
+    assert!(stderr.contains(NEW_HOST), "{stderr}");
+    assert!(!workspace.temp.path().join("elsewhere").exists());
 }
 
 #[tokio::test]

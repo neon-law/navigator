@@ -166,8 +166,8 @@ fn print_report(report: &SetupReport, json: bool) {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum WorkspaceMode<'a> {
-    Finish(Option<&'a Path>),
+pub(crate) enum WorkspaceMode {
+    Finish,
     Pending,
     Deferred,
 }
@@ -176,7 +176,7 @@ async fn setup_one(
     base: &str,
     token: &str,
     project: &VisibleProject,
-    workspace_mode: WorkspaceMode<'_>,
+    workspace_mode: WorkspaceMode,
 ) -> ProjectSetupOutcome {
     let mut resources = BTreeMap::new();
     let reconciled = surfaces::post_reconcile(base, token, project.id).await;
@@ -225,14 +225,13 @@ async fn setup_one(
         );
     }
     let workspace = match workspace_mode {
-        WorkspaceMode::Finish(root) if repository_attached => {
+        WorkspaceMode::Finish if repository_attached => {
             let mut progress = super::workspace::SetupProgress::default();
             let result = super::workspace::finish_at(
                 base,
                 token,
                 project.id,
                 &project.code,
-                root,
                 &mut progress,
             )
             .await;
@@ -253,7 +252,7 @@ async fn setup_one(
                 (None, Err(error)) => Some(resource_with_detail("incomplete", format!("{error:#}"))),
             }
         }
-        WorkspaceMode::Finish(_) => Some(resource_with_detail(
+        WorkspaceMode::Finish => Some(resource_with_detail(
             "blocked",
             "link the source repository and rerun setup",
         )),
@@ -296,7 +295,7 @@ pub(crate) async fn after_create(
     token: &str,
     id: uuid::Uuid,
     code: &str,
-    workspace: WorkspaceMode<'_>,
+    workspace: WorkspaceMode,
 ) -> bool {
     let project = VisibleProject {
         id,
@@ -422,7 +421,7 @@ pub async fn run(
     let workspace_mode = if all {
         WorkspaceMode::Deferred
     } else {
-        WorkspaceMode::Finish(None)
+        WorkspaceMode::Finish
     };
     for project in &projects {
         report
@@ -833,7 +832,7 @@ mod tests {
         )
         .await;
         let project = sample_project(id);
-        let mode = super::WorkspaceMode::Finish(None);
+        let mode = super::WorkspaceMode::Finish;
         let outcome = super::setup_one(&server.uri(), "fixture-token", &project, mode).await;
         let workspace = &outcome.resources["workspace"];
         assert_eq!(workspace.outcome, "blocked");
@@ -870,7 +869,11 @@ mod tests {
         let checkout = forge.checkout("sample-matter", &[("navigator.yaml", &manifest)]);
         let _jj = test_login::jj_stand_in();
         let project = sample_project(id);
-        let mode = super::WorkspaceMode::Finish(checkout.parent());
+        let _root = crate::test_paths::Override::new(
+            &crate::test_paths::WORKSPACE,
+            checkout.parent().unwrap().into(),
+        );
+        let mode = super::WorkspaceMode::Finish;
         let outcome = super::setup_one(&server.uri(), "test-token", &project, mode).await;
         assert_eq!(outcome.resources["source"].outcome, "verified");
         let workspace = &outcome.resources["workspace"];

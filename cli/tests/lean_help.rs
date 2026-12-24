@@ -59,6 +59,8 @@ fn the_lean_navigator_names_only_its_own_verbs() {
             "calendar",
             "conflict",
             "counsel",
+            #[cfg(target_os = "macos")]
+            "desktop",
             "downloads",
             "firm",
             "forgejo",
@@ -142,11 +144,6 @@ fn notation_catalog_lists_and_inspects_a_bundled_draft() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("unknown bundled Draft"));
-}
-
-#[test]
-fn sync_help_documents_the_checkout_directory_override() {
-    assert!(help(&["sync", "--help"]).contains("--dir"));
 }
 
 #[test]

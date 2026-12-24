@@ -173,7 +173,7 @@ fn ChooseSite(host: Signal<Option<String>>) -> Element {
     let mut error = use_signal(|| None::<String>);
     rsx! {
         h1 { "Navigator" }
-        p { "Enter your Navigator site. The app keeps your Projects in the shared folder each Firm chose." }
+        p { "Enter your Navigator site. The app keeps your Projects in ~/Navigator." }
         form {
             onsubmit: move |event| {
                 event.prevent_default();

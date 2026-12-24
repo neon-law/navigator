@@ -7,10 +7,10 @@ Install Navigator using the [source and quickstart](https://github.com/neon-law/
 and a signed-in account, start a Project in an empty directory.
 
 ```sh
-navigator project scaffold --dir "$HOME/navigator/example-project"
+navigator project scaffold --dir "$HOME/Navigator/example-project"
 ```
 
-Set `NAVIGATOR_WORKSPACE_ROOT=navigator` to sync Projects under `~/navigator`. Give each Project its own Jujutsu (`jj`)
+`navigator sync` keeps every Project checkout at `~/Navigator/<code>`. Give each Project its own Jujutsu (`jj`)
 repository with a Git backend. Use Forgejo to host the Git remotes.
 
 Keep client documents and credentials in approved storage.
@@ -32,7 +32,7 @@ Keep client documents and credentials in approved storage.
 
 ```text
 Read https://www.neonlaw.com/llms.txt and the Navigator quickstart and deployment guide it links to. Inspect this
-repository and its deployment files. Start a separate Navigator Project repository under ~/navigator for a synthetic
+repository and its deployment files. Start a separate Navigator Project repository under ~/Navigator for a synthetic
 Project, with Jujutsu and a Git backend. If I have configured a private Forgejo instance, use it as the Git remote.
 Update my infrastructure code to run a local kind smoke test with PostgreSQL and object storage. Use Navigator's
 PostgreSQL image where AGE and pgvector are needed. If this repo targets GKE, prepare a GKE overlay that uses the same

@@ -545,39 +545,8 @@ impl WorkspaceConfig {
     }
 }
 
-/// Whether `name` can name a Firm's shared folder: one trimmed directory name of
-/// at most 128 characters, never a path.
-#[must_use]
-pub fn is_valid_shared_folder(name: &str) -> bool {
-    !matches!(name, "" | "." | "..")
-        && name == name.trim()
-        && name.chars().count() <= 128
-        && !name.contains(|c: char| c == '/' || c.is_control())
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_shared_folder_is_one_directory_name() {
-        use super::is_valid_shared_folder;
-        for name in ["Example Firm (Team)", "Matters", "Équipe"] {
-            assert!(is_valid_shared_folder(name), "{name}");
-        }
-        let long = "a".repeat(129);
-        for name in [
-            "",
-            ".",
-            "..",
-            " Matters",
-            "a/b",
-            "/etc",
-            "a\nb",
-            long.as_str(),
-        ] {
-            assert!(!is_valid_shared_folder(name), "{name:?}");
-        }
-    }
-
     use super::DriveSetup;
     use super::{
         documents_prefix, is_navigator_repository, is_valid_slug, DeploymentWorkspace,

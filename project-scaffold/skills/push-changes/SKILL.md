@@ -12,8 +12,8 @@ Record the review URL, branch or change ID, and task worktree for resumption.
 
 ## Select the checkout
 
-In a Project checkout, use the procedure below. From the Projects folder, select the named Project or the checkout
-uniquely identified by the active change. If the intended checkout is ambiguous, get the Project code before pushing.
+In a Project checkout, use the procedure below. From `~/Navigator`, select the named Project or the checkout uniquely
+identified by the active change. If the intended checkout is ambiguous, get the Project code before pushing.
 
 ## Deliver a Project change
 

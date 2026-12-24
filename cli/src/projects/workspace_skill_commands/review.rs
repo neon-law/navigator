@@ -17,7 +17,7 @@ use super::super::forge_forgejo::ForgejoForge;
 use super::super::lifecycle::{git_text, github_token};
 use super::super::navigator_github::NavigatorGitHub;
 use super::{
-    folders, inventory, read_owned, workspace, Destination, LayerTarget, Ledger, Pending, Snapshot,
+    folders, inventory, read_owned, Destination, LayerTarget, Ledger, Pending, Snapshot,
     CLAUDE_SKILLS, FIRM_DIRECTORY, SKILLS,
 };
 
@@ -28,7 +28,7 @@ const CATALOG: &str = "project-scaffold/src/workspace_skills.rs";
 pub(super) async fn move_skill(
     name: &str,
     target: LayerTarget,
-    dir: Option<&Path>,
+    root: &Path,
     firm: Option<&str>,
     host: Option<&str>,
     dry_run: bool,
@@ -37,7 +37,6 @@ pub(super) async fn move_skill(
         model::workspace::is_valid_slug(name),
         "expected a skill folder name"
     );
-    let root = workspace(dir)?;
     let skills = root.join(SKILLS);
     ensure!(
         fs::symlink_metadata(&skills)?.is_dir()
@@ -51,7 +50,7 @@ pub(super) async fn move_skill(
     );
     let source = Snapshot::read(&skills.join(name)).context("read workspace-local skill")?;
     let destination = match target {
-        LayerTarget::Firm => Destination::Firm(select_firm(&root, firm)?),
+        LayerTarget::Firm => Destination::Firm(select_firm(root, firm)?),
         LayerTarget::Release => {
             ensure!(firm.is_none(), "--firm applies only to a Firm move");
             Destination::Release
@@ -94,7 +93,7 @@ pub(super) async fn move_skill(
         "{name} is reserved by a Navigator release skill"
     );
     let home = std::env::home_dir().context("cannot locate user-level Agent Skills")?;
-    report_references(&root, &home, name)?;
+    report_references(root, &home, name)?;
     let user_copy = home.join(CLAUDE_SKILLS).join(name).join("SKILL.md");
     if user_copy.is_file() {
         println!("User-level copy remains at {}", user_copy.display());
@@ -119,11 +118,11 @@ pub(super) async fn move_skill(
         return Ok(());
     }
     if destination == Destination::Release {
-        scan_release(&root, name, staged.markdown()?, host).await?;
+        scan_release(root, name, staged.markdown()?, host).await?;
     }
 
-    let _lock = Ledger::lock(&root)?;
-    let mut ledger = Ledger::load(&root)?;
+    let _lock = Ledger::lock(root)?;
+    let mut ledger = Ledger::load(root)?;
     let source_digest = source.digest();
     ensure!(
         Snapshot::read(&skills.join(name))?.digest() == source_digest,
@@ -156,14 +155,14 @@ pub(super) async fn move_skill(
     item.reviewed_digest = reviewed_digest;
     let id = item.id;
     // Persist the review coordinates before pushing so a retry can recover the same branch.
-    ledger.save(&root)?;
-    let url = deliver(&root, name, id, &destination, &payload).await?;
+    ledger.save(root)?;
+    let url = deliver(root, name, id, &destination, &payload).await?;
     ledger
         .0
         .get_mut(name)
         .context("pending move disappeared")?
         .review_url = Some(url.clone());
-    ledger.save(&root)?;
+    ledger.save(root)?;
     println!("{url}");
     Ok(())
 }
@@ -605,7 +604,7 @@ mod tests {
         let moved = move_skill(
             "synthetic-skill",
             LayerTarget::Release,
-            Some(workspace.path()),
+            workspace.path(),
             None,
             Some(&host),
             false,
@@ -701,15 +700,7 @@ mod tests {
         for firm in ["sample-first", "sample-second"] {
             fs::create_dir_all(root.join(FIRM_DIRECTORY).join(firm)).unwrap();
         }
-        let result = move_skill(
-            "synthetic-skill",
-            LayerTarget::Firm,
-            Some(root),
-            None,
-            None,
-            true,
-        )
-        .await;
+        let result = move_skill("synthetic-skill", LayerTarget::Firm, root, None, None, true).await;
         assert!(result
             .unwrap_err()
             .to_string()
@@ -717,7 +708,7 @@ mod tests {
         move_skill(
             "synthetic-skill",
             LayerTarget::Firm,
-            Some(root),
+            root,
             Some("sample-first"),
             None,
             true,
@@ -727,7 +718,7 @@ mod tests {
         move_skill(
             "synthetic-skill",
             LayerTarget::Release,
-            Some(root),
+            root,
             None,
             None,
             true,
@@ -739,7 +730,7 @@ mod tests {
         let result = move_skill(
             "synthetic-skill",
             LayerTarget::Release,
-            Some(root),
+            root,
             None,
             None,
             true,
@@ -835,7 +826,7 @@ mod tests {
         firm: Option<&str>,
         dry_run: bool,
     ) -> String {
-        let moved = move_skill(name, target, Some(root), firm, None, dry_run).await;
+        let moved = move_skill(name, target, root, firm, None, dry_run).await;
         format!("{:#}", moved.unwrap_err())
     }
 
@@ -957,7 +948,7 @@ mod tests {
             move_skill(
                 "synthetic-skill",
                 LayerTarget::Firm,
-                Some(root),
+                root,
                 None,
                 None,
                 false,
@@ -1034,7 +1025,7 @@ mod tests {
             move_skill(
                 "synthetic-skill",
                 LayerTarget::Firm,
-                Some(root),
+                root,
                 None,
                 None,
                 false,

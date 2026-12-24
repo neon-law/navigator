@@ -1168,7 +1168,7 @@ Only then cut the Project over and prove its gate, merge, `cd` run and notice.
 
 ### Refresh the workspace
 
-From the workspace root, use the hostname you signed into:
+From `~/Navigator`, use the hostname you signed into:
 
 ```bash
 cd ~/Navigator
@@ -1184,7 +1184,7 @@ Sync clones missing checkouts, fetches verified remotes, and advances clean chec
 
 Set `NAVIGATOR_HOST` to your deployment hostname and run once per host. The dry run reports checkout and skill drift
 without contacting a forge. The signed-in lawyer's participation determines which open and pitch Projects are synced.
-Use `--dir` to select a different workspace. Check a checkout's lag with `navigator project status <code>`.
+Check a checkout's lag with `navigator project status <code>`.
 
 `navigator project watch --host "$NAVIGATOR_HOST" --checkouts-only` keeps local checkouts current without downloading
 documents. See the [workspace sync guide](/docs/project-repositories#local-checkouts).
@@ -1192,7 +1192,7 @@ documents. See the [workspace sync guide](/docs/project-repositories#local-check
 ### Update the Navigator release pinned by Projects
 
 1. Choose an exact published tag and check the installed CLI with `navigator --version`.
-2. Use the `navigator-version-bump` skill from the workspace root to prepare one release PR per Project.
+2. Use the `navigator-version-bump` skill from `~/Navigator` to prepare one release PR per Project.
 3. Update `navigator.yaml` and any workflow or dependency pins. Run `navigator project repository sync-skills` and the
    Project gate before review.
 
@@ -1211,8 +1211,8 @@ Run `navigator sync` after the release PRs merge to bring the merged changes int
 
 ---
 
-Sync installs the selected Global Skills at the workspace root and links each Firm's supplemental skills into its own
-Project checkouts. Per-repository `sync-skills` refreshes the tracked Navigator-supplied skills and `AGENTS.md`.
+Sync installs the selected Global Skills in `~/Navigator` and links each Firm's supplemental skills into its own Project
+checkouts. Per-repository `sync-skills` refreshes the tracked Navigator-supplied skills and `AGENTS.md`.
 
 The versioned Project Skill catalog is managed through `navigator project skill`.
 

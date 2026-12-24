@@ -10,8 +10,8 @@ async fn lists_readable_projects_with_checkout_status_and_filters() {
     let host = server.uri();
     let workspace = TempDir::new().unwrap();
     for name in ["sample-pitch", "local-only"] {
-        let checkout = workspace.path().join(name);
-        std::fs::create_dir(&checkout).unwrap();
+        let checkout = workspace.path().join("Navigator").join(name);
+        std::fs::create_dir_all(&checkout).unwrap();
         std::fs::write(checkout.join("navigator.yaml"), "project: sample\n").unwrap();
     }
     let credentials = workspace.path().join("credentials.json");
@@ -39,7 +39,7 @@ async fn lists_readable_projects_with_checkout_status_and_filters() {
             .args(["project", "list", "--host", &host, "--json"])
             .args(filters)
             .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
-            .env("NAVIGATOR_WORKSPACE_ROOT", workspace.path())
+            .env("HOME", workspace.path())
             .assert()
             .success();
         serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap()

@@ -3,7 +3,7 @@ title: "Global Skill"
 description: "A Global Skill is an open-source Agent Skill maintained in the public Navigator repository."
 ---
 
-To install Global Skills in the Projects folder, run `navigator sync`. The [workspace
+To install Global Skills in `~/Navigator`, run `navigator sync`. The [workspace
 catalog](../../project-scaffold/src/workspace_skills.rs) names the source for each skill. A document review procedure
 that any Firm can follow belongs here.
 
