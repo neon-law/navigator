@@ -1243,18 +1243,10 @@ impl BrandKey {
     /// repository long before anyone can visit it. This is the flag that
     /// separates the two.
     ///
-    /// **It no longer gates the certificate.** Before ENG-808, `cli::devx::ship`
-    /// derived a `ManagedCertificate` and an Ingress host per *live* family
-    /// from this registry, so a held-out brand had no TLS at all until its
-    /// launch. That coupled two decisions that do not belong together: a
-    /// certificate is release infrastructure that should be ready — issued,
-    /// trusted, serving the right SAN — well before a launch is approved, not
-    /// requested by the same change that approves it. `cli::devx::ship` now
-    /// derives certificates and Ingress rules from [`release_brand_hosts`],
-    /// the full registry, so every key carries a valid, isolated certificate
-    /// family (ENG-768) in both environments regardless of `is_live()`.
+    /// Certificate and ingress provisioning use [`release_brand_hosts`] so a
+    /// hosted Brand can have working TLS before its content opens to visitors.
     ///
-    /// It gates the footer and host admission; route publication is separate.
+    /// The footer and host admission use this launch decision.
     #[must_use]
     pub fn is_live(self) -> bool {
         Self::LIVE.contains(&self)
@@ -1490,14 +1482,15 @@ pub fn live_brand_apexes() -> Vec<(BrandKey, &'static str)> {
 /// Production serves this standalone page outside the House Brand registry.
 pub const DOMAIN_SALE_HOST: &str = model::brand_hosts::DELETE_YOUR_DEBT.1;
 
-/// Every production and staging brand host managed by a Navigator release. This
-/// inventory drives certificates, ingress rules, and readiness checks.
+/// Brand hosts assigned to a Navigator release tier. The inventory drives
+/// certificates, ingress rules, and readiness checks.
 #[must_use]
 pub fn release_brand_hosts() -> Vec<(BrandKey, &'static str)> {
     BrandKey::ALL
         .iter()
         .copied()
         .flat_map(|key| key.hosts().iter().copied().map(move |host| (key, host)))
+        .filter(|(_, host)| model::brand_hosts::staging(host).is_some())
         .collect()
 }
 
@@ -3253,6 +3246,9 @@ mod tests {
         assert_eq!(super::brand_key_for_apex("signals.law"), Some(key));
         assert!(!key.is_live());
         assert_eq!(super::admitted_brand_key("www.signals.law"), None);
+        assert!(!super::release_brand_hosts()
+            .iter()
+            .any(|&(brand, _)| brand == key));
     }
 
     /// Every host a key claims resolves back to that same key.

@@ -101,19 +101,20 @@ pub fn SignalsHome(
                         if current == Preview {
                             h2 { "{copy.inquiry}" }
                             p { "{copy.question}" }
-                            button { onclick: move |_| step.set(Account), "{copy.start} →" }
+                            button { class: "nav-btn nav-btn--primary", onclick: move |_| step.set(Account), "{copy.start}" }
                         } else if current == Account {
                             h2 { "{copy.account}" }
                             p { "{copy.person}" }
                             p { "{copy.terms}" }
-                            button { onclick: move |_| step.set(Consent), "{copy.next}" }
+                            button { class: "nav-btn nav-btn--primary", onclick: move |_| step.set(Consent), "{copy.next}" }
                         } else if current == Consent {
                             h2 { "{copy.consent}" }
                             label {
-                                input { r#type: "checkbox", checked: consent(), onchange: move |event| consent.set(event.checked()) }
+                                input { class: "nav-checkbox", r#type: "checkbox", checked: consent(), onchange: move |event| consent.set(event.checked()) }
                                 "{copy.authorization}"
                             }
                             button {
+                                class: "nav-btn nav-btn--primary",
                                 disabled: !consent(),
                                 onclick: move |_| {
                                     if consent() {
@@ -125,16 +126,16 @@ pub fn SignalsHome(
                         } else if current == Check {
                             h2 { "{copy.provider}" }
                             p { "{copy.prompt}" }
-                            button { onclick: move |_| step.set(Verified), "{copy.correct}" }
-                            button { class: "sg-alt", onclick: move |_| step.set(Failed), "{copy.incorrect}" }
+                            button { class: "nav-btn nav-btn--primary", onclick: move |_| step.set(Verified), "{copy.correct}" }
+                            button { class: "nav-btn nav-btn--secondary sg-alt", onclick: move |_| step.set(Failed), "{copy.incorrect}" }
                         } else if current == Failed {
                             h2 { "{copy.failure}" }
-                            button { onclick: move |_| step.set(Check), "{copy.retry}" }
+                            button { class: "nav-btn nav-btn--primary", onclick: move |_| step.set(Check), "{copy.retry}" }
                             a { href: "https://www.guiebshook.com/contact", "{copy.support}" }
                         } else if current == Verified {
                             h2 { "{copy.verified}" }
                             p { "{copy.terms}" }
-                            button { onclick: move |_| step.set(Active), "{copy.activate}" }
+                            button { class: "nav-btn nav-btn--primary", onclick: move |_| step.set(Active), "{copy.activate}" }
                         } else if current == Active {
                             strong { "{copy.status}" }
                             h2 { "{copy.inquiry}" }
@@ -143,19 +144,19 @@ pub fn SignalsHome(
                                 p { if known { "{copy.recognized}" } else { "{copy.guidance}" } }
                             } else {
                                 p { "{copy.question}" }
-                                button { onclick: move |_| recognized.set(Some(false)), "{copy.no}" }
-                                button { class: "sg-alt", onclick: move |_| recognized.set(Some(true)), "{copy.yes}" }
+                                button { class: "nav-btn nav-btn--primary", onclick: move |_| recognized.set(Some(false)), "{copy.no}" }
+                                button { class: "nav-btn nav-btn--secondary sg-alt", onclick: move |_| recognized.set(Some(true)), "{copy.yes}" }
                             }
-                            button { class: "sg-alt", onclick: move |_| step.set(Manage), "{copy.manage}" }
+                            button { class: "nav-btn nav-btn--secondary sg-alt", onclick: move |_| step.set(Manage), "{copy.manage}" }
                         } else if current == Manage {
                             h2 { "{copy.confirm}" }
-                            button { onclick: move |_| step.set(Canceled), "{copy.cancel}" }
-                            button { class: "sg-alt", onclick: move |_| step.set(Active), "{copy.keep}" }
+                            button { class: "nav-btn nav-btn--primary", onclick: move |_| step.set(Canceled), "{copy.cancel}" }
+                            button { class: "nav-btn nav-btn--secondary sg-alt", onclick: move |_| step.set(Active), "{copy.keep}" }
                         } else {
                             h2 { "{copy.stopped}" }
                         }
                         if current != Preview {
-                            button { class: "sg-reset", onclick: reset, "{copy.reset}" }
+                            button { class: "nav-btn nav-btn--secondary sg-reset", onclick: reset, "{copy.reset}" }
                         }
                     }
                 }
@@ -175,7 +176,7 @@ pub fn SignalsHome(
             section { class: "sg-family",
                 h2 { "{copy.family_heading}" }
                 p { "{copy.family_body}" }
-                a { href: "https://www.guiebshook.com/contact", "{copy.family_action} →" }
+                a { href: "https://www.guiebshook.com/contact", "{copy.family_action}" }
             }
         }
     }
