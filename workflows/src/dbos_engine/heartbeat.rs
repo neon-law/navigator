@@ -6,7 +6,8 @@
 //! `beat` checkpoints the instant the engine ran it, and `notify` posts that
 //! checkpointed instant to the ops Slack channel. A recovery after `beat`
 //! re-uses its checkpoint instead of reading the clock again. A six-hour
-//! window with no line is the alarm.
+//! window with no line is the alarm. `beat` also reads the engine's own
+//! history for each Kubernetes trigger, and the line names any that is overdue.
 //!
 //! **The workflow id is the idempotency key.** [`schedule`] starts the
 //! workflow for each six-hour UTC slot with the id
@@ -22,10 +23,13 @@ use std::time::Duration;
 
 use crate::Notifier;
 use chrono::{DateTime, Utc};
-use dbos::{CancellationToken, StepOptions, WorkflowHandle, WorkflowRef, DBOS};
+use dbos::{
+    CancellationToken, StepOptions, WorkflowFilter, WorkflowHandle, WorkflowRef, WorkflowState,
+    DBOS,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::heartbeat::{heartbeat_message, HeartbeatReport};
+use crate::heartbeat::{heartbeat_message, overdue, HeartbeatReport, SCHEDULED_TRIGGERS};
 
 /// The registered workflow name.
 pub const WORKFLOW: &str = "Heartbeat";
@@ -72,6 +76,37 @@ pub fn workflow_id(slot: DateTime<Utc>) -> String {
     format!("{WORKFLOW}-{}", slot.format("%Y-%m-%dT%H"))
 }
 
+/// The shipped triggers whose last successful run is overdue at `now`.
+///
+/// A failed read becomes a problem in the notice instead of failing `beat`,
+/// so the liveness line still posts.
+async fn trigger_problems(now: DateTime<Utc>) -> Vec<String> {
+    let mut problems = Vec::new();
+    for trigger in SCHEDULED_TRIGGERS {
+        let newest = dbos::list_workflows::<HeartbeatError>(&WorkflowFilter {
+            names: vec![trigger.workflow],
+            status: vec![WorkflowState::Success],
+            sort_desc: true,
+            limit: Some(1),
+            ..WorkflowFilter::default()
+        })
+        .await;
+        match newest {
+            Ok(rows) => {
+                let last = rows
+                    .first()
+                    .and_then(|row| DateTime::from_timestamp_millis(row.created_at.as_epoch_ms()));
+                problems.extend(overdue(trigger, last, now));
+            }
+            Err(error) => {
+                tracing::warn!(workflow = trigger.workflow, %error, "trigger history read failed");
+                problems.push(format!("{} could not be checked", trigger.label));
+            }
+        }
+    }
+    problems
+}
+
 /// Register the heartbeat workflow. Call before [`DBOS::launch`].
 ///
 /// # Errors
@@ -90,9 +125,11 @@ pub fn register(
             let report = dbos::step("beat", || {
                 let (invocation_id, clock) = (invocation_id.clone(), Arc::clone(&clock));
                 async move {
+                    let beat_at = clock();
                     dbos::Result::<_, HeartbeatError>::Ok(HeartbeatReport {
                         invocation_id,
-                        beat_at: clock(),
+                        beat_at,
+                        problems: trigger_problems(beat_at).await,
                     })
                 }
             })
