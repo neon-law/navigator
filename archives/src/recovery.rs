@@ -2,7 +2,7 @@
 //!
 //! A separately authorized reader supplies the bound paired marker. The target
 //! must come from opaque native creation; application admission remains pending.
-use crate::coverage::{DatabaseManifest, PairedManifest, RelationKind, TableSchema};
+use crate::coverage::{DatabaseManifest, PairedManifest, RelationKind, Rule, TableSchema};
 use crate::postgres::{sha256_hex, PostgresTableEntry};
 use anyhow::{bail, ensure, Context, Result};
 use arrow_array58::{
@@ -145,19 +145,45 @@ async fn ordered_entries<'a>(
         .zip(&db.schemas)
         .zip(&db.iceberg_metadata_keys)
         .collect::<Vec<_>>();
+    let derived = RelationKind::Derived;
+    let expected_projections = db
+        .coverage
+        .relations
+        .iter()
+        .map(Rule::relation)
+        .filter(|relation| relation.kind == derived)
+        .map(|relation| (&relation.schema, &relation.name))
+        .collect::<BTreeSet<_>>();
+    let mut observed_projections = BTreeSet::new();
+    for ((entry, schema), _) in &entries {
+        let relation = &schema.relation;
+        if relation.kind == derived {
+            ensure!(
+                entry.table == format!("{}.{}", relation.schema, relation.name)
+                    && observed_projections.insert((&relation.schema, &relation.name)),
+                "derived relation entry identity differs"
+            );
+        }
+    }
+    ensure!(
+        observed_projections == expected_projections,
+        "complete derived relation coverage required"
+    );
+    // The portable graph represents the archived raw tables. It creates no
+    // additional target relation and does not replace native AGE restoration.
+    entries.retain(|((_, schema), _)| schema.relation.kind != derived);
     let expected_exports = plan
         .relations
         .iter()
         .filter(|r| r.kind != "v")
         .map(|r| (&r.schema, &r.name))
         .collect::<BTreeSet<_>>();
-    let actual_exports = db
-        .schemas
+    let actual_exports = entries
         .iter()
-        .map(|s| (&s.relation.schema, &s.relation.name))
+        .map(|((_, schema), _)| (&schema.relation.schema, &schema.relation.name))
         .collect::<BTreeSet<_>>();
     ensure!(
-        expected_exports == actual_exports && actual_exports.len() == db.schemas.len(),
+        expected_exports == actual_exports && actual_exports.len() == entries.len(),
         "complete stored relation coverage required"
     );
     let dependencies:Vec<(String,String,String,String)>=sqlx::query_as("SELECT nc.nspname::text,c.relname::text,np.nspname::text,p.relname::text FROM pg_catalog.pg_constraint f JOIN pg_catalog.pg_class c ON c.oid=f.conrelid JOIN pg_catalog.pg_namespace nc ON nc.oid=c.relnamespace JOIN pg_catalog.pg_class p ON p.oid=f.confrelid JOIN pg_catalog.pg_namespace np ON np.oid=p.relnamespace WHERE f.contype='f' AND NOT f.condeferrable AND f.conrelid<>f.confrelid").fetch_all(&mut **tx).await?;

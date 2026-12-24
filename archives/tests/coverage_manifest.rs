@@ -12,7 +12,9 @@
 
 use std::sync::Arc;
 
-use archives::coverage::{draft, inventory, ConfiguredCoverage, CoverageManifest, Rule};
+use archives::coverage::{
+    draft, inventory, ConfiguredCoverage, CoverageManifest, RelationKind, Rule,
+};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use workflows::dbos_engine;
 
@@ -34,6 +36,7 @@ fn relations(manifest: &CoverageManifest) -> Vec<archives::coverage::Relation> {
             | Rule::AssistantChatRetention { relation, .. }
             | Rule::Derived { relation, .. } => relation.clone(),
         })
+        .filter(|relation| relation.kind != RelationKind::Derived)
         .collect()
 }
 
@@ -79,6 +82,18 @@ fn the_committed_manifest_is_well_formed() {
         .relations
         .iter()
         .all(|rule| !matches!(rule, Rule::AssistantChatRetention { .. })));
+    let graph_projections = coverage
+        .navigator
+        .relations
+        .iter()
+        .filter_map(|rule| match rule {
+            Rule::Derived { relation, .. } if relation.kind == RelationKind::Derived => {
+                Some(relation.name.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(graph_projections, ["graph_edge", "graph_vertex"]);
 
     let schemas = |manifest: &CoverageManifest| {
         relations(manifest)

@@ -312,7 +312,7 @@ async fn assert_relations_equal(
     native: bool,
 ) {
     for schema in &db.schemas {
-        if schema.relation.schema == "ag_catalog" {
+        if schema.relation.kind == RelationKind::Derived || schema.relation.schema == "ag_catalog" {
             continue;
         }
         if native
