@@ -187,8 +187,15 @@ fn add_plan_coverage(
     for row in claims.iter().filter(|row| {
         row.current_case && project.benefit_code.as_deref() == Some(row.billing.benefit.as_str())
     }) {
-        let recorded = row.billing.projected_fee_cents.unwrap_or_default();
-        let claimed = i64::from(row.billing.filed_cents.unwrap_or_default());
+        let recorded = row.filed_allocation_cents.map_or_else(
+            || row.billing.projected_fee_cents.unwrap_or_default(),
+            i64::from,
+        );
+        let claimed = i64::from(
+            row.filed_allocation_cents
+                .or(row.billing.filed_cents)
+                .unwrap_or_default(),
+        );
         recorded_cents += recorded;
         claimed_cents += claimed;
         applied_cents += recorded.max(claimed);
@@ -285,6 +292,9 @@ async fn add_pending_time(
 }
 
 fn add_claim(report: &mut BillingReport, claim: ClaimBilling, responsible: bool) {
+    if claim.status == "grouped" {
+        return;
+    }
     if claim.status != "denied" {
         match claim.projected_fee_cents {
             Some(cents) => {

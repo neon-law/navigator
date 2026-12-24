@@ -199,6 +199,10 @@ Use the registered version UUID to retrieve a blank for an existing draft. Keep 
 
 ## Claims and collections
 
+The collections report puts eligible filings with the earliest verified deadline first within each carrier. Use the
+recorded amount and days elapsed to follow up on submitted claims. Review closed matters without a recorded claim
+against the provider's benefit and the matter's billing history.
+
 Start with `navigator billing`. **Needs my action** lists your time awaiting review and claims on matters where you are
 the responsible lawyer. Review it with `navigator project time` or on the Project's Finances tab. **My time** shows your
 time across matters. Run `navigator project billing` from the checkout for the matter view, or pass `--project
@@ -218,8 +222,8 @@ visible to that billing report.
 ### Report plan-billable work on every plan matter
 
 `navigator legal-plans --firm <firm-id> --host <host> billable` prints one row for each plan matter you can see,
-including matters with no claim, and confirmed totals for each plan. Add `--json` for structured output. The command
-reads only.
+including matters with no claim, and confirmed totals for each plan. Use `--json` for structured output and
+`--missing-terms` to focus on open benefit terms. The report keeps the full plan totals.
 
 | Column | What it shows |
 | --- | --- |
@@ -314,6 +318,12 @@ same work. It lists the fields to prefill, the evidence ready to attach, and wha
 review then reports that no citation exists, asks for the verified case number and court-stamped complaint, and tells
 you to stop if the provider's form requires a citation. It writes nothing. The lawyer accepts terms, certifies, signs,
 and submits through the provider's process.
+
+After the provider accepts one filing for several prepared entries on the same plan case, run
+`navigator project billing group`. Pass the primary entry as `--claim`, the filing date as `--on`, the
+`--provider-reference`, and the full amount as `--claimed-cents`. Enter each share as `--allocation CLAIM_UUID=CENTS`,
+including the primary entry. The shares must add up to the filed amount. Use the existing primary claim when it holds
+the filing reference. Record the receipt, approval and payment on that claim.
 
 After submission, file the provider's original confirmation on the claim. Save an emailed confirmation as `.eml`, keep a
 downloaded file, or save a browser-only receipt as a PDF or screenshot:
@@ -468,6 +478,7 @@ Reuse the outer fields with a fresh event UUID and the date of each action.
 | `authorization_confirmed` | `authorization` | The provider verifies or revises the benefit terms. |
 | `prepared` | None | The completed work has a verified payable amount and is ready for manual filing. |
 | `submission` | `provider_reference` or `sent_message_id`, optional `claimed_cents` | The lawyer confirms the filing. |
+| `group_submission` | `provider_reference`, `claimed_cents`, `allocations` | One filing covers several work entries. |
 | `provider_reference` | `provider_reference` | The provider answers an email-filed claim with its reference. |
 | `approval` | `reference`, `cents` | The provider confirms the amount approved. |
 | `denial` | `reference` | The provider denies the claim or the remaining balance. |

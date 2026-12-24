@@ -115,6 +115,9 @@ pub async fn check(
 }
 
 fn mismatch(state: &ClaimState, receipt: &Receipt) -> Option<&'static str> {
+    if state.grouped_into.is_some() {
+        return Some("file the receipt on the claim that includes this work");
+    }
     if receipt.provider_reference.trim().is_empty() {
         return Some("enter the provider reference shown on the confirmation");
     }

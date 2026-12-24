@@ -11,6 +11,10 @@ Multiple claims can share one case number. A correction stays on the same claim.
 the sent message's id and takes its provider reference when the plan answers. Its [Claim Packet](claim-packet.md) and
 the provider's original submission confirmation are filed on the Project and linked to it.
 
+One provider filing can cover several work entries on the same plan case. The primary claim holds the provider
+reference, filed amount, receipt and payment events. Each included entry retains its work, verified terms and allocation
+of the filed amount. Filing lists, coverage and collections count the filing once.
+
 Code: `store::plan_claims::Claim`, `store::plan_claims::list`.
 
 Evidence records the authenticated actor, event date, and structured facts about the work, submission, decision, or cash

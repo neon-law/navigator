@@ -1,5 +1,5 @@
 //! Private Legal Plan Claims and their lawyer-confirmed evidence.
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use model::billing_report::{
@@ -16,6 +16,7 @@ use crate::{
     postgres::PostgresDb,
 };
 
+mod group;
 pub mod receipt;
 pub mod remittance;
 pub mod review;
@@ -240,6 +241,14 @@ pub enum Event {
         sent_message_id: Option<String>,
         claimed_cents: Option<i32>,
     },
+    GroupSubmission {
+        provider_reference: String,
+        claimed_cents: i32,
+        allocations: BTreeMap<Uuid, i32>,
+    },
+    GroupedInto {
+        claim_id: Uuid,
+    },
     /// The provider's claim reference for a claim filed without one.
     ProviderReference {
         provider_reference: String,
@@ -324,6 +333,9 @@ impl Event {
                 ..
             }
             | Self::ProviderReference { provider_reference }
+            | Self::GroupSubmission {
+                provider_reference, ..
+            }
             | Self::Correction {
                 provider_reference, ..
             } => ("claim", provider_reference),
@@ -395,6 +407,7 @@ pub enum Stage {
     Submitted,
     Approved,
     Denied,
+    Grouped,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -418,6 +431,12 @@ struct ClaimState {
     filing_due_on: Option<NaiveDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     interim_filing_on: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    grouped_allocations: BTreeMap<Uuid, i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grouped_into: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grouped_allocation_cents: Option<i32>,
 }
 
 impl ClaimState {
@@ -436,6 +455,9 @@ impl ClaimState {
             filing_rule: None,
             filing_due_on: None,
             interim_filing_on: None,
+            grouped_allocations: BTreeMap::new(),
+            grouped_into: None,
+            grouped_allocation_cents: None,
         }
     }
 
@@ -489,7 +511,22 @@ impl ClaimState {
             .map(|cents| (i64::from(cents) - self.net_cents).max(0))
     }
 
+    fn estimate_for_filing(&self) -> Result<Option<i64>, ClaimError> {
+        if self.stage == Stage::Grouped {
+            return Ok(None);
+        }
+        if !self.grouped_allocations.is_empty() {
+            return Ok(self.claimed_cents.map(i64::from));
+        }
+        self.work.estimate()
+    }
+
     fn apply(&mut self, on: NaiveDate, event: &Event) -> Result<(), ClaimError> {
+        if self.grouped_into.is_some() {
+            return Err(ClaimError::Invalid(
+                "record provider evidence on the claim that includes this work",
+            ));
+        }
         if on < self.work.performed_on || self.submitted_on.is_some_and(|submitted| on < submitted)
         {
             return Err(ClaimError::Invalid(
@@ -528,10 +565,11 @@ impl ClaimState {
                 self.provider_reference = Some(provider_reference.clone());
             }
             Event::PacketFiled { asset_id, .. }
-                if matches!(
-                    self.stage,
-                    Stage::Completed | Stage::Prepared | Stage::Submitted
-                ) =>
+                if self.grouped_allocations.is_empty()
+                    && matches!(
+                        self.stage,
+                        Stage::Completed | Stage::Prepared | Stage::Submitted
+                    ) =>
             {
                 self.packet_asset_id = Some(*asset_id);
             }
@@ -549,7 +587,7 @@ impl ClaimState {
             Event::Correction {
                 provider_reference,
                 claimed_cents,
-            } if self.submitted_on.is_some() => {
+            } if self.submitted_on.is_some() && self.grouped_allocations.is_empty() => {
                 self.submit(on, Some(provider_reference), *claimed_cents)?;
             }
             Event::Approval { cents, .. } if self.stage == Stage::Submitted && *cents > 0 => {
@@ -689,7 +727,7 @@ async fn read_evidence(
     tx: &mut Transaction<'_, Postgres>,
     claim: &mut Claim,
 ) -> Result<(), ClaimError> {
-    claim.estimated_cents = claim.state.work.estimate()?;
+    claim.estimated_cents = claim.state.estimate_for_filing()?;
     claim.approved_outstanding_cents = claim.state.outstanding();
     let rows: Vec<EvidenceRow> = sqlx::query_as(
         "SELECT id, claim_id, occurred_on, recorded_at, actor_id, event FROM legal_plan_claim_event
@@ -763,6 +801,7 @@ pub struct MatterClaim {
     pub annotation_rate: Option<i32>,
     pub billing: model::billing_report::ClaimBilling,
     pub(crate) current_case: bool,
+    pub(crate) filed_allocation_cents: Option<i32>,
 }
 
 /// Read claim snapshots for a Project after its participation and Firm capability checks.
@@ -820,6 +859,10 @@ pub async fn for_matter_billing(
             annotation_rate: current_case.then(|| state.annotation_rate()).flatten(),
             time_entry_ids: state.0.work.time_entry_ids,
             current_case,
+            filed_allocation_cents: state
+                .0
+                .grouped_allocation_cents
+                .or_else(|| state.0.grouped_allocations.get(&id).copied()),
         });
     }
     Ok(claims)
@@ -844,13 +887,15 @@ impl ClaimState {
         id: Uuid,
         project: &str,
     ) -> Result<model::billing_report::ClaimBilling, ClaimError> {
-        let estimate = self.work.estimate()?;
+        let estimate = self.estimate_for_filing()?;
         let expected = self
             .approved_cents
             .or(self.claimed_cents)
             .map(i64::from)
             .or(estimate);
-        let follow_up = if self.stage == Stage::Denied {
+        let follow_up = if self.stage == Stage::Grouped {
+            None
+        } else if self.stage == Stage::Denied {
             Some("Review denial")
         } else if expected.is_some_and(|cents| self.net_cents >= cents) {
             None
@@ -863,6 +908,7 @@ impl ClaimState {
                 Stage::Submitted => "Check provider decision or payment",
                 Stage::Approved => "Check payment",
                 Stage::Denied => "Review denial",
+                Stage::Grouped => "Included in a filed claim",
             })
         };
         let status = match self.stage {
@@ -871,6 +917,7 @@ impl ClaimState {
             Stage::Submitted => "submitted",
             Stage::Approved => "approved",
             Stage::Denied => "denied",
+            Stage::Grouped => "grouped",
         };
         Ok(model::billing_report::ClaimBilling {
             project: project.to_owned(),
@@ -977,6 +1024,14 @@ pub async fn record(
     timezone: chrono_tz::Tz,
     change: Change,
 ) -> Result<Claim, ClaimError> {
+    if matches!(change.event, Event::GroupSubmission { .. }) {
+        return group::record(pg, project, firm, actor, timezone, change).await;
+    }
+    if matches!(change.event, Event::GroupedInto { .. }) {
+        return Err(ClaimError::Invalid(
+            "group the work from the claim that holds the provider reference",
+        ));
+    }
     if matches!(change.event, Event::PacketFiled { .. }) {
         return Err(ClaimError::Invalid(
             "file a claim packet with `navigator project billing packet`",
@@ -1017,9 +1072,7 @@ async fn record_change(
     let mut reference = change.event.reference()?;
     let mut tx = pg.pool().begin().await?;
     // Serialize creation and changes against this Project and its plan link.
-    let link: (Option<Uuid>, Option<String>, Option<NaiveDate>) = sqlx::query_as(
-        "SELECT legal_plan_id, plan_case_number, plan_closed_on FROM project WHERE id = $1 AND firm_id = $2 FOR UPDATE",
-    ).bind(project).bind(firm).fetch_optional(&mut *tx).await?.ok_or(ClaimError::NotFound)?;
+    let link = lock_project(&mut tx, project, firm).await?;
     let existing: Option<ClaimRow> = sqlx::query_as(
         "SELECT c.id, c.project_id, c.legal_plan_id, c.plan_case_number, c.state
          FROM legal_plan_claim c JOIN legal_plan l ON l.id = c.legal_plan_id
@@ -1210,12 +1263,51 @@ async fn record_change(
         .await
         .map_err(write_error)?;
     } else {
-        sqlx::query("UPDATE legal_plan_claim SET state = $1 WHERE id = $2")
-            .bind(&claim.state)
-            .bind(claim.id)
-            .execute(&mut *tx)
-            .await?;
+        update_snapshot(&mut tx, &claim).await?;
     }
+    insert_evidence(&mut tx, &claim, actor, change, reference).await?;
+    read_evidence(&mut tx, &mut claim).await?;
+    tx.commit().await?;
+    Ok(claim)
+}
+
+type PlanLink = (Option<Uuid>, Option<String>, Option<NaiveDate>);
+
+async fn lock_project(
+    tx: &mut Transaction<'_, Postgres>,
+    project: Uuid,
+    firm: Uuid,
+) -> Result<PlanLink, ClaimError> {
+    sqlx::query_as(
+        "SELECT legal_plan_id, plan_case_number, plan_closed_on
+         FROM project WHERE id = $1 AND firm_id = $2 FOR UPDATE",
+    )
+    .bind(project)
+    .bind(firm)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(ClaimError::NotFound)
+}
+
+async fn update_snapshot(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &Claim,
+) -> Result<(), ClaimError> {
+    sqlx::query("UPDATE legal_plan_claim SET state = $1 WHERE id = $2")
+        .bind(&claim.state)
+        .bind(claim.id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn insert_evidence(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &Claim,
+    actor: Uuid,
+    change: Change,
+    reference: Option<(&str, String)>,
+) -> Result<(), ClaimError> {
     let (kind, reference) = reference.unzip();
     sqlx::query(
         "INSERT INTO legal_plan_claim_event
@@ -1230,18 +1322,13 @@ async fn record_change(
     .bind(Json(change.event))
     .bind(kind)
     .bind(reference)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(write_error)?;
-    read_evidence(&mut tx, &mut claim).await?;
-    tx.commit().await?;
-    Ok(claim)
+    Ok(())
 }
 
-fn plan_case_closed(
-    link: &(Option<Uuid>, Option<String>, Option<NaiveDate>),
-    claim: &Claim,
-) -> Option<NaiveDate> {
+fn plan_case_closed(link: &PlanLink, claim: &Claim) -> Option<NaiveDate> {
     link.2.filter(|_| {
         link.0 == Some(claim.legal_plan_id)
             && link.1.as_deref() == Some(claim.plan_case_number.as_str())
@@ -1337,6 +1424,11 @@ pub async fn for_packet(
             .find(|((id, ..), _)| *id == claim)
             .ok_or(ClaimError::NotFound)?;
     let state = state.0;
+    if !state.grouped_allocations.is_empty() {
+        return Err(ClaimError::Invalid(
+            "use the original provider evidence for a grouped filing",
+        ));
+    }
     Ok(PacketClaim {
         id,
         plan_id,
@@ -1351,6 +1443,9 @@ pub async fn for_packet(
             Stage::Submitted => "submitted",
             Stage::Approved => "approved",
             Stage::Denied => "denied",
+            Stage::Grouped => {
+                return Err(ClaimError::Invalid("use the claim that includes this work"));
+            }
         },
         work: state.work,
     })
@@ -1455,6 +1550,32 @@ struct FollowUp {
     filing_destination: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     filer: Option<String>,
+}
+
+impl FollowUp {
+    fn priority(&self) -> (u8, NaiveDate, Reverse<i64>, Reverse<i64>, Uuid) {
+        let group = match (self.filing_status, self.status) {
+            (Some(FilingStatus::Ready), _) => 0,
+            (_, Stage::Submitted | Stage::Approved) => 1,
+            (Some(FilingStatus::Accruing), _) => 3,
+            _ => 2,
+        };
+        let amount = self
+            .approved_outstanding_cents
+            .or_else(|| {
+                self.claimed_cents
+                    .map(|cents| i64::from(cents) - self.net_collected_cents)
+            })
+            .or(self.estimated_cents)
+            .unwrap_or_default();
+        (
+            group,
+            self.filing_due_on.unwrap_or(NaiveDate::MAX),
+            Reverse(amount),
+            Reverse(self.days_since_submission.unwrap_or_default()),
+            self.claim_id,
+        )
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1638,7 +1759,10 @@ fn summarize(
             totals.claims_missing_attorney_time += 1;
             totals.net_collected_without_attorney_time_cents += state.net_cents;
         }
-        let estimate = state.work.estimate()?;
+        if state.stage == Stage::Grouped {
+            continue;
+        }
+        let estimate = state.estimate_for_filing()?;
         let outstanding = state.outstanding();
         let pending_minutes = match state.work.authorization {
             Some(Authorization::CappedHours {
@@ -1669,7 +1793,7 @@ fn summarize(
                 totals.submitted_unpaid_count += 1;
             }
             Stage::Approved => totals.approved_outstanding_cents += outstanding.unwrap_or_default(),
-            Stage::Submitted => {}
+            Stage::Submitted | Stage::Grouped => {}
         }
         if show_projects && (outstanding != Some(0) || pending_minutes > 0) {
             totals.items.push(FollowUp {
@@ -1692,6 +1816,7 @@ fn summarize(
         }
     }
     for totals in plans.values_mut() {
+        totals.items.sort_by_key(FollowUp::priority);
         if totals.attorney_minutes > 0 {
             let known_cash =
                 totals.net_collected_cents - totals.net_collected_without_attorney_time_cents;
@@ -2451,6 +2576,8 @@ mod lifecycle_tests {
         .unwrap();
         let json = serde_json::to_value(&report).unwrap();
         let plan = &json["plans"]["Example Plan"];
+        assert_eq!(plan["items"][0]["filing_status"], "ready");
+        assert_eq!(plan["items"][0]["filing_due_on"], "2026-11-25");
         assert_eq!(plan["work_count"], 8);
         assert_eq!(plan["needs_verification_count"], 1);
         assert_eq!(plan["accruing_count"], 1);

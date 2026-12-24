@@ -2671,6 +2671,13 @@ mod tests {
                 .all(|line| line.len() < 80),
             "details are authored short lines, pre-wrapped for the SVG"
         );
+        assert!(items
+            .iter()
+            .find(|step| step.id.as_deref() == Some("uncontested"))
+            .expect("Daybridge publishes an uncontested path")
+            .details
+            .iter()
+            .any(|line| line.contains("New York, we represent one spouse")));
     }
 
     #[test]

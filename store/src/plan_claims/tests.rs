@@ -535,6 +535,199 @@ fn fixed_fee_work(performed_on: NaiveDate) -> Work {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // Exercise the filing, retry, receipt and payment through their public entry points.
+async fn grouped_plan_work_has_one_filing_receipt_and_payment() {
+    crate::test_support::with_postgres(async {
+        let (pg, firm, actor, project, plan) = plan_case("synthetic-grouping").await;
+        let today = Utc::now().date_naive();
+        let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let record_for = |project, claim_id, event| {
+            record(
+                &pg,
+                project,
+                firm,
+                actor,
+                chrono_tz::UTC,
+                Change {
+                    claim_id,
+                    event_id: Uuid::new_v4(),
+                    occurred_on: today,
+                    event,
+                },
+            )
+        };
+        for claim_id in ids {
+            let work = fixed_fee_work(today);
+            record_for(project, claim_id, Event::WorkRecorded { work })
+                .await
+                .unwrap();
+            record_for(project, claim_id, Event::Prepared)
+                .await
+                .unwrap();
+        }
+        let submit = |cents| Event::Submission {
+            provider_reference: Some("SAMPLE-GROUP".into()),
+            sent_message_id: None,
+            claimed_cents: Some(cents),
+        };
+        record_for(project, ids[0], submit(1_000)).await.unwrap();
+        assert!(matches!(
+            record_for(project, ids[1], submit(2_000)).await,
+            Err(ClaimError::Duplicate)
+        ));
+        let group = |claimed_cents, allocations| Event::GroupSubmission {
+            provider_reference: "SAMPLE-GROUP".into(),
+            claimed_cents,
+            allocations,
+        };
+        let allocations = BTreeMap::from([(ids[0], 1_000), (ids[1], 2_000), (ids[2], 3_000)]);
+        assert!(matches!(
+            record_for(project, ids[0], group(7_000, allocations.clone())).await,
+            Err(ClaimError::Invalid(_))
+        ));
+        let bad_member = BTreeMap::from([(ids[0], 1_000), (ids[1], 2_000), (ids[2], 13_000)]);
+        assert!(matches!(
+            record_for(project, ids[0], group(16_000, bad_member)).await,
+            Err(ClaimError::Invalid(_))
+        ));
+        let report = worklist(&pg, firm, Some(&[project])).await.unwrap();
+        assert_eq!(
+            report.plans["ARAG"]
+                .filing_review
+                .eligible_unsubmitted_count,
+            2
+        );
+        for _ in 0..2 {
+            let claim = record_for(project, ids[0], group(6_000, allocations.clone()))
+                .await
+                .unwrap();
+            assert_eq!(claim.state.claimed_cents, Some(6_000));
+            assert_eq!(claim.state.grouped_allocations, allocations);
+            assert_eq!(
+                claim
+                    .evidence
+                    .iter()
+                    .filter(|entry| matches!(entry.event.0, Event::GroupSubmission { .. }))
+                    .count(),
+                1
+            );
+        }
+        assert!(matches!(
+            record_for(project, ids[1], submit(2_000)).await,
+            Err(ClaimError::Invalid(_))
+        ));
+        let original = receipt::Receipt {
+            provider_reference: "SAMPLE-GROUP".into(),
+            filed_on: today,
+            filed_cents: Some(6_000),
+            message_id: None,
+        };
+        assert!(receipt::check(&pg, project, firm, ids[1], &original)
+            .await
+            .is_err());
+        let asset = Uuid::new_v4();
+        receipt::file(
+            &pg,
+            project,
+            firm,
+            actor,
+            chrono_tz::UTC,
+            ids[0],
+            original.clone(),
+            (asset, &"0".repeat(64)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            receipt::existing(&pg, project, firm, ids[0], &original)
+                .await
+                .unwrap(),
+            Some(asset)
+        );
+        record_for(
+            project,
+            ids[0],
+            Event::Approval {
+                reference: "SAMPLE-DECISION".into(),
+                cents: 6_000,
+            },
+        )
+        .await
+        .unwrap();
+        let paid = record_for(
+            project,
+            ids[0],
+            Event::Payment {
+                reference: "SAMPLE-PAYMENT".into(),
+                cents: 6_000,
+                remittance: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (paid.net_cents(), paid.state.outstanding()),
+            (6_000, Some(0))
+        );
+        let report = worklist(&pg, firm, Some(&[project])).await.unwrap();
+        assert_eq!(
+            report.plans["ARAG"]
+                .filing_review
+                .eligible_unsubmitted_count,
+            0
+        );
+        assert_eq!(report.plans["ARAG"].submitted_unpaid_count, 0);
+        assert!(report.plans["ARAG"].items.is_empty());
+        let economics = serde_json::to_value(
+            crate::practice_economics::read(&pg, firm, today, today)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let claim = &economics["revenue"][0];
+        assert_eq!(
+            (
+                claim["billed_cents"].as_i64(),
+                claim["collected_cents"].as_i64()
+            ),
+            (Some(6_000), Some(6_000))
+        );
+
+        let other = crate::test_support::seed_project_on_firm(
+            &crate::application_store::ApplicationStore::uninitialized(),
+            Some(firm),
+            "Synthetic Other Plan Case",
+        )
+        .await
+        .id;
+        sqlx::query(
+            "UPDATE project SET legal_plan_id=$1, plan_case_number='SYNTHETIC-8' WHERE id=$2",
+        )
+        .bind(plan)
+        .bind(other)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let ungrouped = Uuid::new_v4();
+        record_for(
+            other,
+            ungrouped,
+            Event::WorkRecorded {
+                work: fixed_fee_work(today),
+            },
+        )
+        .await
+        .unwrap();
+        record_for(other, ungrouped, Event::Prepared).await.unwrap();
+        assert!(matches!(
+            record_for(other, ungrouped, submit(1_000)).await,
+            Err(ClaimError::Duplicate)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // One claim is read through its list, packet, and review.
 async fn a_recorded_claim_reads_back_as_a_packet_and_a_review_naming_what_is_missing() {
     crate::test_support::with_postgres(async {

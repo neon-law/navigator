@@ -459,6 +459,23 @@ mod tests {
     #[test]
     fn the_new_york_uncontested_divorce_kit_resolves_and_bundles_its_notations() {
         assert_kit_bundles_its_notations("NY", "uncontested_divorce");
+        let dir = tempfile::tempdir().unwrap();
+        scaffold(
+            dir.path(),
+            concat!(
+                "host: www.neonlaw.com\nproject: acme\nskills:\n",
+                "  - jurisdiction: NY\n    practice_area: uncontested_divorce\n    version: \"1\"\n",
+            ),
+        );
+        let resolutions = resolve_pins(dir.path()).unwrap();
+        assert_eq!(resolutions.len(), 1);
+        assert!(resolutions[0].resolved, "{resolutions:?}");
+
+        let entries = catalog();
+        let kit = find(&entries, "NY", "uncontested_divorce").unwrap();
+        assert!(kit.body.contains("identifies the spouse it represents"));
+        assert!(kit.body.contains("other spouse as the counterparty"));
+        assert!(kit.body.contains("pause work outside the agreed scope"));
     }
 
     #[test]
