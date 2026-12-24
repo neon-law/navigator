@@ -8989,6 +8989,7 @@ mod tests {
             additional_brand_hosts("navigator.example.invalid", false),
             vec![
                 "www.deleteyourdata.com",
+                "www.signals.law",
                 "www.vestaestateplanning.com",
                 "www.abhayaimmigration.com",
                 "www.daybridgedivorce.com",

@@ -40,7 +40,7 @@ const COMPILED_SITES: &[CompiledSite] = &[
     CompiledSite {
         key: "signals",
         www: "www.signals.law",
-        live: false,
+        live: true,
     },
     CompiledSite {
         key: "daybridge",
@@ -164,6 +164,7 @@ mod tests {
                 "delete-your-data",
                 "vesta",
                 "abhaya",
+                "signals",
                 "daybridge",
                 "cinch",
                 "guieb-shook",

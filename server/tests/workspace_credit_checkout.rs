@@ -203,6 +203,38 @@ async fn profile_top_up_does_not_credit_an_unconfirmed_checkout() {
             assert_eq!(response.headers()["location"], personal.as_str());
         }
 
+        // The Project is named Signals, and a sibling Brand opens it on the site that holds it.
+        let project = store::personal_projects::credit_project(&pg, client.id, firm)
+            .await
+            .unwrap()
+            .unwrap();
+        let named = store::projects::find_by_id(&db, project).await.unwrap();
+        assert_eq!(named.unwrap().name, "Signals");
+        let rebrand = |brand: &'static str| {
+            sqlx::query("UPDATE project SET brand=$2 WHERE id=$1")
+                .bind(project)
+                .bind(brand)
+                .execute(pg.pool())
+        };
+        rebrand("daybridge").await.unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/portal/profile/personal-project")
+                    .header("host", "www.vestaestateplanning.com")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("_csrf={}", session.csrf_token)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers()["location"],
+            format!("https://www.daybridgedivorce.com{personal}").as_str()
+        );
+        rebrand("neon").await.unwrap();
+
         // A valid amount uses that Project, but this fixture Firm has no Stripe trust route.
         assert_eq!(
             submit("15").await.unwrap().headers()["location"],

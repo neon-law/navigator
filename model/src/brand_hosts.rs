@@ -7,6 +7,7 @@ pub const DELETE_YOUR_DEBT: (&str, &str) = ("deleteyourdebt.com", "www.deleteyou
 pub const VESTA: (&str, &str) = ("vestaestateplanning.com", "www.vestaestateplanning.com");
 pub const ABHAYA: (&str, &str) = ("abhayaimmigration.com", "www.abhayaimmigration.com");
 pub const DAYBRIDGE: (&str, &str) = ("daybridgedivorce.com", "www.daybridgedivorce.com");
+pub const SIGNALS: (&str, &str) = ("signals.law", "www.signals.law");
 pub const CINCH: (&str, &str) = ("cinchcompliance.com", "www.cinchcompliance.com");
 
 /// Whether a registered apex or serving host belongs to staging. Custom and
@@ -26,6 +27,7 @@ pub fn staging(host: &str) -> Option<bool> {
         ABHAYA,
         DAYBRIDGE,
         CINCH,
+        SIGNALS,
     ]
     .into_iter()
     .any(matches)

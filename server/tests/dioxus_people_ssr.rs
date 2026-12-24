@@ -538,3 +538,61 @@ async fn contact_profile_links_shared_projects_and_hides_unshared_project_names(
     })
     .await;
 }
+
+#[tokio::test]
+async fn profile_offers_signals_on_the_brand_site_that_holds_it() {
+    use webapp::people::ViewerRole;
+    store::test_support::with_required_postgres(async {
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let db = store::application_store::ApplicationStore::from(pg.clone());
+        store::test_support::seed_compiled_brands_postgres(&db).await;
+        for statement in [
+            "INSERT INTO jurisdiction(name,code,jurisdiction_type) VALUES ('Synthetic State','NV','state') ON CONFLICT DO NOTHING",
+            "INSERT INTO jurisdiction(name,code,jurisdiction_type) VALUES ('Synthetic Country','US','country') ON CONFLICT DO NOTHING",
+            "INSERT INTO entity_type(name) VALUES ('Human') ON CONFLICT DO NOTHING",
+        ] {
+            sqlx::query(statement).execute(pg.pool()).await.unwrap();
+        }
+        let client = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Synthetic Client",
+                "client@example.test",
+                Role::Client,
+            ),
+        )
+        .await
+        .unwrap()
+        .id;
+        let profile = || {
+            render_directory_page(
+                &db,
+                "/portal/profile",
+                "/portal/profile",
+                webapp::profile::Profile,
+                ViewerRole::Client,
+                Some(client),
+            )
+        };
+        let (_, first) = profile().await;
+        assert!(first.contains("Open Signals"), "{first}");
+        assert!(first.contains(r#"action="/portal/profile/personal-project""#));
+
+        // Nextest runs each test in its own process.
+        std::env::set_var("NAV_BASE_URL", "https://www.vestaestateplanning.com");
+        let firm = store::firms::firm_id_for_brand_key(&db, "daybridge")
+            .await
+            .unwrap()
+            .unwrap();
+        store::personal_projects::ensure_credit_project(&pg, client, firm, "daybridge")
+            .await
+            .unwrap();
+        let (_, opened) = profile().await;
+        let link = format!(
+            r#"href="https://www.daybridgedivorce.com/portal/projects/{}""#,
+            store::personal_projects::personal_code(client)
+        );
+        assert!(opened.contains(&link), "{opened}");
+    })
+    .await;
+}

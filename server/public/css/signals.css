@@ -1,105 +1,97 @@
+/* Signals: Mendocino Coast. Sea mist, a headland, and slow waves. */
 .signals {
-  --sg-ink: #23363a;
-  --sg-evergreen: #174c40;
-  --sg-ivory: #faf6eb;
-  --sg-paper: #fffdf7;
-  --nav-color-surface: var(--sg-paper);
+  --sg-ink: #1f3a44;
+  --sg-deep: #14505c;
+  --sg-foam: #f7fbfa;
+  --nav-color-surface: var(--sg-foam);
   --nav-color-text: var(--sg-ink);
-  --nav-color-text-muted: #485a57;
-  --nav-color-border: #879c94;
-  --nav-color-primary: var(--sg-evergreen);
+  --nav-color-text-muted: #43606a;
+  --nav-color-border: #7f9ca3;
+  --nav-color-primary: var(--sg-deep);
   --nav-color-danger: #9d271d;
   color-scheme: light;
-  color: var(--sg-ink);
-  background: var(--sg-ivory);
-  padding: clamp(1rem, 4vw, 3.5rem);
+  overflow: hidden;
   border-radius: 1rem;
+  color: var(--sg-ink);
+  background: linear-gradient(#e4eff1, #f6ede0 24rem, var(--sg-foam) 40rem);
 }
 
-.signals :is(h1, h2, h3) {
-  color: var(--sg-evergreen);
+.sg-hero {
+  max-width: 44rem;
+  padding: clamp(2rem, 7vw, 5rem) clamp(1rem, 5vw, 4rem) 1rem;
+}
+
+.signals :is(h1, h2) {
+  color: var(--sg-deep);
   line-height: 1.15;
 }
 
 .signals h1 {
-  font-size: clamp(2rem, 4.5vw, 3.75rem);
-}
-
-.sg-hero {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
-  gap: clamp(1.5rem, 5vw, 4rem);
-  align-items: center;
+  margin-block: .5rem 1rem;
+  font-size: clamp(2rem, 5vw, 3.5rem);
 }
 
 .sg-firm {
   font-weight: 700;
 }
 
+.sg-lead {
+  font-size: 1.25rem;
+}
+
 .signals :is(button, .sg-primary) {
   display: inline-block;
+  box-sizing: border-box;
   min-height: 2.75rem;
-  padding: .625rem 1rem;
-  margin: .25rem .5rem .25rem 0;
-  border: 1px solid var(--sg-evergreen);
-  border-radius: .375rem;
+  margin-block: .5rem;
+  padding: .625rem 1.25rem;
+  border: 1px solid var(--sg-deep);
+  border-radius: 2rem;
   color: white;
-  background: var(--sg-evergreen);
+  background: var(--sg-deep);
   font: inherit;
   font-weight: 700;
   text-decoration: none;
   cursor: pointer;
 }
 
-.signals :is(a, button, input):focus-visible,
-.signals #demo:focus-visible {
+.signals :is(a, button, input):focus-visible {
   outline: 3px solid #99520e;
   outline-offset: 3px;
 }
 
-.signals button:disabled {
-  opacity: .65;
-  cursor: default;
-}
-
-.signals :is(.sg-alt, .sg-reset) {
-  color: var(--sg-evergreen);
-  background: var(--sg-paper);
-}
-
 .signals a:not(.sg-primary) {
-  color: var(--sg-evergreen);
+  color: var(--sg-deep);
   text-decoration: underline;
 }
 
-.sg-message small,
-.sg-panel label {
+.sg-coast {
   display: block;
-  margin-block: .5rem;
+  width: 100%;
+  height: clamp(8rem, 18vw, 15rem);
 }
 
-.sg-panel input {
-  margin-inline-end: .5rem;
+.sg-bluff { fill: #7d8b6a; }
+.sg-wave--far { fill: #8fbcc2; }
+.sg-wave--mid { fill: #4f929d; }
+.sg-wave--near { fill: var(--sg-deep); }
+
+.sg-shore {
+  padding: 2rem clamp(1rem, 5vw, 4rem) 3rem;
+  background: var(--sg-foam);
 }
 
-.sg-panel {
-  padding: clamp(1rem, 3vw, 2rem);
-  border: 1px solid #b7c1b6;
-  border-radius: .75rem;
-  background: var(--sg-paper);
+.sg-family {
+  margin-block-start: 2rem;
 }
 
-.sg-label {
-  display: inline-block;
-  padding: .25rem .5rem;
-  margin-inline-end: .5rem;
-  border-radius: .25rem;
-  color: #633708;
-  background: #ffe2b1;
+@media (prefers-reduced-motion: no-preference) {
+  .sg-wave { animation: sg-swell 9s ease-in-out infinite alternate; }
+  .sg-wave--mid { animation-duration: 7s; animation-direction: alternate-reverse; }
+  .sg-wave--near { animation-duration: 11s; }
 }
 
-.signals :is(#beta, .sg-family) {
-  margin-block-start: 2.5rem;
-  padding-block-start: 1.5rem;
-  border-block-start: 1px solid #b7c1b6;
+@keyframes sg-swell {
+  from { transform: translateX(-40px); }
+  to { transform: translateX(40px); }
 }

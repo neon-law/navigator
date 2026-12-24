@@ -715,11 +715,9 @@ impl AgentRouter for ProjectList {
                 .map(|project| project["name"].as_str().unwrap())
                 .collect::<Vec<_>>();
             let expected: &[&str] = match &history[0] {
-                Turn::User(prompt) if prompt == "List both" => &[
-                    "My Navigator Project",
-                    "Synthetic Local",
-                    "Synthetic Second",
-                ],
+                Turn::User(prompt) if prompt == "List both" => {
+                    &["Signals", "Synthetic Local", "Synthetic Second"]
+                }
                 _ => &["Synthetic Local"],
             };
             assert_eq!(names, expected);

@@ -90,16 +90,8 @@ pub async fn ensure_credit_project(
         crate::durable_object_handover::hold_creation_epoch(&mut tx).await?;
         let entity = project_entity(&mut tx, &owner_name).await?;
         let code = available_personal_code(&mut tx, owner, firm).await?;
-        create_owned(
-            &mut tx,
-            &code,
-            "My Navigator Project",
-            owner,
-            entity,
-            firm,
-            brand,
-        )
-        .await?
+        let label = personal_label(&mut tx, firm).await?;
+        create_owned(&mut tx, &code, &label, owner, entity, firm, brand).await?
     };
     sqlx::query_scalar::<_, Uuid>(
         "UPDATE project SET jurisdiction_id=COALESCE(jurisdiction_id,(SELECT id FROM jurisdiction WHERE code='NV'))
@@ -110,6 +102,20 @@ pub async fn ensure_credit_project(
     .await?;
     tx.commit().await?;
     Ok(project)
+}
+
+/// A Firm that wears the Signals Brand offers the personal Project under that name.
+async fn personal_label(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    firm: Uuid,
+) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT CASE WHEN EXISTS(SELECT 1 FROM firm_brand WHERE firm_id=$1 AND brand_key='signals')
+           THEN 'Signals' ELSE 'My Navigator Project' END",
+    )
+    .bind(firm)
+    .fetch_one(&mut **tx)
+    .await
 }
 
 async fn available_personal_code(
@@ -286,16 +292,8 @@ pub async fn start_formation(
         crate::durable_object_handover::hold_creation_epoch(&mut tx).await?;
         let entity = project_entity(&mut tx, &owner_name).await?;
         let code = available_personal_code(&mut tx, owner, firm).await?;
-        let project = create_owned(
-            &mut tx,
-            &code,
-            "My Navigator Project",
-            owner,
-            entity,
-            firm,
-            brand,
-        )
-        .await?;
+        let label = personal_label(&mut tx, firm).await?;
+        let project = create_owned(&mut tx, &code, &label, owner, entity, firm, brand).await?;
         (project, code)
     };
     let new =
