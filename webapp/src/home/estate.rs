@@ -1,5 +1,4 @@
 //! Estate planning, with a shared contact path.
-use super::sibling_practice::{SiblingPractice, SiblingPractices};
 use super::HomeContent;
 use crate::components::aster::{AsterArtwork, AsterPose};
 use crate::marketing_page::{Band, Bands};
@@ -23,7 +22,6 @@ pub struct EstateContent {
     pub plan_description: String,
     pub features: Vec<String>,
     pub fee_note: String,
-    pub nevada_label: String,
     pub video_updates_label: String,
     pub video_updates_body: String,
     pub video_updates_blog_label: String,
@@ -44,17 +42,8 @@ pub struct EstateContent {
     pub process_label: String,
     pub process_heading: String,
     pub steps: Vec<[String; 2]>,
-    pub record_label: String,
-    pub record_unit: String,
-    pub record_status: String,
-    pub record_heading: String,
-    pub record_body: String,
-    pub record_note: String,
     pub closing_heading: String,
     pub closing_body: String,
-    /// Sibling-practice cards, resolved for this deployment.
-    #[serde(default)]
-    pub sibling_practices: Vec<SiblingPractice>,
 }
 
 #[component]
@@ -100,9 +89,6 @@ pub(super) fn EstateHome(
                 p { class: "vesta-plan__term", "{estate.plan_description}" }
                 ul { for feature in &estate.features { li { "{feature}" } } }
                 p { class: "vesta-note", "{estate.fee_note}" }
-                div { class: "vesta-actions",
-                    a { class: "vesta-text-link", href: "#nevada-trusts", "{estate.nevada_label}" }
-                }
             }
             Bands { items: estate.services.clone() }
             section { id: "your-plan", class: "vesta-process", "aria-labelledby": "vesta-process-title",
@@ -153,19 +139,6 @@ pub(super) fn EstateHome(
                     }
                 }
             }
-            section { id: "record", class: "vesta-record", "aria-labelledby": "vesta-record-title",
-                div {
-                    p { class: "vesta-eyebrow", "{estate.record_label}" }
-                    p { "{estate.record_unit}" }
-                    span { class: "vesta-status", "{estate.record_status}" }
-                }
-                div {
-                    h2 { id: "vesta-record-title", "{estate.record_heading}" }
-                    p { "{estate.record_body}" }
-                    p { class: "vesta-note", "{estate.record_note}" }
-                }
-            }
-            SiblingPractices { cards: estate.sibling_practices.clone() }
             section { class: "vesta-photos", "aria-label": "Memorials and places of remembrance",
                 for [src, alt] in &estate.photos {
                     img { src: "{src}", alt: "{alt}", loading: "lazy", decoding: "async" }

@@ -138,25 +138,24 @@ Neon's `team.yaml` lists Nick Shook and Waleed Amer, each linked to a short indi
 `profiles` map keys each biography by its public route. Profiles do not repeat the directory heading or copy a full
 service biography.
 
-Vesta's `home.yaml` leads with support in life and death and welcomes the person's values and spiritual beliefs. It
-explains that Nevada Asset Protection Trust planning may fit after reviewing the person's circumstances and applicable
-law. Services and fees are agreed in writing. The basic plan for one person includes a will, financial power of
-attorney, health-care directive, health-care power of attorney, a planning meeting, attorney preparation and review, one
-round of revisions before signing, and signing guidance. Living trusts, advanced planning, property transfers, and later
-updates require a separate quote. The homepage prices a basic plan at $1,111, beneficiaries and conditions included,
-plus $300 for each titled real property, titled car, or collection of images. The home page puts an optional astrology
-reading during the get-to-know-you session, followed by written engagement, the planning meeting, document preparation,
-and a return meeting for signing with required witnesses and notarization. Readings are optional personal reflection;
-the person's wishes guide the legal plan. The homepage features published Vesta testimonials when available. The
-homepage offers a contact dialog and consultation booking. The contact page also offers phone and email options. The
-estate plan, fee schedule, income-based reductions, and Nevada trust planning are sections on the same homepage. The
-`/services` and `/ppp` URLs redirect to the fee schedule and income-based reductions. The copy preserves the
-Nevada-qualified-trustee, tax, conflict, and execution-formality limits. Blockchain recording is fulfilled on request
-while the automated backend in [`solana-attestation`](solana-attestation.md) remains unshipped; a record does not
-replace required signing or notarization.
+Vesta's `home.yaml` leads with support in life and death and welcomes the person's values and spiritual beliefs. Vesta
+sells two products. The trust and estate plan for one person costs $950 and includes a living trust, will, financial
+power of attorney, health-care directive, health-care power of attorney, a planning meeting, attorney preparation and
+review, one round of revisions before signing, and signing guidance. Transferring property into the trust and government
+recording fees are not included. The Signals.law subscription costs $50 per month for ongoing privacy and data
+monitoring and health and vital statistics. Its card says enrollment is not open and links to Vesta's contact page. The
+copy says "vital statistics" where the service means notice of a death. The page offers no add-ons. Income-based
+reductions apply to the estate plan fee.
 
-Neon's estate-planning gateway introduces Vesta's estate planning and Nevada trust work. The gateway directs visitors to
-Vesta for the service details and written engagement terms.
+The home page puts an optional astrology reading during the get-to-know-you session, followed by written engagement, the
+planning meeting, document preparation, and a return meeting for signing with required witnesses and notarization.
+Readings are optional personal reflection; the person's wishes guide the legal plan. The homepage features published
+Vesta testimonials when available and offers consultation booking. The contact page also offers phone and email options.
+The estate plan, fee schedule, and income-based reductions are sections on the same homepage. The `/services` and `/ppp`
+URLs redirect to the fee schedule and income-based reductions.
+
+Neon's estate-planning gateway introduces Vesta's living trust estate plan. The gateway directs visitors to Vesta for
+the service details and written engagement terms.
 
 Source review dated October 13, 2026: [Simon Law Group's process
 guide](https://www.simonattorneys.com/nj-trust-estate-planning-process-timeline) separates the consultation, drafting,
@@ -166,14 +165,7 @@ later administration. These guides inform the page structure. Vesta's meeting se
 own offering. The [Nevada courts' probate overview](https://selfhelp.nvcourts.gov/pro/overview) supports the distinction
 between probate help and court proceedings required for a particular estate.
 
-### Vesta Nevada trust planning
-
-Nevada's [trustee rule](https://www.leg.state.nv.us/NRS/NRS-166.html#NRS166Sec015) requires a qualified Nevada trustee
-when the settlor is a beneficiary and requires Nevada administration for the relevant Nevada nexus. Its [trust creation
-rule](https://www.leg.state.nv.us/NRS/NRS-166.html#NRS166Sec040) requires an irrevocable writing and prohibits an intent
-to hinder, delay, or defraud known creditors. Its [creditor challenge
-rule](https://www.leg.state.nv.us/NRS/NRS-166.html#NRS166Sec170) addresses transfers. The public copy therefore makes no
-blanket protection claim and treats planning as a custom engagement.
+### Vesta national reach
 
 [Nevada Rules of Professional Conduct 5.5 and 7.1–7.4](https://www.leg.state.nv.us/courtrules/rpc.html) shape the
 national reach claim: the firm may consult with people across the country, but each matter requires a review of where
@@ -281,13 +273,12 @@ DeleteYourData's `privacy` block presents data removal as a non-legal service, w
 or $290/year prepaid — and basic form filings such as forming an LLC included in that price. Government fees are
 separate. Gift cards are available, and privacy and credit monitoring requires opt-in at enrollment. Its
 `sibling_practices` card points at the optional [Death Check](glossary/death-check.md) through Vesta Estate Planning,
-which sets the triggers written into a client's Vesta estate plan in motion while their subscription is active. Vesta's
-`estate` block carries a `sibling_practices` card pointing back at DeleteYourData.com. Each card names its destination
-by brand key; the address is resolved per deployment, and a card for a brand that is not live is dropped. Signup and
-gift-card links use the same Notion booking calendar as Neon and Vesta. Plus Jakarta Sans is used throughout the page
-and footer. Pricing uses the shared `PricingSection` with the brand palette and typeface. The cloak crossing an internet
-grid is decorative; reduced-motion preferences disable animation. The Solana section carries the approved request-record
-and litigation copy. The page uses the same footer treatment as Neon and Vesta.
+which sets the triggers written into a client's Vesta estate plan in motion while their subscription is active. The card
+names its destination by brand key; the address is resolved per deployment, and a card for a brand that is not live is
+dropped. Signup and gift-card links use the same Notion booking calendar as Neon and Vesta. Plus Jakarta Sans is used
+throughout the page and footer. Pricing uses the shared `PricingSection` with the brand palette and typeface. The cloak
+crossing an internet grid is decorative; reduced-motion preferences disable animation. The Solana section carries the
+approved request-record and litigation copy. The page uses the same footer treatment as Neon and Vesta.
 
 Neon’s home at `/` presents Navigator with the tagline **Exacting Agentic Lawyering**. It links to Notations, the **Do I
 need a lawyer?** guide, and Navigator for lawyers. The guide compares self-help with legal advice and representation.
