@@ -93,19 +93,10 @@ fn main() {
             webapp::inbox::ProjectInbox
         } else if inbox == Some(InboxRoot::ProjectThread) {
             webapp::inbox::ProjectInboxThread
-        } else {
-            let path = web_sys::window().and_then(|window| window.location().pathname().ok());
-            let signals = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.get_element_by_id("signals-home"))
-                .is_some();
-            let Some(root) = path
-                .as_deref()
-                .and_then(|path| fallback_root(path, signals))
-            else {
-                return;
-            };
+        } else if let Some(root) = browser_fallback_root() {
             root
+        } else {
+            return;
         };
         dioxus::LaunchBuilder::web()
             .with_context_provider(|| {
@@ -118,6 +109,17 @@ fn main() {
             })
             .launch(root);
     }
+}
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+fn browser_fallback_root() -> Option<fn() -> dioxus::prelude::Element> {
+    let window = web_sys::window()?;
+    let path = window.location().pathname().ok()?;
+    let signals = window
+        .document()
+        .and_then(|document| document.get_element_by_id("signals-home"))
+        .is_some();
+    fallback_root(&path, signals)
 }
 
 /// Authenticated routes without a client entry keep their server-rendered document.

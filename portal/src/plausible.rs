@@ -77,10 +77,8 @@ pub const fn script_id(key: BrandKey) -> Option<&'static str> {
         BrandKey::Vesta => Some("pa-0NXcwgtQALjMsqFs8YbfN"),
         BrandKey::DeleteYourData => Some("pa-h5nRTkQB8L0g9LJDlCctG"),
         BrandKey::Abhaya => Some("pa-VFh7XqWwYjyX-p1k26flH"),
-        BrandKey::Signals => None,
         BrandKey::Daybridge => Some("pa-j2JWmqoBTNJPRb64xIZ2o"),
-        // Registered with Plausible when the host goes live.
-        BrandKey::Cinch => None,
+        BrandKey::Signals | BrandKey::Cinch => None,
     }
 }
 
