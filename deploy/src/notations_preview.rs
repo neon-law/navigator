@@ -68,6 +68,7 @@ pub async fn run(file: &Path, offline: bool, port: u16, host_override: Option<&s
         return run_offline_lint(&found, &slug, port).await;
     }
 
+    ensure_remote_preview_source(&found)?;
     let (project_code, manifest_host) = read_project_manifest(&here)?;
     let host = host_override.unwrap_or(&manifest_host);
 
@@ -111,6 +112,31 @@ pub async fn run(file: &Path, offline: bool, port: u16, host_override: Option<&s
     } else {
         eprintln!("    open that URL in a browser to see the draft.");
     }
+    Ok(())
+}
+
+fn ensure_remote_preview_source(found: &Resolved) -> Result<()> {
+    if found.bundled {
+        return Ok(());
+    }
+    let path = std::path::absolute(&found.path)?;
+    let resolved = path
+        .canonicalize()
+        .with_context(|| format!("resolving the template at {}", path.display()))?;
+    anyhow::ensure!(
+        ![path, resolved]
+            .iter()
+            .flat_map(|path| path.ancestors())
+            .any(|ancestor| {
+                ancestor
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("draft-only"))
+                    && ancestor.parent().is_some_and(|parent| {
+                        parent.join(crate::projects::manifest::FILE).is_file()
+                    })
+            }),
+        "A Project's draft-only/ source stays local. Pass --offline to lint it."
+    );
     Ok(())
 }
 

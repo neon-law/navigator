@@ -283,11 +283,58 @@ async fn preview_pushes_the_draft_to_the_manifest_project_and_opens_its_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_clean_offline_lint_serves_the_template_page_until_interrupted() {
+async fn preview_keeps_a_draft_only_scaffold_local() {
+    let server = wiremock::MockServer::start().await;
+    let host = server.uri();
+    let work = TempDir::new().unwrap();
+    write(
+        &work,
+        "navigator.yaml",
+        &format!("project:\n  host: {host}\n  name: acme\n"),
+    );
+    let credentials = write(
+        &work,
+        "credentials.json",
+        &serde_json::json!({"hosts": {&host: {
+            "token": "test-token", "person_email": "lawyer@example.test",
+            "role": "lawyer", "expires_at": i64::MAX
+        }}})
+        .to_string(),
+    );
+    fs::create_dir(work.path().join("draft-only")).unwrap();
+    let relative = std::path::Path::new("draft-only/onboarding__letter.md");
+    let scaffold = write(&work, relative.to_str().unwrap(), VALID);
+    let alias = work.path().join("alias.md");
+    std::os::unix::fs::symlink(&scaffold, &alias).unwrap();
+
+    for source in [relative, scaffold.as_path(), alias.as_path()] {
+        let output = Command::new(cargo_bin("hudson"))
+            .current_dir(work.path())
+            .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+            .args(["notation", "preview"])
+            .arg(source)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("draft-only/"), "{stderr}");
+        assert!(stderr.contains("--offline"), "{stderr}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn draft_only_offline_lint_serves_the_template_page_until_interrupted() {
     use std::io::BufRead as _;
 
     let work = TempDir::new().unwrap();
-    let src = write(&work, "demand.md", VALID);
+    write(
+        &work,
+        "navigator.yaml",
+        "project:\n  host: preview.example.test\n  name: acme\n",
+    );
+    fs::create_dir(work.path().join("draft-only")).unwrap();
+    let src = write(&work, "draft-only/demand.md", VALID);
     let mut child = Command::new(cargo_bin("hudson"))
         .current_dir(work.path())
         .env("DIOXUS_PUBLIC_PATH", work.path())
