@@ -45,6 +45,11 @@ For Gmail, verify that the Gmail MCP connector uses the returned mailbox. For Ou
 commands. Project sync records the provider and reply domain in the ignored `mail/.navigator-route.json`. The file is a
 local snapshot. Resolve the live route again before reading or drafting.
 
+For a Gmail request without a Project, run `navigator site whoami --host <host>` for each relevant Firm host to identify
+the signed-in lawyer and Firm. Check the connected mailbox with the Gmail MCP connector's `get_profile`. Continue only
+when the hosts identify one Firm and the profile email matches its authorized Gmail mailbox. If either is unclear, ask
+the lawyer before reading or drafting.
+
 Use the Gmail MCP connector for Gmail reads, filing research, and drafting, including read-only questions and work
 delegated to workflows or subagents. For a pasted Gmail web link, including a browser `#inbox/FMfcgz…` link, run
 `navigator mail id '<link>'`. It decodes the link offline and prints the Gmail API id, which `get_thread` reads
