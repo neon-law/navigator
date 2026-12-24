@@ -389,6 +389,50 @@ pub async fn sender_view_get(
         return sender_return(&state, &notation_row, provider, &request_id).await;
     }
 
+    // Opening the provider's sender view can dispatch a prepared envelope.
+    // Apply the same declaration identity guard to a recorded draft here.
+    if notation_row.state.starts_with("generate_pdf")
+        || notation_row.state.starts_with("sent_for_signature")
+    {
+        let declaration_signer = crate::signature_flow::declaration_signer(
+            &state.application_store,
+            &state.storage,
+            &notation_row,
+        )
+        .await;
+        let refusal = match declaration_signer {
+            Ok(Some(crate::signature_flow::DeclarationSigner::WrongRespondent { .. })) => Some(
+                "Open this declaration for its intended Project client before requesting signature.",
+            ),
+            Err(crate::retainer_walk::WorkflowDriveError::Signature(
+                crate::signature::SignatureError::ClientIdentity,
+            )) => Some("Verify the client’s email in the answers and on their Person record."),
+            Ok(Some(crate::signature_flow::DeclarationSigner::Client {
+                recipient,
+                routing_order,
+            })) => {
+                match crate::signature_flow::verify_declaration_draft(
+                    provider, &request_id, &recipient, routing_order,
+                ).await {
+                    Ok(()) => None,
+                    Err(crate::retainer_walk::WorkflowDriveError::SignatureStepRequired { next_step, .. }) => {
+                        return (StatusCode::CONFLICT, next_step).into_response();
+                    }
+                    Err(error) => return sender_view_failure(notation_id, &error),
+                }
+            }
+            Ok(None) => None,
+            Err(error) => return sender_view_failure(notation_id, &error),
+        };
+        if let Some(refusal) = refusal {
+            match provider.sender_envelope_status(&request_id).await {
+                Ok(status) if status.sent_at.is_some() => {}
+                Ok(_) => return (StatusCode::CONFLICT, refusal).into_response(),
+                Err(error) => return sender_view_failure(notation_id, &error),
+            }
+        }
+    }
+
     let return_url = match sender_return_origin(&state, &headers, &uri, &notation_row).await {
         Ok(origin) => format!("{origin}/app/lawyer/notations/{notation_id}/sender-view?returned=1"),
         Err(error) => return sender_view_failure(notation_id, &error),

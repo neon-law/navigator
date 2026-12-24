@@ -107,6 +107,14 @@ pub(crate) async fn send_notation_for_signature(
         .current_state(workflows::MachineKind::Workflow, notation_id)
         .await;
     check_signature_readiness(ctx, &notation_row, current_state.as_ref(), mode).await?;
+    let declaration = declaration_signer(ctx.application_store, ctx.storage, &notation_row).await?;
+    if matches!(declaration, Some(DeclarationSigner::WrongRespondent { .. })) {
+        return Err(WorkflowDriveError::SignatureStepRequired {
+            state: "declaration respondent".into(),
+            next_step:
+                "Open this declaration for its intended Project client before requesting signature.",
+        });
+    }
     if crate::signature_adoption::evidence(ctx.storage.as_ref(), notation_id)
         .await
         .map_err(|_| WorkflowDriveError::Db("reading envelope evidence failed".into()))?
@@ -126,6 +134,16 @@ pub(crate) async fn send_notation_for_signature(
     let existing = store::signatures::request_id_for_notation(ctx.application_store, notation_id)
         .await?
         .map(crate::signature::SignatureRequestId);
+    if let (
+        Some(DeclarationSigner::Client {
+            recipient,
+            routing_order,
+        }),
+        Some(id),
+    ) = (&declaration, &existing)
+    {
+        verify_declaration_draft(provider, id, recipient, *routing_order).await?;
+    }
 
     if mode == SendMode::Prepare {
         if let Some(id) = existing {
@@ -202,6 +220,115 @@ pub(crate) async fn send_notation_for_signature(
     Ok((current_state, id))
 }
 
+/// What is known about the client signer on a published declaration.
+pub(crate) enum DeclarationSigner {
+    Client {
+        recipient: crate::retainer_walk::ClientRecipient,
+        routing_order: u32,
+    },
+    WrongRespondent {
+        template_code: String,
+    },
+}
+
+/// Match the declared client signer to the Notation's own Project client.
+/// An answer can supply display data, but cannot substitute another Person.
+pub(crate) async fn declaration_signer(
+    db: &store::application_store::ApplicationStore,
+    storage: &Arc<dyn cloud::StorageService>,
+    notation: &store::notations::Notation,
+) -> Result<Option<DeclarationSigner>, WorkflowDriveError> {
+    let template = store::templates::find_by_id(db, notation.template_id)
+        .await?
+        .ok_or(WorkflowDriveError::TemplateMissing(notation.id))?;
+    if template.kind.as_deref() != Some(rules::kind::Kind::Declaration.as_str()) {
+        return Ok(None);
+    }
+    let source = store::templates::body_pinned_to(
+        db,
+        storage,
+        &template,
+        notation.template_body_sha256.as_deref(),
+    )
+    .await?;
+    if !crate::signature_render::signature_fields(&source)
+        .iter()
+        .any(|field| field.recipient_role == "client")
+    {
+        return Ok(None);
+    }
+
+    let person = store::persons::find_by_id(db, notation.person_id).await?;
+    let participation =
+        store::projects::participation_for_person(db, notation.person_id, notation.project_id)
+            .await
+            .map_err(|error| WorkflowDriveError::Db(error.to_string()))?;
+    let Some(client) = person.filter(|_| {
+        participation.is_some_and(|row| row.participation == "client" || row.is_client_dri)
+    }) else {
+        return Ok(Some(DeclarationSigner::WrongRespondent {
+            template_code: template.code,
+        }));
+    };
+    let recipient =
+        crate::retainer_walk::client_recipient_for_notation(db, storage, notation).await?;
+    if !client.email.eq_ignore_ascii_case(&recipient.email)
+        || !store::deployment::is_signer_mailbox(&recipient.email)
+    {
+        return Err(SignatureError::ClientIdentity.into());
+    }
+    let routing_order = signer_set(&template.code, &source)?
+        .signers
+        .into_iter()
+        .find(|signer| signer.role == "client")
+        .ok_or_else(|| WorkflowDriveError::UnresolvedSigner {
+            role: "client".into(),
+        })?
+        .routing_order;
+    Ok(Some(DeclarationSigner::Client {
+        recipient,
+        routing_order,
+    }))
+}
+
+/// Recheck the identified client before reusing a draft the provider can edit.
+pub(crate) async fn verify_declaration_draft(
+    provider: &dyn crate::signature::SignatureProvider,
+    request_id: &crate::signature::SignatureRequestId,
+    client: &crate::retainer_walk::ClientRecipient,
+    routing_order: u32,
+) -> Result<(), WorkflowDriveError> {
+    let status = provider.sender_envelope_status(request_id).await?;
+    if !matches!(status.state.as_str(), "created" | "prepared") {
+        if status.sent_at.is_some() {
+            return Ok(());
+        }
+        return Err(SignatureError::Provider(
+            "DocuSign has not confirmed the envelope's dispatch state".into(),
+        )
+        .into());
+    }
+    let mut clients = status.signers.iter().filter(|signer| {
+        signer
+            .routing_order
+            .as_deref()
+            .and_then(|order| order.parse().ok())
+            == Some(routing_order)
+    });
+    if clients
+        .next()
+        .is_some_and(|signer| signer.email.eq_ignore_ascii_case(&client.email))
+        && clients.next().is_none()
+    {
+        return Ok(());
+    }
+    Err(WorkflowDriveError::SignatureStepRequired {
+        state: "declaration draft".into(),
+        next_step:
+            "The recorded draft's client signer must match the Project client before sending.",
+    })
+}
+
 async fn check_signature_readiness(
     ctx: &SendFlowContext<'_>,
     notation: &store::notations::Notation,
@@ -272,7 +399,17 @@ async fn record_signature_draft(
             .await?
             .ok_or(WorkflowDriveError::TemplateMissing(notation_id))?;
     let raw_template_body =
-        store::templates::body(ctx.application_store, ctx.storage, &template_row).await?;
+        if template_row.kind.as_deref() == Some(rules::kind::Kind::Declaration.as_str()) {
+            store::templates::body_pinned_to(
+                ctx.application_store,
+                ctx.storage,
+                &template_row,
+                notation_row.template_body_sha256.as_deref(),
+            )
+            .await?
+        } else {
+            store::templates::body(ctx.application_store, ctx.storage, &template_row).await?
+        };
     // An onboarding the client never signs is refused before anything else
     // about the document is checked (LAW-657).
     crate::retainer_walk::require_client_signature(

@@ -12,6 +12,10 @@ the firm's letterhead (LAW-14).
 
 Code: `rules::kind::Kind`.
 
+For a declaration with a client signing field, bind the Notation to the intended Project client. Lawyer Review shows the
+approved PDF, client recipient, and signing fields. Approval renders the PDF. The lawyer sends the envelope from the
+review page.
+
 Distinct from a `kind: pleading` motion or brief, which is court paper rendered through court-calibrated geometry (see
 [Pleading paper](../notation-authoring.md#pleading-paper)); a declaration is a party's statement. See [`output:` and the
 render profiles](../frontmatter.md#how-the-finished-document-looks-output).
