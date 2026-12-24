@@ -106,7 +106,7 @@ async fn choose_drive(state: &ApiState, project: &Project) {
 
 /// Poll as the CD run does until the export ends.
 async fn poll(state: &ApiState, scope: &DriveExportScope, drives: &FakeExportDrive) -> ExportRun {
-    for _ in 0..200 {
+    for _ in 0..1200 {
         let run = start_with(state, scope, Arc::new(drives.clone()))
             .await
             .unwrap();

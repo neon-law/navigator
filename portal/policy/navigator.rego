@@ -1861,6 +1861,7 @@ route_allow if {
     not input.path[4] == "labels"
     not input.path[4] == "references"
     not input.path[4] == "handoffs"
+    not input.path[4] == "drive-export"
     is_authenticated(input.session)
 }
 

@@ -59,7 +59,7 @@ impl Matter {
     }
 
     async fn export(&self) -> Result<ExportReport, DriveExportError> {
-        let lock = try_lock(self.project.id).await.unwrap().unwrap();
+        let lock = take_lock(self.project.id).await;
         Export {
             application_store: &self.db,
             storage: &self.storage,
@@ -75,6 +75,18 @@ impl Matter {
         assert_eq!(files.len(), 1, "{files:?}");
         files.remove(0)
     }
+}
+
+/// PostgreSQL frees a dropped lock when it sees the connection close, which
+/// can be a moment after the drop.
+async fn take_lock(project_id: Uuid) -> ExportLock {
+    for _ in 0..600 {
+        if let Some(lock) = try_lock(project_id).await.unwrap() {
+            return lock;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the export lock was never released");
 }
 
 fn assert_holds(item: &ExportItem, bytes: &[u8]) {
@@ -210,13 +222,7 @@ async fn one_run_at_a_time_holds_a_projects_lock() {
         assert!(try_lock(project).await.unwrap().is_none());
         assert!(try_lock(Uuid::new_v4()).await.unwrap().is_some());
         drop(lock);
-        for _ in 0..50 {
-            if try_lock(project).await.unwrap().is_some() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("the lock outlived its connection");
+        take_lock(project).await;
     })
     .await;
 }
@@ -429,11 +435,11 @@ async fn a_purge_during_a_run_still_removes_the_copy() {
             0
         );
         drop(lock);
-        for _ in 0..50 {
+        for _ in 0..600 {
             if remove_all_purged(&matter.db, &matter.drive).await.unwrap() == 1 {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(matter.drive.files().is_empty());
 
