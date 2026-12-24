@@ -38,6 +38,11 @@ const COMPILED_SITES: &[CompiledSite] = &[
         live: true,
     },
     CompiledSite {
+        key: "signals",
+        www: "www.signals.law",
+        live: false,
+    },
+    CompiledSite {
         key: "daybridge",
         www: "www.daybridgedivorce.com",
         live: true,
@@ -186,8 +191,8 @@ mod registry_parity {
     /// `www` host, or live flag drifts, the inventory lies.
     #[test]
     fn the_listing_table_matches_the_compiled_registry() {
-        assert_eq!(super::COMPILED_SITES.len(), BrandKey::LIVE.len());
-        for key in BrandKey::LIVE {
+        assert_eq!(super::COMPILED_SITES.len(), BrandKey::ALL.len());
+        for key in BrandKey::ALL {
             let site = BrandWebsite::from_key(key.as_str());
             assert_eq!(
                 site.production_host,

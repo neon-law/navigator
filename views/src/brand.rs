@@ -754,6 +754,25 @@ pub static DELETE_YOUR_DATA_BRANDING: Branding = Branding {
     brand_key: BrandKey::DeleteYourData,
 };
 
+pub static SIGNALS_BRANDING: Branding = Branding {
+    firm: SiteBrand {
+        site_name: "Signals",
+        tagline: "by Guieb & Shook P.C.",
+        logo_href: "/public/brand/signals/logo.svg",
+        social_image: "",
+        nav: &[NavLink::leaf("Sign up for the beta", "/#beta"), NavLink::leaf("Try the demo", "/#demo")],
+        ..GUIEB_SHOOK_BRANDING.firm
+    },
+    primary_domain: "signals.law",
+    support_domain: "signals.law",
+    firm_email: "contact@signals.example",
+    mission_description: "Signals by Guieb & Shook P.C. is developing credit and privacy monitoring and support for families after a death.",
+    service_description: "Sign up for the Signals beta or try a sample credit alert.",
+    consultation_url: "/#beta",
+    brand_key: BrandKey::Signals,
+    ..GUIEB_SHOOK_BRANDING
+};
+
 /// The Guieb & Shook house brand: the firm's own site. `/` renders the
 /// authored classic-NY homepage from its `home.yaml` — see
 /// `neon::firm_pages::resolve_firm_home_content`. Its web face is selected
@@ -971,6 +990,7 @@ pub enum BrandKey {
     DeleteYourData,
     Vesta,
     Abhaya,
+    Signals,
     /// The mutual-split divorce practice.
     Daybridge,
     /// The flat-fee compliance-readiness service.
@@ -996,6 +1016,7 @@ impl BrandKey {
     pub const ALL: &'static [Self] = &[
         Self::Neon,
         Self::DeleteYourData,
+        Self::Signals,
         Self::Vesta,
         Self::Abhaya,
         Self::Daybridge,
@@ -1008,6 +1029,7 @@ impl BrandKey {
         Self::Neon,
         Self::GuiebShook,
         Self::DeleteYourData,
+        Self::Signals,
         Self::Vesta,
         Self::Abhaya,
         Self::Daybridge,
@@ -1040,6 +1062,7 @@ impl BrandKey {
             Self::DeleteYourData => "delete-your-data",
             Self::Vesta => "vesta",
             Self::Abhaya => "abhaya",
+            Self::Signals => "signals",
             Self::Daybridge => "daybridge",
             Self::Cinch => "cinch",
             Self::GuiebShook => "guieb-shook",
@@ -1107,7 +1130,7 @@ impl BrandKey {
             Self::Neon => crate::locales::KNOWN_PAGES,
             Self::Vesta => &["home", "services", "free-resources", "probate"],
             Self::GuiebShook => &["home", "team"],
-            Self::Cinch => &["home"],
+            Self::Cinch | Self::Signals => &["home"],
             Self::Daybridge | Self::DeleteYourData | Self::Abhaya => &["home", "services"],
         }
     }
@@ -1164,8 +1187,13 @@ impl BrandKey {
         }
         match self {
             Self::Neon => !matches!(path.trim_end_matches('/'), "/disputes" | "/services"),
-            Self::DeleteYourData => matches!(path, "/" | "/contact" | "/testimonials"),
-            Self::GuiebShook | Self::Daybridge | Self::Vesta | Self::Abhaya | Self::Cinch => {
+            Self::DeleteYourData
+            | Self::GuiebShook
+            | Self::Daybridge
+            | Self::Vesta
+            | Self::Abhaya
+            | Self::Cinch
+            | Self::Signals => {
                 matches!(path, "/" | "/contact" | "/testimonials")
             }
         }
@@ -1191,6 +1219,7 @@ impl BrandKey {
             Self::DeleteYourData => model::brand_hosts::DELETE_YOUR_DATA.0,
             Self::Vesta => model::brand_hosts::VESTA.0,
             Self::Abhaya => model::brand_hosts::ABHAYA.0,
+            Self::Signals => "signals.law",
             Self::Daybridge => model::brand_hosts::DAYBRIDGE.0,
             Self::Cinch => model::brand_hosts::CINCH.0,
             Self::GuiebShook => model::brand_hosts::GUIEB_SHOOK.0,
@@ -1214,18 +1243,10 @@ impl BrandKey {
     /// repository long before anyone can visit it. This is the flag that
     /// separates the two.
     ///
-    /// **It no longer gates the certificate.** Before ENG-808, `cli::devx::ship`
-    /// derived a `ManagedCertificate` and an Ingress host per *live* family
-    /// from this registry, so a held-out brand had no TLS at all until its
-    /// launch. That coupled two decisions that do not belong together: a
-    /// certificate is release infrastructure that should be ready — issued,
-    /// trusted, serving the right SAN — well before a launch is approved, not
-    /// requested by the same change that approves it. `cli::devx::ship` now
-    /// derives certificates and Ingress rules from [`release_brand_hosts`],
-    /// the full registry, so every key carries a valid, isolated certificate
-    /// family (ENG-768) in both environments regardless of `is_live()`.
+    /// Certificate and ingress provisioning use [`release_brand_hosts`] so a
+    /// hosted Brand can have working TLS before its content opens to visitors.
     ///
-    /// It gates the footer and host admission; route publication is separate.
+    /// The footer and host admission use this launch decision.
     #[must_use]
     pub fn is_live(self) -> bool {
         Self::LIVE.contains(&self)
@@ -1241,6 +1262,7 @@ impl BrandKey {
             Self::DeleteYourData => &[model::brand_hosts::DELETE_YOUR_DATA.1],
             Self::Vesta => &[model::brand_hosts::VESTA.1],
             Self::Abhaya => &[model::brand_hosts::ABHAYA.1],
+            Self::Signals => &["www.signals.law"],
             Self::Daybridge => &[model::brand_hosts::DAYBRIDGE.1],
             Self::Cinch => &[model::brand_hosts::CINCH.1],
             Self::GuiebShook => &[model::brand_hosts::GUIEB_SHOOK.1],
@@ -1259,6 +1281,7 @@ impl BrandKey {
             Self::DeleteYourData => &DELETE_YOUR_DATA_BRANDING,
             Self::Vesta => &VESTA_BRANDING,
             Self::Abhaya => &ABHAYA_BRANDING,
+            Self::Signals => &SIGNALS_BRANDING,
             Self::Daybridge => &DAYBRIDGE_BRANDING,
             Self::Cinch => &CINCH_BRANDING,
             Self::GuiebShook => &GUIEB_SHOOK_BRANDING,
@@ -1287,6 +1310,7 @@ impl BrandKey {
             Self::DeleteYourData => Some("NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT"),
             Self::Vesta => Some("NAVIGATOR_LOCAL_VESTA_PORT"),
             Self::Abhaya => Some("NAVIGATOR_LOCAL_ABHAYA_PORT"),
+            Self::Signals => Some("NAVIGATOR_LOCAL_SIGNALS_PORT"),
             Self::Daybridge => Some("NAVIGATOR_LOCAL_DAYBRIDGE_PORT"),
             Self::Cinch => Some("NAVIGATOR_LOCAL_CINCH_PORT"),
             Self::GuiebShook => Some("NAVIGATOR_LOCAL_GUIEB_SHOOK_PORT"),
@@ -1458,14 +1482,15 @@ pub fn live_brand_apexes() -> Vec<(BrandKey, &'static str)> {
 /// Production serves this standalone page outside the House Brand registry.
 pub const DOMAIN_SALE_HOST: &str = model::brand_hosts::DELETE_YOUR_DEBT.1;
 
-/// Every production and staging brand host managed by a Navigator release. This
-/// inventory drives certificates, ingress rules, and readiness checks.
+/// Brand hosts assigned to a Navigator release tier. The inventory drives
+/// certificates, ingress rules, and readiness checks.
 #[must_use]
 pub fn release_brand_hosts() -> Vec<(BrandKey, &'static str)> {
     BrandKey::ALL
         .iter()
         .copied()
         .flat_map(|key| key.hosts().iter().copied().map(move |host| (key, host)))
+        .filter(|(_, host)| model::brand_hosts::staging(host).is_some())
         .collect()
 }
 
@@ -3213,6 +3238,19 @@ mod tests {
 
     use super::{registered_brand_key, BrandKey, DELETE_YOUR_DATA_BRANDING};
 
+    #[test]
+    fn signals_is_a_registered_guieb_shook_preview() {
+        let key = registered_brand_key("www.signals.law").expect("Signals host");
+        assert!(BrandKey::GUIEB_SHOOK_FAMILY.contains(&key));
+        assert_eq!(key.as_str(), "signals");
+        assert_eq!(super::brand_key_for_apex("signals.law"), Some(key));
+        assert!(!key.is_live());
+        assert_eq!(super::admitted_brand_key("www.signals.law"), None);
+        assert!(!super::release_brand_hosts()
+            .iter()
+            .any(|&(brand, _)| brand == key));
+    }
+
     /// Every host a key claims resolves back to that same key.
     #[test]
     fn every_registered_host_maps_to_its_key() {
@@ -3274,13 +3312,11 @@ mod tests {
     }
 
     #[test]
-    fn compiled_brand_hosts_have_a_release_tier() {
-        for key in super::BrandKey::ALL {
-            let staging = Some(*key == super::BrandKey::Neon);
+    fn compiled_release_brand_hosts_have_a_release_tier() {
+        for (key, host) in super::release_brand_hosts() {
+            let staging = Some(key == super::BrandKey::Neon);
             assert_eq!(model::brand_hosts::staging(key.apex().unwrap()), staging);
-            for host in key.hosts() {
-                assert_eq!(model::brand_hosts::staging(host), staging, "{host}");
-            }
+            assert_eq!(model::brand_hosts::staging(host), staging, "{host}");
         }
     }
 

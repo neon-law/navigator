@@ -137,6 +137,7 @@ async fn submit(
 
     let source_path = submission_source(uri.path(), &form.source_path);
     let contact_intake = brand == BrandKey::GuiebShook && source_path == "/contact";
+    let signals_beta = brand == BrandKey::Signals && source_path == "/";
     if let Some(response) = reject_invalid_submission(
         &state,
         brand,
@@ -144,14 +145,14 @@ async fn submit(
         &headers,
         &form,
         &source_path,
-        contact_intake || is_vesta_plan_path(&source_path),
+        contact_intake || signals_beta || is_vesta_plan_path(&source_path),
     )
     .await
     {
         return response;
     }
     let email = form.email.trim();
-    let phone = form.phone.trim();
+    let phone = if signals_beta { "" } else { form.phone.trim() };
     let sms_requested = form.sms_consent.as_deref() == Some("on");
     let phone = (!phone.is_empty()).then(|| phone.to_string());
     let sms_opt_in = sms_requested && phone.is_some();
@@ -202,7 +203,7 @@ async fn submit(
             ));
             let lead_id = lead.id.to_string();
             audit(brand, &source_path, &lead_id, "accepted");
-            if !contact_intake {
+            if !contact_intake && !signals_beta {
                 crate::lead_confirm::spawn_send(state.clone(), lead.id, lead.email.clone());
             }
             record_conversion(&state, brand, &source_path, &headers, &lead_id, sms_opt_in).await;
@@ -609,6 +610,56 @@ mod tests {
             assert_eq!(leads.len(), 1);
             assert_eq!(leads[0].email_lower, "visitor@example.com");
             assert!(store::persons::find_by_email_ci(&db, "visitor@example.com")
+                .await
+                .unwrap()
+                .is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn signals_beta_saves_an_email_without_phone_consent_or_a_person() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (app, sessions) = test_app(db.clone(), RateLimit::disabled()).await;
+            let email = "beta-visitor@example.test";
+            let token = "lead-csrf";
+            let signup = |cookie| {
+                let mut req = request(
+                    encoded(&[
+                        ("email", email),
+                        ("phone", "555-0100"),
+                        ("sms_consent", "on"),
+                        ("call_consent", "on"),
+                        ("_csrf", token),
+                        ("source_path", "/"),
+                        ("consent_version", CONSENT),
+                    ]),
+                    cookie,
+                );
+                req.extensions_mut().insert(BrandKey::Signals);
+                req
+            };
+
+            let rejected = app.clone().oneshot(signup(None)).await.unwrap();
+            assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(store::leads::list(&db).await.unwrap().is_empty());
+
+            let accepted = app
+                .oneshot(signup(Some(csrf_cookie(&sessions, token))))
+                .await
+                .unwrap();
+            assert_eq!(accepted.status(), StatusCode::SEE_OTHER);
+            assert_eq!(accepted.headers()["location"], "/contact/sent");
+            let leads = store::leads::list(&db).await.unwrap();
+            let [lead] = leads.as_slice() else {
+                panic!("expected one signup")
+            };
+            assert_eq!(lead.email_lower, email);
+            assert_eq!(lead.brand_key, "signals");
+            assert_eq!(lead.source_path, "/");
+            assert!(lead.phone.is_none());
+            assert!(store::persons::find_by_email_ci(&db, email)
                 .await
                 .unwrap()
                 .is_none());

@@ -95,6 +95,7 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Abhaya, views::locales::services::SERVICES_CATALOG_STEM) => {
             Some(ABHAYA_SERVICES_CATALOG_YAML)
         }
+        (BrandKey::Signals, "home") => Some(include_str!("../locales/en/signals/home.yaml")),
         (BrandKey::GuiebShook, "home") => Some(GUIEB_SHOOK_HOME_YAML),
         (BrandKey::GuiebShook, "team") => Some(include_str!("../locales/en/guieb-shook/team.yaml")),
         (BrandKey::Cinch, "home") => Some(CINCH_HOME_YAML),
@@ -813,6 +814,12 @@ fn marketing_page(
     }
 }
 
+pub(crate) fn signals_home(
+    branding: &views::brand::Branding,
+) -> webapp::home::signals::SignalsCopy {
+    load_page(branding, "home")
+}
+
 /// Resolve the shared consent language for the mounted brand. The marketing
 /// page constructors replace this default with the request's brand copy below;
 /// the helper is kept at the same catalog boundary as the page readers.
@@ -1111,9 +1118,10 @@ pub fn home_for_host(branding: &views::brand::Branding) -> webapp::home::HomeCon
         contact_label: copy.contact_label,
         // Filled from the request's chrome at render.
         phone: String::new(),
+        signals: (branding.brand_key == BrandKey::Signals).then(|| signals_home(branding)),
         signup: (!matches!(
             branding.brand_key,
-            BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch
+            BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch | BrandKey::Signals
         ))
         .then(|| signup_prompt(branding)),
         lead_heading: copy.lead_heading,
@@ -1406,7 +1414,10 @@ mod tests {
             let content = home(key.resolve_branding(&views::brand::DEFAULT_BRANDING));
             assert_eq!(
                 content.signup.is_none(),
-                matches!(key, BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch),
+                matches!(
+                    key,
+                    BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch | BrandKey::Signals
+                ),
                 "{key:?}"
             );
         }

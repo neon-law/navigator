@@ -12,6 +12,7 @@ use crate::public_chrome::{PublicChrome, PublicFooter, PublicHeader};
 
 pub use crate::components::PracticeMark;
 mod company;
+pub mod signals;
 pub use company::CompanyContent;
 mod compliance;
 pub use compliance::{fit, ComplianceContent, Fit, FitCheckContent, FitQuestion, FitResult};
@@ -196,6 +197,8 @@ pub struct HomeContent {
     /// The monthly privacy product, authored in the brand catalog.
     #[serde(default)]
     pub privacy: Option<PrivacyContent>,
+    #[serde(default)]
+    pub signals: Option<signals::SignalsCopy>,
     /// The Daybridge divorce practice homepage.
     #[serde(default)]
     pub daybridge: Option<DaybridgeContent>,
@@ -663,8 +666,16 @@ fn HomePageBody(
         if content.compliance.is_some() {
             document::Stylesheet { href: "/public/css/cinch.css" }
         }
+        if content.signals.is_some() {
+            document::Stylesheet { href: "/public/css/signals.css" }
+        }
         PublicShell { header, footer,
-            if let Some(company) = content.company.as_ref() {
+            if let Some(copy) = content.signals.clone() {
+                signals::SignalsHome {
+                    copy,
+                    beta_form: lead_capture.clone().map(|lead| (lead, lead_context.clone())),
+                }
+            } else if let Some(company) = content.company.as_ref() {
                 company::CompanyHome {
                     content: content.clone(),
                     company: company.clone(),
@@ -773,6 +784,7 @@ fn HomePageBody(
                     && content.estate.is_none()
                     && content.daybridge.is_none()
                     && content.compliance.is_none()
+                    && content.signals.is_none()
             }) {
                 HomeLeadSection {
                     copy,

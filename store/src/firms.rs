@@ -45,6 +45,7 @@ use crate::persons::Role;
 pub const CLOSED_BRAND_KEYS: &[&str] = &[
     "neon",
     "delete-your-data",
+    "signals",
     "vesta",
     "abhaya",
     "daybridge",
