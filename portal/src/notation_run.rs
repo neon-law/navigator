@@ -289,8 +289,17 @@ pub(crate) async fn resolve(
         .collect();
     let render = crate::retainer_walk::render_provenance(state, &notation).await;
     let render_stale = render.as_ref().is_some_and(|render| render.stale.is_some());
-    let envelope =
+    let mut envelope =
         crate::signature_status::status_for_notation(db, &state.storage, &notation).await;
+    if template.kind.as_deref() == Some(rules::kind::Kind::Declaration.as_str()) {
+        crate::signature_status::refresh_declaration_status(
+            &mut envelope,
+            db,
+            notation.project_id,
+            state.signature_provider.as_ref(),
+        )
+        .await;
+    }
     let document = document_digest(state, notation_id).await;
     let actions = next_actions(&notation, render_stale, document.is_some(), &envelope);
     let runtime = state.workflow_runtime.as_ref();
