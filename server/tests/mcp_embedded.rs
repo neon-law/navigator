@@ -987,7 +987,7 @@ async fn client_project_questionnaire(
     )
     .await;
     assert_ne!(approval_path(&pending), approval);
-    let draft = formation_call(app, &token, "start_formation", selected.clone()).await;
+    let draft = formation_call(app, &token, "start_formation", selected).await;
     let notation = draft["structuredContent"]["notation_id"]
         .as_str()
         .expect("client Project draft");
@@ -1002,14 +1002,24 @@ async fn client_project_questionnaire(
         "{saved}"
     );
 
+    assert_closed_formation_denied(app, db, &token, project.id).await;
+}
+
+async fn assert_closed_formation_denied(
+    app: &axum::Router,
+    db: &store::application_store::ApplicationStore,
+    token: &str,
+    project: uuid::Uuid,
+) {
     let pg = db.postgres().await.unwrap();
     sqlx::query("UPDATE project SET status = 'closed' WHERE id = $1")
-        .bind(project.id)
+        .bind(project)
         .execute(pg.pool())
         .await
         .unwrap();
     assert_eq!(
-        formation_call(app, &token, "start_formation", selected).await["isError"],
+        formation_call(app, token, "start_formation", json!({"project_id":project})).await
+            ["isError"],
         true
     );
 }
