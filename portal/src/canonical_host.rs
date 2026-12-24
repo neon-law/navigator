@@ -249,6 +249,22 @@ fn sign_in_detour(cfg: &CanonicalHost, host: &str, uri: &axum::http::Uri) -> Opt
     None
 }
 
+fn domain_sale_response(cfg: &CanonicalHost, req: &Request) -> Response {
+    if cfg.is_other_hosted_tier(views::brand::DOMAIN_SALE_HOST)
+        || req.uri().path() != "/"
+        || !matches!(*req.method(), Method::GET | Method::HEAD)
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let page = include_str!("../../neon/locales/en/domain-sale.html");
+    axum::response::Html(if req.method() == Method::HEAD {
+        ""
+    } else {
+        page
+    })
+    .into_response()
+}
+
 /// Axum middleware. Resolves the request's brand from its `Host:` header and
 /// stashes it as a [`BrandKey`] request extension for `scope_branding` to
 /// read; redirects an unregistered, non-canonical host when enforcement is
@@ -268,19 +284,7 @@ pub async fn resolve_brand_and_enforce_host(
         let (apex, www) = model::brand_hosts::DELETE_YOUR_DEBT;
         host.eq_ignore_ascii_case(www) || host.eq_ignore_ascii_case(apex)
     }) {
-        if cfg.is_other_hosted_tier(views::brand::DOMAIN_SALE_HOST)
-            || req.uri().path() != "/"
-            || !matches!(*req.method(), Method::GET | Method::HEAD)
-        {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        let page = include_str!("../../neon/locales/en/domain-sale.html");
-        return axum::response::Html(if req.method() == Method::HEAD {
-            ""
-        } else {
-            page
-        })
-        .into_response();
+        return domain_sale_response(&cfg, &req);
     }
     if let Some(callback_host) = cfg.slack_callback_host.as_deref() {
         let on_callback_host =
