@@ -774,8 +774,8 @@ pub static DELETE_YOUR_DATA_BRANDING: Branding = Branding {
     base_url: "",
     primary_domain: "deleteyourdata.com",
     firm_disclaimer: "DeleteYourData.com is a non-legal service. Enrollment does not create an attorney-client relationship. Legal advice and representation require a separate engagement. Data removal does not guarantee compliance or prevent a future leak.",
-    mission_description: "DeleteYourData.com is a non-legal service that helps you ask companies to delete personal data they hold about you. $29/mo or $290/year prepaid for data removal, privacy protection, and basic form filings such as an LLC. Government fees are separate. Enrollment does not create an attorney-client relationship. Gift cards are available. Privacy and credit monitoring are opt-in. Data removal does not guarantee compliance or prevent a future leak.",
-    service_description: "Non-legal data removal and privacy protection from DeleteYourData.com, plus basic form filings such as forming an LLC. $29/mo or $290/year prepaid. Government fees are separate. Legal representation beyond those filings requires a separate engagement. Gift cards are available. Privacy and credit monitoring are opt-in.",
+    mission_description: "DeleteYourData.com is a non-legal service that helps you ask companies to delete personal data they hold about you. $50 a month, as part of Signals, for data removal, privacy protection, and basic form filings such as an LLC. Government fees are separate. Enrollment does not create an attorney-client relationship. Gift cards are available. Privacy and credit monitoring are opt-in. Data removal does not guarantee compliance or prevent a future leak.",
+    service_description: "Non-legal data removal and privacy protection from DeleteYourData.com, plus basic form filings such as forming an LLC. $50 a month, as part of Signals. Government fees are separate. Legal representation beyond those filings requires a separate engagement. Gift cards are available. Privacy and credit monitoring are opt-in.",
     portal_only: false,
     brand_key: BrandKey::DeleteYourData,
 };
@@ -3628,9 +3628,8 @@ mod tests {
         assert!(branding.mission_description.contains("non-legal service"));
         assert!(branding
             .service_description
-            .contains("$29/mo or $290/year prepaid"));
+            .contains("$50 a month, as part of Signals"));
         assert!(!branding.service_description.contains("additional member"));
-        assert!(!branding.service_description.contains("$50"));
         assert!(branding.service_description.contains("opt-in"));
     }
 

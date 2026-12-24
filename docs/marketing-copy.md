@@ -272,16 +272,17 @@ The brand renderer applies the catalog to served pages.
 A home catalog may carry an optional `provenance` block with a request flow, ledger illustration, tiles, and notes. The
 generic home renderer supports it; the current practice catalogs omit it.
 
-DeleteYourData's `privacy` block presents data removal as a non-legal service, with monthly and annual billing — $29/mo
-or $290/year prepaid — and basic form filings such as forming an LLC included in that price. Government fees are
-separate. Gift cards are available, and privacy and credit monitoring requires opt-in at enrollment. Its
-`sibling_practices` card points at the optional [Death Check](glossary/death-check.md) through Vesta Estate Planning,
-which sets the triggers written into a client's Vesta estate plan in motion while their subscription is active. The card
-names its destination by brand key; the address is resolved per deployment, and a card for a brand that is not live is
-dropped. Signup and gift-card links use the same Notion booking calendar as Neon and Vesta. Plus Jakarta Sans is used
-throughout the page and footer. Pricing uses the shared `PricingSection` with the brand palette and typeface. The cloak
-crossing an internet grid is decorative; reduced-motion preferences disable animation. The Solana section carries the
-approved request-record and litigation copy. The page uses the same footer treatment as Neon and Vesta.
+DeleteYourData's `privacy` block presents data removal as a non-legal service, at $50 a month, with basic form filings
+such as forming an LLC included in that price. Government fees are separate. DeleteYourData.com is a view of Signals:
+the two sites offer one subscription at one price. Gift cards are available, and privacy and credit monitoring require
+opt-in at enrollment. Its `sibling_practices` card points at the optional [Death Check](glossary/death-check.md) through
+Vesta Estate Planning, which sets the triggers written into a client's Vesta estate plan in motion while their
+subscription is active. The card names its destination by brand key; the address is resolved per deployment, and a card
+for a brand that is not live is dropped. Signup and gift-card links use the same Notion booking calendar as Neon and
+Vesta. Plus Jakarta Sans is used throughout the page and footer. Pricing uses the shared `PricingSection` with the brand
+palette and typeface. The cloak crossing an internet grid is decorative; reduced-motion preferences disable animation.
+The Solana section carries the approved request-record and litigation copy. The page uses the same footer treatment as
+Neon and Vesta.
 
 Neon’s home at `/` presents Navigator with the tagline **Exacting Agentic Lawyering**. It links to Notations, the **Do I
 need a lawyer?** guide, and Navigator for lawyers. The guide compares self-help with legal advice and representation.

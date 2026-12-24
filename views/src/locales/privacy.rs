@@ -1,4 +1,4 @@
-//! The monthly and annual privacy offer, authored in the brand home catalog.
+//! The monthly privacy offer, authored in the brand home catalog.
 use serde::{Deserialize, Serialize};
 
 /// Copy for the one-page data removal and privacy protection product.
@@ -7,13 +7,9 @@ pub struct PrivacyCopy {
     pub eyebrow: String,
     pub price: String,
     pub price_term: String,
-    pub annual_price: String,
-    pub annual_term: String,
     pub monthly_label: String,
-    pub annual_label: String,
     /// Billing details stated under the monthly price.
     pub household_note: String,
-    pub annual_household_note: String,
     pub offer_note: String,
     pub gift_link: String,
     pub benefits_heading: String,

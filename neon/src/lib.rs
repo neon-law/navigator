@@ -386,7 +386,7 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
             "/delete-your-data",
             "Neon's gateway page naming DeleteYourData.com as \
              the destination for data-removal and privacy-protection work: data removal \
-             and non-legal privacy protection for $29/mo or $290/year prepaid, with basic form filings such as forming an LLC included. Government fees are separate. Credit monitoring is available as an opt-in. It \
+             and non-legal privacy protection for $50 a month, with basic form filings such as forming an LLC included. Government fees are separate. Credit monitoring is available as an opt-in. It \
              does not promise every piece of personal information can be removed.",
         ),
     ];

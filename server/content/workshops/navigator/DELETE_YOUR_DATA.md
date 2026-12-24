@@ -873,13 +873,13 @@ Sources:
 [portal-ai-guidance]:
   <https://www.calbar.ca.gov/Portals/0/documents/ethics/Generative-AI-Practical-Guidance.pdf>
 
-### $29/month, filing fees separate
+### $50/month, filing fees separate
 
 ![A legal service counter separates a coin jar from filing papers](img/delete-your-data/art-32.png)
 
 ---
 
-Delete Your Data is $29 per month. Filing fees are separate.
+Delete Your Data is part of Signals, at $50 per month. Filing fees are separate.
 
 Review the enrollment terms for the services currently included. The planned legal-question portal has token-based
 pricing, with its rates and any included usage disclosed before use.
