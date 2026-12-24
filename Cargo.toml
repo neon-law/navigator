@@ -227,7 +227,7 @@ typesafe = { path = "typesafe" }
 # build failure rather than a silently narrowed questionnaire vocabulary.
 strum = { version = "0.28", features = ["derive"] }
 tempfile = "3"
-git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
+git2 = { version = "0.22.0", default-features = false, features = ["vendored-libgit2"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "process"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["fs", "trace", "set-header", "request-id"] }
