@@ -16,6 +16,21 @@ DBOS runs the other application schedules from PostgreSQL. See [durable workflow
 executor and its recovery behavior. PostgreSQL backups have a separate [operational
 schedule](../k8s/postgres/backup/kustomization.yaml).
 
+## Overdue alerts
+
+The six-hourly Heartbeat reads the DBOS workflow history for the last successful run of each CronJob's workflow. When a
+run is overdue, the Heartbeat line in `SLACK_OPS_CHANNEL_ID` gains a warning that names the job and its last success.
+The warning repeats every six hours until a run succeeds.
+
+| CronJob | Overdue after |
+| --- | --- |
+| Nightly Project Update | 76 hours, which covers the Saturday to Tuesday gap |
+| YouTube comments poll | 1 hour |
+
+The check runs in web and does not depend on the trigger pod, so it also reports a trigger that is suspended, missing,
+or cannot reach the DBOS port. `SCHEDULED_TRIGGERS` in `workflows/src/heartbeat.rs` holds the limits. A test fails when
+a shipped CronJob is not in that list.
+
 ## Assistant Chat retention
 
 DBOS runs `daily-assistant-chat-purge` at 04:05 UTC to delete expired [Assistant Chats](glossary/assistant-chat.md) and

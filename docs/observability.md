@@ -283,10 +283,12 @@ caller span. An empty `OTEL_EXPORTER_OTLP_ENDPOINT` keeps logging on stdout.
 
 ## Debugging a workflow
 
-1. For a scheduled workflow, check its UTC slot and the executor's schedule registration.
-2. For an ingress submission, query `navigator.workflow.trigger.fired` by service and outcome. A 401 indicates an
+1. For a Kubernetes trigger the Heartbeat line reports as [overdue](cronjobs.md#overdue-alerts), read the newest
+   trigger pod's log, then compare its labels with the `navigator-web-dbos` NetworkPolicy.
+2. For a scheduled workflow, check its UTC slot and the executor's schedule registration.
+3. For an ingress submission, query `navigator.workflow.trigger.fired` by service and outcome. A 401 indicates an
    ingress token mismatch. A transport failure means the caller could not reach the DBOS listener.
-3. Inspect the workflow status and checkpoints using the [DBOS recovery procedure](dbos-durability.md#several-replicas).
+4. Inspect the workflow status and checkpoints using the [DBOS recovery procedure](dbos-durability.md#several-replicas).
 
 ## Authenticated DBOS ingress
 

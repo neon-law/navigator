@@ -69,6 +69,7 @@ see what you emitted, follow
 2. **BigQuery or logs**: query `navigator.workflow.trigger.fired` by `service` and `outcome`. `rejected status=401` is a
    stale DBOS ingress bearer token; `transport_error` is a hung or unreachable ingress.
 3. **DBOS workflow status in PostgreSQL**: did the executor run it, and which step failed.
-4. **`Heartbeat` Slack line** (six-hourly, DBOS in `web`): its absence means durable execution itself may be down.
+4. **`Heartbeat` Slack line** (six-hourly, DBOS in `web`): its absence means durable execution itself may be down. A
+   warning line under it names each `CronJob` trigger that is overdue.
 
 See [`docs/durable-workflows.md`](../../../docs/durable-workflows.md) for the durable-execution model.
