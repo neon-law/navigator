@@ -14,9 +14,10 @@ use cloud::{
     ImmutableObject, ObjectHead, ObjectListing, StorageError, StorageService, StoredObject,
 };
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct CollisionStorage {
     objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    unlistable: bool,
 }
 
 impl CollisionStorage {
@@ -24,9 +25,16 @@ impl CollisionStorage {
     /// reaching for a plain `put` or a `delete` panics.
     #[must_use]
     pub fn locked() -> Arc<Self> {
-        Arc::new(Self {
-            objects: Arc::new(Mutex::new(BTreeMap::new())),
-        })
+        Arc::default()
+    }
+
+    /// The same bucket, refusing to be listed.
+    #[must_use]
+    pub fn unlistable() -> Self {
+        Self {
+            unlistable: true,
+            ..Self::default()
+        }
     }
 
     /// Whether `key` is present — one step above probing the inner map in
@@ -94,6 +102,9 @@ impl StorageService for CollisionStorage {
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<ObjectListing>, StorageError> {
+        if self.unlistable {
+            return Err(StorageError::Unsupported("list"));
+        }
         let objects = self.objects.lock().unwrap();
         Ok(objects
             .range(prefix.to_string()..)
@@ -146,5 +157,17 @@ mod tests {
             unsigned,
             Err(StorageError::Unsupported("signed URLs"))
         ));
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "plain write to a retention-locked bucket: a/key")]
+    async fn the_locked_double_panics_on_a_plain_write() {
+        let _ = CollisionStorage::locked().put("a/key", b"", "").await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "delete called on the archive test double: a/key")]
+    async fn the_locked_double_panics_on_a_delete() {
+        let _ = CollisionStorage::locked().delete("a/key").await;
     }
 }

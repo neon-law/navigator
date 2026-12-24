@@ -444,3 +444,15 @@ impl PendingRecovery {
         Ok::<_, OriginError>(operation)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{OriginError, RecoveryInput};
+
+    #[test]
+    fn a_manifest_larger_than_the_archive_writes_is_refused_unread() {
+        let oversized = vec![b' '; 16 * 1024 * 1024 + 1];
+        let refused = RecoveryInput::from_archive(uuid::Uuid::now_v7(), oversized);
+        assert!(matches!(refused.map(drop), Err(OriginError::Recovery)));
+    }
+}

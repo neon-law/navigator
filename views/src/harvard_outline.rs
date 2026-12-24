@@ -2009,4 +2009,20 @@ mod tests {
         let fees = &tree.sections[1];
         assert_eq!(doc.units[fees.blocks[0]].kind, UnitKind::Hold);
     }
+
+    #[test]
+    fn a_unit_with_neither_marker_nor_text_is_not_recorded() {
+        let mut units = Vec::new();
+        for (marker, text) in [("", "  \n"), ("I", ""), ("", "Text")] {
+            super::push_unit(
+                &mut units,
+                1,
+                marker.into(),
+                String::new(),
+                super::UnitKind::Subsection,
+                text,
+            );
+        }
+        assert_eq!(units.len(), 2);
+    }
 }

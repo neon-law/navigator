@@ -165,6 +165,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn the_mirror_keeps_one_live_channel_per_matter_calendar() {
         store::test_support::with_postgres(async {
             let db = store::application_store::ApplicationStore::uninitialized();
@@ -233,6 +234,13 @@ mod tests {
                 );
             }
             assert!(PENDING.lock().unwrap().contains(&project_id));
+            for _ in 0..200 {
+                if !PENDING.lock().unwrap().contains(&project_id) {
+                    break;
+                }
+                tokio::time::sleep(SETTLE / 20).await;
+            }
+            assert!(!PENDING.lock().unwrap().contains(&project_id));
             // One expiring soon is replaced and stopped.
             sqlx::query("UPDATE calendar_watch_channels SET expires_at=now()+interval '1 day'")
                 .execute(pg.pool())
@@ -334,6 +342,9 @@ mod tests {
             assert!(refused.is_err());
             let id = live.keys().next().unwrap();
             assert!(calendar.channels().contains_key(id));
+            let unconfigured =
+                Box::pin(async { ensure_channel(&db, &calendar, project, base).await.is_err() });
+            assert!(store::faulty_postgres::refused_while_unconfigured(&pg, unconfigured).await);
             sqlx::query("UPDATE project SET calendar_id='missing@example.test' WHERE id=$1")
                 .bind(project)
                 .execute(pg.pool())

@@ -637,4 +637,32 @@ mod tests {
         })
         .await;
     }
+
+    /// The state goes away between two reads.
+    #[tokio::test]
+    async fn a_state_removed_midway_names_no_account() {
+        use crate::faulty_postgres::refused_after_interleaving;
+        crate::test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let nevada = state(&db, "Nevada", "NV").await;
+            upsert(&db, &mirror(nevada, "account-nv", "IOLTA NV"))
+                .await
+                .unwrap();
+            let project = project_in(&db, "sample-matter", Some(nevada)).await;
+            let gone = format!(
+                "UPDATE project SET jurisdiction_id=NULL; DELETE FROM jurisdiction WHERE id='{nevada}'"
+            );
+            assert!(!refused_after_interleaving(
+                &pg,
+                "FROM jurisdiction",
+                &gone,
+                &mut |db, _| {
+                    Box::pin(async move { for_project(&db, project).await.unwrap().is_some() })
+                },
+            )
+            .await);
+        })
+        .await;
+    }
 }

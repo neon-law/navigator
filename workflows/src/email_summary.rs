@@ -304,16 +304,11 @@ fn html_to_safe_text(html: &str) -> String {
     let mut in_tag = false;
     let mut skip_until_close: Option<&str> = None;
     let lower = html.to_ascii_lowercase();
-    let mut index = 0;
     for (offset, character) in html.char_indices() {
-        if offset < index {
-            continue;
-        }
         if let Some(tag) = skip_until_close {
             if lower[offset..].starts_with(tag) {
                 skip_until_close = None;
             }
-            index = offset + character.len_utf8();
             continue;
         }
         if character == '<' {
@@ -329,7 +324,6 @@ fn html_to_safe_text(html: &str) -> String {
         } else if !in_tag {
             text.push(character);
         }
-        index = offset + character.len_utf8();
     }
     decode_basic_entities(&text)
 }

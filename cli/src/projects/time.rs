@@ -8,7 +8,6 @@
 //! into a Time Entry. Staged Jujutsu time appears in the same review list and
 //! takes the same `approve` and `discard` verbs. `delete` removes an unbilled
 //! entry recorded by mistake.
-use std::fmt::Write;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -372,9 +371,9 @@ pub async fn run(
         Ok(if json {
             serde_json::to_string_pretty(&value)?
         } else if backfill {
-            render_backfill(&value)?
+            render_backfill(&value)
         } else {
-            render_rows(&value)?
+            render_rows(&value)
         })
     }
     .await;
@@ -443,9 +442,8 @@ async fn request(
     serde_json::from_str(&text).context("parse the time response")
 }
 
-fn row_line(text: &mut String, row: &Value) -> std::fmt::Result {
-    write!(
-        text,
+fn row_line(row: &Value) -> String {
+    let mut text = format!(
         "{} · {} · {} min · {} · {} · {}",
         row["performed_on"].as_str().unwrap_or_default(),
         row["id"].as_str().unwrap_or_default(),
@@ -453,64 +451,55 @@ fn row_line(text: &mut String, row: &Value) -> std::fmt::Result {
         row["status"].as_str().unwrap_or_default(),
         row["source"].as_str().unwrap_or_default(),
         row["narrative"].as_str().unwrap_or_default(),
-    )?;
+    );
     if row["backfilled"].as_bool() == Some(true) {
-        write!(text, " · backfilled")?;
+        text.push_str(" · backfilled");
     }
     if let Some(entry) = row["entry_id"].as_str() {
-        write!(text, " · Time Entry {entry}")?;
+        text.extend([" · Time Entry ", entry]);
     }
     if let (Some(rate), Some(amount)) = (
         row["rate_cents_per_hour"].as_i64(),
         row["amount_cents"].as_i64(),
     ) {
-        write!(
-            text,
+        text.extend([format!(
             " · ${}.{:02}/hour · ${}.{:02}",
             rate / 100,
             rate % 100,
             amount / 100,
             amount % 100
-        )?;
+        )]);
         if let Some(source) = row["rate_source"].as_str() {
-            write!(text, " · {} rate", source.replace('_', " "))?;
+            text.extend([" · ", &source.replace('_', " "), " rate"]);
         }
     }
-    writeln!(text)
+    text.push('\n');
+    text
 }
 
-fn render_rows(value: &Value) -> Result<String> {
-    let mut text = String::new();
+fn render_rows(value: &Value) -> String {
     if value["deleted"].as_bool() == Some(true) {
-        writeln!(
-            text,
-            "Deleted Time Entry {}",
+        return format!(
+            "Deleted Time Entry {}\n",
             value["id"].as_str().unwrap_or_default()
-        )?;
-        return Ok(text);
+        );
     }
     match value.as_array() {
-        Some(rows) if rows.is_empty() => text.push_str("No time\n"),
-        Some(rows) => {
-            for row in rows {
-                row_line(&mut text, row)?;
-            }
-        }
-        None => row_line(&mut text, value)?,
+        Some(rows) if rows.is_empty() => "No time\n".to_owned(),
+        Some(rows) => rows.iter().map(row_line).collect(),
+        None => row_line(value),
     }
-    Ok(text)
 }
 
-fn render_backfill(value: &Value) -> Result<String> {
+fn render_backfill(value: &Value) -> String {
     let mut text = String::from("Default minutes\n");
     for row in value["default_minutes"].as_array().into_iter().flatten() {
-        writeln!(
-            text,
-            "  {:<17} {:>3} min  {}",
+        text.extend([format!(
+            "  {:<17} {:>3} min  {}\n",
             row["kind"].as_str().unwrap_or_default(),
             row["minutes"],
             row["rule"].as_str().unwrap_or_default()
-        )?;
+        )]);
     }
     let proposals = value["proposals"].as_array().map_or(&[][..], Vec::as_slice);
     let verb = if value["dry_run"].as_bool() == Some(true) {
@@ -518,11 +507,10 @@ fn render_backfill(value: &Value) -> Result<String> {
     } else {
         "Proposed for review"
     };
-    writeln!(text, "\n{verb}: {}", proposals.len())?;
+    text.extend([format!("\n{verb}: {}\n", proposals.len())]);
     for proposal in proposals {
-        writeln!(
-            text,
-            "  {} · {} min · {} {} · {}{}",
+        text.extend([format!(
+            "  {} · {} min · {} {} · {}{}\n",
             proposal["performed_on"].as_str().unwrap_or_default(),
             proposal["minutes"],
             proposal["source"].as_str().unwrap_or_default(),
@@ -532,9 +520,9 @@ fn render_backfill(value: &Value) -> Result<String> {
                 .as_str()
                 .map(|id| format!(" · {id}"))
                 .unwrap_or_default(),
-        )?;
+        )]);
     }
-    Ok(text)
+    text
 }
 
 #[cfg(test)]
@@ -723,8 +711,7 @@ mod tests {
         }, {
             "performed_on": "2026-03-06", "id": "pending", "minutes": 6, "status": "pending_review",
             "source": "lawyer", "narrative": "Synthetic call",
-        }]))
-        .unwrap();
+        }]));
         let mut lines = text.lines();
         assert!(
             lines
@@ -761,8 +748,7 @@ mod tests {
             "default_minutes": [{"kind": "call", "minutes": 12, "rule": "stated duration"}],
             "proposals": [{"performed_on": "2026-11-20", "minutes": 30, "source": "document",
                 "source_id": "00000000-0000-0000-0000-000000000001", "narrative": "Prepared a letter"}],
-        }))
-        .unwrap();
+        }));
         assert!(
             text.contains("call") && text.contains("stated duration"),
             "{text}"
@@ -806,7 +792,7 @@ mod tests {
     #[test]
     fn rows_print_deletions_flags_rates_and_backfill_proposals() {
         assert_eq!(
-            render_rows(&json!({"deleted": true, "id": "entry-1"})).unwrap(),
+            render_rows(&json!({"deleted": true, "id": "entry-1"})),
             "Deleted Time Entry entry-1\n"
         );
         let row = render_rows(&json!({
@@ -814,8 +800,7 @@ mod tests {
             "status": "approved", "source": "manual", "narrative": "Synthetic call",
             "backfilled": true, "entry_id": "entry-2",
             "rate_cents_per_hour": 30050, "amount_cents": 15025, "rate_source": "firm_default",
-        }))
-        .unwrap();
+        }));
         assert_eq!(
             row,
             "2026-11-20 · proposal-1 · 30 min · approved · manual · Synthetic call · backfilled \
@@ -825,8 +810,7 @@ mod tests {
             "dry_run": false,
             "proposals": [{"performed_on": "2026-11-20", "minutes": 6, "source": "email",
                            "source_id": "m-1", "narrative": "Synthetic reply"}],
-        }))
-        .unwrap();
+        }));
         assert!(backfill.contains("Proposed for review: 1"), "{backfill}");
         assert!(
             backfill.contains("email m-1 · Synthetic reply\n"),
@@ -861,8 +845,7 @@ mod tests {
         }
         let written = render_backfill(&json!({"proposals": [
             {"performed_on": "2026-11-20", "minutes": 6, "proposal_id": "proposal-9"}
-        ]}))
-        .unwrap();
+        ]}));
         assert!(written.ends_with("· proposal-9\n"), "{written}");
     }
 

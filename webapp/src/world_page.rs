@@ -773,6 +773,15 @@ mod tests {
         }
     }
 
+    /// Why a person was left unresolved, or `None` for one who resolved.
+    #[cfg(feature = "server")]
+    fn refusal(outcome: PersonOutcome) -> Option<UnresolvedBirth> {
+        match outcome {
+            PersonOutcome::Unresolved(failure) => Some(failure),
+            PersonOutcome::Resolved { .. } => None,
+        }
+    }
+
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn server_accepts_five_people_and_rejects_the_sixth() {
@@ -782,10 +791,8 @@ mod tests {
         assert_eq!(outcomes.len(), 6);
         assert!(outcomes[..5]
             .iter()
-            .all(|outcome| matches!(outcome, PersonOutcome::Resolved { .. })));
-        let PersonOutcome::Unresolved(failure) = &outcomes[5] else {
-            panic!("sixth person must be refused");
-        };
+            .all(|outcome| refusal(outcome.clone()).is_none()));
+        let failure = refusal(outcomes[5].clone()).expect("sixth person must be refused");
         assert_eq!(failure.field_label, "People");
         assert_eq!(failure.message, "A chart carries up to 5 people.");
     }
@@ -802,18 +809,14 @@ mod tests {
                 time,
                 ..valid_birth_entry()
             };
-            let PersonOutcome::Resolved {
-                latitude,
-                longitude,
-                reduced_accuracy,
-                ..
-            } = resolve_person(0, &entry)
-            else {
-                panic!("bundled London must resolve");
+            let resolved = serde_json::to_value(resolve_person(0, &entry)).unwrap();
+            let london = &resolved["Resolved"];
+            let near = |axis: &str, degrees: f64| {
+                (london[axis].as_f64().expect("bundled London must resolve") - degrees).abs()
+                    < 0.0001
             };
-            assert!((latitude - 51.5085).abs() < 0.0001);
-            assert!((longitude - -0.1257).abs() < 0.0001);
-            assert_eq!(reduced_accuracy, expected_reduced_accuracy);
+            assert!(near("latitude", 51.5085) && near("longitude", -0.1257));
+            assert_eq!(london["reduced_accuracy"], expected_reduced_accuracy);
         }
     }
 
@@ -858,9 +861,7 @@ mod tests {
                 country: country.to_string(),
                 ..valid_birth_entry()
             };
-            let PersonOutcome::Unresolved(failure) = resolve_person(0, &entry) else {
-                panic!("invalid {field} must remain unresolved");
-            };
+            let failure = refusal(resolve_person(0, &entry)).expect(field);
             assert_eq!(failure.field_label, field);
             if field == "Birth place" {
                 assert!(failure.suggestions.iter().any(|name| name == "London"));
@@ -881,9 +882,7 @@ mod tests {
                 country,
                 ..BirthEntry::default()
             };
-            let PersonOutcome::Unresolved(failure) = resolve_person(0, &entry) else {
-                panic!("oversized input must fail validation");
-            };
+            let failure = refusal(resolve_person(0, &entry)).expect(field);
             assert_eq!(failure.field_label, field);
             assert_eq!(
                 failure.message,

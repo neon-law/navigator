@@ -696,11 +696,8 @@ esac"#
             "--format json transactions list --start 2026-01-01 --limit 100 --max-items 100"
         );
         let last = full.last().unwrap()["id"].as_str().unwrap().to_owned();
-        assert!(
-            log[1].ends_with(&format!("--start-after {last}")),
-            "{}",
-            log[1]
-        );
+        let cursor = format!("--start-after {last}");
+        assert!(log[1].ends_with(&cursor), "{log:?}");
 
         page(dir.path(), "page-2.json", &full[..1]);
         assert!(missing(&cli, Some(since))
@@ -727,6 +724,22 @@ esac"#
             .unwrap()
             .to_string()
             .contains("decode Mercury transaction page"));
+    }
+
+    /// An export that never reaches its last page stops and asks for less.
+    #[tokio::test]
+    async fn an_endless_export_asks_for_a_later_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let since = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let rows: Vec<_> = (0..PAGE_SIZE as u128)
+            .map(|row| record(Uuid::from_u128(row), "-80", &json!([])))
+            .collect();
+        page(dir.path(), "page.json", &rows);
+        // Every call answers a full page whose ids carry its own process id.
+        let script = r#"sed "s/00000000-/$(printf '%08d' $$)-/g" "$(dirname "$0")/page.json""#;
+        crate::media_transcribe::tests::fake_tool(dir.path(), "endless", script);
+        let error = missing(&dir.path().join("endless"), Some(since)).await;
+        assert!(error.unwrap_err().to_string().contains("too many pages"));
     }
 
     /// A download no refused receipt may reach.

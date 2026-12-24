@@ -83,6 +83,12 @@ impl Context {
         }))
     }
 
+    #[cfg(test)]
+    pub(super) fn with_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = endpoint.into();
+        self
+    }
+
     async fn read(&self) -> Result<String, DigestError> {
         let projects = self.pages::<Project>(PROJECTS, "projects").await?;
         let issues = self.pages::<Issue>(ISSUES, "issues").await?;
@@ -360,7 +366,7 @@ pub(super) async fn schedule(workflow: Workflow, stop: CancellationToken) {
     schedule_by(workflow, Utc::now, stop).await;
 }
 
-async fn schedule_by(
+pub(super) async fn schedule_by(
     workflow: Workflow,
     clock: impl Fn() -> DateTime<Utc>,
     stop: CancellationToken,

@@ -365,41 +365,23 @@ pub async fn lead_show_view() -> Result<LeadShowView, ServerFnError> {
 /// `/app/admin/leads`.
 #[component]
 pub fn AdminLeads() -> Element {
-    let resource = use_server_future(leads_list_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "admin-leads", p { "Failed to load the lead queue." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "admin-leads", p { "Loading…" } }
-            }
-        }
-    };
-    leads_list_body(&view)
+    crate::workspace_page(
+        leads_list_view,
+        "admin-leads",
+        "Failed to load the lead queue.",
+        |view| leads_list_body(&view),
+    )
 }
 
 /// `/app/admin/leads/{id}`.
 #[component]
 pub fn AdminLeadShow() -> Element {
-    let resource = use_server_future(lead_show_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "admin-lead", p { "Failed to load the lead." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "admin-lead", p { "Loading…" } }
-            }
-        }
-    };
-    lead_show_body(&view)
+    crate::workspace_page(
+        lead_show_view,
+        "admin-lead",
+        "Failed to load the lead.",
+        |view| lead_show_body(&view),
+    )
 }
 
 /// Prop-driven list body.

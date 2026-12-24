@@ -164,18 +164,14 @@ pub fn verify_bundle_bytes(
     Ok(restored)
 }
 
-fn restore_bundle_bytes(bytes: &[u8], workspace: &Path) -> Result<std::path::PathBuf> {
-    let bundle = workspace.join("readback.bundle");
-    std::fs::write(&bundle, bytes).context("write private bundle read-back")?;
-    let verifier = workspace.join("verifier.git");
-    git(
-        workspace,
-        &["init".as_ref(), "--bare".as_ref(), verifier.as_os_str()],
-    )?;
-    git(
-        &verifier,
-        &["bundle".as_ref(), "verify".as_ref(), bundle.as_os_str()],
-    )?;
+/// Every ref a repository holds and the object it names.
+fn refs(repository: &Path) -> Result<Vec<u8>> {
+    let format = "--format=%(refname) %(objectname)";
+    text(repository, &["for-each-ref", format])
+}
+
+/// Clone a bundle into the workspace and check every object it restored.
+fn clone_bundle(bundle: &Path, workspace: &Path) -> Result<std::path::PathBuf> {
     let restored = workspace.join("restored.git");
     git(
         workspace,
@@ -188,6 +184,21 @@ fn restore_bundle_bytes(bytes: &[u8], workspace: &Path) -> Result<std::path::Pat
     )?;
     text(&restored, &["fsck", "--full", "--strict"])?;
     Ok(restored)
+}
+
+fn restore_bundle_bytes(bytes: &[u8], workspace: &Path) -> Result<std::path::PathBuf> {
+    let bundle = workspace.join("readback.bundle");
+    std::fs::write(&bundle, bytes).context("write private bundle read-back")?;
+    let verifier = workspace.join("verifier.git");
+    git(
+        workspace,
+        &["init".as_ref(), "--bare".as_ref(), verifier.as_os_str()],
+    )?;
+    git(
+        &verifier,
+        &["bundle".as_ref(), "verify".as_ref(), bundle.as_os_str()],
+    )?;
+    clone_bundle(&bundle, workspace)
 }
 
 pub fn create(mirror: &Path, output: &Path) -> Result<()> {
@@ -206,10 +217,7 @@ pub fn create(mirror: &Path, output: &Path) -> Result<()> {
         "shallow repositories cannot provide a complete backup"
     );
     text(&mirror, &["fsck", "--full", "--strict"])?;
-    let refs = text(
-        &mirror,
-        &["for-each-ref", "--format=%(refname) %(objectname)"],
-    )?;
+    let refs = refs(&mirror)?;
     let head = text(&mirror, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
     ensure!(!refs.is_empty(), "cannot back up a repository without refs");
     let parent = output
@@ -233,17 +241,7 @@ pub fn create(mirror: &Path, output: &Path) -> Result<()> {
         &mirror,
         &["bundle".as_ref(), "verify".as_ref(), bundle.as_os_str()],
     )?;
-    let restored = work.path().join("restored.git");
-    git(
-        work.path(),
-        &[
-            "clone".as_ref(),
-            "--mirror".as_ref(),
-            bundle.as_os_str(),
-            restored.as_os_str(),
-        ],
-    )?;
-    text(&restored, &["fsck", "--full", "--strict"])?;
+    let restored = clone_bundle(&bundle, work.path())?;
     ensure!(
         text(&restored, &["rev-parse", "--symbolic-full-name", "HEAD"])? == head,
         "restored default branch does not match the backup source"
@@ -321,10 +319,7 @@ const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
 pub struct BundleTooLarge;
 
 pub fn prepared_bundle(mirror: &Path, scratch: &Path) -> Result<(BundleIntent, Vec<u8>)> {
-    let refs = text(
-        mirror,
-        &["for-each-ref", "--format=%(refname) %(objectname)"],
-    )?;
+    let refs = refs(mirror)?;
     let head = text(mirror, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
     let output = scratch.join("prepared.bundle");
     create(mirror, &output)?;
@@ -374,10 +369,7 @@ pub fn verify_uploaded_bundle(
     );
     let scratch = tempfile::tempdir()?;
     let restored = restore_bundle_bytes(&bytes, scratch.path())?;
-    let refs = text(
-        &restored,
-        &["for-each-ref", "--format=%(refname) %(objectname)"],
-    )?;
+    let refs = refs(&restored)?;
     let head = text(&restored, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
     ensure!(
         sha256_hex(&refs) == intent.refs_sha256,
@@ -463,10 +455,7 @@ pub async fn clone_backup_mirror(
         observed.status.success(),
         "Forgejo advertised refs unavailable"
     );
-    let refs = text(
-        &mirror,
-        &["for-each-ref", "--format=%(refname) %(objectname)"],
-    )?;
+    let refs = refs(&mirror)?;
     let head = text(&mirror, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
     check_advertised_refs(&observed.stdout, &refs, &head)?;
     Ok(mirror)
@@ -552,6 +541,14 @@ mod tests {
         )?;
 
         let (intent, bytes) = prepared_bundle(&mirror, scratch.path())?;
+        for occupied in ["verifier.git", "restored.git"] {
+            let workspace = tempfile::tempdir()?;
+            std::fs::write(workspace.path().join(occupied), b"not a repository")?;
+            assert!(
+                restore_bundle_bytes(&bytes, workspace.path()).is_err(),
+                "{occupied}"
+            );
+        }
         let key = "fixture.bundle".to_owned();
         let upload = VersionedObject {
             object: StoredObject {

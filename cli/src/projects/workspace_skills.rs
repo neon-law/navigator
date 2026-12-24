@@ -1817,9 +1817,39 @@ mod tests {
         );
         assert!(!dir.join(CODEX_OVERRIDE).exists());
 
+        let mut report = Report::default();
+        let mut io = Writer {
+            dry_run: false,
+            release: true,
+            report: &mut report,
+        };
+        let broken = super::super::test_git::break_command(&["-c"]);
+        assert!(
+            sync_codex_override(&mut io, root.path(), &checkout, Some("sample"), false).is_err()
+        );
+        drop(broken);
+        let below_a_file = Checkout {
+            dir: dir.join("AGENTS.md"),
+            code: "matter".into(),
+            host: None,
+            firm: None,
+        };
+        assert!(
+            sync_codex_override(&mut io, root.path(), &below_a_file, None, false).is_err(),
+            "an override that cannot be inspected is not treated as absent"
+        );
+
         let owned = format!("{CODEX_OWNER_PREFIX}sample -->\n");
         std::fs::write(dir.join(CODEX_OVERRIDE), &owned).unwrap();
         assert!(sync(false, None, true).changes.is_empty());
+        let mut preview = Report::default();
+        let mut io = Writer {
+            dry_run: true,
+            release: false,
+            report: &mut preview,
+        };
+        sync_codex_override(&mut io, root.path(), &checkout, None, false).unwrap();
+        assert_eq!(preview.changes, [format!("remove stale {label}")]);
         assert_eq!(
             std::fs::read_to_string(dir.join(CODEX_OVERRIDE)).unwrap(),
             owned
@@ -2466,6 +2496,20 @@ mod tests {
         let removed = sync(&root, &host, false).await.unwrap();
         assert!(removed.changes.contains(&removal));
         assert!(!library.exists());
+        // A library folder that cannot be removed is named, not skipped.
+        let firms = library.parent().unwrap();
+        std::fs::create_dir_all(firms.join("former-firm/.jj")).unwrap();
+        let mode = |mode| std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(firms, mode(0o555)).unwrap();
+        let kept = sync(&root, &host, false).await.unwrap();
+        std::fs::set_permissions(firms, mode(0o755)).unwrap();
+        let unremoved = format!("remove {FIRM_DIRECTORY}/former-firm: ");
+        assert!(
+            kept.missing.iter().any(|line| line.starts_with(&unremoved)),
+            "{:?} {:?}",
+            kept.missing,
+            kept.notes
+        );
         for variable in [
             "GIT_CONFIG_COUNT",
             "GIT_CONFIG_KEY_0",
@@ -2851,6 +2895,12 @@ mod tests {
         };
         sync(release, &unscoped);
         assert_eq!(skill_text(&namespace), release[0].1);
+
+        std::fs::remove_file(namespace.join("SKILL.md")).unwrap();
+        let gone = materialize(root.path(), &[], &scope, &BTreeSet::new(), true).unwrap();
+        let removed = format!("remove stale {SKILLS}/sample/SKILL.md");
+        assert!(!gone.changes.contains(&removed), "{:?}", gone.changes);
+        sync(release, &unscoped);
 
         let to_firm = sync(&[], &scope);
         let removed = format!("remove stale {SKILLS}/sample/SKILL.md");
@@ -3301,7 +3351,7 @@ mod tests {
             std::fs::write(root.join(SKILLS).join(OWNED_FILE), listing).unwrap();
         };
         let root = prepared(".agents/skills/retired");
-        owned(root.path(), "skill:retired\nfirm:absent\n");
+        owned(root.path(), "unlabelled\nskill:retired\nfirm:absent\n");
         let run = |root: &Path| materialize(root, GENERIC, &scope, &BTreeSet::new(), false);
         let error = run(root.path()).unwrap_err();
         assert!(error.to_string().starts_with("remove "), "{error:#}");
@@ -3318,6 +3368,55 @@ mod tests {
         firm_skill(root.path(), "sample", &"a".repeat(252), "Long\n");
         let error = run(root.path()).unwrap_err();
         assert!(error.to_string().starts_with("link "), "{error:#}");
+    }
+
+    /// A release asks each Firm Library with the grant Git has cached for it.
+    #[tokio::test]
+    async fn a_release_reads_each_library_with_the_cached_forge_grant() {
+        use crate::projects::{test_forge, test_login};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_release_reads_each_library_with_the_cached_forge_grant"
+        )) {
+            return;
+        }
+        let (server, _login) = test_login::site(serde_json::json!([])).await;
+        let host = server.uri();
+        let forge = test_forge::TestForge::start("sample-firm/library").await;
+        forge.cache_credential();
+        test_login::answer(
+            &server,
+            "GET",
+            "/app/api/firm-libraries",
+            200,
+            serde_json::json!([{
+                "slug": "sample-firm", "repository_url": forge.remote(), "rules_repository_url": null
+            }]),
+        )
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        hosted(root.path(), "sample", Some((&host, Some("sample-firm"))));
+        let selected = BTreeSet::from(["sample".to_owned()]);
+        let report = sync_selected(root.path(), &host, true, Some(&selected))
+            .await
+            .unwrap();
+        assert!(
+            !report
+                .missing
+                .iter()
+                .any(|missing| missing.contains("no Firm Library repository")),
+            "{:?}",
+            report.missing
+        );
+        let asked = forge.server.received_requests().await.unwrap();
+        assert!(asked
+            .iter()
+            .all(|request| request.headers.contains_key("authorization")));
+        assert!(!asked.is_empty());
+        let mut moved = Report::default();
+        moved.moves.push("move sample".to_owned());
+        moved.print_moves(true);
+        assert_eq!(moved.moves, ["move sample"]);
     }
 
     /// A skill folder that is hidden or whose `SKILL.md` is not a file is not

@@ -194,49 +194,60 @@ mod tests {
         // `project_number` short-circuits in dry-run, so no CRM call.
         assert_eq!(calls.len(), 10, "unexpected hub dry-run plan: {calls:?}");
 
-        assert!(
-            urls[0].ends_with("/projects/ghcr/services:batchEnable"),
-            "step 1 enables APIs first: {}",
-            urls[0]
-        );
-        assert!(
-            urls[1].contains(
-                "/projects/ghcr/locations/example-region/repositories?repositoryId=navigator"
+        for (call, step, method, expected) in [
+            (
+                0,
+                "step 1 enables APIs first",
+                "POST",
+                "/projects/ghcr/services:batchEnable",
             ),
-            "step 2a repository: {}",
-            urls[1]
-        );
-        assert_eq!(
-            calls[2].method, "PATCH",
-            "step 2b cleanup policy: {}",
-            urls[2]
-        );
-        assert!(
-            urls[3].ends_with("/projects/ghcr/serviceAccounts"),
-            "step 3a CI pusher service account: {}",
-            urls[3]
-        );
-        assert!(
-            urls[5].ends_with(":setIamPolicy") && urls[5].contains("/repositories/navigator"),
-            "step 3b repo writer binding: {}",
-            urls[5]
-        );
-        assert!(
-            urls[6].contains("workloadIdentityPools?workloadIdentityPoolId=github"),
-            "step 4a WIF pool: {}",
-            urls[6]
-        );
-        assert!(
-            urls[7].contains("workloadIdentityPools/github/providers"),
-            "step 4b WIF provider: {}",
-            urls[7]
-        );
-        assert!(
-            urls[9].contains("/serviceAccounts/navigator-ci-pusher@ghcr")
-                && urls[9].ends_with(":setIamPolicy"),
-            "step 5 impersonation binding: {}",
-            urls[9]
-        );
+            (
+                1,
+                "step 2a repository",
+                "POST",
+                "/projects/ghcr/locations/example-region/repositories?repositoryId=navigator",
+            ),
+            (
+                2,
+                "step 2b cleanup policy",
+                "PATCH",
+                "/repositories/navigator?updateMask=cleanupPolicies",
+            ),
+            (
+                3,
+                "step 3a CI pusher service account",
+                "POST",
+                "/projects/ghcr/serviceAccounts",
+            ),
+            (
+                5,
+                "step 3b repo writer binding",
+                "POST",
+                "/repositories/navigator:setIamPolicy",
+            ),
+            (
+                6,
+                "step 4a WIF pool",
+                "POST",
+                "workloadIdentityPools?workloadIdentityPoolId=github",
+            ),
+            (
+                7,
+                "step 4b WIF provider",
+                "POST",
+                "workloadIdentityPools/github/providers?workloadIdentityPoolProviderId=github-oidc",
+            ),
+            (
+                9,
+                "step 5 impersonation binding",
+                "POST",
+                "/serviceAccounts/navigator-ci-pusher@ghcr.iam.gserviceaccount.com:setIamPolicy",
+            ),
+        ] {
+            let (called, url) = (calls[call].method, urls[call]);
+            assert_eq!(called, method, "{step}: {url}");
+            assert!(url.ends_with(expected), "{step}: {url}");
+        }
 
         // Nothing else: the hub is not an environment.
         for call in &calls {
@@ -266,10 +277,10 @@ mod tests {
             .expect_err("a blank project id names no hub");
 
         assert!(err.to_string().contains("--project-id"), "{err}");
+        let calls = client.recorded_calls();
         assert!(
-            client.recorded_calls().is_empty(),
-            "the tenant guard must precede every GCP call, got {:?}",
-            client.recorded_calls(),
+            calls.is_empty(),
+            "the tenant guard must precede every GCP call, got {calls:?}"
         );
     }
 

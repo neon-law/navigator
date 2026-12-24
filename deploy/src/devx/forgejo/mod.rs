@@ -305,13 +305,14 @@ fn solve_pow(challenge: &str) -> Result<String> {
         .and_then(|field| field.parse().ok())
         .filter(|difficulty| (10..99).contains(difficulty))
         .with_context(|| format!("unreadable proof-of-work difficulty in {challenge:?}"))?;
-    for counter in 0u64.. {
+    let mut counter = 0u64;
+    loop {
         let candidate = format!("{challenge}{counter}");
         if leading_zero_bits(&Sha256::digest(candidate.as_bytes())) >= difficulty {
             return Ok(candidate);
         }
+        counter += 1;
     }
-    bail!("proof-of-work search exhausted")
 }
 
 fn leading_zero_bits(digest: &[u8]) -> u32 {
@@ -1057,6 +1058,13 @@ mod tests {
         )
         .unwrap_err()
         .contains("analyzed description"));
+        let anonymous =
+            parse_push_receipt_row("delivered|qsmoke||Amend the fee schedule|false|").unwrap();
+        assert!(
+            assert_analyzed_push_receipt(&anonymous, "qsmoke", "Amend the fee schedule")
+                .unwrap_err()
+                .contains("holds no author")
+        );
         let conflicted =
             parse_push_receipt_row("delivered|qsmoke|Forgejo Smoke|Amend the fee schedule|true|")
                 .unwrap();

@@ -775,4 +775,102 @@ mod tests {
         })
         .await;
     }
+
+    /// A turn's link to a Chat never reaches the archive under a plain export
+    /// rule, and a failed catalog read is not a missing recovery plan.
+    #[tokio::test]
+    async fn linked_turns_need_the_retention_rule_and_a_failed_plan_read_is_an_error() {
+        store::test_support::with_postgres(async {
+            let db = store::postgres::PostgresDb::application().await.unwrap();
+            let mut tx = db.pool().begin().await.unwrap();
+            let relation = super::inventory(&mut tx)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|relation| relation.name == "assistant_turn")
+                .unwrap();
+            let export = super::Rule::Export(relation.clone());
+            let refused = super::source_table_schema(&mut tx, &export, true).await;
+            assert!(refused
+                .unwrap_err()
+                .to_string()
+                .contains("require the reviewed retention rule"));
+            // Another database's table of that name holds no Navigator Chats.
+            let elsewhere = super::source_table_schema(&mut tx, &export, false).await;
+            assert_eq!(elsewhere.unwrap().0.relation, relation);
+
+            assert!(sqlx::query("SELECT 1/0").execute(&mut *tx).await.is_err());
+            let plan = super::capture_recovery_plan("navigator", &mut tx).await;
+            assert!(plan.is_err());
+            let forgejo = super::capture_recovery_plan("forgejo", &mut tx).await;
+            assert!(forgejo.unwrap().is_none());
+        })
+        .await;
+    }
+
+    /// The recovery plan records a sequence only from its one exported row.
+    #[test]
+    fn a_sequence_binds_only_from_one_exported_row() {
+        use store::postgres::native_origin::recovery_plan::{RecoveryPlan, RecoveryRelation};
+        let relation = super::Relation {
+            schema: "public".into(),
+            name: "sample_seq".into(),
+            kind: super::RelationKind::Sequence,
+            accessible: true,
+        };
+        let schemas = [super::TableSchema {
+            relation,
+            columns: Vec::new(),
+        }];
+        let mut plan = RecoveryPlan {
+            format_version: 1,
+            database_name: "sample".into(),
+            source_origin: serde_json::Value::Null,
+            source_upgrades: Vec::new(),
+            source_migrations: serde_json::Value::Null,
+            prior_recovery: Vec::new(),
+            relations: vec![RecoveryRelation {
+                schema: "public".into(),
+                name: "sample_seq".into(),
+                kind: "S".into(),
+                columns: Vec::new(),
+                column_contract: Vec::new(),
+                view_definition: None,
+                sequence_options: None,
+                rows: 0,
+                sha256: String::new(),
+            }],
+            constraints: Vec::new(),
+            large_objects: Vec::new(),
+        };
+        let state = |rows: usize| {
+            use arrow::array::{ArrayRef, BooleanArray, Int64Array, RecordBatch};
+            let last: ArrayRef = std::sync::Arc::new(Int64Array::from(vec![7; rows]));
+            let called: ArrayRef = std::sync::Arc::new(BooleanArray::from(vec![true; rows]));
+            let batch = RecordBatch::try_from_iter([("last_value", last), ("is_called", called)]);
+            crate::encode_parquet(&batch.unwrap()).unwrap()
+        };
+        let mut bind = |bytes: Vec<u8>, rows: usize| {
+            let entry = crate::postgres::PostgresTableEntry {
+                table: "public.sample_seq".into(),
+                rows,
+                bytes: bytes.len(),
+                key: "sample".into(),
+                sha256: String::new(),
+            };
+            let objects = [("sample".to_owned(), bytes)];
+            super::bind_exported_sequences(&mut plan, &schemas, &[entry], &objects)
+        };
+        bind(state(1), 1).unwrap();
+        for (bytes, rows, refusal) in [
+            (state(2), 2, "invalid sequence export rows"),
+            (state(1), 2, "sequence manifest rows differ"),
+            (b"damaged".to_vec(), 1, "Parquet file too small"),
+        ] {
+            let error = bind(bytes, rows).unwrap_err().to_string();
+            assert!(error.contains(refusal), "{error}");
+        }
+        assert_eq!(plan.relations[0].rows, 1);
+        assert!(!plan.relations[0].sha256.is_empty());
+    }
 }

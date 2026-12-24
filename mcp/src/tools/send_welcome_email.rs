@@ -275,4 +275,20 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn an_unreadable_directory_sends_nothing_and_is_not_an_unknown_person() {
+        store::test_support::with_postgres(async {
+            let (state, mailer) = state_with_mailer();
+            let person = seed_person(&state.application_store, "Sample", "a@example.com").await;
+            let pg = state.application_store.postgres().await.unwrap();
+            store::test_support::hide_table(&pg, "person").await;
+            let error = call(&state, &json!({ "person_id": person }))
+                .await
+                .unwrap_err();
+            assert!(matches!(error, ToolError::Internal(_)), "{error:?}");
+            assert!(mailer.captured().is_empty());
+        })
+        .await;
+    }
 }

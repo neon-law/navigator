@@ -116,11 +116,9 @@ mod tests {
     /// less obvious message.
     #[test]
     fn the_banner_carries_the_id_the_walkthrough_asserts_on() {
-        assert!(
-            html().contains(&format!("id=\"{SAMPLE_MATTERS_BANNER_ID}\"")),
-            "{}",
-            html()
-        );
+        let html = html();
+        let id = format!("id=\"{SAMPLE_MATTERS_BANNER_ID}\"");
+        assert!(html.contains(&id), "{html}");
     }
 
     /// No landmark and no live region. Both would be worse than plain content:
@@ -164,8 +162,7 @@ mod tests {
     fn every_class_the_banner_emits_is_styled_by_the_theme() {
         let theme =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/public/css/theme.css");
-        let css = std::fs::read_to_string(&theme)
-            .unwrap_or_else(|e| panic!("the theme stylesheet must be readable: {e}"));
+        let css = crate::test_text::read(&theme);
 
         let out = html();
         let mut classes = Vec::new();

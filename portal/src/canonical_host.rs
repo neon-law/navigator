@@ -385,7 +385,8 @@ pub async fn resolve_brand_and_enforce_host(
     // answers 404 where it publishes none, rather than presenting Guieb &
     // Shook's documents as its own.
     if let Some(key) = resolved.filter(|key| !key.is_guieb_shook()) {
-        if let Some(response) = other_firm_legal_page(key, req.uri().path()) {
+        let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
+        if let Some(response) = other_firm_legal_page(branding, req.uri().path()) {
             return response;
         }
     }
@@ -416,8 +417,7 @@ pub async fn resolve_brand_and_enforce_host(
 /// The response for `/privacy` or `/terms` on a brand of another firm: a 302
 /// to that firm's own published page, 404 when it publishes none, or `None`
 /// (the in-app page) when the brand keeps the local path.
-fn other_firm_legal_page(key: BrandKey, path: &str) -> Option<Response> {
-    let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
+fn other_firm_legal_page(branding: &views::brand::Branding, path: &str) -> Option<Response> {
     let target = match path.trim_end_matches('/') {
         "/privacy" => branding.privacy_url,
         "/terms" => branding.terms_url,
@@ -571,6 +571,7 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
             (callback_host, Method::GET, "/", StatusCode::NOT_FOUND),
+            ("www.example.test", Method::GET, "/", StatusCode::NO_CONTENT),
             (
                 "www.example.test",
                 Method::POST,
@@ -901,33 +902,48 @@ mod tests {
 
     #[test]
     fn another_brands_legal_page_redirects_off_site_or_is_absent() {
-        for key in [
-            BrandKey::Neon,
-            BrandKey::DeleteYourData,
-            BrandKey::Vesta,
-            BrandKey::Abhaya,
-            BrandKey::Daybridge,
-            BrandKey::Cinch,
-            BrandKey::GuiebShook,
-        ] {
-            assert!(super::other_firm_legal_page(key, "/contact").is_none());
+        use axum::http::{header, StatusCode};
+        // Every registered brand keeps the in-app pages.
+        for key in BrandKey::ALL {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
-            for (path, target) in [
-                ("/privacy/", branding.privacy_url),
-                ("/terms", branding.terms_url),
-            ] {
-                let response = super::other_firm_legal_page(key, path);
-                if target == path.trim_end_matches('/') {
-                    assert!(response.is_none(), "{key:?} {path}");
-                } else if target.starts_with("https://") {
-                    let response = response.expect("an off-site legal page");
-                    assert_eq!(response.headers()[axum::http::header::LOCATION], target);
-                } else {
-                    let response = response.expect("an unpublished legal page");
-                    assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
-                }
+            for path in ["/contact", "/privacy/", "/terms"] {
+                let answer = super::other_firm_legal_page(branding, path);
+                assert!(answer.is_none(), "{key:?} {path}");
             }
         }
+        let elsewhere = views::brand::Branding {
+            privacy_url: "https://firm.example.test/privacy",
+            terms_url: "",
+            ..views::brand::DEFAULT_BRANDING
+        };
+        let published = super::other_firm_legal_page(&elsewhere, "/privacy/").unwrap();
+        assert_eq!(published.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            published.headers()[header::LOCATION],
+            "https://firm.example.test/privacy"
+        );
+        let absent = super::other_firm_legal_page(&elsewhere, "/terms").unwrap();
+        assert_eq!(absent.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A request that names no path, as `CONNECT` does, lands on the home page,
+    /// and a canonical host that is not a host redirects nobody.
+    #[tokio::test]
+    async fn a_redirect_without_a_path_or_a_usable_host_stays_well_formed() {
+        use axum::http::{header, StatusCode};
+        let (_, apex) = apexes().next().unwrap();
+        let owner = views::brand::admitted_brand_key_for_apex(apex).unwrap();
+        let config = CanonicalHost::new(Some("www.example.test".into()));
+        for (host, target) in [
+            (apex, format!("https://{}/", owner.canonical_host())),
+            ("other.example.test", "https://www.example.test/".into()),
+        ] {
+            let moved = route(config.clone(), Some(host), "other.example.test:443").await;
+            assert_eq!(moved.headers()[header::LOCATION], target, "{host}");
+        }
+        let broken = CanonicalHost::new(Some("not a host".into()));
+        let refused = route(broken, Some("other.example.test"), "/about").await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     }
 
     async fn route(

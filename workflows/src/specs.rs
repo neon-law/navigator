@@ -795,4 +795,12 @@ mod tests {
             refused(missing);
         }
     }
+
+    #[test]
+    fn a_questionnaire_that_is_not_a_map_of_states_is_a_yaml_error() {
+        assert!(matches!(
+            questionnaire_spec_from_yaml("questionnaire: [BEGIN, END]\n"),
+            Err(super::WorkflowSpecError::Yaml(_))
+        ));
+    }
 }

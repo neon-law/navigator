@@ -12,15 +12,22 @@ const MAX_DURATION: f64 = 10_800.0;
 pub(crate) const UNVERIFIED: &str = "Unverified machine transcript";
 
 pub async fn run(file: PathBuf, model: PathBuf, out: PathBuf) -> ExitCode {
-    match tokio::task::spawn_blocking(move || transcribe(&file, &model, &out, Path::new(""))).await
-    {
+    let work = move || transcribe(&file, &model, &out, Path::new(""));
+    finish_blocking("local transcription", Box::new(work)).await
+}
+
+type Work = Box<dyn FnOnce() -> Result<()> + Send>;
+
+/// Run long local `work` off the async threads and report how it ended.
+pub(crate) async fn finish_blocking(label: &str, work: Work) -> ExitCode {
+    match tokio::task::spawn_blocking(work).await {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(error)) => {
             eprintln!("navigator: {error:#}");
             ExitCode::from(2)
         }
         Err(error) => {
-            eprintln!("navigator: local transcription stopped: {error}");
+            eprintln!("navigator: {label} stopped: {error}");
             ExitCode::from(2)
         }
     }
@@ -469,6 +476,20 @@ printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt""#;
             ("noextension", None),
         ] {
             assert_eq!(known_format(Path::new(name)), format, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn local_work_ends_with_the_code_its_outcome_names() {
+        let done: super::Work = Box::new(|| Ok(()));
+        let refused: super::Work = Box::new(|| anyhow::bail!("refused"));
+        let stopped: super::Work = Box::new(|| std::panic::resume_unwind(Box::new(())));
+        for (work, code) in [
+            (done, ExitCode::SUCCESS),
+            (refused, ExitCode::from(2)),
+            (stopped, ExitCode::from(2)),
+        ] {
+            assert_eq!(super::finish_blocking("sample", work).await, code);
         }
     }
 

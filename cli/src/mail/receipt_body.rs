@@ -161,14 +161,18 @@ pre {{ white-space: pre-wrap }}
 }
 
 async fn render(html: &str) -> Result<Vec<u8>> {
-    let chrome = std::env::var_os("CHROME_BINARY").unwrap_or_else(|| {
-        if cfg!(target_os = "macos") {
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into()
-        } else {
-            "chromium".into()
-        }
-    });
+    let chrome = chrome(std::env::var_os("CHROME_BINARY"), cfg!(target_os = "macos"));
     print_pdf(&chrome, html).await
+}
+
+/// The browser named by the operator, or the platform's usual one.
+fn chrome(named: Option<std::ffi::OsString>, macos: bool) -> std::ffi::OsString {
+    let usual = if macos {
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    } else {
+        "chromium"
+    };
+    named.unwrap_or_else(|| usual.into())
 }
 
 /// Print `html` to a normalized PDF with the Chrome or Chromium at `chrome`.
@@ -247,6 +251,17 @@ Content-Transfer-Encoding: base64
 R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7
 --receipt--
 "#;
+
+    #[test]
+    fn a_named_browser_wins_over_the_platforms_own() {
+        for (named, macos, expected) in [
+            (Some("/opt/chrome"), true, "/opt/chrome"),
+            (None, false, "chromium"),
+        ] {
+            assert_eq!(chrome(named.map(Into::into), macos), expected);
+        }
+        assert!(chrome(None, true).to_str().unwrap().contains(".app/"));
+    }
 
     #[tokio::test]
     #[ignore = "requires a local Chrome or Chromium executable"]

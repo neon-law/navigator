@@ -7,12 +7,13 @@
 use std::future::Future;
 use std::io::Write;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
 use futures::StreamExt as _;
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 
 use super::forge_forgejo::ForgejoForge;
 use super::push::{CHECK_POLL, CHECK_TIMEOUT};
@@ -201,7 +202,7 @@ async fn write_list(
     forge: &ForgejoForge,
     filter: &Filter,
     as_json: bool,
-    out: &mut impl Write,
+    out: &mut (dyn Write + Send),
 ) -> Result<()> {
     let runs = listed(forge, &filter.query()?).await?;
     let attempts: Vec<Result<u64>> = futures::stream::iter(&runs)
@@ -261,7 +262,7 @@ async fn write_run(
     forge: &ForgejoForge,
     number: u64,
     choice: LogChoice,
-    out: &mut impl Write,
+    out: &mut (dyn Write + Send),
 ) -> Result<()> {
     let run = numbered(forge, number).await?;
     let jobs = jobs_with_steps(forge, &run).await?;
@@ -310,7 +311,11 @@ fn failed_steps(job: &Job) -> impl Iterator<Item = &Step> {
 }
 
 /// Every job log of run `number`, for `hudson ops forgejo logs`.
-pub async fn write_logs(forge: &ForgejoForge, number: u64, out: &mut impl Write) -> Result<()> {
+pub async fn write_logs(
+    forge: &ForgejoForge,
+    number: u64,
+    out: &mut (dyn Write + Send),
+) -> Result<()> {
     let run = numbered(forge, number).await?;
     for job in jobs(forge, &run).await? {
         writeln!(out, "== {} (attempt {}) ==", job.name, job.attempt)?;
@@ -324,7 +329,7 @@ pub async fn write_logs(forge: &ForgejoForge, number: u64, out: &mut impl Write)
 pub(super) async fn write_failure(
     forge: &ForgejoForge,
     run_url: &str,
-    out: &mut impl Write,
+    out: &mut (dyn Write + Send),
 ) -> Result<()> {
     let number = run_url
         .rsplit('/')
@@ -352,17 +357,13 @@ pub(super) async fn write_failure(
 
 /// `navigator jj runs rerun`: ask Forgejo to run a finished run again and,
 /// when `watch` is set, wait for the new attempt's outcome.
-async fn rerun_with<S, Fut>(
+async fn rerun_with(
     forge: &ForgejoForge,
     number: u64,
     watch: bool,
-    out: &mut impl Write,
-    sleep: S,
-) -> Result<()>
-where
-    S: Fn(Duration) -> Fut,
-    Fut: Future<Output = ()>,
-{
+    out: &mut (dyn Write + Send),
+    sleep: super::push::Sleep,
+) -> Result<()> {
     let run = numbered(forge, number).await?;
     let before = latest_attempt(&jobs(forge, &run).await?);
     let response = forge
@@ -449,13 +450,14 @@ pub(super) async fn rerun(dir: &Path, number: u64, watch: bool) -> Result<()> {
         number,
         watch,
         &mut std::io::stdout(),
-        tokio::time::sleep,
+        super::push::wait,
     )
     .await
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::forge::Forge as _;
     use super::*;
     use serde_json::{json, Value};
     use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
@@ -475,6 +477,10 @@ mod tests {
             "html_url": format!("https://forge.example.test/example/sample/actions/runs/{number}"),
             "created": "2026-01-05T10:00:00Z",
         })
+    }
+
+    fn run_twelve() -> Value {
+        run(90, 12, "cd.yml", "failure")
     }
 
     async fn get(server: &MockServer, route: &str, body: Value) {
@@ -679,6 +685,29 @@ mod tests {
         let forge = forge(&server);
         let unnumbered = write_failure(&forge, "https://forge.example.test/run", &mut out);
         assert!(unnumbered.await.is_err());
+
+        // `push` prints the same text, and a job with no failed step is passed over.
+        let run = |url: &str| super::super::forge::DeploymentRun {
+            url: url.into(),
+            commit: "abc".into(),
+            conclusion: Some("failure".into()),
+            jobs: Vec::new(),
+        };
+        let detail = forge.failure_detail(&run(url)).await;
+        assert_eq!(detail.as_deref(), Some(shown.as_str()));
+        assert!(forge.failure_detail(&run("run")).await.is_none());
+        server.reset().await;
+        let job =
+            json!({ "id": 7, "name": "documents", "status": "success", "attempt": 1, "steps": [] });
+        get(
+            &server,
+            "actions/runs",
+            json!({ "workflow_runs": [run_twelve()] }),
+        )
+        .await;
+        get(&server, "actions/runs/90/jobs", json!([job])).await;
+        get(&server, "actions/jobs/7", job).await;
+        assert_eq!(forge.failure_detail(&run(url)).await.as_deref(), Some(""));
         Ok(())
     }
 
@@ -708,7 +737,9 @@ mod tests {
         }
     }
 
-    async fn no_sleep(_: Duration) {}
+    fn no_sleep(_: Duration) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
 
     #[tokio::test]
     async fn a_watched_rerun_ends_with_the_new_attempts_outcome() -> Result<()> {
@@ -835,5 +866,160 @@ mod tests {
         ] {
             assert_eq!(age(created, now), expected);
         }
+    }
+
+    fn hour_passes(_: Duration) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async {
+            tokio::time::pause();
+            tokio::time::advance(CHECK_TIMEOUT).await;
+            tokio::time::resume();
+        })
+    }
+
+    /// A re-run that never ends stops at the bound and says how long it waited.
+    #[tokio::test]
+    async fn a_rerun_that_never_finishes_ends_at_the_bound() {
+        let server = MockServer::start().await;
+        rerun_ending(&server, "running").await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let mut out = Vec::new();
+        let error = rerun_with(&forge(&server), 12, true, &mut out, hour_passes)
+            .await
+            .unwrap_err()
+            .to_string();
+        let waited = format!("within {} seconds", CHECK_TIMEOUT.as_secs());
+        assert!(error.contains(&waited), "{error}");
+    }
+
+    /// A reader that closes after `room` writes, as `head` does.
+    struct ClosesAfter {
+        room: usize,
+    }
+
+    impl Write for ClosesAfter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.room == 0 {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.room -= 1;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Output that closes early ends the command wherever it was writing.
+    #[tokio::test]
+    async fn a_closed_reader_ends_each_listing() {
+        let server = MockServer::start().await;
+        failed_run(&server).await;
+        log_of(&server, &[("step", "3")], "one\ntwo\n").await;
+        get(
+            &server,
+            "actions/runs",
+            json!({ "workflow_runs": [run_twelve()] }),
+        )
+        .await;
+        let forge = forge(&server);
+        let choice = LogChoice {
+            log: true,
+            failed: true,
+            attempt: None,
+        };
+        let url = "https://forge.example.test/example/sample/actions/runs/12";
+        let mut finished = [false; 3];
+        for room in 0..40 {
+            let mut out = [(); 3].map(|()| ClosesAfter { room });
+            let [listed, shown, failure] = &mut out;
+            for (finished, result) in finished.iter_mut().zip([
+                write_list(&forge, &Filter::default(), false, listed).await,
+                write_run(&forge, 12, choice, shown).await,
+                write_failure(&forge, url, failure).await,
+            ]) {
+                match result {
+                    Ok(()) => *finished = true,
+                    Err(error) => {
+                        assert!(!*finished, "more room cannot fail: {error:#}");
+                        let error = error.downcast_ref::<std::io::Error>().unwrap();
+                        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+                    }
+                }
+            }
+        }
+        assert_eq!(finished, [true; 3]);
+    }
+
+    /// The verbs bind the checkout to its recorded origin, then read or re-run
+    /// with the person's Git credential for it.
+    #[tokio::test]
+    async fn the_verbs_read_the_checkouts_own_forge() -> Result<()> {
+        use crate::projects::{test_forge, test_login};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_verbs_read_the_checkouts_own_forge"
+        )) {
+            return Ok(());
+        }
+        let forge = test_forge::TestForge::start("firm/sample").await;
+        let id = uuid::Uuid::from_u128(1);
+        let (site, _login) = test_login::site(json!([{ "id": id, "code": "sample" }])).await;
+        test_forge::bind(&site, id, "sample", &forge.remote()).await;
+        let manifest = format!("project:\n  host: {}\n  name: sample\n", site.uri());
+        let dir = forge.checkout("sample", &[("navigator.yaml", &manifest)]);
+
+        Mock::given(path("/api/v1/repos/firm/sample/actions/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "workflow_runs": [] })))
+            .up_to_n_times(1)
+            .mount(&forge.server)
+            .await;
+        let error = show(&dir, 12, LogChoice::default()).await.unwrap_err();
+        assert!(
+            error.to_string().contains("no run with that number"),
+            "{error:#}"
+        );
+
+        let runs = json!({ "workflow_runs": [run_twelve()] });
+        forge.answer("/actions/runs", 200, runs).await;
+        let job =
+            json!({ "id": 7, "name": "documents", "status": "failure", "attempt": 1, "steps": [] });
+        forge
+            .answer("/actions/runs/90/jobs", 200, json!([job]))
+            .await;
+        forge.answer("/actions/jobs/7", 200, job).await;
+        let route = "/api/v1/repos/firm/sample/actions/runs/90/rerun";
+        test_login::answer(&forge.server, "POST", route, 204, json!({})).await;
+        list(&dir, &Filter::default(), true).await?;
+        show(&dir, 12, LogChoice::default()).await?;
+        rerun(&dir, 12, false).await?;
+        let requests = forge.server.received_requests().await.unwrap();
+        let asked = |verb: &str, path: &str| {
+            requests
+                .iter()
+                .any(|call| call.method.as_str() == verb && call.url.path() == path)
+        };
+        assert!(asked("POST", route));
+        assert!(asked("GET", "/api/v1/repos/firm/sample/actions/jobs/7"));
+
+        lifecycle::git_text(
+            &dir,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://else.example.test/a/b.git",
+            ],
+        )
+        .unwrap();
+        let error = list(&dir, &Filter::default(), true).await.unwrap_err();
+        assert!(
+            error.to_string().contains("recorded source URL"),
+            "{error:#}"
+        );
+        Ok(())
     }
 }

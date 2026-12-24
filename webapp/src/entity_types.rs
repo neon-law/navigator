@@ -112,49 +112,40 @@ fn parse_sort(raw: &str) -> Vec<(String, bool)> {
 /// sort header is a real anchor.
 #[component]
 pub fn LawyerEntityTypes() -> Element {
-    let resource = use_server_future(list_entity_types)?;
+    crate::workspace_page(
+        list_entity_types,
+        "lawyer-entity-types",
+        "Failed to load entity types.",
+        |view| {
+            let sort = SortState::parse(Some(&view.sort));
+            let columns = vec![Column::sortable("name", "Name")];
+            let is_empty = view.rows.is_empty();
 
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "lawyer-entity-types", p { "Failed to load entity types." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "lawyer-entity-types", p { "Loading…" } }
-            }
-        }
-    };
-
-    let sort = SortState::parse(Some(&view.sort));
-    let columns = vec![Column::sortable("name", "Name")];
-    let is_empty = view.rows.is_empty();
-
-    rsx! {
-        document::Title { "{view.firm_name} | Lawyer | Entity types" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
-        div { id: "lawyer-entity-types", tabindex: "-1", class: "nav-theme",
-            h1 { "Entity types" }
-            DataTable {
-                columns,
-                sort,
-                base_path: "/app/admin/entity-types".to_string(),
-                if is_empty {
-                    tr {
-                        td { class: "entity-types-empty", "No entity types yet." }
+            rsx! {
+                document::Title { "{view.firm_name} | Lawyer | Entity types" }
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                div { id: "lawyer-entity-types", tabindex: "-1", class: "nav-theme",
+                    h1 { "Entity types" }
+                    DataTable {
+                        columns,
+                        sort,
+                        base_path: "/app/admin/entity-types".to_string(),
+                        if is_empty {
+                            tr {
+                                td { class: "entity-types-empty", "No entity types yet." }
+                            }
+                        }
+                        for row in view.rows.iter() {
+                            tr { class: "entity-type-row",
+                                td { class: "entity-type-name", "{row.name}" }
+                            }
+                        }
                     }
                 }
-                for row in view.rows.iter() {
-                    tr { class: "entity-type-row",
-                        td { class: "entity-type-name", "{row.name}" }
-                    }
                 }
             }
-        }
-        }
-    }
+        },
+    )
 }

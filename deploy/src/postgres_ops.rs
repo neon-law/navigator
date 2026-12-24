@@ -381,6 +381,15 @@ mod tests {
                 command(PostgresCmd::Graph(GraphCmd::Parity)),
                 ExitCode::SUCCESS
             );
+            let pg = PostgresDb::from_env().await.unwrap();
+            sqlx::query("INSERT INTO person (name,email,role) VALUES ('Synthetic','graph-drift@example.test','client')")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(
+                command(PostgresCmd::Graph(GraphCmd::Parity)),
+                ExitCode::from(DRIFT)
+            );
             assert_eq!(
                 command(PostgresCmd::ActivateDbos {
                     environment: "staging".to_owned(),
@@ -423,5 +432,28 @@ mod tests {
             run(PostgresCmd::Graph(GraphCmd::Rebuild)),
             ExitCode::from(UNAVAILABLE)
         );
+    }
+
+    /// A database whose earlier workflow history was captured is activated
+    /// once; a second activation finds the recorded owner.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_captured_database_activates_dbos_ownership() {
+        store::test_support::with_captured_postgres(async {
+            let activate = || {
+                tokio::task::block_in_place(|| {
+                    run(PostgresCmd::ActivateDbos {
+                        environment: "synthetic".to_owned(),
+                        operator_writers_held: true,
+                        acknowledge_discard: true,
+                    })
+                })
+            };
+            assert_eq!(activate(), ExitCode::SUCCESS);
+            let pg = PostgresDb::from_env().await.unwrap();
+            store::durable_object_handover::verify_runtime_ownership(&pg)
+                .await
+                .unwrap();
+        })
+        .await;
     }
 }

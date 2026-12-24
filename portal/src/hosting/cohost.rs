@@ -106,27 +106,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_failure_never_polls_the_application() {
-        let served = Arc::new(AtomicBool::new(false));
-        let observed = served.clone();
-        let result = serve(
-            CancellationToken::new(),
-            std::future::pending(),
-            |_| async move {
-                observed.store(true, Ordering::SeqCst);
-                Ok(())
-            },
-            |_, _| async { anyhow::bail!("registration failed") },
-        )
-        .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("registration failed"));
-        assert!(!served.load(Ordering::SeqCst));
-    }
-
-    #[tokio::test]
     async fn application_failure_cancels_and_joins_the_worker() {
         let drained = Arc::new(AtomicBool::new(false));
         let observed = drained.clone();
@@ -185,53 +164,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_worker_that_returns_before_readiness_is_a_startup_failure() {
-        let early = serve(
-            CancellationToken::new(),
-            std::future::pending(),
-            |_| async { Ok(()) },
-            |_, _| async { Ok(()) },
-        )
-        .await;
-        assert!(early
-            .unwrap_err()
-            .to_string()
-            .contains("stopped before readiness"));
-    }
-
-    #[tokio::test]
-    async fn a_dropped_readiness_channel_cancels_and_joins_the_worker() {
-        let dropped = serve(
-            CancellationToken::new(),
-            std::future::pending(),
-            |_| async { Ok(()) },
-            |stop, ready| async move {
-                drop(ready);
-                stop.cancelled().await;
-                Ok(())
-            },
-        )
-        .await;
-        assert!(dropped.is_err());
-    }
-
-    #[tokio::test]
-    async fn a_signal_before_readiness_stops_only_the_worker() {
-        let result = serve(
-            CancellationToken::new(),
-            async {},
-            |_| async { anyhow::bail!("the application must not start") },
-            |stop, ready| async move {
-                let _held = ready;
-                stop.cancelled().await;
-                Ok(())
-            },
-        )
-        .await;
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
     async fn a_worker_that_stops_after_readiness_drains_the_application() {
         let stop = CancellationToken::new();
         let app_stop = stop.clone();
@@ -260,6 +192,7 @@ mod tests {
         Signal,
         SignalBeforeReadiness,
         WorkerBeforeReadiness,
+        WorkerRefusesToStart,
         ReadinessDropped,
         Worker,
         Application,
@@ -296,6 +229,7 @@ mod tests {
             move |stop, ready| async move {
                 match ends {
                     Ends::WorkerBeforeReadiness => return Ok(()),
+                    Ends::WorkerRefusesToStart => anyhow::bail!("registration failed"),
                     Ends::SignalBeforeReadiness => {
                         let _held = ready;
                         stop.cancelled().await;
@@ -327,19 +261,33 @@ mod tests {
     }
 
     /// Whichever host stops first, the other drains before the process
-    /// returns, and only a signal counts as a clean stop.
+    /// returns, and only a signal counts as a clean stop. An application whose
+    /// worker never became ready is never polled.
     #[tokio::test]
     async fn either_host_stopping_drains_the_other_and_only_a_signal_is_clean() {
-        for (ends, clean, app, worker) in [
-            (Ends::Signal, true, true, true),
-            (Ends::SignalBeforeReadiness, true, false, true),
-            (Ends::WorkerBeforeReadiness, false, false, false),
-            (Ends::ReadinessDropped, false, false, true),
-            (Ends::Worker, false, true, false),
-            (Ends::Application, false, false, true),
+        for (ends, error, app, worker) in [
+            (Ends::Signal, None, true, true),
+            (Ends::SignalBeforeReadiness, None, false, true),
+            (
+                Ends::WorkerBeforeReadiness,
+                Some("stopped before readiness"),
+                false,
+                false,
+            ),
+            (
+                Ends::WorkerRefusesToStart,
+                Some("registration failed"),
+                false,
+                false,
+            ),
+            (Ends::ReadinessDropped, Some("channel closed"), false, true),
+            (Ends::Worker, Some("workflow host stopped"), true, false),
+            (Ends::Application, Some("listener failed"), false, true),
         ] {
-            let (error, app_drained, worker_drained) = stopped_by(ends).await;
-            assert_eq!(error.is_none(), clean);
+            let (message, app_drained, worker_drained) = stopped_by(ends).await;
+            assert_eq!(message.is_some(), error.is_some());
+            let message = message.unwrap_or_default();
+            assert!(message.contains(error.unwrap_or_default()), "{message}");
             assert_eq!((app_drained, worker_drained), (app, worker));
         }
     }

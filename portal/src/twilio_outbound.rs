@@ -509,7 +509,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            let app = crate::router(state);
+            let app = crate::router(state.clone());
             let parent = callback_path(attempt.id, Phase::Parent);
             let dial = callback_path(attempt.id, Phase::Dial);
             let fields = [
@@ -585,6 +585,26 @@ mod tests {
                 to_bytes(accepted.into_body(), 128).await.unwrap(),
                 "<Response/>"
             );
+
+            // A pool that closes at any point leaves the receipt for Twilio to deliver again.
+            let closing = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                Box::pin(async {
+                    let answer = send_callback(&app, &dial, &fields, Some(&token)).await;
+                    answer.status() == StatusCode::SERVICE_UNAVAILABLE
+                })
+            })
+            .await;
+            assert_eq!(
+                closing.iter().position(|refused| !refused),
+                Some(closing.len() - 1)
+            );
+            // The deployment's public host verifies the signature when no canonical host is set.
+            let mut unhosted = state.clone();
+            unhosted.canonical_host = crate::CanonicalHost::new(None);
+            std::env::set_var("NAVIGATOR_PUBLIC_HOST", HOST);
+            let unhosted = crate::router(unhosted);
+            let repeated = send_callback(&unhosted, &dial, &fields, Some(&token)).await;
+            assert_eq!(repeated.status(), StatusCode::OK);
 
             let mut late = fields;
             late[5].1 = "busy";

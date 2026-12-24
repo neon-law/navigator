@@ -615,6 +615,9 @@ mod tests {
                 }] },
             })
         };
+        let mut withdrawn = job(DRILL_CRONJOB, "Complete", "2026-12-17T11:50:00Z");
+        withdrawn["status"]["conditions"][0]["status"] = "False".into();
+        let suspended = job(DRILL_CRONJOB, "Suspended", "2026-12-17T11:55:00Z");
         let failed = job(DRILL_CRONJOB, "Failed", "2026-12-17T10:00:00Z");
         let passed = job(DRILL_CRONJOB, "Complete", "2026-12-17T11:00:00Z");
         let unrelated = job("other", "Complete", "2026-12-17T11:30:00Z");
@@ -623,6 +626,10 @@ mod tests {
             |items| workloads(&json!({}), &json!({ "items": items }), now()).drill_failed;
 
         assert!(drill_failed(vec![failed.clone(), unrelated]));
+        assert!(
+            drill_failed(vec![failed.clone(), withdrawn, suspended]),
+            "only a finished retry clears the alert"
+        );
         assert!(!drill_failed(vec![passed.clone(), failed]));
         assert!(drill_failed(vec![passed, newer_failure]));
     }
@@ -633,9 +640,7 @@ mod tests {
             "postgres://example.invalid/navigator",
             "backup-monitor-test",
         ));
-        let monitor: Scheduled = dbos
-            .register_workflow(MONITOR, |_: DateTime<Utc>| std::future::pending())
-            .unwrap();
+        let monitor: Scheduled = crate::dbos_engine::schedule_loop_tests::stub(&dbos, MONITOR);
         let stop = CancellationToken::new();
         stop.cancel();
         tokio::time::timeout(Duration::from_secs(5), schedule(monitor, stop))
@@ -742,9 +747,7 @@ mod tests {
             "postgres://example.invalid/navigator",
             "backup-monitor-refused",
         ));
-        let monitor: Scheduled = dbos
-            .register_workflow(MONITOR, |_: DateTime<Utc>| std::future::pending())
-            .unwrap();
+        let monitor: Scheduled = crate::dbos_engine::schedule_loop_tests::stub(&dbos, MONITOR);
         let stop = CancellationToken::new();
         let task = tokio::spawn(schedule(monitor, stop.clone()));
         for _ in 0..200 {

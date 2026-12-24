@@ -571,20 +571,20 @@ pub async fn sync(host: Option<&str>, project: Option<&str>, dry_run: bool) -> E
                     "deadline sync refused: 422 Unprocessable Entity {body}"
                 ));
             }
-            Ok(response) => match deadline_response(response, "sync").await {
-                Err(error) if !dry_run && timed_out(&error) => {
-                    return verify_mirror(request(true), &code)
-                        .await
-                        .map(|()| ExitCode::SUCCESS);
+            sent => {
+                let answered = match sent {
+                    Ok(response) => deadline_response(response, "sync").await,
+                    Err(error) => Err(error).context("sync deadline"),
+                };
+                match answered {
+                    Err(error) if !dry_run && timed_out(&error) => {
+                        return verify_mirror(request(true), &code)
+                            .await
+                            .map(|()| ExitCode::SUCCESS);
+                    }
+                    answered => answered?,
                 }
-                result => result?,
-            },
-            Err(error) if !dry_run && error.is_timeout() => {
-                return verify_mirror(request(true), &code)
-                    .await
-                    .map(|()| ExitCode::SUCCESS);
             }
-            Err(error) => return Err(error).context("sync deadline"),
         };
         let results = report["results"]
             .as_array()
@@ -1513,6 +1513,25 @@ mod tests {
             .contains("`archive` is not complete, cancel, or keep"));
     }
 
+    /// Standard input that ends leaves every Deadline undecided. The fresh
+    /// process has no terminal to read.
+    #[test]
+    fn a_close_prompt_reads_standard_input() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_close_prompt_reads_standard_input"
+        )) {
+            return;
+        }
+        assert!(super::prompt_deadline_plan(&[]).unwrap().is_empty());
+        let id = Uuid::new_v4();
+        let open = super::open_deadlines_from(&[
+            serde_json::json!({"id": id, "status": "open", "title": "File the reply"}),
+        ]);
+        let error = super::prompt_deadline_plan(&open).unwrap_err().to_string();
+        assert_eq!(error, format!("deadline choice ended before {id}"));
+    }
+
     /// A front end that refuses a POST without `Content-Length`, the way the
     /// production load balancer does, must still let every transition through.
     #[tokio::test]
@@ -1791,9 +1810,18 @@ mod tests {
     #[tokio::test]
     async fn ics_refuses_a_deadline_list_that_is_not_an_array() {
         let (server, _login, door) = matter().await;
-        answer(&server, "GET", &door, 200, json!({"rows": []})).await;
         let host = server.uri();
-        assert_eq!(super::ics(Some(&host), Some(CODE)).await, ExitCode::FAILURE);
+        // A row with no id cannot be named in a calendar either.
+        for rows in [json!({"rows": []}), json!([{"title": "Reply"}])] {
+            let _rows = Mock::given(method("GET"))
+                .and(path(door.as_str()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(rows))
+                .mount_as_scoped(&server)
+                .await;
+            assert_eq!(super::ics(Some(&host), Some(CODE)).await, ExitCode::FAILURE);
+        }
+        let error = export_row(&host, CODE, &json!({}), None).unwrap_err();
+        assert_eq!(error.to_string(), "a deadline row has no id");
     }
 
     #[tokio::test]
@@ -1904,33 +1932,43 @@ mod tests {
         let server = MockServer::start().await;
         let project = Uuid::now_v7();
         let url = format!("{}/app/api/projects/{project}/deadlines", server.uri());
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": ""})))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(409))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-            .expect(2)
-            .mount(&server)
-            .await;
-        let error = super::create_confirmed(
-            &reqwest::Client::new(),
-            &url,
-            "token",
-            project,
-            &json!({"replay_key": "retry", "title": "Synthetic deadline"}),
-            "retry",
-            std::time::Duration::from_secs(5),
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("unconfirmed"));
+        for (first, retried) in [
+            (
+                ResponseTemplate::new(200).set_body_json(json!({"id": ""})),
+                409,
+            ),
+            (ResponseTemplate::new(200).set_body_string("saved"), 200),
+        ] {
+            server.reset().await;
+            Mock::given(method("POST"))
+                .respond_with(first)
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(retried))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .expect(2)
+                .mount(&server)
+                .await;
+            let error = super::create_confirmed(
+                &reqwest::Client::new(),
+                &url,
+                "token",
+                project,
+                &json!({"replay_key": "retry", "title": "Synthetic deadline"}),
+                "retry",
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("unconfirmed"));
+            server.verify().await;
+        }
     }
 
     #[tokio::test]
@@ -2018,6 +2056,53 @@ mod tests {
         assert!(exported.contains("LOCATION:Courtroom 4\r\n"), "{exported}");
     }
 
+    /// A deposition without its duration and location is refused; one that is
+    /// not confirmed prints its proposal. Neither reaches the site.
+    #[tokio::test]
+    async fn an_unconfirmed_deposition_never_reaches_the_site() {
+        let (server, _login, _door) = matter().await;
+        let host = server.uri();
+        let deposition = |hearing| {
+            super::create(
+                Some(&host),
+                Some(CODE),
+                Some("Deposition of the records custodian".into()),
+                None,
+                None,
+                Some("2026-11-02T09:00:00-08:00".into()),
+                None,
+                hearing,
+                super::DepositionOptions {
+                    role: Some(model::project_deadlines::DeponentRole::NonParty),
+                    taken_by: Some(model::project_deadlines::TakenBy::Firm),
+                    ..super::DepositionOptions::default()
+                },
+                None,
+                super::FilingOpts::default(),
+                "contract".into(),
+                None,
+                None,
+                None,
+                None,
+                "firm".into(),
+                Some("deposition".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let sent = server.received_requests().await.unwrap().len();
+        assert_eq!(deposition(None).await, ExitCode::FAILURE);
+        let hearing = serde_json::from_value(json!({
+            "duration_minutes": 60, "location": "Conference room", "timezone": "America/Los_Angeles",
+        }));
+        assert_eq!(deposition(Some(hearing.unwrap())).await, ExitCode::SUCCESS);
+        assert_eq!(server.received_requests().await.unwrap().len(), sent);
+    }
+
     #[tokio::test]
     async fn update_patches_named_fields_and_an_empty_category_clears_it() {
         let (server, _login, door) = matter().await;
@@ -2045,7 +2130,7 @@ mod tests {
             .mount(&server)
             .await;
         let host = server.uri();
-        let update = |category: &str| {
+        let update = |category: &str, reminders: &str| {
             super::update(
                 Some(&host),
                 Some(CODE),
@@ -2068,13 +2153,14 @@ mod tests {
                 Some(category.into()),
                 Some(5),
                 Some(2),
-                Some("default".into()),
+                Some(reminders.into()),
                 None,
                 None,
             )
         };
-        assert_eq!(update("").await, ExitCode::SUCCESS);
-        assert_eq!(update("nonsense").await, ExitCode::FAILURE);
+        assert_eq!(update("", "default").await, ExitCode::SUCCESS);
+        assert_eq!(update("nonsense", "default").await, ExitCode::FAILURE);
+        assert_eq!(update("", "sometimes").await, ExitCode::FAILURE);
     }
 
     #[test]
@@ -2361,6 +2447,41 @@ mod tests {
             super::sync(Some(&host), Some(CODE), false).await,
             ExitCode::FAILURE
         );
+    }
+
+    /// A sync the site takes longer than the timeout to answer is checked by a
+    /// fresh preview, not reported as a refusal.
+    #[tokio::test]
+    async fn a_sync_that_times_out_is_verified_by_a_fresh_preview() {
+        let (server, _login, _door) = matter().await;
+        let host = server.uri();
+        let synced = json!({"results": [
+            {"project_code": CODE, "outcome": "mirrored", "calendar_recorded": true, "pending_changes": 0}
+        ]});
+        let slow = ResponseTemplate::new(200).set_delay(std::time::Duration::from_mins(10));
+        mirror(&server, slow, synced).await;
+        let expire = async {
+            let sent = || async {
+                let requests = server.received_requests().await.unwrap();
+                requests.iter().any(|call| call.method.as_str() == "POST")
+            };
+            while !sent().await {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_mins(1)).await;
+            tokio::time::resume();
+        };
+        let (outcome, ()) = tokio::join!(super::sync(Some(&host), Some(CODE), false), expire);
+        assert_eq!(outcome, ExitCode::SUCCESS);
+
+        // A refusal that is not JSON, or names no owner gap, is a failed sync.
+        for body in ["not JSON", "{\"error\":\"calendar_owner_missing\"}"] {
+            let refusal = ResponseTemplate::new(422).set_body_string(body);
+            mirror(&server, refusal, json!({})).await;
+            let outcome = super::sync(Some(&host), Some(CODE), false).await;
+            assert_eq!(outcome, ExitCode::FAILURE);
+        }
     }
 
     #[tokio::test]
@@ -3065,6 +3186,9 @@ mod tests {
         let request = reqwest::Client::new().get("http://127.0.0.1:1");
         let error = super::call(request, "list").await.unwrap_err();
         assert_eq!(error.to_string(), "list deadline");
+        let mut unnamed = serde_json::json!("no row");
+        annotate_row(&mut unnamed);
+        assert_eq!(unnamed, "no row");
         let choices = [
             super::DeadlineChoice::Complete,
             super::DeadlineChoice::Cancel,

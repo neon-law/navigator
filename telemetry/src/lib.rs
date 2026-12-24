@@ -1913,6 +1913,8 @@ mod tests {
         );
         provider.shutdown().expect("metric provider shuts down");
     }
+
+    /// Captured log bytes, shared between a subscriber and its test.
     #[derive(Clone, Default)]
     struct Buf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -1926,20 +1928,29 @@ mod tests {
         }
     }
 
+    impl Buf {
+        fn writer(&self) -> impl Fn() -> Self + 'static {
+            let sink = self.clone();
+            move || sink.clone()
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().expect("buf").clone()).expect("capture is UTF-8")
+        }
+    }
+
     fn logged_line(release: Option<&str>) -> serde_json::Value {
         let buf = Buf::default();
-        let sink = buf.clone();
         let subscriber = tracing_subscriber::fmt()
             .json()
             .event_format(crate::ReleaseJson::new(release.map(str::to_string)))
-            .with_writer(move || sink.clone())
+            .with_writer(buf.writer())
             .finish();
         tracing::subscriber::with_default(subscriber, || {
             let _span = tracing::info_span!("work", service = "EmailSummary").entered();
             tracing::info!(outcome = "ok", "step done");
         });
-        let bytes = buf.0.lock().expect("buf").clone();
-        serde_json::from_slice(&bytes).expect("one JSON line")
+        serde_json::from_str(&buf.text()).expect("one JSON line")
     }
 
     #[test]
@@ -1965,12 +1976,11 @@ mod tests {
     #[test]
     fn funnel_events_have_the_declared_fields_and_no_content_fields() {
         let output = Buf::default();
-        let sink = output.clone();
         let subscriber = tracing_subscriber::fmt()
             .json()
             .without_time()
             .with_ansi(false)
-            .with_writer(move || sink.clone())
+            .with_writer(output.writer())
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
@@ -2002,8 +2012,7 @@ mod tests {
             });
         });
 
-        let rendered =
-            String::from_utf8(output.0.lock().expect("buf").clone()).expect("capture is UTF-8");
+        let rendered = output.text();
         let lines: Vec<serde_json::Value> = rendered
             .lines()
             .map(|line| serde_json::from_str(line).expect("funnel event is JSON"))
@@ -2155,12 +2164,11 @@ mod tests {
     #[test]
     fn auth_events_have_the_declared_fields_and_no_identity_fields() {
         let output = Buf::default();
-        let sink = output.clone();
         let subscriber = tracing_subscriber::fmt()
             .json()
             .without_time()
             .with_ansi(false)
-            .with_writer(move || sink.clone())
+            .with_writer(output.writer())
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
@@ -2194,8 +2202,7 @@ mod tests {
             });
         });
 
-        let rendered =
-            String::from_utf8(output.0.lock().expect("buf").clone()).expect("capture is UTF-8");
+        let rendered = output.text();
         let lines: Vec<serde_json::Value> = rendered
             .lines()
             .map(|line| serde_json::from_str(line).expect("auth event is JSON"))
@@ -2723,40 +2730,10 @@ mod tests {
 
     #[test]
     fn direct_export_subscriber_rejects_unsafe_values_but_keeps_safe_fields() {
-        use std::sync::{Arc, Mutex};
-        use tracing_subscriber::fmt::MakeWriter;
         use tracing_subscriber::layer::SubscriberExt;
 
-        #[derive(Clone, Default)]
-        struct Buffer(Arc<Mutex<String>>);
-
-        impl<'a> MakeWriter<'a> for Buffer {
-            type Writer = BufferWriter;
-
-            fn make_writer(&'a self) -> Self::Writer {
-                BufferWriter(self.0.clone())
-            }
-        }
-
-        struct BufferWriter(Arc<Mutex<String>>);
-
-        impl std::io::Write for BufferWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                let text = String::from_utf8_lossy(bytes);
-                self.0
-                    .lock()
-                    .expect("test buffer is not poisoned")
-                    .push_str(&text);
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let stdout = Arc::new(Mutex::new(String::new()));
-        let openobserve = Arc::new(Mutex::new(String::new()));
+        let stdout = Buf::default();
+        let openobserve = Buf::default();
         // `without_time` keeps the wall clock out of the rendered lines: the
         // formatter's default timestamp carries sub-second digits, and the
         // `212` assertion below would otherwise trip whenever those digits
@@ -2764,12 +2741,12 @@ mod tests {
         let stdout_layer = tracing_subscriber::fmt::layer()
             .json()
             .without_time()
-            .with_writer(Buffer(stdout.clone()))
+            .with_writer(stdout.writer())
             .with_target(false);
         let openobserve_layer = tracing_subscriber::fmt::layer()
             .json()
             .without_time()
-            .with_writer(Buffer(openobserve.clone()))
+            .with_writer(openobserve.writer())
             .with_target(false);
         let subscriber = SanitizingSubscriber::new(
             tracing_subscriber::registry()
@@ -2779,17 +2756,58 @@ mod tests {
 
         tracing::subscriber::with_default(subscriber, emit_synthetic_records);
 
-        for rendered in [
-            stdout
-                .lock()
-                .expect("stdout test buffer is not poisoned")
-                .clone(),
-            openobserve
-                .lock()
-                .expect("OpenObserve test buffer is not poisoned")
-                .clone(),
-        ] {
+        for rendered in [stdout.text(), openobserve.text()] {
             assert_safe_output(&rendered);
         }
+    }
+
+    /// `init` reads the process environment and installs process-wide state, so
+    /// the exporting boot runs in a child process of this test binary.
+    #[test]
+    fn init_with_a_collector_exports_all_three_signals_and_stamps_the_release() {
+        const CHILD: &str = "NAVIGATOR_TELEMETRY_TEST_CHILD";
+        const NAME: &str = "a line from the exporting process";
+        if std::env::var_os(CHILD).is_some() {
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let _entered = runtime.enter();
+            let guard = super::init("navigator-default");
+            assert!(guard.tracer.is_some() && guard.meter.is_some() && guard.logger.is_some());
+            tracing::info!("{NAME}");
+            // Nothing listens on the collector's port, so skip the final flush.
+            std::mem::forget(guard);
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "init_with_a_collector_exports_all_three_signals_and_stamps_the_release",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9")
+            .env("OTEL_SERVICE_NAME", "navigator-synthetic")
+            .env("NAVIGATOR_RELEASE_TAG", "26.10.1")
+            .env_remove("NAVIGATOR_OPENOBSERVE_USERNAME")
+            .env_remove("NAVIGATOR_OPENOBSERVE_PASSWORD")
+            .env_remove("NAVIGATOR_OPENOBSERVE_ORGANIZATION")
+            .env_remove("NAVIGATOR_OPENOBSERVE_STREAM")
+            .env_remove("RUST_LOG")
+            .output()
+            .expect("child process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let lines: Vec<serde_json::Value> = stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str(line.get(line.find('{')?..)?).ok())
+            .collect();
+        let started = lines
+            .iter()
+            .find(|line| line["fields"]["service"] == "navigator-synthetic")
+            .expect("the boot line names the service");
+        assert_eq!(started["release"], "26.10.1");
+        assert!(lines.iter().any(|line| line["fields"]["message"] == NAME));
     }
 }

@@ -254,6 +254,11 @@ async fn a_prepared_claim_files_its_packet_and_is_filed_by_its_sent_message() {
         ]);
         let claim = work["id"].as_str().unwrap().to_owned();
         site.json(&["billing", "prepare", "--claim", &claim, "--on", &served]);
+        // A prepared claim no longer takes an interim authorization.
+        site.navigator(&["billing", "prepare", "--claim", &claim, "--on", &served])
+            .args(["--interim-authorization", "synthetic-interim"])
+            .assert()
+            .failure();
 
         // Existing claims keep the rule recorded with their work when a more
         // recent configuration also applies on the service date.

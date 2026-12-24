@@ -371,4 +371,50 @@ mod tests {
         };
         assert_eq!(content.result(Fit::Remaining(3)).title, "3 to go");
     }
+
+    #[test]
+    fn answering_the_check_announces_each_result() {
+        fn app() -> Element {
+            let result = |title: &str| FitResult {
+                title: title.into(),
+                body: String::new(),
+            };
+            rsx! {
+                FitCheck {
+                    fit: FitCheckContent {
+                        questions: questions(),
+                        good: result("A good fit"),
+                        possible: result("A possible fit"),
+                        unlikely: result("An unlikely fit"),
+                        ..Default::default()
+                    },
+                    booking_href: "https://booking.example/call",
+                    booking_label: "Book a call",
+                }
+            }
+        }
+        let mut page = crate::test_events::Mounted::new(VirtualDom::new(app));
+        // The options of each question are listed in order: 3, 3, 3, 2.
+        let mut answer = |choices: &[usize]| {
+            for choice in choices {
+                page.form("change", *choice, "on");
+            }
+            page.html()
+        };
+        let good = answer(&[0, 3, 6, 9]);
+        let possible = answer(&[1]);
+        let unlikely = answer(&[2]);
+        let titles = [&good, &possible, &unlikely].map(|html| {
+            ["A good fit", "A possible fit", "An unlikely fit"].map(|title| html.contains(title))
+        });
+        assert_eq!(
+            titles,
+            [
+                [true, false, false],
+                [false, true, false],
+                [false, false, true]
+            ],
+            "{good}"
+        );
+    }
 }

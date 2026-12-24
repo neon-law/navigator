@@ -2309,4 +2309,20 @@ mod tests {
             })
         ));
     }
+
+    #[tokio::test]
+    async fn a_refused_locked_archive_grant_is_named() {
+        let _tools = crate::test_env::cloud_tools_refusing(super::LOCKED_ARCHIVE_ROLES[1]);
+        let client = GcpClient::new(Arc::new(StaticToken("t".into())));
+        let error = super::ensure_locked_archive_writer(
+            &client,
+            "example-project",
+            "example-writer",
+            "example-archives",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("bind locked archive writer role"), "{error}");
+    }
 }

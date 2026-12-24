@@ -11,12 +11,13 @@
 //! read-only live document preflight runs before any branch, staging, or
 //! review request change.
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
+use futures::future::BoxFuture;
+use tokio::time::Instant;
 
 use super::forge::{ArmOutcome, CheckVerdict, DeploymentRun, Forge, ReviewRef, ReviewRequest};
 use super::forge_forgejo::ForgejoForge;
@@ -39,6 +40,13 @@ pub struct LaneReport {
     pub unverified: Vec<String>,
 }
 
+/// How the lane waits between reads of the forge.
+pub(super) type Sleep = fn(Duration) -> BoxFuture<'static, ()>;
+
+pub(super) fn wait(time: Duration) -> BoxFuture<'static, ()> {
+    Box::pin(tokio::time::sleep(time))
+}
+
 /// Build the real backend and run the lane. The dispatch half is the only
 /// untested seam here: it resolves live credentials, which no test can hold.
 pub async fn dispatch(
@@ -59,7 +67,7 @@ pub async fn dispatch(
         body,
         dry_run,
         forge.as_ref(),
-        tokio::time::sleep,
+        wait,
     )
     .await?;
     Ok(())
@@ -116,17 +124,7 @@ pub async fn dispatch_with_documents(
         super::gate::live_status(&root, false).await == std::process::ExitCode::SUCCESS,
         "live Project check needs attention"
     );
-    let report = run(
-        &root,
-        base,
-        branch,
-        title,
-        Some(&body),
-        false,
-        &forge,
-        tokio::time::sleep,
-    )
-    .await?;
+    let report = run(&root, base, branch, title, Some(&body), false, &forge, wait).await?;
     if pointers.is_empty() {
         return Ok(());
     }
@@ -443,7 +441,7 @@ async fn run_jj(
         review.head_sha == head,
         "the review head differs from the selected Jujutsu commit; retry after inspecting the branch"
     );
-    let report = land_review(forge, review, tokio::time::sleep).await?;
+    let report = land_review(forge, review, wait).await?;
     if dir.join(".jj").is_dir() {
         rest_on_merged_main(dir, &report.merge_commit)?;
     }
@@ -564,12 +562,12 @@ pub(super) fn ignored_pointer_paths(
 }
 
 /// The landing lane. The `sleep` injection is what keeps the watch loop
-/// testable: production passes `tokio::time::sleep`, tests pass an instant
+/// testable: production passes [`wait`], tests pass an instant
 /// no-op and drive the loop with a mocked forge. The parameters mirror the
 /// verb's CLI surface plus the two test injections (the forge and the
 /// sleep), so the count is intentional.
 #[allow(clippy::too_many_arguments)]
-async fn run<S, Fut>(
+async fn run(
     dir: &Path,
     base: &str,
     branch: Option<&str>,
@@ -577,12 +575,8 @@ async fn run<S, Fut>(
     body: Option<&str>,
     dry_run: bool,
     forge: &dyn Forge,
-    sleep: S,
-) -> Result<LaneReport>
-where
-    S: Fn(Duration) -> Fut,
-    Fut: Future<Output = ()>,
-{
+    sleep: Sleep,
+) -> Result<LaneReport> {
     run_forge_preflight(forge).await?;
     check_signing(dir)?;
     println!("  commit signing is on");
@@ -678,11 +672,7 @@ async fn run_forge_preflight(forge: &dyn Forge) -> Result<()> {
     Ok(())
 }
 
-async fn land_review<S, Fut>(forge: &dyn Forge, review: ReviewRef, sleep: S) -> Result<LaneReport>
-where
-    S: Fn(Duration) -> Fut,
-    Fut: Future<Output = ()>,
-{
+async fn land_review(forge: &dyn Forge, review: ReviewRef, sleep: Sleep) -> Result<LaneReport> {
     println!("review request: {} ({})", review.url, review.head_sha);
 
     // Merge-when-green, armed and read back (LAW-220 step 3), then the
@@ -694,7 +684,7 @@ where
             merge_commit
         }
         ArmOutcome::Armed | ArmOutcome::AlreadyArmed | ArmOutcome::Scheduled => {
-            watch_check(forge, &review, &sleep).await?
+            watch_check(forge, &review, sleep).await?
         }
     };
 
@@ -720,17 +710,13 @@ fn push_topic(dir: &Path, target: &str) -> Result<()> {
     Ok(())
 }
 
-async fn finish_delivery<S, Fut>(
+async fn finish_delivery(
     forge: &dyn Forge,
     review: &ReviewRef,
     merge_commit: String,
     deadline: Instant,
-    sleep: S,
-) -> Result<LaneReport>
-where
-    S: Fn(Duration) -> Fut,
-    Fut: Future<Output = ()>,
-{
+    sleep: Sleep,
+) -> Result<LaneReport> {
     let mut unverified = Vec::new();
     let ci = match forge.verification(review).await {
         Ok(Some(run)) if run.commit == review.head_sha => Some(run),
@@ -799,16 +785,12 @@ where
 
 /// Return a terminal deployment, or retain the last observed run at the deadline.
 /// A pending conclusion remains unverified and cannot count as successful delivery.
-pub(super) async fn watch_deployment<S, Fut>(
+pub(super) async fn watch_deployment(
     forge: &dyn Forge,
     merge_commit: &str,
     deadline: Instant,
-    sleep: S,
-) -> Result<DeploymentRun>
-where
-    S: Fn(Duration) -> Fut,
-    Fut: Future<Output = ()>,
-{
+    sleep: Sleep,
+) -> Result<DeploymentRun> {
     let mut observed = None;
     loop {
         if let Some(run) = forge.deployment(merge_commit).await? {
@@ -913,11 +895,7 @@ fn slug_word(word: &str) -> String {
 /// separately — failed check, held review, branch behind — then capture the
 /// merge commit (step 5). Green without a merge yet is the ordinary path:
 /// the arm takes a moment to squash.
-pub async fn watch_check<S, Fut>(forge: &dyn Forge, review: &ReviewRef, sleep: S) -> Result<String>
-where
-    S: Fn(Duration) -> Fut,
-    Fut: Future<Output = ()>,
-{
+pub async fn watch_check(forge: &dyn Forge, review: &ReviewRef, sleep: Sleep) -> Result<String> {
     let deadline = Instant::now() + CHECK_TIMEOUT;
     loop {
         let verdict = forge.check_verdict(review).await?;
@@ -990,16 +968,12 @@ fn check_stall(verdict: &CheckVerdict) -> Option<String> {
 /// arm reports the merge on a later poll than the green one, and a re-run can
 /// flip the check back to a stall. A merged-but-unreported window is a cache,
 /// not a verdict.
-async fn merge_commit_within<S, Fut>(
+async fn merge_commit_within(
     forge: &dyn Forge,
     review: &ReviewRef,
     deadline: Instant,
-    sleep: S,
-) -> Result<String>
-where
-    S: Fn(Duration) -> Fut,
-    Fut: Future<Output = ()>,
-{
+    sleep: Sleep,
+) -> Result<String> {
     loop {
         let verdict = forge.check_verdict(review).await?;
         if let Some(sha) = forge.merge_commit(review).await? {
@@ -1035,8 +1009,7 @@ where
 pub fn render_report(report: &LaneReport) -> String {
     format!(
         "Merged. Portal publishing is retired; publish is a no-op.\n{}",
-        serde_json::to_string_pretty(report)
-            .unwrap_or_else(|error| format!("report encoding failed: {error}"))
+        serde_json::to_string_pretty(report).expect("invariant: a report serializes")
     )
 }
 
@@ -1053,7 +1026,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::Mutex;
-    use std::time::Instant;
+    use tokio::time::Instant;
 
     #[test]
     fn selected_pointer_verification_reads_the_merge_instead_of_the_current_checkout() {
@@ -1252,6 +1225,8 @@ mod tests {
         remote_ok: bool,
         /// `success`, `failed`, `absent`, `broken`, or `no-jobs`.
         verification: &'static str,
+        /// How many merged-review lookups answer that nothing merged yet.
+        merged_after_lookups: Mutex<Option<usize>>,
         /// The runs whose failure the lane asked the forge to explain.
         explained: Mutex<Vec<String>>,
     }
@@ -1276,6 +1251,7 @@ mod tests {
                 identity_ok: true,
                 remote_ok: true,
                 verification: "success",
+                merged_after_lookups: Mutex::default(),
                 explained: Mutex::default(),
             }
         }
@@ -1323,6 +1299,11 @@ mod tests {
                 assert_eq!(sha, self.review.head_sha);
                 return Ok(Some(self.review.clone()));
             }
+            let mut lookups = self.merged_after_lookups.lock().unwrap();
+            if *lookups == Some(0) {
+                return Ok(Some(self.review.clone()));
+            }
+            *lookups = lookups.map(|left| left - 1);
             Ok(None)
         }
 
@@ -1388,11 +1369,13 @@ mod tests {
 
         async fn failure_detail(&self, run: &super::DeploymentRun) -> Option<String> {
             self.explained.lock().unwrap().push(run.url.clone());
-            None
+            Some("ci failed at step \"gate\"\n".into())
         }
     }
 
-    async fn instant_sleep(_: std::time::Duration) {}
+    fn instant_sleep(_: std::time::Duration) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
 
     #[tokio::test]
     async fn jj_retry_after_merge_tracks_the_merge_deployment_without_opening_a_review() {
@@ -1649,6 +1632,54 @@ mod tests {
             .unwrap();
         assert_eq!(sha, "merge111");
         assert_eq!(*forge.polls.lock().unwrap(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_watch_gives_up_on_a_check_with_no_verdict() {
+        let started = Instant::now();
+        let forge = MockForge::stuck(CheckVerdict::Pending);
+        let error = watch_check(&forge, &forge.review, super::wait)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("did not reach a verdict within"),
+            "{error:#}"
+        );
+        assert!(started.elapsed() >= super::CHECK_TIMEOUT);
+        assert!(*forge.polls.lock().unwrap() > 1);
+    }
+
+    /// A review that merges while the retry publishes its branch is followed,
+    /// not opened a second time.
+    #[tokio::test]
+    async fn a_review_merged_during_the_push_is_not_opened_again() {
+        let checkout = TempCheckout::new().with_signing();
+        let dir = checkout.path();
+        let branch = "push/the-change";
+        git_sh(Some(dir), &["checkout", "-b", branch]);
+        let mut forge = MockForge::green_after(1);
+        forge.review.head_sha = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
+        forge.merged_after_lookups = Mutex::new(Some(1));
+        let push = || {
+            super::run(
+                dir,
+                "main",
+                Some(branch),
+                "the change",
+                None,
+                false,
+                &forge,
+                instant_sleep,
+            )
+        };
+        let report = push().await.unwrap();
+        assert_eq!(report.merge_commit, "merge111");
+        assert!(forge.opened.lock().unwrap().is_empty());
+
+        git_sh(Some(dir), &["checkout", "--quiet", "main"]);
+        let _broken = crate::projects::test_git::break_command(&["rev-parse", "--verify"]);
+        let error = push().await.unwrap_err();
+        assert!(error.to_string().starts_with("run git"), "{error:#}");
     }
 
     #[tokio::test]
@@ -2274,11 +2305,30 @@ mod tests {
         let selected = serde_json::from_value(change).unwrap();
         let report = super::run_jj(dir, selected, &forge, false).await.unwrap();
         assert_eq!(report.merge_commit, head);
-        let opened = forge.opened.lock().unwrap();
-        assert_eq!(opened.len(), 1);
-        assert_eq!(opened[0].head_branch, "push/new-change");
-        assert_eq!(opened[0].title, "File the letter");
-        assert_eq!(super::git_text(dir, &["rev-parse", "HEAD"]).unwrap(), head);
+        {
+            let opened = forge.opened.lock().unwrap();
+            assert_eq!(opened.len(), 1);
+            assert_eq!(opened[0].head_branch, "push/new-change");
+            assert_eq!(opened[0].title, "File the letter");
+            assert_eq!(super::git_text(dir, &["rev-parse", "HEAD"]).unwrap(), head);
+        }
+
+        // The review merges between the lookup and the push.
+        let selected = serde_json::from_str(&std::fs::read_to_string(dir.join(".jj/log")).unwrap());
+        *forge.merged_after_lookups.lock().unwrap() = Some(1);
+        super::run_jj(dir, selected.unwrap(), &forge, false)
+            .await
+            .unwrap();
+        assert_eq!(forge.opened.lock().unwrap().len(), 1);
+
+        // A revset Jujutsu cannot read stops the push.
+        *forge.merged_after_lookups.lock().unwrap() = None;
+        let selected = serde_json::from_str(&std::fs::read_to_string(dir.join(".jj/log")).unwrap());
+        std::fs::write(dir.join(".jj/log"), "not JSON\n").unwrap();
+        super::run_jj(dir, selected.unwrap(), &forge, false)
+            .await
+            .unwrap_err();
+        assert_eq!(forge.opened.lock().unwrap().len(), 1);
     }
 
     /// A selected change that is already on main, or that carries an unsigned
@@ -2732,6 +2782,11 @@ mod tests {
         }
         let lane = filing_lane().await;
         let root = &lane.root;
+        {
+            let _broken = crate::projects::test_git::break_command(&["status", "--porcelain=v1"]);
+            let error = super::commit_document_edit(root, "Edit").unwrap_err();
+            assert!(error.to_string().starts_with("run git"), "{error:#}");
+        }
         super::prepare_document_edit(root).await.unwrap();
         super::land_document_edit(root, "Nothing").await.unwrap();
         assert!(lane.forge.titles().is_empty());
@@ -2759,6 +2814,19 @@ mod tests {
         std::fs::write(root.join(".jj/diff"), "M notes.md\n").unwrap();
         let error = super::prepare_document_edit(root).await.unwrap_err();
         assert!(error.to_string().contains("working-copy change"));
+
+        // A committed Pointer edit that cannot be delivered names its branch.
+        std::fs::remove_dir_all(root.join(".jj")).unwrap();
+        std::fs::create_dir(root.join("blobs")).unwrap();
+        std::fs::write(root.join("blobs/letter.txt.yaml"), "kind: memo\n").unwrap();
+        lane.forge.state.lock().unwrap().check = "failure";
+        let error = super::land_document_edit(root, "Edit").await.unwrap_err();
+        let branch = super::git_text(root, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+        assert!(branch.starts_with("push/document-"), "{branch}");
+        assert!(
+            format!("{error:#}").contains(&format!("--branch {branch}")),
+            "{error:#}"
+        );
     }
 
     /// The preflight names a Pointer an ignore rule hides, skips every other
@@ -2789,6 +2857,57 @@ mod tests {
             warnings: Vec::new(),
         };
         assert!(super::report_document_preflight(dir.path(), &outcome).is_err());
+    }
+
+    /// A checkout pinned to a newer Navigator, or whose Git stops answering,
+    /// opens no review.
+    #[tokio::test]
+    async fn a_newer_pin_or_a_failing_git_stops_the_delivery() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_newer_pin_or_a_failing_git_stops_the_delivery"
+        )) {
+            return;
+        }
+        let lane = filing_lane_on(Some("firm.example.test")).await;
+        let root = &lane.root;
+        let documents = [PathBuf::from("documents/letter.txt")];
+        let named =
+            || super::dispatch_with_documents(root, "main", None, "File", None, false, &documents);
+        std::fs::create_dir(root.join(".jj")).unwrap();
+        std::fs::write(root.join(".jj/.gitignore"), "/*\n").unwrap();
+        let _jj = super::super::test_login::jj_stand_in();
+        let change = serde_json::json!({
+            "commit_id": lane.forge.main(), "change_id": "main", "description": "Base",
+            "signed": true, "conflict": false, "divergent": false,
+        });
+        std::fs::write(root.join(".jj/log"), format!("{change}\n")).unwrap();
+        let break_command = crate::projects::test_git::break_command;
+        {
+            let _broken = break_command(&["diff", "--no-ext-diff"]);
+            let error = named().await.unwrap_err();
+            assert!(error.to_string().starts_with("run git"), "{error:#}");
+        }
+        {
+            let _broken = break_command(&["diff", "--name-only"]);
+            let error = super::dispatch_jj(root, "@", &documents, false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().starts_with("run git"), "{error:#}");
+        }
+
+        let manifest = std::fs::read_to_string(root.join("navigator.yaml")).unwrap();
+        let pinned = manifest.replace(env!("CARGO_PKG_VERSION"), "99.1.1");
+        std::fs::write(root.join("navigator.yaml"), pinned).unwrap();
+        let expected = check_version_pin(Some("99.1.1"), env!("CARGO_PKG_VERSION"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(named().await.unwrap_err().to_string(), expected);
+        let error = super::dispatch_jj(root, "@", &documents, false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(lane.forge.titles().is_empty());
     }
 
     /// A named document is filed, carried by the review with the refreshed
@@ -2927,6 +3046,16 @@ esac
             .await
             .unwrap_err();
         assert!(error.to_string().contains("read documents/letter.txt"));
+
+        // The site records the lane's own filing whatever bytes it receives.
+        std::fs::write(lane.root.join("documents/letter.txt"), "a later draft").unwrap();
+        let error = super::prepare_selected_pointers(&lane.root, &documents)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("pointer sha256 mismatch"),
+            "{error:#}"
+        );
         assert!(super::verify_review_pointers(&lane.root, &"0".repeat(40), &[]).is_err());
         assert!(lane.forge.titles().is_empty());
     }

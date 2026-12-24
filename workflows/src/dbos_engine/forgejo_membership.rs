@@ -96,13 +96,20 @@ pub(super) fn register(
     dbos: &DBOS,
     source: Arc<dyn Source>,
 ) -> dbos::Result<super::ScheduleStarter> {
-    let workflow = register_workflow(dbos, source)?;
-    Ok(Box::new(move |stop| {
+    Ok(starter(register_workflow(dbos, source)?, Utc::now))
+}
+
+/// Sync every Firm once a night at 09:00 UTC.
+fn starter(
+    workflow: Workflow,
+    clock: impl Fn() -> chrono::DateTime<Utc> + Send + 'static,
+) -> super::ScheduleStarter {
+    Box::new(move |stop| {
         tokio::spawn(super::daily::run(
             WORKFLOW,
             NaiveTime::from_hms_opt(9, 0, 0).unwrap_or(NaiveTime::MIN),
             super::daily::LateStart::CatchUp,
-            Utc::now,
+            clock,
             stop,
             move |slot| {
                 let workflow = workflow.clone();
@@ -121,11 +128,11 @@ pub(super) fn register(
                 }
             },
         ))
-    }))
+    })
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{enabled, register_workflow, FirmSync, Source};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -136,6 +143,7 @@ mod tests {
 
     struct SyntheticSource {
         firm: Uuid,
+        members: Option<TeamSync>,
         calls: AtomicUsize,
     }
 
@@ -153,10 +161,7 @@ mod tests {
                     added: vec!["ada".into()],
                     ..TeamSync::default()
                 },
-                members: Some(TeamSync {
-                    added: vec!["bob".into()],
-                    ..TeamSync::default()
-                }),
+                members: self.members.clone(),
             })
         }
     }
@@ -184,10 +189,15 @@ mod tests {
             let firm = Uuid::new_v4();
             let source = Arc::new(SyntheticSource {
                 firm,
+                members: Some(TeamSync {
+                    added: vec!["bob".into()],
+                    ..TeamSync::default()
+                }),
                 calls: AtomicUsize::new(0),
             });
             let workflow = register_workflow(&dbos, source.clone()).unwrap();
             dbos.launch().await.unwrap();
+            let logs = crate::test_logs::capture();
             let id = format!("test-forgejo-owners-{firm}");
             for _ in 0..2 {
                 let report = workflow
@@ -206,15 +216,20 @@ mod tests {
             }
             dbos.shutdown().await;
             assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+            assert!(logs.text().contains("Forgejo Project team synced"));
         })
         .await;
     }
 
-    struct UnreachableForge;
+    /// A forge that refuses every sync, and may refuse to list its Firms.
+    pub(in crate::dbos_engine) struct UnreachableForge {
+        pub(in crate::dbos_engine) listed: bool,
+    }
 
     #[async_trait::async_trait]
     impl Source for UnreachableForge {
         async fn firms(&self) -> anyhow::Result<Vec<Uuid>> {
+            anyhow::ensure!(self.listed, "synthetic outage");
             Ok(vec![Uuid::new_v4(), Uuid::new_v4()])
         }
 
@@ -234,7 +249,8 @@ mod tests {
                 url.as_str(),
                 "forgejo-membership-down",
             ));
-            let workflow = register_workflow(&dbos, Arc::new(UnreachableForge)).unwrap();
+            let workflow =
+                register_workflow(&dbos, Arc::new(UnreachableForge { listed: true })).unwrap();
             dbos.launch().await.unwrap();
             assert!(workflow
                 .run_with((), dbos::RunOptions::default())
@@ -246,7 +262,8 @@ mod tests {
                 url.as_str(),
                 "forgejo-membership-stop",
             ));
-            let starter = super::register(&dbos, Arc::new(UnreachableForge)).unwrap();
+            let starter =
+                super::register(&dbos, Arc::new(UnreachableForge { listed: true })).unwrap();
             dbos.launch().await.unwrap();
             let stop = dbos::CancellationToken::new();
             stop.cancel();
@@ -256,17 +273,49 @@ mod tests {
         .await;
     }
 
-    struct NoInventory;
+    /// A Firm without a Project team still syncs its owners, once per night.
+    #[tokio::test]
+    async fn the_night_loop_syncs_owners_for_a_firm_without_a_project_team() {
+        use chrono::TimeZone;
+        use sqlx::ConnectOptions;
 
-    #[async_trait::async_trait]
-    impl Source for NoInventory {
-        async fn firms(&self) -> anyhow::Result<Vec<Uuid>> {
-            anyhow::bail!("synthetic outage")
-        }
-
-        async fn sync(&self, _firm: Uuid) -> anyhow::Result<FirmSync> {
-            anyhow::bail!("synthetic outage")
-        }
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "forgejo-night"));
+            let firm = Uuid::new_v4();
+            let source = Arc::new(SyntheticSource {
+                firm,
+                members: None,
+                calls: AtomicUsize::new(0),
+            });
+            let workflow = register_workflow(&dbos, source.clone()).unwrap();
+            dbos.launch().await.unwrap();
+            let logs = crate::test_logs::capture();
+            let morning = chrono::Utc
+                .with_ymd_and_hms(2026, 12, 18, 10, 0, 0)
+                .unwrap();
+            let stop = dbos::CancellationToken::new();
+            let night = super::starter(workflow, move || morning)(stop.clone());
+            let id = "ForgejoMembership-2026-12-18";
+            super::super::schedule_loop_tests::started(&dbos, id).await;
+            let report: super::Report = dbos
+                .retrieve_workflow::<_, super::Failure>(id)
+                .unwrap()
+                .result()
+                .await
+                .unwrap();
+            assert_eq!(report[0].0, firm);
+            assert!(report[0].1.members.is_none());
+            stop.cancel();
+            night.await.unwrap();
+            dbos.shutdown().await;
+            assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+            let logs = logs.text();
+            assert!(logs.contains("Forgejo owners synced"), "{logs}");
+            assert!(!logs.contains("Forgejo Project team synced"), "{logs}");
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -277,7 +326,8 @@ mod tests {
             let pg = store::postgres::PostgresDb::application().await.unwrap();
             let url = pg.pool().connect_options().to_url_lossy();
             let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "forgejo-no-firms"));
-            let workflow = register_workflow(&dbos, Arc::new(NoInventory)).unwrap();
+            let workflow =
+                register_workflow(&dbos, Arc::new(UnreachableForge { listed: false })).unwrap();
             dbos.launch().await.unwrap();
             assert!(workflow
                 .run_with((), dbos::RunOptions::default())

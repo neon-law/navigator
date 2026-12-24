@@ -98,7 +98,7 @@ pub fn mask_link_urls(line: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| line.to_string())
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Replace every backtick-delimited code span in `line` with spaces
@@ -125,7 +125,7 @@ pub fn mask_code_spans(line: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| line.to_string())
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Inclusive 1-based line range covered by the leading frontmatter
@@ -148,13 +148,7 @@ pub fn line_range(contents: &str) -> Option<RangeInclusive<usize>> {
     }
     // Walk lines looking for the second `---`.
     let mut last = None;
-    for (idx, line) in contents.lines().enumerate() {
-        if idx == 0 {
-            if line.trim_end() != "---" {
-                return None;
-            }
-            continue;
-        }
+    for (idx, line) in contents.lines().enumerate().skip(1) {
         if line.trim_end() == "---" {
             last = Some(idx + 1);
             break;

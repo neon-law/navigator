@@ -13,14 +13,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use model::document_pointers::DocumentPointer;
 use uuid::Uuid;
 
 use crate::document_deletion::RemovedPointers;
 use crate::document_layout::{document_path, recorded_folder};
 use crate::document_sync::{
-    pointer_path_for_slug, read_pointer, slash_path, slug_for_pointer, DocumentScope,
+    committed_pointers, pointer_path_for_slug, slash_path, CommittedPointer, DocumentScope,
     DOCUMENT_DIRECTORY,
 };
 
@@ -70,13 +70,12 @@ pub fn local_moves(
     let mut claimed = BTreeSet::new();
     let mut missing: BTreeMap<String, Vec<(PathBuf, String, DocumentPointer, PathBuf)>> =
         BTreeMap::new();
-    for pointer_path in crate::document_read::discover_pointers(root)? {
-        let Some(slug) = slug_for_pointer(&pointer_path) else {
-            continue;
-        };
-        let Some(pointer) = read_pointer(&root.join(&pointer_path))? else {
-            continue;
-        };
+    for CommittedPointer {
+        relative: pointer_path,
+        slug,
+        pointer,
+    } in committed_pointers(root, |_| true)?
+    {
         let expected = document_path(root, &slug, &pointer);
         claimed.insert(expected.clone());
         let slug_text = slash_path(&slug)?;
@@ -102,9 +101,7 @@ pub fn local_moves(
         if claimed.contains(&path) {
             continue;
         }
-        let Ok(relative) = path.strip_prefix(&documents) else {
-            continue;
-        };
+        let relative = crate::files::below(&path, &documents)?;
         if relative.starts_with(crate::document_layout::MAIL_DIRECTORY)
             || crate::document_layout::is_sibling(relative)
             || crate::document_layout::is_case_timeline(relative)
@@ -112,7 +109,7 @@ pub fn local_moves(
         {
             continue;
         }
-        let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+        let bytes = crate::files::read(&path)?;
         let sha = model::documents::sha256_hex(&bytes);
         if missing.contains_key(&sha) {
             found.entry(sha).or_default().push(relative.to_path_buf());
@@ -195,14 +192,9 @@ pub async fn follow(
         }
     }
     let written = (|| -> Result<()> {
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("create {}", parent.display()))?;
-        }
         crate::document_sync::write_pointer_atomically(&target, &planned.pointer.to_yaml()?)?;
         if target != source {
-            std::fs::remove_file(&source)
-                .with_context(|| format!("remove {}", source.display()))?;
+            crate::files::remove_file(&source)?;
         }
         Ok(())
     })();
@@ -421,11 +413,20 @@ mod tests {
             planned.describe(Path::new("/elsewhere"), Path::new("/outside/memo.docx")),
             "memo.docx -> documents/Case Notes/Smith/memo.docx"
         );
+        let mut unnamed = moved_memo(root, "Smith/memo.docx");
+        unnamed.to_relative = PathBuf::from(
+            <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"Case Notes/\xff"),
+        );
+        assert!(unnamed
+            .describe(root, Path::new("/outside/memo.docx"))
+            .ends_with("-> documents/Smith/memo.docx"));
         let server = deployment("Smith/memo.docx", 200).await;
         let target = follow(root, &client(&server), &planned).await.unwrap();
         assert_eq!(target, root.join("blobs/Smith/memo.docx.yaml"));
         assert!(!root.join("blobs/memo.docx.yaml").exists());
-        let moved = read_pointer(&target).unwrap().unwrap();
+        let moved = crate::document_sync::read_pointer(&target)
+            .unwrap()
+            .unwrap();
         assert_eq!(moved.current_version.asset_id, Uuid::from_u128(1));
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
@@ -486,6 +487,46 @@ mod tests {
         assert_eq!(requests.len(), 1, "no reslug for an unchanged slug");
     }
 
+    /// A pointer that cannot leave its folder moves the live row back.
+    #[tokio::test]
+    async fn a_pointer_that_cannot_be_removed_moves_the_live_row_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let planned = moved_memo(root, "Smith/memo.docx");
+        std::fs::create_dir(root.join("blobs/Smith")).unwrap();
+        let _locked = crate::files::Locked::new(&root.join("blobs"));
+        let server = deployment("Smith/memo.docx", 200).await;
+        let error = follow(root, &client(&server), &planned).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("the live document was moved back: remove "),
+            "{error:#}"
+        );
+        assert!(root.join("blobs/memo.docx.yaml").is_file());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    /// A file the check cannot read stops it and is named.
+    #[test]
+    fn an_unreadable_candidate_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let memo = pointer("memo", &"a".repeat(64));
+        write(
+            root,
+            "blobs/memo.docx.yaml",
+            memo.to_yaml().unwrap().as_bytes(),
+        );
+        write(root, "documents/Case Notes/memo.docx", b"draft");
+        let sealed = root.join("documents/Case Notes/memo.docx");
+        let _sealed = crate::files::Locked::with_mode(&sealed, 0o000);
+        let plan = local_moves(root, &RemovedPointers::default(), &DocumentScope::default());
+        let error = plan.err().unwrap().to_string();
+        assert!(
+            error.starts_with("read ") && error.ends_with("memo.docx"),
+            "{error}"
+        );
+    }
+
     /// Bytes at the bare root name no folder a pointer could record, so only a
     /// filed copy plans a move.
     #[test]
@@ -498,6 +539,8 @@ mod tests {
             planned_move(root, Path::new(relative), from, "memo.docx", &memo).unwrap()
         };
         assert!(plan("memo.docx").is_none());
+        // A `mail/` slug keeps its bytes at the checkout root, not here.
+        assert!(plan("Docket Filings/mail/memo.docx").is_none());
         assert!(plan("Correspondence/memo.docx").is_some());
     }
 }

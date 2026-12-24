@@ -363,9 +363,6 @@ fn sentence_chunks(transcript: &str) -> Vec<String> {
     if !tail.is_empty() {
         chunks.push(tail.to_string());
     }
-    if chunks.is_empty() && !transcript.trim().is_empty() {
-        chunks.push(transcript.trim().to_string());
-    }
     chunks
 }
 
@@ -815,5 +812,49 @@ END: {}
         assert_eq!(answer("person__financial_agent", "Financial agent."), None);
         assert_eq!(answer("person__unknown_key", "anything: here"), None);
         assert_eq!(answer("recording_consent", "no record"), None);
+    }
+
+    #[test]
+    fn a_blank_sidecar_or_a_path_with_no_file_name_yields_the_placeholder() {
+        let audio = scratch("blank").join("blank-sidecar.flac");
+        let sidecar = sidecar_transcript_path(&audio);
+        std::fs::write(&sidecar, "  \n").unwrap();
+        let provider = FakeTranscriptProvider::default();
+        assert_eq!(
+            provider.resolve(&audio),
+            "fake transcript for blank-sidecar.flac"
+        );
+        std::fs::remove_file(&sidecar).unwrap();
+        assert_eq!(
+            provider.resolve(Path::new("/")),
+            "fake transcript for audio"
+        );
+    }
+
+    #[test]
+    fn the_provider_segments_what_it_transcribes() {
+        let provider = FakeTranscriptProvider::with_transcript("One. Two.");
+        let mut call = provider.transcribe_file(Path::new("clip.flac"));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let std::task::Poll::Ready(segments) = call.as_mut().poll(&mut context) else {
+            panic!("a fixed transcript needs no waiting");
+        };
+        let texts: Vec<_> = segments.unwrap().into_iter().map(|s| s.text).collect();
+        assert_eq!(texts, ["One.", "Two."]);
+    }
+
+    #[test]
+    fn a_question_that_declares_no_type_is_answered_with_text() {
+        let mut questions = load_question_registry().unwrap();
+        for question in questions.values_mut() {
+            question.question_type = None;
+        }
+        let template = load_template_from_str(
+            "---\nquestionnaire:\n  BEGIN:\n    _: person__client\n  person__client:\n    _: END\n---\n",
+            "t",
+        )
+        .unwrap();
+        let inquiries = normalize_inquiries(&template, &questions).unwrap();
+        assert_eq!(inquiries[0].answer_type, "string");
     }
 }

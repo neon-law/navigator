@@ -110,7 +110,7 @@ pub fn fill_acroform(
     blank_pdf: &[u8],
     fields: &BTreeMap<String, String>,
 ) -> Result<Vec<u8>, PdfError> {
-    let mut doc = Document::load_mem(blank_pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let mut doc = Document::load_mem(blank_pdf)?;
 
     let (acroform_id, form_fields) = locate_acroform(&doc)?;
 
@@ -133,10 +133,7 @@ pub fn fill_acroform(
     let mut plans: Vec<FillPlan> = Vec::with_capacity(fields.len());
     for (name, value) in fields {
         let fid = by_name[name];
-        let dict = doc
-            .get_object(fid)
-            .and_then(Object::as_dict)
-            .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+        let dict = doc.get_object(fid).and_then(Object::as_dict)?;
         let is_button = dict.get(b"FT").and_then(Object::as_name).ok() == Some(b"Btn");
         if is_button {
             plans.push(plan_button(&doc, fid, dict, name, value)?);
@@ -180,10 +177,7 @@ pub fn fill_acroform(
     // the new values rather than showing stale/empty boxes.
     set_need_appearances(&mut doc, acroform_id);
 
-    let mut out = Vec::new();
-    doc.save_to(&mut out)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    Ok(out)
+    Ok(crate::saved(&mut doc)?)
 }
 
 /// Plan a checkbox / radio fill: validate `value` against the field's
@@ -288,15 +282,8 @@ fn resolve_dict<'a>(doc: &'a Document, obj: Option<&'a Object>) -> Option<&'a Di
 /// always stored as an indirect object here (the builder writes it that
 /// way and real forms do too), so `acroform_id` is its `ObjectId`.
 fn locate_acroform(doc: &Document) -> Result<(ObjectId, Vec<NamedField>), PdfError> {
-    let root_id = doc
-        .trailer
-        .get(b"Root")
-        .and_then(Object::as_reference)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    let catalog = doc
-        .get_object(root_id)
-        .and_then(Object::as_dict)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let root_id = doc.trailer.get(b"Root").and_then(Object::as_reference)?;
+    let catalog = doc.get_object(root_id).and_then(Object::as_dict)?;
     let acroform_id = catalog
         .get(b"AcroForm")
         .and_then(Object::as_reference)
@@ -407,7 +394,7 @@ fn pdf_string(bytes: &[u8]) -> String {
 /// `/Encrypt` trailer entry, which strips permissions-only encryption
 /// from public government blanks before the vendored pin is written.
 pub fn strip_static_xfa(pdf: &[u8]) -> Result<Vec<u8>, PdfError> {
-    let mut doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let mut doc = Document::load_mem(pdf)?;
     decrypt_empty_password_if_needed(&mut doc)?;
     let (acroform_id, _) = locate_acroform(&doc)?;
     if let Some(Object::Dictionary(acroform)) = doc.objects.get_mut(&acroform_id) {
@@ -417,10 +404,7 @@ pub fn strip_static_xfa(pdf: &[u8]) -> Result<Vec<u8>, PdfError> {
     doc.encryption_state = None;
     doc.prune_objects();
 
-    let mut out = Vec::new();
-    doc.save_to(&mut out)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    Ok(out)
+    Ok(crate::saved(&mut doc)?)
 }
 
 fn decrypt_empty_password_if_needed(doc: &mut Document) -> Result<(), PdfError> {
@@ -712,17 +696,9 @@ pub fn with_positioned_fields(
     bytes: &[u8],
     fields: &[PositionedField],
 ) -> Result<Vec<u8>, PdfError> {
-    let mut doc = Document::load_mem(bytes).map_err(|error| PdfError::Lopdf(error.to_string()))?;
-    let catalog = doc
-        .trailer
-        .get(b"Root")
-        .and_then(Object::as_reference)
-        .map_err(|error| PdfError::Lopdf(error.to_string()))?;
-    let existing = doc
-        .get_dictionary(catalog)
-        .map_err(|error| PdfError::Lopdf(error.to_string()))?
-        .get(b"AcroForm")
-        .ok();
+    let mut doc = Document::load_mem(bytes)?;
+    let catalog = doc.trailer.get(b"Root").and_then(Object::as_reference)?;
+    let existing = doc.get_dictionary(catalog)?.get(b"AcroForm").ok();
     let empty = existing.is_none()
         || resolve_dict(&doc, existing)
             .and_then(|form| form.get(b"Fields").ok())
@@ -753,9 +729,7 @@ pub fn with_positioned_fields(
         let page = *pages.get(&field.page).ok_or_else(|| {
             PdfError::Reauthor(format!("missing page {} for `{}`", field.page, field.name))
         })?;
-        let page_dict = doc
-            .get_dictionary(page)
-            .map_err(|error| PdfError::Lopdf(error.to_string()))?;
+        let page_dict = doc.get_dictionary(page)?;
         let bounds = crate::passage::inherited(&doc, page_dict, b"CropBox")
             .or_else(|| crate::passage::inherited(&doc, page_dict, b"MediaBox"));
         let [left, bottom, right, top] = four_floats(bounds.as_ref())
@@ -770,19 +744,15 @@ pub fn with_positioned_fields(
         let field_id = if field.checkbox {
             let field_id = add_checkbox_field(&mut doc, page, &field.name, "yes");
             let ap = appearances.get_or_insert_with(|| pointed_check_appearance(&mut doc));
-            doc.get_dictionary_mut(field_id)
-                .map_err(|error| PdfError::Lopdf(error.to_string()))?
-                .set("AP", ap.clone());
+            doc.get_dictionary_mut(field_id)?.set("AP", ap.clone());
             field_id
         } else {
             add_text_field(&mut doc, page, &field.name)
         };
-        doc.get_dictionary_mut(field_id)
-            .map_err(|error| PdfError::Lopdf(error.to_string()))?
-            .set(
-                "Rect",
-                Object::Array(field.rect.map(|v| Object::Real(f64::from(v))).to_vec()),
-            );
+        doc.get_dictionary_mut(field_id)?.set(
+            "Rect",
+            Object::Array(field.rect.map(|v| Object::Real(f64::from(v))).to_vec()),
+        );
         append_widget_annotation(&mut doc, page, field_id)?;
         ids.push(Object::Reference(field_id));
     }
@@ -802,13 +772,9 @@ pub fn with_positioned_fields(
     form.set("DA", Object::string_literal("/Helv 0 Tf 0 g"));
     form.set("DR", resources);
     let form = doc.add_object(form);
-    doc.get_dictionary_mut(catalog)
-        .map_err(|error| PdfError::Lopdf(error.to_string()))?
+    doc.get_dictionary_mut(catalog)?
         .set("AcroForm", Object::Reference(form));
-    let mut out = Vec::new();
-    doc.save_to(&mut out)
-        .map_err(|error| PdfError::Lopdf(error.to_string()))?;
-    Ok(out)
+    Ok(crate::saved(&mut doc)?)
 }
 
 fn append_widget_annotation(
@@ -817,27 +783,11 @@ fn append_widget_annotation(
     field_id: ObjectId,
 ) -> Result<(), PdfError> {
     let object = Object::Reference(field_id);
-    match annots_slot(doc, page) {
-        Some(AnnotsSlot::Indirect(id)) => {
-            let annots = doc
-                .objects
-                .get_mut(&id)
-                .and_then(|entry| entry.as_array_mut().ok())
-                .ok_or_else(|| PdfError::Reauthor("malformed indirect page annotations".into()))?;
-            annots.push(object);
-        }
-        slot => {
-            let page = doc
-                .get_dictionary_mut(page)
-                .map_err(|error| PdfError::Lopdf(error.to_string()))?;
-            if slot.is_none() {
-                page.set("Annots", Object::Array(Vec::new()));
-            }
-            page.get_mut(b"Annots")
-                .and_then(Object::as_array_mut)
-                .map_err(|error| PdfError::Lopdf(error.to_string()))?
-                .push(object);
-        }
+    if let Some(annots) = page_annots_mut(doc, page) {
+        annots.push(object);
+    } else {
+        doc.get_dictionary_mut(page)?
+            .set("Annots", Object::Array(vec![object]));
     }
     Ok(())
 }
@@ -894,13 +844,11 @@ pub fn read_field_value(pdf: &[u8], name: &str) -> Option<String> {
 ///
 /// The same parse / locate failures as [`fill_acroform`].
 pub fn read_field_values(pdf: &[u8]) -> Result<BTreeMap<String, String>, PdfError> {
-    let doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let doc = Document::load_mem(pdf)?;
     let (_, fields) = locate_acroform(&doc)?;
     let mut out = BTreeMap::new();
     for field in fields {
-        let Ok(dict) = doc.get_object(field.id).and_then(Object::as_dict) else {
-            continue;
-        };
+        let dict = doc.get_dictionary(field.id)?;
         let value = match dict.get(b"V") {
             Ok(Object::String(v, _)) => pdf_string(v),
             Ok(Object::Name(v)) => String::from_utf8_lossy(v).into_owned(),
@@ -919,7 +867,7 @@ pub fn read_field_values(pdf: &[u8]) -> Result<BTreeMap<String, String>, PdfErro
 ///
 /// The same parse / locate failures as [`fill_acroform`].
 pub fn field_names(pdf: &[u8]) -> Result<Vec<String>, PdfError> {
-    let doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let doc = Document::load_mem(pdf)?;
     let (_, fields) = locate_acroform(&doc)?;
     Ok(fields.into_iter().map(|field| field.name).collect())
 }
@@ -943,16 +891,14 @@ pub struct FieldPosition {
 ///
 /// The same parse / locate failures as [`field_names`].
 pub fn field_positions(pdf: &[u8]) -> Result<Vec<FieldPosition>, PdfError> {
-    let doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let doc = Document::load_mem(pdf)?;
     let (_, fields) = locate_acroform(&doc)?;
     let page_numbers: BTreeMap<ObjectId, u32> =
         doc.get_pages().into_iter().map(|(n, id)| (id, n)).collect();
     let page_by_widget = widget_pages(&doc);
     let mut out = Vec::new();
     for field in fields {
-        let Ok(dict) = doc.get_object(field.id).and_then(Object::as_dict) else {
-            continue;
-        };
+        let dict = doc.get_dictionary(field.id)?;
         let kids: Vec<ObjectId> = dict
             .get(b"Kids")
             .and_then(Object::as_array)
@@ -1005,15 +951,12 @@ pub struct FieldDescription {
 /// # Errors
 /// Returns a PDF parse failure, an unsupported form, or a duplicate supported field name.
 pub fn field_descriptions(pdf: &[u8]) -> Result<BTreeMap<String, FieldDescription>, PdfError> {
-    let doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let doc = Document::load_mem(pdf)?;
     let (_, fields) = locate_acroform(&doc)?;
     let mut output = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for field in fields {
-        let dict = doc
-            .get_object(field.id)
-            .and_then(Object::as_dict)
-            .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+        let dict = doc.get_object(field.id).and_then(Object::as_dict)?;
         if !seen.insert(field.name.clone()) {
             return Err(PdfError::Lopdf("duplicate AcroForm field name".into()));
         }
@@ -1024,8 +967,7 @@ pub fn field_descriptions(pdf: &[u8]) -> Result<BTreeMap<String, FieldDescriptio
                     kids.iter()
                         .map(|kid| kid.as_reference().and_then(|id| doc.get_dictionary(id)))
                         .collect::<Result<Vec<_>, _>>()
-                })
-                .map_err(|e| PdfError::Lopdf(e.to_string()))?
+                })?
         } else {
             Vec::new()
         };
@@ -1079,23 +1021,11 @@ pub fn field_descriptions(pdf: &[u8]) -> Result<BTreeMap<String, FieldDescriptio
 ///
 /// [`PdfError::Lopdf`] if `pdf` is not a parseable PDF.
 pub fn widget_annotation_count(pdf: &[u8]) -> Result<usize, PdfError> {
-    let doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let doc = Document::load_mem(pdf)?;
     let mut count = 0usize;
     for page_id in doc.get_pages().values().copied() {
-        let annots: &Vec<Object> = match annots_slot(&doc, page_id) {
-            Some(AnnotsSlot::Inline(pid)) => match doc
-                .get_dictionary(pid)
-                .ok()
-                .and_then(|p| p.get(b"Annots").ok())
-            {
-                Some(Object::Array(a)) => a,
-                _ => continue,
-            },
-            Some(AnnotsSlot::Indirect(id)) => match doc.objects.get(&id) {
-                Some(Object::Array(a)) => a,
-                _ => continue,
-            },
-            None => continue,
+        let Some(annots) = page_annots(&doc, page_id) else {
+            continue;
         };
         count += annots
             .iter()
@@ -1143,6 +1073,27 @@ fn annots_slot(doc: &Document, page_id: ObjectId) -> Option<AnnotsSlot> {
     }
 }
 
+/// A page's `/Annots` array, wherever it lives.
+fn page_annots(doc: &Document, page_id: ObjectId) -> Option<&Vec<Object>> {
+    match annots_slot(doc, page_id)? {
+        AnnotsSlot::Inline(id) => doc.get_dictionary(id).and_then(|page| page.get(b"Annots")),
+        AnnotsSlot::Indirect(id) => doc.get_object(id),
+    }
+    .and_then(Object::as_array)
+    .ok()
+}
+
+fn page_annots_mut(doc: &mut Document, page_id: ObjectId) -> Option<&mut Vec<Object>> {
+    match annots_slot(doc, page_id)? {
+        AnnotsSlot::Inline(id) => doc
+            .get_dictionary_mut(id)
+            .and_then(|page| page.get_mut(b"Annots")),
+        AnnotsSlot::Indirect(id) => doc.get_object_mut(id),
+    }
+    .and_then(Object::as_array_mut)
+    .ok()
+}
+
 /// One text field's value drawn onto the page it sits on.
 struct TextDraw {
     page: ObjectId,
@@ -1186,18 +1137,15 @@ enum ApSource {
 /// [`PdfError::UnencodableChar`] when a value carries a character the
 /// overlay font's `WinAnsiEncoding` cannot draw.
 pub fn flatten(pdf: &[u8]) -> Result<Vec<u8>, PdfError> {
-    let mut doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let mut doc = Document::load_mem(pdf)?;
     let (acroform_id, fields) = locate_acroform(&doc)?;
     let field_ids: Vec<ObjectId> = fields.iter().map(|field| field.id).collect();
 
-    let (texts, stamps, widget_ids) = collect_flatten_draws(&doc, &field_ids);
+    let (texts, stamps, widget_ids) = collect_flatten_draws(&doc, &field_ids)?;
     paint_overlays(&mut doc, texts, stamps)?;
     strip_interactive_layer(&mut doc, acroform_id, &widget_ids);
 
-    let mut out = Vec::new();
-    doc.save_to(&mut out)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    Ok(out)
+    Ok(crate::saved(&mut doc)?)
 }
 
 /// A printed form excludes hidden widgets and widgets without the Print flag.
@@ -1212,16 +1160,7 @@ fn prints(widget: &Dictionary) -> bool {
 fn widget_pages(doc: &Document) -> BTreeMap<ObjectId, ObjectId> {
     let mut pages = BTreeMap::new();
     for page in doc.get_pages().into_values() {
-        let annots = match annots_slot(doc, page) {
-            Some(AnnotsSlot::Inline(id)) => doc
-                .get_dictionary(id)
-                .ok()
-                .and_then(|p| p.get(b"Annots").ok()),
-            Some(AnnotsSlot::Indirect(id)) => doc.objects.get(&id),
-            None => None,
-        }
-        .and_then(|annots| annots.as_array().ok());
-        if let Some(annots) = annots {
+        if let Some(annots) = page_annots(doc, page) {
             pages.extend(
                 annots
                     .iter()
@@ -1232,13 +1171,12 @@ fn widget_pages(doc: &Document) -> BTreeMap<ObjectId, ObjectId> {
     pages
 }
 
+type FlattenDraws = (Vec<TextDraw>, Vec<StampDraw>, BTreeSet<ObjectId>);
+
 /// Read phase: plan every value to paint while the document is borrowed
 /// immutably, and record every widget id so its annotation can be
 /// stripped later. Returns `(text draws, stamp draws, widget ids)`.
-fn collect_flatten_draws(
-    doc: &Document,
-    field_ids: &[ObjectId],
-) -> (Vec<TextDraw>, Vec<StampDraw>, BTreeSet<ObjectId>) {
+fn collect_flatten_draws(doc: &Document, field_ids: &[ObjectId]) -> Result<FlattenDraws, PdfError> {
     let first_page = doc.get_pages().values().next().copied();
     let mut texts: Vec<TextDraw> = Vec::new();
     let mut stamps: Vec<StampDraw> = Vec::new();
@@ -1247,9 +1185,7 @@ fn collect_flatten_draws(
     let page_by_widget = widget_pages(doc);
 
     for fid in field_ids {
-        let Ok(dict) = doc.get_object(*fid).and_then(Object::as_dict) else {
-            continue;
-        };
+        let dict = doc.get_dictionary(*fid)?;
         widget_ids.insert(*fid);
         let kids: Vec<ObjectId> = dict
             .get(b"Kids")
@@ -1328,7 +1264,7 @@ fn collect_flatten_draws(
             }
         }
     }
-    (texts, stamps, widget_ids)
+    Ok((texts, stamps, widget_ids))
 }
 
 /// Write phase: group the draws per page, wire each page's resources, and
@@ -1384,22 +1320,27 @@ fn paint_overlays(
             xobjects.push((name, ap_id));
         }
 
-        if !page_texts.is_empty() {
-            if let Some(fid) = font_id {
-                add_resource_entry(doc, res_id, b"Font", b"NavFlatHelv".to_vec(), fid)?;
-            }
+        if let Some(fid) = font_id.filter(|_| !page_texts.is_empty()) {
+            add_resource_entry(doc, res_id, b"Font", b"NavFlatHelv".to_vec(), fid)?;
         }
         for (name, id) in xobjects {
             add_resource_entry(doc, res_id, b"XObject", name, id)?;
         }
 
-        let bytes = Content { operations: ops }
-            .encode()
-            .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-        doc.add_page_contents(page_id, bytes)
-            .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+        let bytes = Content { operations: ops }.encode()?;
+        doc.add_page_contents(page_id, bytes)?;
     }
     Ok(())
+}
+
+/// Drop the given widgets from every page's `/Annots` array, inline or
+/// indirect.
+fn remove_widget_annotations(doc: &mut Document, widget_ids: &BTreeSet<ObjectId>) {
+    for page_id in doc.get_pages().values().copied().collect::<Vec<_>>() {
+        if let Some(annots) = page_annots_mut(doc, page_id) {
+            annots.retain(|o| !o.as_reference().is_ok_and(|id| widget_ids.contains(&id)));
+        }
+    }
 }
 
 /// Drop every widget annotation from the pages — dereferencing a page's
@@ -1412,23 +1353,7 @@ fn strip_interactive_layer(
     acroform_id: ObjectId,
     widget_ids: &BTreeSet<ObjectId>,
 ) {
-    for page_id in doc.get_pages().values().copied().collect::<Vec<_>>() {
-        let annots = match annots_slot(doc, page_id) {
-            Some(AnnotsSlot::Inline(pid)) => match doc.get_dictionary_mut(pid) {
-                Ok(page) => match page.get_mut(b"Annots") {
-                    Ok(Object::Array(a)) => a,
-                    _ => continue,
-                },
-                Err(_) => continue,
-            },
-            Some(AnnotsSlot::Indirect(id)) => match doc.objects.get_mut(&id) {
-                Some(Object::Array(a)) => a,
-                _ => continue,
-            },
-            None => continue,
-        };
-        annots.retain(|o| !o.as_reference().is_ok_and(|id| widget_ids.contains(&id)));
-    }
+    remove_widget_annotations(doc, widget_ids);
     if let Some(Object::Dictionary(af)) = doc.objects.get_mut(&acroform_id) {
         af.set("Fields", Object::Array(Vec::new()));
         af.remove(b"NeedAppearances");
@@ -1697,14 +1622,13 @@ fn stamp_ops(rect: [f32; 4], bbox: [f32; 4], matrix: [f32; 6], name: &[u8]) -> V
 /// overlay fonts / XObjects can be added without shadowing inherited
 /// resources the page's own content already relies on.
 fn ensure_own_resources(doc: &mut Document, page_id: ObjectId) -> Result<ObjectId, PdfError> {
-    let lo = |e: lopdf::Error| PdfError::Lopdf(e.to_string());
-    if let Ok(Object::Reference(id)) = doc.get_dictionary(page_id).map_err(lo)?.get(b"Resources") {
+    if let Ok(Object::Reference(id)) = doc.get_dictionary(page_id)?.get(b"Resources") {
         return Ok(*id);
     }
     // Inline or inherited: merge everything reachable up the page tree into
     // one owned dictionary, add it, and point the page at it.
     let merged = {
-        let (inline, ids) = doc.get_page_resources(page_id).map_err(lo)?;
+        let (inline, ids) = doc.get_page_resources(page_id)?;
         let mut merged = inline.cloned().unwrap_or_else(Dictionary::new);
         for rid in ids {
             if let Ok(dict) = doc.get_dictionary(rid) {
@@ -1718,8 +1642,7 @@ fn ensure_own_resources(doc: &mut Document, page_id: ObjectId) -> Result<ObjectI
         merged
     };
     let id = doc.add_object(Object::Dictionary(merged));
-    doc.get_dictionary_mut(page_id)
-        .map_err(lo)?
+    doc.get_dictionary_mut(page_id)?
         .set("Resources", Object::Reference(id));
     Ok(id)
 }
@@ -1734,18 +1657,16 @@ fn add_resource_entry(
     name: Vec<u8>,
     target: ObjectId,
 ) -> Result<(), PdfError> {
-    let lo = |e: lopdf::Error| PdfError::Lopdf(e.to_string());
-    let sub_ref = match doc.get_dictionary(res_id).map_err(lo)?.get(category) {
+    let sub_ref = match doc.get_dictionary(res_id)?.get(category) {
         Ok(Object::Reference(id)) => Some(*id),
         _ => None,
     };
     if let Some(sub_id) = sub_ref {
-        doc.get_dictionary_mut(sub_id)
-            .map_err(lo)?
+        doc.get_dictionary_mut(sub_id)?
             .set(name, Object::Reference(target));
         return Ok(());
     }
-    let res = doc.get_dictionary_mut(res_id).map_err(lo)?;
+    let res = doc.get_dictionary_mut(res_id)?;
     if !matches!(res.get(category), Ok(Object::Dictionary(_))) {
         res.set(category.to_vec(), Object::Dictionary(Dictionary::new()));
     }
@@ -1766,7 +1687,7 @@ fn add_resource_entry(
 ///
 /// [`PdfError::Lopdf`] if `pdf` is not a parseable PDF.
 pub fn page_text(pdf: &[u8]) -> Result<String, PdfError> {
-    let doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let doc = Document::load_mem(pdf)?;
     let mut out = String::new();
     for page_id in doc.page_iter() {
         for sid in doc.get_page_contents(page_id) {
@@ -1776,10 +1697,7 @@ pub fn page_text(pdf: &[u8]) -> Result<String, PdfError> {
             let data = stream
                 .decompressed_content()
                 .unwrap_or_else(|_| stream.content.clone());
-            let Ok(content) = Content::decode(&data) else {
-                continue;
-            };
-            for op in content.operations {
+            for op in crate::operations(&data) {
                 match op.operator.as_str() {
                     "Tj" | "'" | "\"" => {
                         for o in &op.operands {
@@ -1899,17 +1817,17 @@ pub fn reauthor(pdf: &[u8], spec: &ReauthorSpec) -> Result<Vec<u8>, PdfError> {
     } else {
         fill_acroform(pdf, &spec.literals)?
     };
-    let mut doc = Document::load_mem(&filled).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let mut doc = Document::load_mem(&filled)?;
     let (acroform_id, fields) = locate_acroform(&doc)?;
 
-    let by_name = named_fields(&doc, &fields)?;
+    let by_name = named_fields(&fields)?;
     check_totality(spec, &by_name)?;
 
     // Literals: paint their filled values as static page content and
     // drop exactly those widgets from the interactive layer.
     let literal_fids: Vec<ObjectId> = spec.literals.keys().map(|n| by_name[n]).collect();
     if !literal_fids.is_empty() {
-        let (texts, stamps, widget_ids) = collect_flatten_draws(&doc, &literal_fids);
+        let (texts, stamps, widget_ids) = collect_flatten_draws(&doc, &literal_fids)?;
         paint_overlays(&mut doc, texts, stamps)?;
         detach_fields(&mut doc, acroform_id, &widget_ids, &literal_fids);
     }
@@ -1921,10 +1839,7 @@ pub fn reauthor(pdf: &[u8], spec: &ReauthorSpec) -> Result<Vec<u8>, PdfError> {
     apply_renames(&mut doc, acroform_id, &by_name, &spec.renames)?;
 
     doc.prune_objects();
-    let mut out = Vec::new();
-    doc.save_to(&mut out)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    Ok(out)
+    Ok(crate::saved(&mut doc)?)
 }
 
 /// Print machine-readable signing anchors at native form lines without changing the printed form.
@@ -1932,7 +1847,7 @@ pub fn with_signing_lines(bytes: Vec<u8>, lines: &[(&str, i32, i32)]) -> Result<
     if lines.is_empty() {
         return Ok(bytes);
     }
-    let mut doc = Document::load_mem(&bytes).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let mut doc = Document::load_mem(&bytes)?;
     let page = *doc
         .get_pages()
         .get(&1)
@@ -1969,15 +1884,9 @@ pub fn with_signing_lines(bytes: Vec<u8>, lines: &[(&str, i32, i32)]) -> Result<
             Operation::new("Q", vec![]),
         ]);
     }
-    let stream = Content { operations }
-        .encode()
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    doc.add_page_contents(page, stream)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    let mut out = Vec::new();
-    doc.save_to(&mut out)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    Ok(out)
+    let stream = Content { operations }.encode()?;
+    doc.add_page_contents(page, stream)?;
+    Ok(crate::saved(&mut doc)?)
 }
 
 /// Remove optional first-page signing anchors from a flattened review copy.
@@ -1985,13 +1894,13 @@ pub fn with_signing_lines(bytes: Vec<u8>, lines: &[(&str, i32, i32)]) -> Result<
 /// # Errors
 /// An unreadable PDF or malformed page content.
 pub fn without_signing_lines(pdf: &[u8], anchors: &[&str]) -> Result<Vec<u8>, PdfError> {
-    let mut doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let mut doc = Document::load_mem(pdf)?;
     let page = *doc
         .get_pages()
         .get(&1)
         .ok_or_else(|| PdfError::Reauthor("missing first page".into()))?;
     let bytes = doc.get_page_content(page);
-    let mut content = Content::decode(&bytes).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let mut content = Content::decode(&bytes)?;
     content.operations.retain(|operation| {
         operation.operator != "Tj"
             || !operation
@@ -2000,28 +1909,16 @@ pub fn without_signing_lines(pdf: &[u8], anchors: &[&str]) -> Result<Vec<u8>, Pd
                 .and_then(|op| op.as_str().ok())
                 .is_some_and(|text| anchors.iter().any(|anchor| text == anchor.as_bytes()))
     });
-    let bytes = content
-        .encode()
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    doc.change_page_content(page, bytes)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    let mut out = Vec::new();
-    doc.save_to(&mut out)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
-    Ok(out)
+    let bytes = content.encode()?;
+    doc.change_page_content(page, bytes)?;
+    Ok(crate::saved(&mut doc)?)
 }
 
 /// Name → id for the top-level fields, refusing a duplicate source `/T`
 /// (which would make every by-name transform ambiguous).
-fn named_fields(
-    doc: &Document,
-    fields: &[NamedField],
-) -> Result<BTreeMap<String, ObjectId>, PdfError> {
+fn named_fields(fields: &[NamedField]) -> Result<BTreeMap<String, ObjectId>, PdfError> {
     let mut by_name: BTreeMap<String, ObjectId> = BTreeMap::new();
     for field in fields {
-        let Ok(_dict) = doc.get_object(field.id).and_then(Object::as_dict) else {
-            continue;
-        };
         if by_name.insert(field.name.clone(), field.id).is_some() {
             return Err(PdfError::Reauthor(format!(
                 "duplicate source field `/T` `{}`",
@@ -2090,32 +1987,22 @@ fn detach_fields(
     widget_ids: &BTreeSet<ObjectId>,
     field_ids: &[ObjectId],
 ) {
-    for page_id in doc.get_pages().values().copied().collect::<Vec<_>>() {
-        let annots = match annots_slot(doc, page_id) {
-            Some(AnnotsSlot::Inline(pid)) => match doc.get_dictionary_mut(pid) {
-                Ok(page) => match page.get_mut(b"Annots") {
-                    Ok(Object::Array(a)) => a,
-                    _ => continue,
-                },
-                Err(_) => continue,
-            },
-            Some(AnnotsSlot::Indirect(id)) => match doc.objects.get_mut(&id) {
-                Some(Object::Array(a)) => a,
-                _ => continue,
-            },
-            None => continue,
-        };
-        annots.retain(|o| !o.as_reference().is_ok_and(|id| widget_ids.contains(&id)));
-    }
+    remove_widget_annotations(doc, widget_ids);
     remove_from_fields_array(doc, acroform_id, field_ids);
+}
+
+/// The AcroForm's `/Fields` array.
+fn fields_array(doc: &mut Document, acroform_id: ObjectId) -> Option<&mut Vec<Object>> {
+    doc.get_dictionary_mut(acroform_id)
+        .and_then(|acroform| acroform.get_mut(b"Fields"))
+        .and_then(Object::as_array_mut)
+        .ok()
 }
 
 /// Drop the given ids from the AcroForm `/Fields` array.
 fn remove_from_fields_array(doc: &mut Document, acroform_id: ObjectId, field_ids: &[ObjectId]) {
-    if let Some(Object::Dictionary(af)) = doc.objects.get_mut(&acroform_id) {
-        if let Ok(Object::Array(fields)) = af.get_mut(b"Fields") {
-            fields.retain(|o| !o.as_reference().is_ok_and(|id| field_ids.contains(&id)));
-        }
+    if let Some(fields) = fields_array(doc, acroform_id) {
+        fields.retain(|o| !o.as_reference().is_ok_and(|id| field_ids.contains(&id)));
     }
 }
 
@@ -2148,15 +2035,6 @@ fn detach_field_groups(doc: &mut Document, acroform_id: ObjectId, field_ids: &[O
     }
 }
 
-/// Append `field_id` to the AcroForm `/Fields` array.
-fn push_to_fields_array(doc: &mut Document, acroform_id: ObjectId, field_id: ObjectId) {
-    if let Some(Object::Dictionary(af)) = doc.objects.get_mut(&acroform_id) {
-        if let Ok(Object::Array(fields)) = af.get_mut(b"Fields") {
-            fields.push(Object::Reference(field_id));
-        }
-    }
-}
-
 /// Merge the named kid-less checkboxes into one radio group. Each member
 /// keeps its widget dictionary (rect, page, `/AP` on-state) but loses
 /// its `/T` and becomes a kid of the new parent, exactly the radio
@@ -2184,10 +2062,7 @@ fn merge_radio(
     // Validate each member is a kid-less Btn checkbox with its own
     // on-state before touching anything.
     for (member, fid) in merge.members.iter().zip(&member_ids) {
-        let dict = doc
-            .get_object(*fid)
-            .and_then(Object::as_dict)
-            .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+        let dict = doc.get_object(*fid).and_then(Object::as_dict)?;
         let is_btn = dict.get(b"FT").and_then(Object::as_name).ok() == Some(b"Btn");
         let kid_less = dict.get(b"Kids").is_err();
         let states = appearance_states(doc, dict);
@@ -2227,7 +2102,9 @@ fn merge_radio(
     );
     doc.objects.insert(parent_id, Object::Dictionary(parent));
 
-    push_to_fields_array(doc, acroform_id, parent_id);
+    if let Some(fields) = fields_array(doc, acroform_id) {
+        fields.push(Object::Reference(parent_id));
+    }
     Ok(())
 }
 
@@ -2289,10 +2166,7 @@ fn merge_text_fields(
 ) -> Result<(), PdfError> {
     let old_ids: Vec<ObjectId> = olds.iter().map(|n| by_name[*n]).collect();
     for (name, fid) in olds.iter().zip(&old_ids) {
-        let dict = doc
-            .get_object(*fid)
-            .and_then(Object::as_dict)
-            .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+        let dict = doc.get_object(*fid).and_then(Object::as_dict)?;
         let is_text = dict.get(b"FT").and_then(Object::as_name).ok() == Some(b"Tx");
         let kid_less = dict.get(b"Kids").is_err();
         if !is_text || !kid_less {
@@ -2324,7 +2198,9 @@ fn merge_text_fields(
     );
     doc.objects.insert(parent_id, Object::Dictionary(parent));
 
-    push_to_fields_array(doc, acroform_id, parent_id);
+    if let Some(fields) = fields_array(doc, acroform_id) {
+        fields.push(Object::Reference(parent_id));
+    }
     Ok(())
 }
 
@@ -2428,7 +2304,6 @@ mod tests {
         widget_annotation_count, FieldSpec, RadioMergeMember, RadioMergeSpec, ReauthorSpec,
     };
     use crate::PdfError;
-    use lopdf::content::Content;
     use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
     use std::collections::BTreeMap;
 
@@ -2470,11 +2345,10 @@ mod tests {
             .unwrap()
             .as_reference()
             .unwrap();
-        if let Some(lopdf::Object::Dictionary(d)) = doc.objects.get_mut(&af_id) {
-            d.set("XFA", xfa);
-            if needs_rendering {
-                d.set("NeedsRendering", lopdf::Object::Boolean(true));
-            }
+        let acroform = doc.get_dictionary_mut(af_id).unwrap();
+        acroform.set("XFA", xfa);
+        if needs_rendering {
+            acroform.set("NeedsRendering", lopdf::Object::Boolean(true));
         }
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
@@ -2482,33 +2356,34 @@ mod tests {
     }
 
     fn with_down_and_rollover_appearances(pdf: &[u8], field: &str, source_export: &str) -> Vec<u8> {
-        let mut doc = lopdf::Document::load_mem(pdf).unwrap();
-        let source_export = source_export.as_bytes();
-        let ids: Vec<_> = doc.objects.keys().copied().collect();
-        for id in ids {
-            if let Some(Object::Dictionary(widget)) = doc.objects.get_mut(&id) {
-                if widget.get(b"T").and_then(Object::as_str).ok() != Some(field.as_bytes()) {
-                    continue;
-                }
-                let Ok(Object::Dictionary(ap)) = widget.get_mut(b"AP") else {
-                    continue;
-                };
-                let Ok(Object::Dictionary(n)) = ap.get(b"N") else {
-                    continue;
-                };
-                let Some(appearance) = n.get(source_export).ok().cloned() else {
-                    continue;
-                };
-                for key in ["D", "R"] {
-                    let mut states = Dictionary::new();
-                    states.set(source_export.to_vec(), appearance.clone());
-                    ap.set(key, Object::Dictionary(states));
-                }
-            }
+        let mut doc = Document::load_mem(pdf).unwrap();
+        let widget = field_id(&doc, field);
+        let appearances = doc
+            .get_dictionary_mut(widget)
+            .and_then(|widget| widget.get_mut(b"AP"))
+            .and_then(Object::as_dict_mut)
+            .unwrap();
+        let on = appearances
+            .get(b"N")
+            .and_then(Object::as_dict)
+            .and_then(|states| states.get(source_export.as_bytes()))
+            .unwrap()
+            .clone();
+        for key in ["D", "R"] {
+            appearances.set(key, dictionary! { source_export => on.clone() });
         }
-        let mut out = Vec::new();
-        doc.save_to(&mut out).unwrap();
-        out
+        saved(&mut doc)
+    }
+
+    /// Draw the checkbox's `state` with the appearance stream `stream`.
+    fn set_on_appearance(doc: &mut Document, widget: ObjectId, state: &str, stream: ObjectId) {
+        doc.get_dictionary_mut(widget)
+            .and_then(|widget| widget.get_mut(b"AP"))
+            .and_then(Object::as_dict_mut)
+            .and_then(|appearances| appearances.get_mut(b"N"))
+            .and_then(Object::as_dict_mut)
+            .unwrap()
+            .set(state, Object::Reference(stream));
     }
 
     fn radio_kid_appearance_states(
@@ -2923,19 +2798,18 @@ mod tests {
     /// object — the shape every real vendored NV packet uses.
     fn with_indirect_annots(pdf: &[u8]) -> Vec<u8> {
         let mut doc = Document::load_mem(pdf).unwrap();
-        for page_id in doc.get_pages().values().copied().collect::<Vec<_>>() {
-            let arr = match doc.get_dictionary(page_id).unwrap().get(b"Annots") {
-                Ok(Object::Array(a)) => a.clone(),
-                _ => continue,
-            };
-            let arr_id = doc.add_object(Object::Array(arr));
+        for page_id in doc.get_pages().into_values() {
+            let annots = doc
+                .get_dictionary(page_id)
+                .and_then(|page| page.get(b"Annots"))
+                .unwrap()
+                .clone();
+            let annots = doc.add_object(annots);
             doc.get_dictionary_mut(page_id)
                 .unwrap()
-                .set("Annots", Object::Reference(arr_id));
+                .set("Annots", Object::Reference(annots));
         }
-        let mut out = Vec::new();
-        doc.save_to(&mut out).unwrap();
-        out
+        saved(&mut doc)
     }
 
     #[test]
@@ -3024,9 +2898,7 @@ mod tests {
                 },
                 b"".to_vec(),
             )));
-            let Some(Object::Dictionary(dict)) = doc.objects.get_mut(kid) else {
-                continue;
-            };
+            let dict = doc.get_dictionary_mut(*kid).unwrap();
             let mut n = Dictionary::new();
             n.set("1", Object::Reference(on_id));
             n.set("Off", Object::Reference(off_id));
@@ -3059,12 +2931,13 @@ mod tests {
         doc.get_dictionary_mut(first)
             .unwrap()
             .set("Annots", Object::Array(vec![]));
-        if let Some(Object::Dictionary(pages)) = doc.objects.get_mut(&pages_id) {
-            if let Ok(Object::Array(existing)) = pages.get_mut(b"Kids") {
-                existing.push(Object::Reference(second));
-            }
-            pages.set("Count", Object::Integer(2));
-        }
+        let pages = doc.get_dictionary_mut(pages_id).unwrap();
+        pages
+            .get_mut(b"Kids")
+            .and_then(Object::as_array_mut)
+            .unwrap()
+            .push(Object::Reference(second));
+        pages.set("Count", Object::Integer(2));
         let mut out = Vec::new();
         doc.save_to(&mut out).unwrap();
         out
@@ -3079,16 +2952,8 @@ mod tests {
         let doc = Document::load_mem(&flat).unwrap();
         let mut stamped: Vec<usize> = Vec::new();
         for (index, pid) in doc.page_iter().enumerate() {
-            let mut carries_stamp = false;
-            for sid in doc.get_page_contents(pid) {
-                let Ok(stream) = doc.get_object(sid).and_then(Object::as_stream) else {
-                    continue;
-                };
-                let data = stream
-                    .decompressed_content()
-                    .unwrap_or_else(|_| stream.content.clone());
-                carries_stamp |= data.windows("NavFlatX".len()).any(|w| w == b"NavFlatX");
-            }
+            let content = doc.get_page_content(pid);
+            let carries_stamp = content.windows(8).any(|w| w == b"NavFlatX");
             if carries_stamp {
                 stamped.push(index);
             }
@@ -3122,22 +2987,9 @@ mod tests {
         // render as two unrelated glyphs.
         let mut operands: Vec<Vec<u8>> = Vec::new();
         for pid in doc.page_iter() {
-            for sid in doc.get_page_contents(pid) {
-                let Ok(stream) = doc.get_object(sid).and_then(Object::as_stream) else {
-                    continue;
-                };
-                let data = stream
-                    .decompressed_content()
-                    .unwrap_or_else(|_| stream.content.clone());
-                let Ok(content) = Content::decode(&data) else {
-                    continue;
-                };
-                for op in content.operations {
-                    if op.operator == "Tj" {
-                        if let Some(Object::String(b, _)) = op.operands.first() {
-                            operands.push(b.clone());
-                        }
-                    }
+            for op in crate::operations(&doc.get_page_content(pid)) {
+                if op.operator == "Tj" {
+                    operands.push(op.operands[0].as_str().unwrap().to_vec());
                 }
             }
         }
@@ -3212,18 +3064,8 @@ mod tests {
             b"q 0 0 0 rg 2 2 10 10 re f Q".to_vec(),
         )));
         // Point the checkbox's /AP /N /Yes at the real stream.
-        let ids: Vec<_> = doc.objects.keys().copied().collect();
-        for id in ids {
-            if let Some(Object::Dictionary(d)) = doc.objects.get_mut(&id) {
-                if d.get(b"T").and_then(Object::as_str).ok() == Some(b"box".as_slice()) {
-                    if let Ok(Object::Dictionary(ap)) = d.get_mut(b"AP") {
-                        if let Ok(Object::Dictionary(n)) = ap.get_mut(b"N") {
-                            n.set("Yes", Object::Reference(ap_id));
-                        }
-                    }
-                }
-            }
-        }
+        let widget = field_id(&doc, "box");
+        set_on_appearance(&mut doc, widget, "Yes", ap_id);
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
 
@@ -3272,12 +3114,7 @@ mod tests {
         let xobjects = doc.add_object(dictionary! { "NavFlatX0" => logo });
         let resources = doc.add_object(dictionary! { "XObject" => xobjects });
         let box_id = field_id(&doc, "box");
-        let box_dict = doc.get_dictionary_mut(box_id).unwrap();
-        if let Ok(Object::Dictionary(ap)) = box_dict.get_mut(b"AP") {
-            if let Ok(Object::Dictionary(n)) = ap.get_mut(b"N") {
-                n.set("Yes", Object::Reference(ap_id));
-            }
-        }
+        set_on_appearance(&mut doc, box_id, "Yes", ap_id);
         let page = *doc.get_pages().values().next().unwrap();
         doc.get_dictionary_mut(page)
             .unwrap()
@@ -3293,16 +3130,17 @@ mod tests {
         let content = String::from_utf8_lossy(&out.get_page_content(page)).into_owned();
         assert!(content.contains("NavFlatX1"), "{content}");
         assert!(!content.contains("NavFlatX0"), "{content}");
-        let Ok(Object::Reference(resources)) = out.get_dictionary(page).unwrap().get(b"Resources")
-        else {
-            panic!("the page keeps its shared resources object");
-        };
-        let Ok(Object::Reference(xobjects)) =
-            out.get_dictionary(*resources).unwrap().get(b"XObject")
-        else {
-            panic!("the shared XObject dictionary stays referenced");
-        };
-        let names = out.get_dictionary(*xobjects).unwrap();
+        let resources = out
+            .get_dictionary(page)
+            .and_then(|page| page.get(b"Resources"))
+            .and_then(Object::as_reference)
+            .expect("the page keeps its shared resources object");
+        let xobjects = out
+            .get_dictionary(resources)
+            .and_then(|resources| resources.get(b"XObject"))
+            .and_then(Object::as_reference)
+            .expect("the shared XObject dictionary stays referenced");
+        let names = out.get_dictionary(xobjects).unwrap();
         assert!(names.has(b"NavFlatX0") && names.has(b"NavFlatX1"));
     }
 
@@ -3907,11 +3745,10 @@ mod tests {
             rect,
             checkbox: false,
         };
-        let reason = |fields: &[super::PositionedField]| match super::with_positioned_fields(
-            &flat, fields,
-        ) {
-            Err(PdfError::Reauthor(reason)) => reason,
-            other => panic!("expected a refusal, got {other:?}"),
+        let reason = |fields: &[super::PositionedField]| {
+            super::with_positioned_fields(&flat, fields)
+                .unwrap_err()
+                .to_string()
         };
         assert!(reason(&[]).contains("nonempty layout"));
         let ok = [40.0, 40.0, 140.0, 60.0];
@@ -4287,10 +4124,8 @@ mod tests {
 
     #[test]
     fn reauthor_refuses_ambiguous_or_mismatched_field_plans() {
-        let reauthor_error = |blank: &[u8], spec: &ReauthorSpec| match reauthor(blank, spec) {
-            Err(PdfError::Reauthor(message)) => message,
-            other => panic!("expected a refusal, got {other:?}"),
-        };
+        let reauthor_error =
+            |blank: &[u8], spec: &ReauthorSpec| reauthor(blank, spec).unwrap_err().to_string();
 
         let duplicate = blank_acroform(&["same", "same"]);
         let message = reauthor_error(&duplicate, &spec_renaming(&[("same", "renamed")]));
@@ -4506,5 +4341,220 @@ mod tests {
         let text = page_text(&flatten(&saved(&mut doc)).unwrap()).unwrap();
         assert!(text.contains("Written"));
         assert!(!text.contains("NamedValue"));
+    }
+
+    /// One damaged object anywhere in a form is either read around or named
+    /// in a typed refusal; whatever is still written reads back as a PDF.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_form_with_one_damaged_object_is_read_around_or_refused() {
+        type Operation = Box<dyn Fn(&[u8]) -> Result<Option<Vec<u8>>, PdfError>>;
+        let positioned = [true, false].map(|checkbox| super::PositionedField {
+            name: format!("added_{checkbox}"),
+            page: 1,
+            rect: [40.0, 40.0, 140.0, 60.0],
+            checkbox,
+        });
+        let plan = ReauthorSpec {
+            literals: fields(&[("printed", "Example LLC")]),
+            radios: vec![RadioMergeSpec {
+                name: "choice".into(),
+                members: radio_members(&[("consent", "Yes")]),
+            }],
+            renames: [("name", "person"), ("alias", "person"), ("kind", "form")]
+                .map(|(from, to)| (from.to_string(), to.to_string()))
+                .into(),
+        };
+        let all = fields(&[
+            ("name", "Example"),
+            ("alias", "Example"),
+            ("printed", "Example LLC"),
+            ("consent", "Yes"),
+            ("kind", "llc"),
+        ]);
+        let filled = all.clone();
+        let operations: Vec<(&str, Operation)> = vec![
+            (
+                "fill",
+                Box::new(move |pdf| fill_acroform(pdf, &all).map(Some)),
+            ),
+            ("flatten", Box::new(|pdf| flatten(pdf).map(Some))),
+            (
+                "reauthor",
+                Box::new(move |pdf| reauthor(pdf, &plan).map(Some)),
+            ),
+            ("strip", Box::new(|pdf| strip_static_xfa(pdf).map(Some))),
+            (
+                "sign",
+                Box::new(|pdf| {
+                    super::with_signing_lines(pdf.to_vec(), &[("sign", 9, 9)]).map(Some)
+                }),
+            ),
+            (
+                "unsign",
+                Box::new(|pdf| super::without_signing_lines(pdf, &["sign"]).map(Some)),
+            ),
+            (
+                "position",
+                Box::new(move |pdf| super::with_positioned_fields(pdf, &positioned).map(Some)),
+            ),
+            (
+                "positions",
+                Box::new(|pdf| super::field_positions(pdf).map(|_| None)),
+            ),
+            (
+                "values",
+                Box::new(|pdf| super::read_field_values(pdf).map(|_| None)),
+            ),
+            (
+                "describe",
+                Box::new(|pdf| super::field_descriptions(pdf).map(|_| None)),
+            ),
+            (
+                "count",
+                Box::new(|pdf| widget_annotation_count(pdf).map(|_| None)),
+            ),
+            ("text", Box::new(|pdf| page_text(pdf).map(|_| None))),
+        ];
+
+        let blank = blank_acroform_with(&[
+            FieldSpec::text("name"),
+            FieldSpec::text("alias"),
+            FieldSpec::text("printed"),
+            FieldSpec::Checkbox {
+                name: "consent".into(),
+                on_state: "Yes".into(),
+            },
+            FieldSpec::Radio {
+                name: "kind".into(),
+                options: vec!["llc".into(), "corp".into()],
+            },
+        ]);
+        let mut doc = Document::load_mem(&fill_acroform(&blank, &filled).unwrap()).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        let resources = super::ensure_own_resources(&mut doc, page).unwrap();
+        let fonts = doc.add_object(dictionary! {});
+        doc.get_dictionary_mut(resources)
+            .unwrap()
+            .set("Font", Object::Reference(fonts));
+        let filled = saved(&mut doc);
+        let unfillable = saved(&mut {
+            let mut doc = Document::load_mem(&blank_acroform(&[])).unwrap();
+            let page = *doc.get_pages().values().next().unwrap();
+            super::ensure_own_resources(&mut doc, page).unwrap();
+            doc
+        });
+
+        let mut refused = std::collections::BTreeSet::new();
+        for pristine in [filled, with_indirect_annots(&blank), unfillable] {
+            let original = Document::load_mem(&pristine).unwrap();
+            for (id, object) in &original.objects {
+                let keys = match object {
+                    Object::Dictionary(dict) => dict.iter().map(|(key, _)| Some(key)).collect(),
+                    _ => Vec::new(),
+                };
+                for key in keys.into_iter().chain([None]) {
+                    for damage in [None, Some(Object::Integer(7)), Some((900, 0).into())] {
+                        let mut damaged = original.clone();
+                        match (key, damage) {
+                            (None, None) => drop(damaged.objects.remove(id)),
+                            (None, Some(value)) => drop(damaged.objects.insert(*id, value)),
+                            (Some(key), value) => {
+                                let dict = damaged.get_dictionary_mut(*id).unwrap();
+                                dict.remove(key);
+                                if let Some(value) = value {
+                                    dict.set(key.clone(), value);
+                                }
+                            }
+                        }
+                        let bytes = saved(&mut damaged);
+                        for (name, operation) in &operations {
+                            match operation(&bytes) {
+                                Ok(Some(written)) => assert!(Document::load_mem(&written).is_ok()),
+                                Ok(None) => {}
+                                Err(error) => {
+                                    assert!(!error.to_string().is_empty());
+                                    refused.insert(*name);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Reading text and counting widgets skip what they cannot follow.
+        assert_eq!(
+            refused.into_iter().collect::<Vec<_>>(),
+            [
+                "describe",
+                "fill",
+                "flatten",
+                "position",
+                "positions",
+                "reauthor",
+                "sign",
+                "strip",
+                "unsign",
+                "values"
+            ]
+        );
+    }
+
+    /// Permission-only encryption opens with the empty password and is
+    /// dropped; a document that needs a password names the reason.
+    #[test]
+    fn an_encrypted_blank_opens_only_without_a_password() {
+        use lopdf::{EncryptionState, EncryptionVersion, Permissions};
+        let encrypted = |user_password: &str| {
+            let mut doc = Document::load_mem(&blank_acroform(&["name"])).unwrap();
+            let id = Object::string_literal("0123456789abcdef");
+            doc.trailer.set("ID", vec![id.clone(), id]);
+            let state = EncryptionState::try_from(EncryptionVersion::V1 {
+                document: &doc,
+                owner_password: "owner",
+                user_password,
+                permissions: Permissions::PRINTABLE,
+            })
+            .unwrap();
+            doc.encrypt(&state).unwrap();
+            saved(&mut doc)
+        };
+        let opened = strip_static_xfa(&encrypted("")).unwrap();
+        assert_eq!(field_names(&opened).unwrap(), ["name"]);
+        assert!(!Document::load_mem(&opened).unwrap().was_encrypted());
+
+        let refusal = strip_static_xfa(&encrypted("example")).unwrap_err();
+        assert!(
+            refusal.to_string().contains("decrypt empty user password"),
+            "{refusal}"
+        );
+    }
+
+    /// A page's own resources win over the ones it inherits by reference.
+    #[test]
+    fn inherited_resources_do_not_replace_the_pages_own() {
+        let mut doc = Document::load_mem(&blank_acroform(&["name"])).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        let shared = doc.add_object(dictionary! { "Font" => dictionary! {}, "Shared" => 1 });
+        let tree = doc
+            .get_dictionary(page)
+            .and_then(|page| page.get(b"Parent"))
+            .and_then(Object::as_reference)
+            .unwrap();
+        doc.get_dictionary_mut(tree)
+            .unwrap()
+            .set("Resources", Object::Reference(shared));
+        doc.get_dictionary_mut(page).unwrap().set(
+            "Resources",
+            dictionary! { "Font" => dictionary! { "Own" => 1 } },
+        );
+        let own = super::ensure_own_resources(&mut doc, page).unwrap();
+        let merged = doc.get_dictionary(own).unwrap();
+        assert!(merged.has(b"Shared"));
+        assert!(merged
+            .get(b"Font")
+            .and_then(Object::as_dict)
+            .unwrap()
+            .has(b"Own"));
     }
 }

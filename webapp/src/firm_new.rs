@@ -321,37 +321,28 @@ fn new_body(view: &FirmNewView) -> Element {
 /// `/app/owner/firms/new` — Owner opens a Firm.
 #[component]
 pub fn OwnerFirmNew() -> Element {
-    let resource = use_server_future(get_firm_new_form)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "firm-new", p { "Failed to load the form." } }
+    crate::workspace_page(
+        get_firm_new_form,
+        "firm-new",
+        "Failed to load the form.",
+        |view| {
+            rsx! {
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                crate::redesign::AppShell { active: "Firm", path: crate::app_chrome::APP_OWNER_HREF,
+                div { id: "firm-new", class: "nav-theme",
+                    if view.found {
+                        {new_body(&view)}
+                    } else {
+                        document::Title { "{view.firm_name} | Not found" }
+                        h1 { "Not found" }
+                        p { "No create-firm form is available at this address." }
+                    }
+                }
+                }
             }
-        }
-        None => {
-            return rsx! {
-                main { id: "firm-new", p { "Loading…" } }
-            }
-        }
-    };
-
-    rsx! {
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Firm", path: crate::app_chrome::APP_OWNER_HREF,
-        div { id: "firm-new", class: "nav-theme",
-            if view.found {
-                {new_body(&view)}
-            } else {
-                document::Title { "{view.firm_name} | Not found" }
-                h1 { "Not found" }
-                p { "No create-firm form is available at this address." }
-            }
-        }
-        }
-    }
+        },
+    )
 }
 
 #[cfg(test)]

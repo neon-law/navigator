@@ -1073,4 +1073,40 @@ END: {}\n";
             Err(WorkflowSpecError::QuestionnaireRouteUncovered { choice, .. }) if choice == "_"
         ));
     }
+
+    fn undefined_end(pairs: &[(&str, &[(&str, &str)])]) -> QuestionnaireSpec {
+        QuestionnaireSpec(WorkflowSpec {
+            states: pairs
+                .iter()
+                .map(|(state, routes)| {
+                    let routes = routes
+                        .iter()
+                        .map(|(answer, next)| ((*answer).to_owned(), StateName::from(*next)))
+                        .collect();
+                    (StateName::from(*state), super::TransitionMap(routes))
+                })
+                .collect(),
+        })
+    }
+
+    /// Two answers that lead to the same question ask it once, and a chain
+    /// that ends at a state with no entry of its own still completes.
+    #[test]
+    fn converging_routes_ask_a_question_once_and_an_undefined_end_completes() {
+        let spec = undefined_end(&[
+            ("BEGIN", &[("first", "email"), ("second", "email")]),
+            ("email", &[("_", "END")]),
+        ]);
+        assert_eq!(
+            spec.question_order(&BTreeMap::new()),
+            [StateName::from("email")]
+        );
+        super::walk_routes(
+            &spec,
+            StateName::begin(),
+            &mut BTreeSet::new(),
+            &mut BTreeSet::new(),
+        )
+        .unwrap();
+    }
 }

@@ -443,10 +443,12 @@ mod tests {
     fn preflight_names_every_absent_tool_and_does_not_ask_for_docker() {
         assert!(on_path("sh"));
         assert!(!on_path("navigator-quickstart-missing-tool"));
+        let _restore = crate::test_env::RestoreEnv::of(["PATH"]);
+        let bin = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/bin/sh", bin.path().join("sh")).unwrap();
+        std::env::set_var("PATH", bin.path());
         let missing = missing_tools(&on_path);
-        if missing.is_empty() {
-            return;
-        }
+        assert_eq!(missing.len(), TOOLS.len());
         let text = preflight().unwrap_err().to_string();
         assert!(text.starts_with("missing required tools:"), "{text}");
         for tool in &missing {
@@ -462,17 +464,7 @@ mod tests {
 
     #[test]
     fn hand_off_clones_once_then_reuses_the_checkout_and_reports_each_failure() {
-        struct Restore(&'static str, Option<String>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                match &self.1 {
-                    Some(value) => std::env::set_var(self.0, value),
-                    None => std::env::remove_var(self.0),
-                }
-            }
-        }
-        let _directory = Restore(DIRECTORY_ENV, std::env::var(DIRECTORY_ENV).ok());
-        let _repository = Restore(REPOSITORY_ENV, std::env::var(REPOSITORY_ENV).ok());
+        let _restore = crate::test_env::RestoreEnv::of([DIRECTORY_ENV, REPOSITORY_ENV]);
         let dir = tempfile::tempdir().unwrap();
 
         let destination = dir.path().join("fresh").join("checkout");
@@ -504,20 +496,11 @@ mod tests {
 
     #[test]
     fn hand_off_stops_when_the_checkout_parent_cannot_be_created() {
-        struct Restore(Option<String>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                match &self.0 {
-                    Some(value) => std::env::set_var(DIRECTORY_ENV, value),
-                    None => std::env::remove_var(DIRECTORY_ENV),
-                }
-            }
-        }
         let dir = tempfile::tempdir().unwrap();
         let blocker = dir.path().join("not-a-directory");
         std::fs::write(&blocker, b"x").unwrap();
         let destination = blocker.join("checkout");
-        let _restore = Restore(std::env::var(DIRECTORY_ENV).ok());
+        let _restore = crate::test_env::RestoreEnv::of([DIRECTORY_ENV]);
         std::env::set_var(DIRECTORY_ENV, &destination);
         let error = hand_off().unwrap_err();
         assert!(error.to_string().contains("create"), "{error}");
@@ -525,28 +508,42 @@ mod tests {
         assert!(!destination.exists());
     }
 
-    #[test]
-    fn preflight_needs_every_tool_and_a_docker_runtime_that_answers() {
+    /// A folder holding a stand-in for every tool. Each one answers until a
+    /// file named `down` appears beside it.
+    fn fake_tools() -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt as _;
         let bin = tempfile::tempdir().unwrap();
-        let down = bin.path().join("down");
         for tool in TOOLS {
             let path = bin.path().join(tool.command);
-            let body = format!("#!/bin/sh\n[ ! -f '{}' ]\n", down.display());
-            std::fs::write(&path, body).unwrap();
+            std::fs::write(&path, "#!/bin/sh\n[ ! -f \"$(dirname \"$0\")/down\" ]\n").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let previous = std::env::var_os("PATH");
+        bin
+    }
+
+    /// Inside a checkout the client build comes first, so a missing Dioxus CLI
+    /// stops the command before it creates a cluster.
+    #[test]
+    fn a_checkout_whose_client_cannot_build_starts_no_tier() {
+        let _restore = crate::test_env::RestoreEnv::of(["PATH"]);
+        let bin = fake_tools();
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        let error = run(&KindConfig::from_env()).unwrap_err();
+        assert!(format!("{error:#}").contains("Dioxus CLI"), "{error:#}");
+    }
+
+    #[test]
+    fn preflight_needs_every_tool_and_a_docker_runtime_that_answers() {
+        let bin = fake_tools();
+        let down = bin.path().join("down");
+        let previous = crate::test_env::RestoreEnv::of(["PATH"]);
         std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
         let ready = preflight();
         std::fs::write(&down, "").unwrap();
         let stopped = preflight();
         std::fs::remove_file(bin.path().join("kind")).unwrap();
         let absent = preflight();
-        match previous {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
+        drop(previous);
         ready.expect("every tool present and Docker answering");
         let stopped = stopped.unwrap_err().to_string();
         assert!(

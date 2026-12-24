@@ -403,12 +403,10 @@ impl Prompt for Terminal {
     }
 
     fn confirm(&mut self, prompt: &str) -> Result<bool> {
-        let tty = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/tty")
-            .context("no terminal to confirm on; run this interactively")?;
-        confirm_on(&tty, prompt)
+        confirm_on(
+            &crate::mail::open_terminal(crate::mail::CONTROLLING_TERMINAL)?,
+            prompt,
+        )
     }
 }
 

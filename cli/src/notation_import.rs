@@ -143,7 +143,7 @@ mod tests {
     /// the import's reflow deliberately does not touch headings, so the
     /// project gate re-check must refuse the write.
     fn gate_failing_docx(original_template: &str) -> Vec<u8> {
-        const LONG_HEADING: &str = "# This heading is deliberately far longer than one hundred and twenty characters so the project gate refuses to accept the import of this template into the repository.\n\nFees are due on the first of each month.\n";
+        const LONG_HEADING: &str = "# This heading is deliberately far longer than one hundred and twenty characters so the project gate refuses to accept the import of this template into the repository.\n\nThis agreement is between {{client_name}} and the Firm.\n\nFees are due on the first of each month.\n";
         render_with_hash(LONG_HEADING, original_template)
     }
 

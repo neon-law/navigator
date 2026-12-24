@@ -373,12 +373,8 @@ pub fn deadline_groups(
             )
         })
         .collect();
-    visible.sort_by(|(a, _), (b, _)| match (a, b) {
-        (Some(a), Some(b)) => a.cmp(b),
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    });
+    // `None` sorts first.
+    visible.sort_by_key(|(due, _)| *due);
     let (mut open, mut past) = (Vec::new(), Vec::new());
     for (_, row) in visible {
         if row.status == store::project_deadlines::STATUS_OPEN {

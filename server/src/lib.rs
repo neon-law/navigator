@@ -50,26 +50,3 @@ pub fn neon_router(state: AppState, public_dir: &Path) -> Router {
     )
     .expect("the public host must not claim Navigator-owned routes")
 }
-
-/// The router the `tenant` binary serves: the application with no public face
-/// at all.
-///
-/// A white-label deploy publishes none of the first-party brands' pages and
-/// answers its bare host with a redirect into the portal. Tests that set
-/// `portal_only` use this rather than [`neon_router`], because a portal-only
-/// deploy's whole point is that the marketing surface is absent.
-///
-/// # Panics
-///
-/// Panics when the tenant root redirect collides with a Navigator-owned
-/// prefix.
-pub fn tenant_router(state: AppState, public_dir: &Path) -> Router {
-    portal::bootstrap(
-        state,
-        public_dir,
-        portal::tenant::public_routes(),
-        &["/"],
-        Vec::new(),
-    )
-    .expect("the tenant root redirect does not collide with Navigator")
-}

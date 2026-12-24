@@ -105,8 +105,7 @@ pub async fn create_authority(
     host: Option<&str>,
     args: &NewAuthorityArgs<'_>,
 ) -> Result<AuthorityResponse> {
-    let bytes =
-        std::fs::read(args.file).with_context(|| format!("read {}", args.file.display()))?;
+    let bytes = crate::files::read(args.file)?;
     let (base, token) = crate::remote::resolve(host)?;
     let body = serde_json::json!({
         "class": args.class,
@@ -343,7 +342,7 @@ pub async fn update_authority(
 
     let archive_base64 = match args.file {
         Some(file) => {
-            let bytes = std::fs::read(file).with_context(|| format!("read {}", file.display()))?;
+            let bytes = crate::files::read(file)?;
             Some(base64::engine::general_purpose::STANDARD.encode(&bytes))
         }
         None => None,

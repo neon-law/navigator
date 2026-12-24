@@ -956,6 +956,19 @@ mod tests {
         };
         let shown = row(false);
         let hidden = row(true);
+        let mut unread = shown.clone();
+        unread.3 = "unrecorded".into();
+        let refused = super::eligible_roster(
+            vec![unread],
+            "owner@firm.test",
+            None,
+            super::CalendarPurpose::Access,
+        );
+        assert!(refused
+            .map(drop)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown persisted Person role"));
         let (desired, report) = super::eligible_roster(
             vec![shown.clone(), hidden.clone()],
             "owner@firm.test",

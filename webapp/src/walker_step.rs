@@ -127,22 +127,12 @@ pub async fn get_walker_step() -> Result<WalkerStepView, ServerFnError> {
 /// The lawyer walker step.
 #[component]
 pub fn WalkerStep() -> Element {
-    let resource = use_server_future(get_walker_step)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "walker-step", p { "Failed to load this step." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "walker-step", p { "Loading…" } }
-            }
-        }
-    };
-    step_body(&view)
+    crate::workspace_page(
+        get_walker_step,
+        "walker-step",
+        "Failed to load this step.",
+        |view| step_body(&view),
+    )
 }
 
 /// The loaded step. Split from the component so the tests render a fixed view

@@ -120,3 +120,13 @@ fn a_trademark_file_that_is_not_an_application_is_a_finding() {
         .code(1)
         .stdout(str::contains("TM000"));
 }
+
+/// Outside a repository's root the gate names what is missing.
+#[test]
+fn the_gate_refuses_a_folder_that_is_no_repository() {
+    let folder = TempDir::new().unwrap();
+    gate(folder.path())
+        .assert()
+        .code(2)
+        .stderr(str::contains("no README and no .git"));
+}

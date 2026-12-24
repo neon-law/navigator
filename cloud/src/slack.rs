@@ -1349,6 +1349,32 @@ mod tests {
         assert_eq!(found.id, "C2");
     }
 
+    /// A channel under another name is not the one the caller asked for.
+    #[tokio::test]
+    async fn a_channel_created_under_another_name_is_refused() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/conversations.list"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": true, "channels": [], "response_metadata": { "next_cursor": "" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/conversations.create"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": true,
+                "channel": { "id": "C3", "name": "sample-project-2", "is_private": true }
+            })))
+            .mount(&server)
+            .await;
+        let client = SlackClient::with_base_url("test-token", server.uri());
+        assert!(matches!(
+            ensure_private_channel(&client, "sample-project", &[]).await,
+            Err(SlackError::Api)
+        ));
+    }
+
     /// Only `name_taken` means the name is taken. A missing scope reported as
     /// a name collision sends an operator to rename a channel that is fine.
     #[tokio::test]

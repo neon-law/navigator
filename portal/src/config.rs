@@ -436,6 +436,12 @@ mod tests {
         // assertions below pin the required diagnostics without making this
         // aggregate count brittle across feature profiles.
         assert!(err.violations.len() >= 20);
+        let misspelled = [(store::deployment::GITHUB_AUTOMATION_HOME_FLAG, "yes")];
+        let unreadable = production_invariants(lookup(&misspelled)).unwrap_err();
+        assert!(unreadable
+            .violations
+            .iter()
+            .any(|v| v.contains("NAVIGATOR_GITHUB_AUTOMATION_HOME is `yes`")));
         assert!(err
             .violations
             .iter()

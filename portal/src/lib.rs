@@ -20,6 +20,8 @@
 
 #[cfg(test)]
 pub(crate) mod test_tracing {
+    use std::fmt::Write as _;
+    use tracing::log;
     use tracing::span::{Attributes, Id, Record};
     use tracing::subscriber::Interest;
     use tracing::{Event, Metadata, Subscriber};
@@ -68,6 +70,98 @@ pub(crate) mod test_tracing {
         INSTALL.call_once(|| {
             let _ = tracing::subscriber::set_global_default(AlwaysInterested);
         });
+    }
+
+    std::thread_local! {
+        static LOGGED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Writes each record of a capturing thread as `message field=value`.
+    struct ThreadLog;
+
+    impl log::Log for ThreadLog {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            LOGGED.with_borrow(Option::is_some)
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            LOGGED.with_borrow_mut(|logged| {
+                if let Some(logged) = logged {
+                    let _ = writeln!(logged, "{}: {}", record.target(), record.args());
+                }
+            });
+        }
+        fn flush(&self) {}
+    }
+
+    /// What this thread hands the `log` facade while the value lives: how a
+    /// process that installed no `tracing` subscriber still reports its events.
+    pub(crate) struct Logged {
+        subscribed: Option<Captured>,
+    }
+
+    impl Logged {
+        /// Everything logged so far.
+        pub(crate) fn text(&self) -> String {
+            self.subscribed.as_ref().map_or_else(
+                || LOGGED.with_borrow(|logged| logged.clone().unwrap_or_default()),
+                Captured::text,
+            )
+        }
+    }
+
+    impl Drop for Logged {
+        fn drop(&mut self) {
+            LOGGED.set(None);
+        }
+    }
+
+    /// What this thread logs at INFO and above while the value lives.
+    pub(crate) struct Captured {
+        log: tempfile::NamedTempFile,
+        _guard: tracing::subscriber::DefaultGuard,
+    }
+
+    impl Captured {
+        fn install(json: bool) -> Self {
+            ensure_callsite_interest();
+            let log = tempfile::NamedTempFile::new().expect("create the captured log");
+            let writer = std::sync::Arc::new(log.reopen().expect("open the captured log"));
+            let format = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(writer);
+            let dispatch = if json {
+                tracing::Dispatch::new(format.json().finish())
+            } else {
+                tracing::Dispatch::new(format.finish())
+            };
+            Self {
+                log,
+                _guard: tracing::dispatcher::set_default(&dispatch),
+            }
+        }
+
+        /// Everything logged so far.
+        pub(crate) fn text(&self) -> String {
+            std::fs::read_to_string(self.log.path()).expect("captured log is UTF-8")
+        }
+    }
+
+    /// Capture this thread's log as one JSON object per line.
+    pub(crate) fn capture_json() -> Captured {
+        Captured::install(true)
+    }
+
+    /// Capture this thread's log as `field=value` text. `tracing` stops
+    /// writing to the `log` facade once any subscriber exists, so a process
+    /// that shares its tests with one captures through a subscriber instead.
+    pub(crate) fn capture_text() -> Logged {
+        let subscribed = tracing::dispatcher::has_been_set().then(|| Captured::install(false));
+        if subscribed.is_none() {
+            let _ = log::set_logger(&ThreadLog);
+            log::set_max_level(log::LevelFilter::Info);
+            LOGGED.set(Some(String::new()));
+        }
+        Logged { subscribed }
     }
 }
 
@@ -3534,36 +3628,8 @@ mod probe_context_tests {
     use axum::middleware;
     use axum::routing::get;
     use axum::Router;
-    use std::io::Write;
-    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tower::ServiceExt;
-    use tracing_subscriber::fmt::MakeWriter;
-
-    #[derive(Clone)]
-    struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for LogBuffer {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0
-                .lock()
-                .expect("probe log buffer is not poisoned")
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for LogBuffer {
-        type Writer = LogBuffer;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
 
     async fn probe(request: Request) -> StatusCode {
         if request
@@ -3579,14 +3645,7 @@ mod probe_context_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn probes_bypass_store_context_before_a_short_client_timeout() {
-        super::test_tracing::ensure_callsite_interest();
-        let bytes = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_target(true)
-            .with_writer(LogBuffer(bytes.clone()))
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let logs = super::test_tracing::capture_text();
 
         // No engine answers this handle: a probe that reached the store
         // would fail instead of passing.
@@ -3620,8 +3679,7 @@ mod probe_context_tests {
             }
         }
 
-        let output = String::from_utf8(bytes.lock().expect("probe log buffer").clone())
-            .expect("probe logs are UTF-8");
+        let output = logs.text();
         assert!(
             !output.contains("SendError"),
             "probe requests emitted a query-result SendError: {output}"

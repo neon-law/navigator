@@ -56,14 +56,11 @@ pub async fn blog_index_view() -> Result<BlogIndexView, ServerFnError> {
 /// The page's route entry: resolve on the server, then render the pure page.
 #[component]
 pub fn BlogIndexPage() -> Element {
-    let resource = use_server_future(blog_index_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        BlogIndex { chrome: view.chrome, posts: view.posts }
-    }
+    crate::loaded_page(blog_index_view, |view| {
+        rsx! {
+            BlogIndex { chrome: view.chrome, posts: view.posts }
+        }
+    })
 }
 
 /// The pure blog index: the public shell wrapping the post list. Every field is

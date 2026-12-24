@@ -210,23 +210,9 @@ pub async fn admin_landing_view() -> Result<AdminLandingView, ServerFnError> {
 /// The `/admin` route entry.
 #[component]
 pub fn AdminLandingEntry() -> Element {
-    let resource = use_server_future(admin_landing_view)?;
-    // Clone the view out of the read guard before rendering so the borrow does
-    // not outlive it (the `rsx!` output escapes this scope).
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "admin", p { "Failed to load." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "admin", p { "Loading…" } }
-            }
-        }
-    };
-    admin_landing_body(&view)
+    crate::workspace_page(admin_landing_view, "admin", "Failed to load.", |view| {
+        admin_landing_body(&view)
+    })
 }
 
 /// The hub in the redesigned shell. Owners also see the deployment keys, which only they can open.

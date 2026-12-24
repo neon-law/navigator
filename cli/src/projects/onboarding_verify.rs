@@ -73,10 +73,7 @@ pub async fn run(args: VerifyArgs<'_>) -> ExitCode {
     match verify(&args).await {
         Ok(reply) => {
             if args.as_json {
-                println!(
-                    "{}",
-                    serde_json::to_string(&reply).unwrap_or_else(|_| "{}".to_owned())
-                );
+                println!("{reply}");
             } else {
                 let applied = if reply["applied"].as_bool() == Some(true) {
                     ""
@@ -259,7 +256,7 @@ mod tests {
         let (server, _login) = site(json!([{"id": id, "code": "acme"}])).await;
         let dir = tempfile::tempdir().unwrap();
         std::env::set_current_dir(dir.path()).unwrap();
-        let verify = |as_json| {
+        let verify = |as_json, asset| {
             super::run(super::VerifyArgs {
                 host: None,
                 project_code: None,
@@ -267,15 +264,15 @@ mod tests {
                 client_signed_on: "2026-10-01".parse().unwrap(),
                 firm_signed_on: None,
                 envelope_id: None,
-                asset: None,
+                asset,
                 apply: false,
                 as_json,
             })
         };
-        assert_eq!(verify(false).await, ExitCode::FAILURE);
+        assert_eq!(verify(false, None).await, ExitCode::FAILURE);
         for manifest in ["- a list\n", "host: signed-out.example.test\n"] {
             std::fs::write("navigator.yaml", manifest).unwrap();
-            assert_eq!(verify(false).await, ExitCode::FAILURE);
+            assert_eq!(verify(false, None).await, ExitCode::FAILURE);
         }
         std::fs::write(
             "navigator.yaml",
@@ -298,14 +295,25 @@ mod tests {
             .up_to_n_times(1)
             .mount(&server)
             .await;
-        assert_eq!(verify(false).await, ExitCode::FAILURE);
+        assert_eq!(verify(false, None).await, ExitCode::FAILURE);
         let reply = json!({"applied": false, "method": "wet_signature"});
         answer(&server, "POST", &route, 200, reply).await;
-        assert_eq!(verify(false).await, ExitCode::SUCCESS);
-        assert_eq!(verify(true).await, ExitCode::SUCCESS);
+        assert_eq!(verify(false, None).await, ExitCode::SUCCESS);
+        assert_eq!(verify(true, None).await, ExitCode::SUCCESS);
         let sent = server.received_requests().await.unwrap();
         let body: serde_json::Value = sent.last().unwrap().body_json().unwrap();
         assert_eq!(body["asset_id"], json!(id));
         assert_eq!(body["apply"], false);
+
+        // A named revision needs no status read, and an applied reply says so.
+        server.reset().await;
+        let projects = json!([{"id": id, "code": "acme"}]);
+        answer(&server, "GET", "/app/api/projects", 200, projects).await;
+        answer(&server, "POST", &route, 200, json!({"applied": true})).await;
+        let named = uuid::Uuid::from_u128(2);
+        assert_eq!(verify(false, Some(named)).await, ExitCode::SUCCESS);
+        let sent = server.received_requests().await.unwrap();
+        let body: serde_json::Value = sent.last().unwrap().body_json().unwrap();
+        assert_eq!(body["asset_id"], json!(named));
     }
 }

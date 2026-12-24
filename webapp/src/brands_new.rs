@@ -202,31 +202,23 @@ fn new_body(view: &BrandNewView) -> Element {
 /// `/app/admin/brands/new`.
 #[component]
 pub fn BrandNew() -> Element {
-    let resource = use_server_future(get_brand_new_form)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "brand-new", p { "Failed to load the form." } }
+    crate::workspace_page(
+        get_brand_new_form,
+        "brand-new",
+        "Failed to load the form.",
+        |view| {
+            rsx! {
+                document::Title { "{view.site_name} | Brands | Create" }
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                div { id: "brand-new", class: "nav-theme",
+                    {new_body(&view)}
+                }
+                }
             }
-        }
-        None => {
-            return rsx! {
-                main { id: "brand-new", p { "Loading…" } }
-            }
-        }
-    };
-
-    rsx! {
-        document::Title { "{view.site_name} | Brands | Create" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
-        div { id: "brand-new", class: "nav-theme",
-            {new_body(&view)}
-        }
-        }
-    }
+        },
+    )
 }
 
 #[cfg(test)]

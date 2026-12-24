@@ -191,19 +191,16 @@ pub async fn notation_preview_view() -> Result<NotationPreviewView, ServerFnErro
 /// The page's route entry.
 #[component]
 pub fn NotationPreviewEntry() -> Element {
-    let resource = use_server_future(notation_preview_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        NotationPreviewPage {
-            chrome: view.chrome,
-            content: view.content,
-            mode: view.mode,
-            signed_in: view.signed_in,
+    crate::loaded_page(notation_preview_view, |view| {
+        rsx! {
+            NotationPreviewPage {
+                chrome: view.chrome,
+                content: view.content,
+                mode: view.mode,
+                signed_in: view.signed_in,
+            }
         }
-    }
+    })
 }
 
 /// The notation page's funnel steps, as each Plausible site's Goals panel
@@ -705,10 +702,10 @@ mod tests {
 
     #[test]
     fn a_document_with_no_declared_questionnaire_shows_no_demo_section() {
+        let html = html();
         assert!(
-            !html().contains("Try answering this"),
-            "letter_content() carries no demo_questions: {}",
-            html()
+            !html.contains("Try answering this"),
+            "letter_content() carries no demo_questions: {html}"
         );
     }
 
@@ -762,10 +759,10 @@ mod tests {
 
     #[test]
     fn a_document_with_no_declared_workflow_shows_no_workflow_section() {
+        let html = html();
         assert!(
-            !html().contains("notation-workflow"),
-            "letter_content() carries no demo_workflow: {}",
-            html()
+            !html.contains("notation-workflow"),
+            "letter_content() carries no demo_workflow: {html}"
         );
     }
 

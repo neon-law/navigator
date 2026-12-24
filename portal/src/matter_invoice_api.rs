@@ -2357,36 +2357,12 @@ mod tests {
         .await;
     }
 
-    /// Runs Stripe in sandbox mode against a local stand-in for one test and puts the variables back after.
-    struct StripeBase(Vec<(&'static str, Option<String>)>);
-
-    impl StripeBase {
-        fn set(uri: &str) -> Self {
-            Self(
-                [
-                    ("NAVIGATOR_ENVIRONMENT", "dev"),
-                    ("NAVIGATOR_STRIPE_API_BASE", uri),
-                ]
-                .into_iter()
-                .map(|(key, value)| {
-                    let previous = std::env::var(key).ok();
-                    std::env::set_var(key, value);
-                    (key, previous)
-                })
-                .collect(),
-            )
-        }
-    }
-
-    impl Drop for StripeBase {
-        fn drop(&mut self) {
-            for (key, previous) in &self.0 {
-                match previous {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
+    /// Runs Stripe in sandbox mode against a local stand-in for one test.
+    fn stripe_base(uri: &str) -> crate::test_support::ScopedEnv {
+        crate::test_support::ScopedEnv::set(&[
+            ("NAVIGATOR_ENVIRONMENT", "dev"),
+            ("NAVIGATOR_STRIPE_API_BASE", uri),
+        ])
     }
 
     static STRIPE_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -2523,7 +2499,7 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = StripeBase::set(&server.uri());
+            let _base = stripe_base(&server.uri());
             mount(
                 &server,
                 "GET",
@@ -2549,7 +2525,7 @@ mod tests {
             let mut admin =
                 crate::expense_forms::tests::admin_state(state.application_store.clone()).await;
             admin.runtime_kms = kms.clone();
-            let lookup = crate::client_invoice_pdf::lookup(admin);
+            let lookup = crate::client_invoice_pdf::lookup(admin.clone());
 
             let invoice = operating_draft(project, firm, lawyer, "in_pdf").await;
             let draft = matter_invoices::find(project, invoice)
@@ -2566,6 +2542,10 @@ mod tests {
                 .unwrap();
             assert!(sent.client_visible);
             assert_eq!((lookup.0)(sent.clone()).await.as_deref(), Some("INV-PDF-1"));
+            // An unreachable PDF host is an outage.
+            crate::test_support::refuse_https();
+            let unread = crate::client_invoice_pdf::resolve(&admin, &sent, true).await;
+            assert_eq!(unread.err(), Some("Stripe invoice PDF lookup"));
             let mut mismatched = sent;
             mismatched.amount_cents += 1;
             assert_eq!(
@@ -2573,6 +2553,15 @@ mod tests {
                 None,
                 "a Stripe total that differs from the ledger names no PDF"
             );
+            let unnumbered = operating_draft(project, firm, lawyer, "in_unnumbered").await;
+            let open = stripe_invoice_body("in_unnumbered", "open", 2_500);
+            mount(&server, "GET", "/v1/invoices/in_unnumbered", 200, open).await;
+            let unnumbered = matter_invoices::find(project, unnumbered)
+                .await
+                .unwrap()
+                .unwrap();
+            let none = crate::client_invoice_pdf::resolve(&admin, &unnumbered, true).await;
+            assert!(matches!(none, Ok(None)));
         })
         .await;
     }
@@ -2583,7 +2572,7 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = StripeBase::set(&server.uri());
+            let _base = stripe_base(&server.uri());
             mount(
                 &server,
                 "GET",
@@ -2742,7 +2731,7 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = StripeBase::set(&server.uri());
+            let _base = stripe_base(&server.uri());
             mount(
                 &server,
                 "GET",
@@ -2891,7 +2880,7 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = StripeBase::set(&server.uri());
+            let _base = stripe_base(&server.uri());
             mount(
                 &server,
                 "GET",
@@ -3021,7 +3010,7 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = StripeBase::set(&server.uri());
+            let _base = stripe_base(&server.uri());
             mount(
                 &server,
                 "GET",
@@ -3231,7 +3220,7 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = StripeBase::set(&server.uri());
+            let _base = stripe_base(&server.uri());
             mount(
                 &server,
                 "GET",
@@ -3322,7 +3311,7 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = StripeBase::set(&server.uri());
+            let _base = stripe_base(&server.uri());
             mount(
                 &server,
                 "GET",
@@ -3420,7 +3409,7 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = StripeBase::set(&server.uri());
+            let _base = stripe_base(&server.uri());
             mount(
                 &server,
                 "GET",
@@ -3512,7 +3501,7 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = StripeBase::set(&server.uri());
+            let _base = stripe_base(&server.uri());
             mount(
                 &server,
                 "GET",

@@ -28,6 +28,8 @@ pub mod create_person;
 pub mod create_project;
 pub mod delete_closed_repository;
 mod docket;
+#[cfg(test)]
+mod failed_statements;
 pub mod formation;
 pub mod glossary_list;
 pub mod glossary_show;

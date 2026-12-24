@@ -112,6 +112,13 @@ async fn each_caller_reads_and_searches_the_index_through_their_own_lens() {
             };
             keys::set(&pg, firm, owner, &choice).await.unwrap();
         }
+        // A chosen model is out of reach until the deployment names a cloud project.
+        std::env::remove_var(workflows::email_summary_config::GCP_PROJECT_ENV);
+        let uri = format!("{base}/search");
+        let (status, body) =
+            project_request(&docket_api(&state), &lawyer, &uri, "POST", question.clone()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "models_unavailable");
         let chosen = index::models(&pg, project).await.unwrap();
         for request in index::requested(&pg, 10).await.unwrap() {
             let subject = index::subject(&pg, &request).await.unwrap().unwrap();

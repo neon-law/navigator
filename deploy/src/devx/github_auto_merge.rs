@@ -31,10 +31,10 @@
 //! window closes unarmed does it name what the `automerge` run did for the
 //! head commit and arm as the caller.
 
-use std::future::Future;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use futures::future::BoxFuture;
 use serde::Deserialize;
 
 use super::github_setup::{GitHubClient, RepositoryTarget};
@@ -159,7 +159,7 @@ pub(super) fn run(target: &RepositoryTarget, number: u64, await_app: u64) -> Res
         number,
         Duration::from_secs(await_app),
         APP_POLL_INTERVAL,
-        tokio::time::sleep,
+        &|step| Box::pin(tokio::time::sleep(step)),
     ))?;
     let repository = &client.repository;
     match outcome {
@@ -191,17 +191,13 @@ const AUTOMERGE_WORKFLOW_PATH: &str = ".github/workflows/automerge.yml";
 
 /// Give the merge-queue App `window` to arm the pull request, then arm it as
 /// the caller only if the App has not. A zero window arms straight away.
-async fn await_then_auto_merge<S, Fut>(
+async fn await_then_auto_merge(
     client: &GitHubClient,
     number: u64,
     window: Duration,
     poll: Duration,
-    sleep: S,
-) -> Result<Outcome>
-where
-    S: Fn(Duration) -> Fut,
-    Fut: Future<Output = ()>,
-{
+    sleep: &dyn Fn(Duration) -> BoxFuture<'static, ()>,
+) -> Result<Outcome> {
     if window.is_zero() {
         return auto_merge(client, number).await;
     }
@@ -433,7 +429,7 @@ mod tests {
     use wiremock::matchers::{body_json, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    const REPO: &str = "acme/navigator";
+    const REPO: &str = "neon-law/example-repository";
     const HEAD: &str = "abc123";
 
     fn pull(overrides: &serde_json::Value) -> serde_json::Value {
@@ -706,7 +702,7 @@ mod tests {
             7,
             Duration::from_secs(60),
             Duration::from_secs(5),
-            |_| async {},
+            &|_| Box::pin(async {}),
         )
         .await
         .unwrap();
@@ -746,9 +742,9 @@ mod tests {
             7,
             Duration::from_secs(12),
             Duration::from_secs(5),
-            |step| {
+            &|step| {
                 slept.lock().unwrap().push(step);
-                async {}
+                Box::pin(async {})
             },
         )
         .await
@@ -782,15 +778,12 @@ mod tests {
         mount_pull(&server, pull(&serde_json::json!({}))).await;
         mount_graphql(&server, &[]).await;
         let client = GitHubClient::for_test(&server.uri(), REPO);
-        let outcome = await_then_auto_merge(
-            &client,
-            7,
-            Duration::ZERO,
-            Duration::from_secs(5),
-            |_| async { panic!("a zero window never sleeps") },
-        )
-        .await
-        .unwrap();
+        let outcome =
+            await_then_auto_merge(&client, 7, Duration::ZERO, Duration::from_secs(5), &|_| {
+                panic!("a zero window never sleeps")
+            })
+            .await
+            .unwrap();
         assert_eq!(outcome, Outcome::Armed);
     }
 
@@ -901,5 +894,39 @@ mod tests {
         };
         assert_eq!(found, describe_automerge_run(Some(&expected)));
         assert_ne!(found, describe_automerge_run(None));
+    }
+
+    /// A repository whose requests can be armed, are already green, or edit
+    /// a workflow the App may not: only the green one is merged directly.
+    #[test]
+    fn the_verb_arms_merges_or_warns_by_what_github_answers() {
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        for (answer, merges) in [
+            (None, 0),
+            (Some("Pull request Pull request is in clean status"), 1),
+            (
+                Some("refusing to allow a GitHub App to create or update workflow without `workflows` permission"),
+                0,
+            ),
+        ] {
+            let server = server_runtime.block_on(async {
+                let server = MockServer::start().await;
+                mount_pull(&server, pull(&serde_json::json!({}))).await;
+                mount_graphql(&server, answer.as_slice()).await;
+                mount_rules(&server, &["ci"]).await;
+                mount_check(&server, "ci", "success").await;
+                mount_merge(&server).await;
+                server
+            });
+            std::env::set_var("NAVIGATOR_GITHUB_API_BASE", server.uri());
+            std::env::set_var("GITHUB_TOKEN", "synthetic");
+            let target = RepositoryTarget::resolve(Some(REPO.into())).unwrap();
+            run(&target, 7, 0).unwrap();
+            assert_eq!(
+                server_runtime.block_on(merge_requests(&server)),
+                merges,
+                "{answer:?}"
+            );
+        }
     }
 }

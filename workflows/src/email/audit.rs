@@ -185,11 +185,15 @@ mod tests {
         store::test_support::with_postgres(async {
             let pg = store::postgres::PostgresDb::application().await.unwrap();
             store::test_support::refuse_writes(&pg, "sent_email").await;
+            let logs = crate::test_logs::capture();
             let sent = logging()
-                .send(OutboundEmail::new("sample@example.com", "s", "b"))
+                .send(OutboundEmail::new("sample@example.com", "s", "b").with_template("welcome"))
                 .await;
             store::test_support::accept_writes(&pg, "sent_email").await;
             assert!(sent.is_ok());
+            let logs = logs.text();
+            assert!(logs.contains("sent_emails audit insert failed"), "{logs}");
+            assert!(logs.contains("welcome") && !logs.contains("sample@example.com"));
             assert!(store::sent_emails::all().await.unwrap().is_empty());
         })
         .await;

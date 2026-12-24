@@ -403,4 +403,42 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_search_is_bounded_in_its_phrase_and_its_results() {
+        store::test_support::with_postgres(async {
+            let m = crate::test_fixtures::firm_matter().await;
+            let ask = |arguments: Value| {
+                let (db, m) = (m.db.clone(), &m);
+                async move { search(&db, who(m), m.firm, None, &arguments).await }
+            };
+            assert!(matches!(
+                ask(json!({"kind": "documents", "query": "a".repeat(201)})).await,
+                Err(ToolError::InvalidArguments(_))
+            ));
+            for number in 0..=RESULT_LIMIT {
+                let bytes = format!("synthetic {number}");
+                let id = store::test_support::seed_body_asset(&m.db, bytes.as_bytes()).await;
+                sqlx::query("UPDATE asset SET project_id=$2 WHERE id=$1")
+                    .bind(id)
+                    .bind(m.project)
+                    .execute(m.pg.pool())
+                    .await
+                    .unwrap();
+            }
+            let count = |found: Value| {
+                found["structuredContent"]["records"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            for (project, expected) in [(m.project, RESULT_LIMIT), (Uuid::now_v7(), 0)] {
+                let found = ask(json!({"kind": "documents", "query": "", "project_id": project}))
+                    .await
+                    .unwrap();
+                assert_eq!(count(found), expected);
+            }
+        })
+        .await;
+    }
 }

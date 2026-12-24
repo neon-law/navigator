@@ -2,6 +2,7 @@
 //! conflict prompt, driven in-process so a scripted prompter stands in for the
 //! terminal the binary tests cannot allocate.
 
+use crate::files::Locked;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -1705,4 +1706,321 @@ async fn the_sync_command_stores_the_jurisdiction_and_keeps_an_unreadable_timeli
     );
     std::fs::remove_file(root.join("navigator.yaml")).unwrap();
     assert_eq!(run(false).await, std::process::ExitCode::from(2));
+}
+
+fn parsed(yaml: &str) -> model::document_pointers::DocumentPointer {
+    model::document_pointers::DocumentPointer::from_yaml(yaml).unwrap()
+}
+
+fn summary(id: Uuid, bytes: &[u8], slug: &str) -> crate::remote::LiveDocumentSummary {
+    serde_json::from_value(live(id, bytes, slug)).unwrap()
+}
+
+fn plans(
+    root: &Path,
+    documents: Vec<crate::remote::LiveDocumentSummary>,
+    scope: &super::DocumentScope,
+) -> Result<Vec<super::ProjectSyncPlan>> {
+    super::project_sync_plans_scoped(
+        root,
+        documents,
+        &super::RemovedPointers::default(),
+        scope,
+        &super::LiveService::new(),
+    )
+}
+
+fn staged(target: &Path, staged: &Path) -> super::StagedPull {
+    super::StagedPull {
+        target: target.to_path_buf(),
+        staged: staged.to_path_buf(),
+        require_absent: false,
+        delete_sha256: None,
+    }
+}
+
+/// A plan covers only its scope, and a live row or a local copy it cannot
+/// read stops the run before anything is written.
+#[test]
+fn a_plan_stays_in_scope_and_refuses_what_it_cannot_read() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let row = || summary(Uuid::now_v7(), FILED, "a/one.pdf");
+    let elsewhere = super::DocumentScope(Some("b".into()));
+    assert!(plans(root, vec![row()], &elsewhere).unwrap().is_empty());
+
+    let all = super::DocumentScope::all();
+    let mut invalid = row();
+    invalid.sha256_hex = "not a digest".into();
+    let error = plans(root, vec![invalid], &all).err().unwrap().to_string();
+    assert!(
+        error.starts_with("invalid live pointer for a/one.pdf"),
+        "{error}"
+    );
+
+    let target = plans(root, vec![row()], &all).unwrap()[0]
+        .document_target
+        .clone();
+    std::fs::create_dir_all(&target).unwrap();
+    let error = plans(root, vec![row()], &all).err().unwrap().to_string();
+    assert_eq!(error, format!("read {}", target.display()));
+}
+
+/// Only a download, a replacement, or a rewritten pointer is work for a pull.
+#[test]
+fn a_pull_never_uploads_or_deletes() {
+    use super::{Decision, Step};
+    let fixture = tempfile::tempdir().unwrap();
+    let document = summary(Uuid::now_v7(), FILED, "a/one.pdf");
+    let mut plan = plans(fixture.path(), vec![document], &super::DocumentScope::all())
+        .unwrap()
+        .remove(0);
+    for (decision, step) in [
+        (Decision::Download, Step::Fetch),
+        (Decision::ReplaceLocal, Step::Fetch),
+        (Decision::RewritePointer, Step::Pointer),
+        (Decision::CouldNotReconcile("diverged"), Step::Unreconciled),
+        (Decision::Nothing, Step::Nothing),
+        (Decision::UploadNew, Step::Nothing),
+        (Decision::Upload, Step::Nothing),
+        (Decision::Conflict, Step::Nothing),
+        (Decision::SoftDelete, Step::Nothing),
+    ] {
+        plan.decision = decision;
+        assert_eq!(super::pull_step(&plan), step, "{decision:?}");
+    }
+}
+
+/// Bytes that change between the plan and the copy are not published at the
+/// document's new placement.
+#[tokio::test]
+async fn a_placement_whose_source_changes_while_staging_is_refused() {
+    let w = world(Vec::new()).await;
+    let root = w.root.path();
+    let id = Uuid::now_v7();
+    let mut row = summary(id, FILED, "one.pdf");
+    row.folder = Some("Engagement".into());
+    let plan = || {
+        plans(root, vec![row.clone()], &super::DocumentScope::all())
+            .unwrap()
+            .remove(0)
+    };
+    put(
+        root,
+        "blobs/one.pdf.yaml",
+        plan().pointer.to_yaml().unwrap(),
+    );
+    put(root, "documents/Work Product/one.pdf", FILED);
+    let plan = plan();
+    let source = plan.previous_document_target.clone().unwrap();
+    std::fs::write(&source, EDITED).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let error = super::stage_project_sync(&[(&plan, false)], &[], &w.client(), &staging)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "document placement source changed while staging"
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), EDITED);
+}
+
+/// A publication that fails puts every target back; one that has committed
+/// keeps what it published and reports the folder it could not remove.
+#[test]
+fn a_failed_publication_is_undone_and_a_committed_one_is_kept() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let begin = |targets: &[&Path]| {
+        let staging = tempfile::tempdir().unwrap();
+        put(staging.path(), "downloads/new", b"new");
+        let staged = targets
+            .iter()
+            .map(|target| staged(target, &staging.path().join("downloads/new")))
+            .collect();
+        super::begin_pull_transaction(root, staging, staged).unwrap()
+    };
+    let (first, second) = (
+        root.join("documents/a/first.pdf"),
+        root.join("documents/b/second.pdf"),
+    );
+    put(root, "documents/a/first.pdf", b"before");
+    std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+
+    let mut transaction = begin(&[&first, &second]);
+    let locked = Locked::new(second.parent().unwrap());
+    let error = super::publish_or_roll_back(root, &mut transaction).unwrap_err();
+    assert_eq!(error.to_string(), format!("publish {}", second.display()));
+    assert_eq!(std::fs::read(&first).unwrap(), b"before");
+    assert!(!transaction.path.exists());
+    drop(locked);
+
+    let mut transaction = begin(&[&first, &second]);
+    put(&transaction.path, "locked/leftover", b"");
+    let locked = Locked::new(&transaction.path.join("locked"));
+    let error = super::publish_or_roll_back(root, &mut transaction).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("remove completed pull transaction"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&first).unwrap(), b"new");
+    assert_eq!(std::fs::read(&second).unwrap(), b"new");
+    drop(locked);
+    super::recover_interrupted_pull(root).unwrap();
+    assert_eq!(
+        std::fs::read(&first).unwrap(),
+        b"new",
+        "recovery never undoes a committed publication"
+    );
+}
+
+/// A pointer below `cases/` that names no Authority is an ordinary document,
+/// so no archive is fetched for it and no sidecar is removed beside it.
+#[test]
+fn a_pointer_without_an_authority_has_no_archive_to_copy() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let all = super::DocumentScope::all();
+    put(
+        root,
+        "blobs/cases/roe.html.yaml",
+        pointer(Uuid::now_v7(), FILED, 1, None),
+    );
+    put(
+        root,
+        "documents/cases/roe.html.authority.yaml",
+        "class: x\n",
+    );
+    assert!(super::authority_copies(root, &all).unwrap().is_empty());
+    super::cleanup_filed_sidecars(root, &all).unwrap();
+    assert!(root
+        .join("documents/cases/roe.html.authority.yaml")
+        .exists());
+    super::recover_interrupted_pull_scoped(root, &super::DocumentScope(Some("cases".into())))
+        .unwrap();
+}
+
+/// A capture whose name leaves no room for `.authority.yaml` cannot have a
+/// sidecar inspected, and the run says which path it could not read.
+#[test]
+fn a_sidecar_path_the_filesystem_cannot_hold_is_an_error() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let name = format!("{}.html", "n".repeat(240));
+    let mut value: serde_json::Value =
+        serde_yaml::from_str(&pointer(Uuid::now_v7(), FILED, 1, None)).unwrap();
+    value["authority_id"] = Uuid::now_v7().to_string().into();
+    value["kind"] = "".into();
+    put(
+        root,
+        &format!("blobs/cases/{name}.yaml"),
+        serde_yaml::to_string(&value).unwrap(),
+    );
+    std::fs::create_dir_all(root.join("documents/cases")).unwrap();
+    let error = super::cleanup_filed_sidecars(root, &super::DocumentScope::all()).unwrap_err();
+    assert!(error.to_string().starts_with("inspect "), "{error}");
+}
+
+/// The layout move names both ends of a pointer it cannot move.
+#[test]
+fn a_legacy_pointer_that_cannot_move_stays_where_it_is() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    put(
+        root,
+        "documents/a/one.pdf.yaml",
+        pointer(Uuid::now_v7(), FILED, 1, None),
+    );
+    std::fs::create_dir_all(root.join("blobs/a")).unwrap();
+    let _locked = Locked::new(&root.join("blobs/a"));
+    let error = super::migrate_legacy_layout(root).unwrap_err().to_string();
+    assert!(error.starts_with("move "), "{error}");
+    assert!(error.ends_with("blobs/a/one.pdf.yaml"), "{error}");
+    assert!(root.join("documents/a/one.pdf.yaml").is_file());
+}
+
+/// Timeline records that cannot be written or removed name the record.
+#[tokio::test]
+async fn a_timeline_folder_that_cannot_change_names_the_record() {
+    let w = world(Vec::new()).await;
+    let root = w.root.path();
+    let withdrawn = "documents/Case Timeline/DKT 0009 - Withdrawn.yaml";
+    put(root, withdrawn, "number: '9'\n");
+    let _locked = Locked::new(&root.join("documents/Case Timeline"));
+    let docket = async |entries: serde_json::Value| {
+        w.server.reset().await;
+        w.answer(
+            "GET",
+            "docket",
+            200,
+            serde_json::json!({ "entries": entries }),
+        )
+        .await;
+        super::sync_case_timeline(root, &w.client(), "acme", false, true)
+            .await
+            .unwrap_err()
+            .to_string()
+    };
+    let entry = serde_json::json!({
+        "id": Uuid::now_v7(), "entry_number": "4", "kind": "hearing",
+        "title": "Notice of Hearing", "party": "Court",
+        "filed_or_served_on": "2026-03-05", "scheduled_on": "2026-04-01T16:00:00Z",
+        "supersedes": null, "document_asset_id": null
+    });
+    assert_eq!(
+        docket(serde_json::json!([entry])).await,
+        "write documents/Case Timeline/DKT 0004 - Notice of Hearing.yaml"
+    );
+    assert_eq!(
+        docket(serde_json::json!([])).await,
+        format!("remove {withdrawn}")
+    );
+    assert!(root.join(withdrawn).exists());
+}
+
+/// A receipt's recorded details travel with a new revision of its bytes, and
+/// a path that names no file is never uploaded.
+#[tokio::test]
+async fn an_uploaded_receipt_keeps_its_details() {
+    let id = Uuid::now_v7();
+    let w = world(Vec::new()).await;
+    let root = w.root.path();
+    let mut receipt = parsed(&pointer(id, FILED, 1, None));
+    receipt.kind = "receipt".into();
+    receipt.receipt = serde_json::from_value(serde_json::json!({
+        "amount_cents": 1250, "currency": "USD",
+        "payee": "Sample Court", "category": "court_filing_fee"
+    }))
+    .unwrap();
+    w.accept_uploads(Uuid::now_v7(), EDITED, 2, id).await;
+    let client = w.client();
+    let upload = |path: std::path::PathBuf| {
+        let (client, receipt) = (&client, &receipt);
+        async move {
+            super::resolve_pointer_for_binary(
+                client,
+                None,
+                &path,
+                EDITED,
+                Path::new("Costs/fee.pdf"),
+                "fee.pdf",
+                Some(receipt),
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    let error = upload("/".into()).await.unwrap_err();
+    assert_eq!(error.to_string(), "file path has no filename");
+    assert_eq!(w.uploads().await, 0);
+    upload(root.join("documents/Costs/fee.pdf")).await.unwrap();
+    let sent = w.sent("POST").await;
+    assert_eq!(
+        sent[0]["metadata"]["receipt"]["payee"], "Sample Court",
+        "{sent:?}"
+    );
 }

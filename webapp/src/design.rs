@@ -1114,22 +1114,17 @@ pub async fn design_social_branding() -> Result<SocialBranding, ServerFnError> {
 /// the gallery still renders (the tags are a progressive enhancement).
 #[component]
 fn SocialMetaSection() -> Element {
-    let resource = use_server_future(design_social_branding)?;
-    let branding = match &*resource.read() {
-        Some(Ok(branding)) => branding.clone(),
-        // The tags are a progressive enhancement; if branding can't resolve,
-        // render the gallery without them rather than failing.
-        _ => return rsx! {},
-    };
-    rsx! {
-        document::Stylesheet { href: "{branding.tokens_href}" }
-        SocialMeta {
-            title: format!("{} | Design system", branding.site_name),
-            description: format!("{}'s living Dioxus design system.", branding.site_name),
-            site_name: branding.site_name.clone(),
-            image: branding.image,
+    crate::loaded_page(design_social_branding, |branding| {
+        rsx! {
+            document::Stylesheet { href: "{branding.tokens_href}" }
+            SocialMeta {
+                title: format!("{} | Design system", branding.site_name),
+                description: format!("{}'s living Dioxus design system.", branding.site_name),
+                site_name: branding.site_name.clone(),
+                image: branding.image,
+            }
         }
-    }
+    })
 }
 
 /// The row-actions cell — the compact view/edit/delete control an admin table
@@ -1410,20 +1405,17 @@ fn IdentityShowcase() -> Element {
 /// The canonical character component, supplied through the public asset resolver.
 #[component]
 fn AsterShowcase() -> Element {
-    let resource = use_server_future(design_social_branding)?;
-    let source = match &*resource.read() {
-        Some(Ok(branding)) => branding.aster_image.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        section {
-            h2 { "Aster artwork" }
-            p { "The original approved character, framed from one canonical board. The illustration is decorative; adjacent text names Aster." }
-            div { style: "width:min(100%,14rem);",
-                AsterArtwork { src: source, pose: AsterPose::Standing, class: "design-aster" }
+    crate::loaded_page(design_social_branding, |branding| {
+        rsx! {
+            section {
+                h2 { "Aster artwork" }
+                p { "The original approved character, framed from one canonical board. The illustration is decorative; adjacent text names Aster." }
+                div { style: "width:min(100%,14rem);",
+                    AsterArtwork { src: branding.aster_image, pose: AsterPose::Standing, class: "design-aster" }
+                }
             }
         }
-    }
+    })
 }
 
 /// The legal disclaimer partial.
@@ -2697,8 +2689,7 @@ mod tests {
         let crate_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         for snippet in SNIPPETS {
             let path = crate_root.join(snippet.source);
-            let source = std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            let source = crate::test_text::read(&path);
             assert!(
                 source.contains(snippet.code),
                 "snippet for {:?} is not a verbatim substring of {}:\n{}",
@@ -2717,8 +2708,7 @@ mod tests {
     fn yaml_snippet_is_a_real_frontmatter() {
         let crate_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = crate_root.join("../templates/notations/neon_law/onboarding__letter.md");
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let source = crate::test_text::read(&path);
         let (file, snippet) = (path.display(), super::YAML_SNIPPET);
         assert!(
             source.contains(snippet),

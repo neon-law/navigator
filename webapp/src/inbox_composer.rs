@@ -356,6 +356,13 @@ mod tests {
         assert!(review.contains("Review before sending"));
         assert!(review.contains("See you Monday."));
         assert!(!review.contains("The assistant wrote this draft"));
+        // The harness keeps the replaced composer's listeners ahead of the review's.
+        page.form("input", 1, "See you Tuesday.");
+        page.click(1);
+        let editing = page.html();
+        assert!(editing.contains("Message to Avery Client"));
+        assert!(editing.contains("See you Tuesday."), "{editing}");
+        assert!(!editing.contains("Review before sending"));
     }
 
     #[test]

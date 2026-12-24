@@ -515,6 +515,62 @@ mod tests {
         assert_eq!(provider.token().await.unwrap(), "unused");
     }
 
+    /// Application Default Credentials read the process environment, so the
+    /// metadata server is faked in a child process of this test binary.
+    #[tokio::test]
+    async fn application_default_credentials_come_from_the_metadata_server() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+        const CHILD: &str = "BILLING_ADC_TEST_CHILD";
+        const TOKEN: &str = "/computeMetadata/v1/instance/service-accounts/default/token";
+        if std::env::var_os(CHILD).is_some() {
+            // The provider's first token has run out, so each call asks again.
+            let provider = super::adc_token_provider().await.unwrap();
+            let refused = provider.token().await.unwrap_err();
+            assert!(refused.to_string().starts_with("ADC token:"), "{refused}");
+            assert_eq!(provider.token().await.unwrap(), "synthetic-token");
+            return;
+        }
+        let server = MockServer::start().await;
+        let token = |lifetime| {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "synthetic-token", "token_type": "Bearer", "expires_in": lifetime
+            }))
+        };
+        Mock::given(path(TOKEN))
+            .respond_with(token(1))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path(TOKEN))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path(TOKEN))
+            .respond_with(token(3600))
+            .mount(&server)
+            .await;
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "application_default_credentials_come_from_the_metadata_server",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("GCE_METADATA_HOST", server.address().to_string())
+            .env("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent/credentials")
+            .env_remove("GOOGLE_APPLICATION_CREDENTIALS_JSON")
+            .env_remove("BILLING_FAKE_TOKEN")
+            .env_remove("ARCHIVES_FAKE_TOKEN")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn cost_sql_aggregates_by_service_over_the_window() {
         let sql = format_cost_sql("proj.billing_export.gcp_billing_export_v1_X", 30);

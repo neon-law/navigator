@@ -201,7 +201,14 @@ New words.\r\n\r\nOn Mon, Jan 5, 2026 at 9:00 AM B <b@example.test> wrote:\r\n> 
         assert!(mail[0].text.contains("New words") && !mail[0].text.contains("old words"));
         assert!(read(Format::Image, "a.png", b"x").unwrap().is_empty());
         assert!(read(Format::Word, "a.docx", b"not a package").is_err());
+        let letter =
+            word::render_notation("Synthetic letter.\n", None, &word::RenderOptions::default())
+                .unwrap();
+        let letter = read(Format::Word, "a.docx", &letter).unwrap();
+        assert!(letter[0].text.contains("Synthetic letter."));
         assert!(!has_text(&Page::whole(" \n--".into())));
+        let quoted = "> only the earlier message\n";
+        assert_eq!(own_words(quoted), quoted);
     }
 
     #[test]

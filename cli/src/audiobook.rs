@@ -16,25 +16,14 @@ struct Chapter {
 }
 
 pub async fn run(file: PathBuf, voice: String, out: PathBuf) -> ExitCode {
-    match tokio::task::spawn_blocking(move || {
+    let work = move || {
         ensure!(
             cfg!(target_os = "macos"),
             "audiobook export requires macOS narration"
         );
         export(&file, &voice, &out, Path::new(""))
-    })
-    .await
-    {
-        Ok(Ok(())) => ExitCode::SUCCESS,
-        Ok(Err(error)) => {
-            eprintln!("navigator: {error:#}");
-            ExitCode::from(2)
-        }
-        Err(error) => {
-            eprintln!("navigator: local audiobook export stopped: {error}");
-            ExitCode::from(2)
-        }
-    }
+    };
+    crate::media_transcribe::finish_blocking("local audiobook export", Box::new(work)).await
 }
 
 fn chapters(markdown: &str) -> Result<Vec<Chapter>> {
@@ -396,6 +385,16 @@ exit 1"#,
             .contains("could not assemble"));
         assert!(!output.exists());
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 4);
+    }
+
+    /// An output below a file is refused before the script is read.
+    #[test]
+    fn an_output_that_cannot_be_checked_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("script.md");
+        std::fs::write(&file, "# One\n\nWords.\n").unwrap();
+        let error = export(&file, "Sample", &file.join("book.m4b"), dir.path()).unwrap_err();
+        assert_eq!(error.to_string(), "check the audiobook output path");
     }
 
     #[tokio::test]

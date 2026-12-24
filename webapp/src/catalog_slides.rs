@@ -85,18 +85,15 @@ pub async fn catalog_slides_view() -> Result<CatalogSlidesView, ServerFnError> {
 /// The page's route entry.
 #[component]
 pub fn CatalogSlidesEntry() -> Element {
-    let resource = use_server_future(catalog_slides_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        CatalogSlidesPage {
-            chrome: view.chrome,
-            content: view.content,
-            practices: view.practices,
+    crate::loaded_page(catalog_slides_view, |view| {
+        rsx! {
+            CatalogSlidesPage {
+                chrome: view.chrome,
+                content: view.content,
+                practices: view.practices,
+            }
         }
-    }
+    })
 }
 
 /// The pure light table.

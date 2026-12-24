@@ -127,8 +127,11 @@ pub fn run(manifest_path: &Path, version: &str, no_commit: bool) -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let manifest = match std::fs::read_to_string(manifest_path) {
-        Ok(text) => text,
+    let read = manifest_path
+        .canonicalize()
+        .and_then(|path| Ok((std::fs::read_to_string(&path)?, path)));
+    let (manifest, manifest_path) = match read {
+        Ok(read) => read,
         Err(error) => {
             // Do not interpolate the CLI path: `Command` also carries `Secrets`,
             // and CodeQL treats any printed Command field as cleartext logging.
@@ -137,15 +140,6 @@ pub fn run(manifest_path: &Path, version: &str, no_commit: bool) -> ExitCode {
         }
     };
 
-    let manifest_path = match manifest_path.canonicalize() {
-        Ok(path) => path,
-        Err(error) => {
-            eprintln!(
-                "navigator: release version: could not resolve the workspace manifest: {error}"
-            );
-            return ExitCode::from(2);
-        }
-    };
     let root = manifest_path.parent().unwrap_or(Path::new("."));
     if !no_commit {
         if let Err(error) = check_commit_checkout(root) {
@@ -589,6 +583,15 @@ rust-version = \"1.95\"
         write(empty.path(), pinned, pin);
         assert_eq!(
             super::run(&empty.path().join("Cargo.toml"), "26.12.2", true),
+            ExitCode::from(2)
+        );
+
+        // So does a workflow whose stale pin cannot be rewritten.
+        let held = checkout("release/held");
+        write(held.path(), pinned, pin);
+        crate::files::chmod(&held.path().join(pinned), 0o444);
+        assert_eq!(
+            super::run(&held.path().join("Cargo.toml"), "26.12.2", true),
             ExitCode::from(2)
         );
 

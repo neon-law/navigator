@@ -365,6 +365,13 @@ mod tests {
         assert_eq!(notice.matter_type.as_deref(), Some("Will Preparation"));
         assert_eq!(notice.member_number, None);
         assert_eq!(notice.plan_number, None);
+        assert_eq!(notice.state, None);
+        let text = format!(
+            "{}\nLegal Matter State: NV",
+            fixtures::arag_case_request_text()
+        );
+        let placed = parse(PlanProvider::Arag, fixtures::ARAG_SUBJECT, &text).unwrap();
+        assert_eq!(placed.state.as_deref(), Some("nv"));
     }
 
     #[test]

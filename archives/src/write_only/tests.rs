@@ -4,11 +4,26 @@ use std::{collections::BTreeMap, sync::Mutex};
 use cloud::{ImmutableObject, ObjectListing, StorageError, StoredObject};
 use futures::TryStreamExt as _;
 
+/// What the bucket acknowledges for the object at an index and of a size.
+type Acknowledge = Box<dyn Fn(usize, u64) -> ImmutableObject + Send + Sync>;
+
 #[derive(Default)]
 pub(crate) struct CreateOnly {
     pub(crate) objects: Mutex<BTreeMap<String, Vec<u8>>>,
     // Fail after committing this index, simulating a server success/lost ACK.
     pub(crate) lost_ack: Option<usize>,
+    pub(crate) acknowledge: Option<Acknowledge>,
+}
+
+impl CreateOnly {
+    pub(crate) fn answering(
+        acknowledge: impl Fn(usize, u64) -> ImmutableObject + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            acknowledge: Some(Box::new(acknowledge)),
+            ..Self::default()
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -62,6 +77,9 @@ impl StorageService for CreateOnly {
         objects.insert(key.to_owned(), bytes.to_vec());
         if self.lost_ack == Some(objects.len() - 1) {
             return Err(StorageError::Unsupported("synthetic lost acknowledgement"));
+        }
+        if let Some(acknowledge) = &self.acknowledge {
+            return Ok(acknowledge(objects.len() - 1, bytes.len() as u64));
         }
         Ok(ImmutableObject {
             generation: objects.len() as u64,

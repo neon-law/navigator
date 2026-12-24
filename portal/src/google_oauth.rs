@@ -551,8 +551,36 @@ mod tests {
             .await;
         let cfg =
             GoogleOauthConfig::for_test([ALLOWED_CLIENT], Some("example.com"), mock_url(&server));
+        let logs = crate::test_tracing::capture_text();
         let resp = call(app(cfg), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let logged = logs.text();
+        assert!(logged.contains("got_domain=evil.example"), "{logged}");
+        assert!(!logged.contains("intruder"));
+    }
+
+    /// The deployment names its clients as one comma-separated setting.
+    /// Nextest runs each test in its own process.
+    #[tokio::test]
+    async fn the_environment_names_every_allowed_client() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/tokeninfo"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "aud": ALLOWED_CLIENT, "sub": "x",
+                "email": "libra@example.com", "email_verified": "true"
+            })))
+            .mount(&server)
+            .await;
+        std::env::set_var("GOOGLE_TOKENINFO_URL", mock_url(&server));
+        for (clients, expected) in [
+            (format!("another-client , {ALLOWED_CLIENT}"), StatusCode::OK),
+            ("another-client".to_owned(), StatusCode::UNAUTHORIZED),
+        ] {
+            std::env::set_var("GOOGLE_OAUTH_CLIENT_IDS", clients);
+            let answer = call(app(GoogleOauthConfig::from_env()), Some(GOOGLE_TEST_BEARER)).await;
+            assert_eq!(answer.status(), expected);
+        }
     }
 
     #[tokio::test]
@@ -659,8 +687,10 @@ mod tests {
             |domain| GoogleOauthConfig::for_test([ALLOWED_CLIENT], domain, mock_url(&server));
         let refused = call(app(config(Some("example.com"))), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let logs = crate::test_tracing::capture_text();
         let admitted = call(app(config(None)), Some(GOOGLE_TEST_BEARER)).await;
         assert_eq!(admitted.status(), StatusCode::OK);
+        assert!(logs.text().contains("google_oauth.role.client_or_unknown"));
         let body = axum::body::to_bytes(admitted.into_body(), 1024)
             .await
             .unwrap();

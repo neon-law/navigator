@@ -84,14 +84,11 @@ pub async fn notations_about_view() -> Result<NotationsAboutView, ServerFnError>
 /// The page's route entry.
 #[component]
 pub fn NotationsAboutEntry() -> Element {
-    let resource = use_server_future(notations_about_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        NotationsAboutPage { chrome: view.chrome, content: view.content }
-    }
+    crate::loaded_page(notations_about_view, |view| {
+        rsx! {
+            NotationsAboutPage { chrome: view.chrome, content: view.content }
+        }
+    })
 }
 
 /// The pure page: the format story, then the kind catalog behind a

@@ -295,4 +295,12 @@ trailer
             Err(PdfSafetyError::MissingHeader)
         );
     }
+
+    #[test]
+    fn a_pdf_without_a_trailer_does_not_parse() {
+        assert!(matches!(
+            validate_pdf(b"%PDF-1.7\nno objects here\n%%EOF\n"),
+            Err(PdfSafetyError::Parse(_))
+        ));
+    }
 }

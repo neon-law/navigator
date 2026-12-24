@@ -186,7 +186,7 @@ pub(super) fn write_all(
         };
         plan.push((path, state));
     }
-    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    crate::files::create_dir_all(dir)?;
     for ((path, state), attachment) in plan.iter().zip(attachments) {
         if *state == Written::Written {
             // create_new: a file that appeared since the check is never
@@ -299,13 +299,7 @@ where
     let message_id =
         super::gmail_message_id(reference).ok_or_else(|| super::unresolved_reference(reference))?;
     let gmail = connect().await?;
-    let raw_field = gmail.raw_message(&message_id).await?;
-    let raw = super::decode_gmail_raw(
-        raw_field
-            .raw
-            .as_deref()
-            .ok_or_else(|| anyhow!("message {message_id} came back with no raw copy"))?,
-    )?;
+    let raw = gmail.raw_message_bytes(&message_id).await?;
     let attachments = extract(&raw, selection)?;
     if attachments.is_empty() {
         return Ok(Vec::new());

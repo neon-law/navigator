@@ -690,14 +690,7 @@ pub async fn run(host: Option<&str>, dir: &Path, all: bool, json: bool) -> ExitC
     report_missing_checkouts(&repositories, &active, &mut report.findings);
     report_ownership_drift(dir, &repositories, &projects, &mut report.findings);
     if json {
-        let value = as_json(&report, &scan_root);
-        match serde_json::to_string_pretty(&value) {
-            Ok(rendered) => println!("{rendered}"),
-            Err(error) => {
-                eprintln!("navigator: render the report: {error}");
-                return ExitCode::from(2);
-            }
-        }
+        println!("{:#}", as_json(&report, &scan_root));
     } else {
         render(&report, &scan_root, all);
     }
@@ -938,6 +931,9 @@ mod tests {
         assert_eq!(report.findings.len(), 1);
         assert_eq!(report.findings[0].status(), Status::Warn);
         assert!(report.is_reconciled());
+        super::render(&report, "workspace", false);
+        let printed = super::as_json(&report, "workspace").to_string();
+        assert!(printed.contains(r#""severity":"warn""#), "{printed}");
     }
 
     #[test]

@@ -484,6 +484,7 @@ mod tests {
             .mount(&server)
             .await;
         let ip = "203.0.113.9".parse().unwrap();
+        let logs = crate::test_tracing::capture_text();
         ConversionReporter::new(server.uri(), true)
             .record(
                 BrandKey::Neon,
@@ -503,6 +504,17 @@ mod tests {
                 None,
             )
             .await;
+        let logged = logs.text();
+        assert!(
+            logged.contains("plausible conversion beacon rejected"),
+            "{logged}"
+        );
+        assert!(logged.contains("400 Bad Request"), "{logged}");
+        assert!(
+            logged.contains("plausible conversion beacon failed"),
+            "{logged}"
+        );
+        assert!(!logged.contains("203.0.113.9"));
     }
 
     #[tokio::test]

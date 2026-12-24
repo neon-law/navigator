@@ -1673,6 +1673,16 @@ mod tests {
             refused(serde_json::json!({}), Category::Deposition),
             mismatch
         );
+        let ordered: Hearing = serde_json::from_value(serde_json::json!({
+            "duration_minutes": 60,
+            "location": "Department 1",
+            "appearance": {"kind": "trial_day", "additional_starts": ["2026-12-23T10:00:00-08:00"]},
+        }))
+        .unwrap();
+        assert_eq!(
+            ordered.validate_appearance(Some(Category::TrialDay), at("2026-12-22T10:00:00-08:00")),
+            Ok(())
+        );
         let deposition = serde_json::json!({
             "appearance": {"kind": "deposition", "deponent_role": "party", "taken_by": "firm"},
         });

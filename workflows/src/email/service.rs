@@ -365,7 +365,7 @@ impl EmailService for SendGridEmail {
 #[cfg(test)]
 mod tests {
     use super::{CapturingEmail, EmailError, EmailService, OutboundEmail, SendGridEmail};
-    use wiremock::matchers::{header, method, path};
+    use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
@@ -639,5 +639,24 @@ mod tests {
             SendGridEmail::new("KEY", "support@neonlaw.com").with_base_url("http://127.0.0.1:1");
         let err = svc.send(message("libra@example.com")).await.unwrap_err();
         assert!(matches!(err, EmailError::Transport(_)));
+    }
+
+    #[tokio::test]
+    async fn a_reply_address_travels_as_a_bare_mailbox() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v3/mail/send"))
+            .and(body_partial_json(serde_json::json!({
+                "reply_to": { "email": "replies@example.com" }
+            })))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&server)
+            .await;
+        SendGridEmail::new("KEY", "support@example.com")
+            .with_base_url(server.uri())
+            .send(message("libra@example.com").with_reply_to("replies@example.com"))
+            .await
+            .unwrap();
     }
 }

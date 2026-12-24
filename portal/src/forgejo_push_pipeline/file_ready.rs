@@ -649,4 +649,85 @@ mod tests {
         })
         .await;
     }
+
+    /// A refused upload or share is an error the push retries, and so is a skip the journal cannot record.
+    #[tokio::test]
+    async fn a_slack_refusal_or_a_lost_journal_is_named() {
+        store::test_support::with_native_application_fixture(|_, pg| async move {
+            let scene = scene(None).await;
+            scene.landed(listing(), &scene.ready_pointer()).await;
+            scene.private_channel(true).await;
+            let error = scene.deliver().await.unwrap_err();
+            assert!(error.starts_with("Could not upload a File-Ready file"), "{error}");
+            Mock::given(method("POST"))
+                .and(path("/files.getUploadURLExternal"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "ok": true, "file_id": "F1", "upload_url": format!("{}/upload", scene.slack.uri())
+                })))
+                .mount(&scene.slack)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/upload"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&scene.slack)
+                .await;
+            let error = scene.deliver().await.unwrap_err();
+            assert!(error.starts_with("Could not share File-Ready files"), "{error}");
+            pg.pool().close().await;
+            assert_eq!(
+                scene.pipeline.skip_file_ready(&scene.receipt).await.unwrap_err(),
+                "Could not mark the File-Ready push skipped"
+            );
+        })
+        .await;
+    }
+
+    /// A folder that already existed is compared with its earlier listing, an Authority capture is never a
+    /// Project document, and a pointer that does not parse is refused.
+    #[tokio::test]
+    async fn an_existing_folder_is_compared_and_an_authority_is_left_alone() {
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), "synthetic", "fake-token").unwrap();
+        let get = async |endpoint: &str, revision: &str, body: ResponseTemplate| {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/repos/synthetic/project/{endpoint}")))
+                .and(query_param("ref", revision))
+                .respond_with(body)
+                .mount(&server)
+                .await;
+        };
+        for (revision, folder, file) in [("old", "1", "3"), ("new", "2", "3"), ("bad", "4", "5")] {
+            let rows = json!([{"name": "File-Ready", "sha": folder, "type": "dir"}]);
+            let rows = ResponseTemplate::new(200).set_body_json(rows);
+            get("contents/blobs", revision, rows).await;
+            let mut rows = vec![json!({"name": "same.yaml", "sha": "0", "type": "file"})];
+            if revision != "old" {
+                rows.push(json!({"name": "opinion.yaml", "sha": file, "type": "file"}));
+            }
+            let rows = ResponseTemplate::new(200).set_body_json(rows);
+            get("contents/blobs/File-Ready", revision, rows).await;
+        }
+        let authority = format!(
+            "authority_id: 00000000-0000-0000-0000-000000000002\n{}  canonical_url: https://example.test/opinion\n  checked_on: '2026-09-05'\n",
+            pointer(None, 'a').replace("kind: pleading", "kind: ''")
+        );
+        assert!(DocumentPointer::from_yaml(&authority).is_ok());
+        let raw = "raw/blobs/File-Ready/opinion.yaml";
+        get(
+            raw,
+            "new",
+            ResponseTemplate::new(200).set_body_string(authority),
+        )
+        .await;
+        get(
+            raw,
+            "bad",
+            ResponseTemplate::new(200).set_body_string("kind: ["),
+        )
+        .await;
+        let ready = ready_pointers(&forge, "project", Some("old"), "new").await;
+        assert_eq!(ready.unwrap().len(), 0);
+        let refused = ready_pointers(&forge, "project", Some("old"), "bad").await;
+        assert_eq!(refused.unwrap_err(), "A changed Project pointer is invalid");
+    }
 }

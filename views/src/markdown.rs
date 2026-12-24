@@ -21,17 +21,17 @@ pub fn render_document(src: &str) -> String {
 /// Render a document with names for its pinned signers.
 #[must_use]
 pub fn render_document_with_signers(src: &str, signer_names: &BTreeMap<String, String>) -> String {
-    render_document_events(src, None::<fn(usize) -> String>, signer_names)
+    render_document_events(src, None, signer_names)
 }
 
 /// Render the same document with each top-level block made into a reading step.
 pub(crate) fn render_document_steps(src: &str, section: impl Fn(usize) -> String) -> String {
-    render_document_events(src, Some(section), &BTreeMap::new())
+    render_document_events(src, Some(&section), &BTreeMap::new())
 }
 
 fn render_document_events(
     src: &str,
-    section: Option<impl Fn(usize) -> String>,
+    section: Option<&dyn Fn(usize) -> String>,
     signer_names: &BTreeMap<String, String>,
 ) -> String {
     let base = url::Url::parse("https://example.invalid")
@@ -583,5 +583,17 @@ mod tests {
             super::slugify("How OPA_decides — step-2!"),
             "how-opa_decides--step-2"
         );
+    }
+
+    #[test]
+    fn indented_code_is_framed_and_a_heading_reads_past_its_emphasis() {
+        use pulldown_cmark::{html, Event, Parser};
+        let events = super::highlight_code_blocks(Parser::new("    let x = 1;\n").collect());
+        let mut out = String::new();
+        html::push_html(&mut out, events.into_iter());
+        assert!(out.contains("<pre") && out.contains("let x = 1;"), "{out}");
+
+        let heading: Vec<Event> = Parser::new("# The *whole* `title`\n").collect();
+        assert_eq!(super::heading_text(&heading[1..]), "The whole title");
     }
 }

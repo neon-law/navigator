@@ -954,6 +954,16 @@ mod tests {
                 Some(known.id)
             );
 
+            let quiet = NewPerson::new("Quiet Contact", "quiet@example.test");
+            let quiet = persons::create(&db, &quiet).await.unwrap();
+            let mut input = lead("quiet@example.test", "synthetic-brand");
+            input.phone = None;
+            let quiet_lead = record(&db, &input).await.unwrap();
+            let linked = link_person(&db, quiet_lead.id).await.unwrap();
+            assert_eq!(linked.person_id, Some(quiet.id));
+            let unchanged = persons::find_by_id(&db, quiet.id).await.unwrap().unwrap();
+            assert_eq!(unchanged.phone, None);
+
             // A lead who gave no name is known by the address they left.
             let named_intake = crate::firms::CLOSED_BRAND_KEYS
                 .iter()
@@ -961,7 +971,7 @@ mod tests {
                 .unwrap();
             for (email, brand) in [
                 ("unnamed@example.test", "synthetic-brand"),
-                ("quiet@example.test", named_intake),
+                ("unnamed-intake@example.test", named_intake),
             ] {
                 let unnamed = record(&db, &lead(email, brand)).await.unwrap();
                 let reviewer = Some((known.id, Role::Owner));

@@ -2810,6 +2810,55 @@ pub(super) mod tests {
         );
         let titles: Vec<_> = rows.iter().map(|row| row.title.as_str()).collect();
         assert_eq!(titles, ["Busy", "Calendar event"]);
+
+        let all_day = serde_json::from_value(serde_json::json!({
+            "id": "all-day", "summary": "Synthetic conference",
+            "start": {"date": "2026-12-02"}, "end": {"date": "2026-12-03"},
+        }))
+        .unwrap();
+        let row = calendar_entry("synthetic", "Synthetic matter", all_day).unwrap();
+        assert_eq!(row.date, NaiveDate::from_ymd_opt(2026, 12, 2));
+        assert_eq!(row.time, None);
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn deadline_details_name_the_source_and_the_day_even_when_the_owner_is_gone() {
+        let deadline = |due_on: serde_json::Value| -> store::project_deadlines::Deadline {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::nil(), "project_id": Uuid::nil(), "due_at": "2026-12-02T08:00:00Z",
+                "due_on": due_on, "authority_kind": "court_order", "authority": "Scheduling order",
+                "source": "lawyer", "source_document_id": Uuid::from_u128(5),
+                "owner_person_id": Uuid::from_u128(6), "status": "open", "calendar_role": "firm",
+                "inserted_at": "2026-12-01T08:00:00Z", "updated_at": "2026-12-01T08:00:00Z",
+            }))
+            .unwrap()
+        };
+        let details = |due_on| {
+            deadline_details(
+                &deadline(due_on),
+                "synthetic",
+                Uuid::nil(),
+                &std::collections::HashMap::new(),
+            )
+        };
+        let dated = details(serde_json::json!({
+            "date": "2026-12-02", "timezone": "America/Los_Angeles",
+        }));
+        assert_eq!(dated.owner, "Owner name unavailable");
+        assert!(dated.source_href.unwrap().ends_with(&format!(
+            "/synthetic/documents/{}/download",
+            Uuid::from_u128(5)
+        )));
+        assert!(
+            dated.cutoff.ends_with(" · America/Los_Angeles"),
+            "{}",
+            dated.cutoff
+        );
+        assert_eq!(
+            details(serde_json::Value::Null).cutoff,
+            "2026-12-02T08:00:00Z"
+        );
     }
 
     /// A row on a matter outside the reader's scope never reaches the agenda.
@@ -2983,7 +3032,7 @@ pub(crate) mod server_harness {
             .extensions
             .insert(crate::csrf::CsrfToken("synthetic-csrf".into()));
         let context = dioxus_fullstack_core::FullstackContext::new(parts);
-        let dom = VirtualDom::new(|| rsx! {});
+        let dom = VirtualDom::new(VNode::empty);
         dom.provide_root_context(db);
         InScope {
             dom,

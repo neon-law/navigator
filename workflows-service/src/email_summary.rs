@@ -631,7 +631,17 @@ mod tests {
 
     #[test]
     fn providers_are_absent_when_the_lane_is_disabled() {
-        assert!(SummaryProviders::from_lookup(|_| None).unwrap().is_none());
+        for off in ["", "false"] {
+            let lookup = summary_env(&[("NAVIGATOR_SUMMARY_ENABLED", off)]);
+            assert!(SummaryProviders::from_lookup(lookup).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn an_enabled_lane_uses_the_provider_endpoints_unless_overridden() {
+        assert!(SummaryProviders::from_lookup(summary_env(&[]))
+            .unwrap()
+            .is_some());
     }
 
     #[test]
@@ -747,7 +757,31 @@ mod tests {
             let storage: Arc<dyn StorageService> = Arc::new(MemoryStorage {
                 bytes: Some(ARCHIVE.to_vec()),
             });
-            let step = super::check_sender_step(storage, &db, &receipt(&digest), project).await;
+            let db = &db;
+            let person = store::persons::NewPerson {
+                name: "Aquarius Lumen".into(),
+                email: "sender@example.com".into(),
+                ..Default::default()
+            };
+            let person = store::test_support::ensure_person(db, &person).await;
+            store::persons::set_email_confirmed(db, person.id, true)
+                .await
+                .unwrap();
+            assert_eq!(
+                reason(gate(Some(ARCHIVE), receipt(&digest), project).await),
+                unapproved
+            );
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            for (table, records) in [("project", "approval"), ("person", "sender")] {
+                store::test_support::hide_table(&pg, table).await;
+                let refused = gate(Some(ARCHIVE), receipt(&digest), project).await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(
+                    matches!(refused, Err(WorkflowStepError::Retryable(_))),
+                    "unreadable {records} records retry"
+                );
+            }
+            let step = super::check_sender_step(storage, db, &receipt(&digest), project).await;
             assert_eq!(reason(step), unapproved);
         })
         .await;

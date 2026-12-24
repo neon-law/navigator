@@ -779,15 +779,46 @@ mod tests {
             store::projects::set_calendar_id(&db, project, &created.id)
                 .await
                 .unwrap();
+            // An attorney of two Firms is planned across both.
+            let (second, _) = store::test_support::seed_firm_with_new_brand(&db, "second").await;
+            store::firms::set_calendar_owner(
+                &db,
+                store::persons::Role::Owner,
+                None,
+                second,
+                "owner@calendar.test",
+            )
+            .await
+            .unwrap();
+            let elsewhere =
+                store::test_support::seed_project_on_firm(&db, Some(second), "Elsewhere").await;
+            store::firms::add_membership(
+                &db,
+                &store::firms::NewPersonFirmRole {
+                    person_id: attorney.id,
+                    firm_id: second,
+                    membership: store::firms::FirmMembership::Lawyer,
+                    is_dri: false,
+                },
+            )
+            .await
+            .unwrap();
+            store::projects::add_participation(&db, elsewhere.id, attorney.id, "lawyer")
+                .await
+                .unwrap();
+            let half = plan(&db, &providers, attorney.id, zone(), Utc::now()).await;
+            assert_eq!(half.err().unwrap(), "a Project Calendar is unavailable");
+            let other = providers.calendar.create_calendar(&elsewhere.code, "UTC").await;
+            store::projects::set_calendar_id(&db, elsewhere.id, &other.unwrap().id)
+                .await
+                .unwrap();
             let hearing_at = (Utc::now() + TimeDelta::days(10))
                 .with_timezone(&zone())
                 .date_naive()
                 .and_hms_opt(10, 0, 0)
                 .and_then(|time| zone().from_local_datetime(&time).earliest())
                 .unwrap();
-            let hearing = store::project_deadlines::create_reviewed(
-                &db,
-                &store::project_deadlines::NewDeadline {
+            let due = store::project_deadlines::NewDeadline {
                     project_id: project,
                     title: Some("Synthetic hearing".into()),
                     description: None,
@@ -809,12 +840,20 @@ mod tests {
                     internal_lead_days: Some(3),
                     client_lead_days: None,
                     replay_key: None,
-                },
-                Some(attorney.id),
-                true,
-            )
-            .await
-            .unwrap();
+            };
+            let hearing = store::project_deadlines::create_reviewed(&db, &due, Some(attorney.id), true)
+                .await
+                .unwrap();
+            // Nobody owns one, and the other falls due after the planned window.
+            let mut unowned = due.clone();
+            unowned.owner_person_id = None;
+            let mut far = due;
+            far.due_at = (hearing_at + TimeDelta::days(90)).to_rfc3339();
+            for other in [unowned, far] {
+                store::project_deadlines::create_reviewed(&db, &other, Some(attorney.id), true)
+                    .await
+                    .unwrap();
+            }
             let busy_from = (Utc::now() + TimeDelta::days(2)).fixed_offset();
             providers.attorney_calendars.record(
                 "responsible@calendar.test",
@@ -826,7 +865,12 @@ mod tests {
                 .await
                 .unwrap();
             assert!(!planned.booked);
-            assert!(planned.deadlines.contains_key(&hearing.id));
+            assert_eq!(planned.deadlines.keys().collect::<Vec<_>>(), [&hearing.id]);
+            let outage = Box::pin(async {
+                let planned = plan(&db, &providers, attorney.id, zone(), Utc::now()).await;
+                planned.is_err()
+            });
+            assert!(store::faulty_postgres::refused_while_unavailable(&pg, outage).await);
             assert!(planned
                 .busy
                 .iter()
@@ -884,6 +928,50 @@ mod tests {
             .await
             .unwrap();
             assert!(booked.booked);
+            let own_calendar: fn(String, String) -> BookingWriter = |_, _| {
+                Box::pin(async {
+                    let calendar = cloud::FakeCalendar::default();
+                    calendar.create_calendar("Synthetic focus", "UTC").await.unwrap();
+                    Ok(Arc::new(calendar) as Arc<dyn CalendarService>)
+                })
+            };
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let providers = providers.clone();
+                Box::pin(async move {
+                    sync_through(&db, &providers, attorney.id, zone(), None, own_calendar)
+                        .await
+                        .is_err()
+                })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+            let closing = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                Box::pin(async {
+                    sync_through(&db, &providers, attorney.id, zone(), None, own_calendar)
+                        .await
+                        .is_err()
+                })
+            })
+            .await;
+            assert!(closing[0]);
+            // The mailbox loses its confirmation between two reads of the attorney.
+            let refused = store::faulty_postgres::refused_after_interleaving(
+                &pg,
+                "FROM person WHERE id",
+                "UPDATE person SET email_confirmed=false",
+                &mut |db, _| {
+                    let providers = providers.clone();
+                    Box::pin(async move {
+                        let planned = plan(&db, &providers, attorney.id, zone(), Utc::now()).await;
+                        planned.err().as_deref() == Some("the attorney's mailbox is unverified")
+                    })
+                },
+            )
+            .await;
+            assert!(refused);
+            store::persons::set_email_confirmed(&db, attorney.id, true)
+                .await
+                .unwrap();
             sqlx::query("DELETE FROM person_calendar WHERE kind='booking'")
                 .execute(pg.pool())
                 .await
@@ -1062,6 +1150,24 @@ mod tests {
             .await
             .unwrap_err();
             assert!(matches!(err, ApiError::DeadlineInvalid(_)));
+
+            // No length overlaps nothing, and a calendar Google does not hold reports nothing.
+            store::projects::set_calendar_id(&db, project, "missing@calendar.test")
+                .await
+                .unwrap();
+            for minutes in [0, 60] {
+                let free = check_appearance(
+                    &state,
+                    &session,
+                    project,
+                    &[start],
+                    minutes,
+                    model::project_deadlines::SchedulingPolicy::default(),
+                    false,
+                )
+                .await;
+                assert!(free.is_ok());
+            }
         })
         .await;
     }
@@ -1072,22 +1178,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl IntegrationProviders for GapProviders {
-        async fn notion(
-            &self,
-            _application_store: &ApplicationStore,
-            _project_id: Uuid,
-        ) -> Result<Arc<dyn cloud::NotionService>, crate::integrations::IntegrationError> {
-            Err(crate::integrations::IntegrationError::CredentialUnusable)
-        }
-
-        async fn slack(
-            &self,
-            _application_store: &ApplicationStore,
-            _project_id: Uuid,
-        ) -> Result<Arc<dyn cloud::SlackService>, crate::integrations::IntegrationError> {
-            Err(crate::integrations::IntegrationError::CredentialUnusable)
-        }
-
         async fn calendar(
             &self,
             _application_store: &ApplicationStore,

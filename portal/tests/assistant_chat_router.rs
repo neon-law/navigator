@@ -861,6 +861,14 @@ async fn post_redirect_get_keeps_prompt_tool_result_reply_and_usage_private() {
             assert_eq!(foreign.status(), refusal);
         }
         assert_transcript(&pg, &owner, &href).await;
+
+        // The next prompt answers in the same chat, after the first exchange.
+        let again = prompt_form(&owner, "What+is+a+Matter%3F");
+        let answered = send(&router, &sessions, &owner, &action, Some(again)).await;
+        assert_eq!(location(&answered), href);
+        let page = send(&router, &sessions, &owner, &href, None).await;
+        let html = self::html(page).await;
+        assert_eq!(html.matches("A Matter is a legal engagement.").count(), 2);
     })
     .await;
 }

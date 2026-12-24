@@ -207,12 +207,20 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_failures_have_content_free_statuses() {
-        for (error, status) in [
-            (PostgresError::Configuration, "unconfigured"),
-            (PostgresError::History, "history unavailable"),
-            (PostgresError::Connection, "unavailable"),
+        for (answer, status) in [
+            (Some(Ok(())), "ok"),
+            (Some(Err(PostgresError::Configuration)), "unconfigured"),
+            (Some(Err(PostgresError::History)), "history unavailable"),
+            (Some(Err(PostgresError::Connection)), "unavailable"),
+            (None, "timeout"),
         ] {
-            let health = sample(async { Err(error) }, dbos_health("ok")).await;
+            let answer = async move {
+                match answer {
+                    Some(answer) => answer,
+                    None => std::future::pending().await,
+                }
+            };
+            let health = sample(answer, dbos_health("ok")).await;
             assert_eq!(health.postgres.status, status);
         }
     }

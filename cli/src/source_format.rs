@@ -42,7 +42,7 @@ pub(crate) fn apply_included(
     check: bool,
     include: impl Fn(&Path) -> bool,
 ) -> Result<bool> {
-    let (root, rewrites) = plan(root, include)?;
+    let (root, rewrites) = plan(root, &include)?;
     for rewrite in &rewrites {
         let path = root.join(&rewrite.path);
         if check {
@@ -57,7 +57,7 @@ pub(crate) fn apply_included(
 
 pub(crate) fn gate(
     root: &Path,
-    include: impl Fn(&Path) -> bool,
+    include: &dyn Fn(&Path) -> bool,
 ) -> Vec<crate::commands::GateError> {
     match plan(root, include) {
         Ok((_, rewrites)) => rewrites
@@ -76,7 +76,7 @@ pub(crate) fn gate(
     }
 }
 
-fn plan(root: &Path, include: impl Fn(&Path) -> bool) -> Result<(PathBuf, Vec<Rewrite>)> {
+fn plan(root: &Path, include: &dyn Fn(&Path) -> bool) -> Result<(PathBuf, Vec<Rewrite>)> {
     let root = root
         .canonicalize()
         .context("open the requested directory")?;
@@ -464,9 +464,9 @@ mod tests {
         let ignored = drafts.join("ignored_local.md");
         std::fs::write(&ignored, "---\nlocal: [unterminated\n---\n").unwrap();
 
-        assert_eq!(super::gate(root.path(), |_| true).len(), 1);
+        assert_eq!(super::gate(root.path(), &|_| true).len(), 1);
         assert!(
-            super::gate(root.path(), |path| path.file_name() != ignored.file_name()).is_empty()
+            super::gate(root.path(), &|path| path.file_name() != ignored.file_name()).is_empty()
         );
     }
 
@@ -488,7 +488,7 @@ mod tests {
         let manifest = root.path().join("navigator.yaml");
         std::fs::write(&manifest, "project: { name: example }\n").unwrap();
         assert_eq!(super::run(root.path(), true), ExitCode::FAILURE);
-        let gated = super::gate(root.path(), |_| true);
+        let gated = super::gate(root.path(), &|_| true);
         assert_eq!(gated.len(), 1);
         assert_eq!(gated[0].location, "navigator.yaml");
         assert!(gated[0].message.contains("run navigator format"));
@@ -563,22 +563,50 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let manifest = root.path().join("navigator.yaml");
         std::fs::write(&manifest, "project:\n        name: sample-matter\n").unwrap();
-        let found = super::gate(root.path(), |_| true);
+        let found = super::gate(root.path(), &|_| true);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].location, "navigator.yaml");
         assert!(found[0].message.contains("run navigator format"));
-        assert!(super::gate(root.path(), |_| false).is_empty());
+        assert!(super::gate(root.path(), &|_| false).is_empty());
 
         std::fs::write(&manifest, b"\xff\xfe").unwrap();
-        let unread = super::gate(root.path(), |_| true);
+        let unread = super::gate(root.path(), &|_| true);
         assert!(unread[0].message.contains("read navigator.yaml"));
 
         std::fs::remove_file(&manifest).unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("library.yaml"), "a: 1\n").unwrap();
         std::os::unix::fs::symlink(outside.path(), root.path().join("clauses")).unwrap();
-        let escaped = super::gate(root.path(), |_| true);
+        let escaped = super::gate(root.path(), &|_| true);
         assert!(escaped[0].message.contains("resolves outside"));
+    }
+
+    /// A file edited after it was read keeps the later edit.
+    #[test]
+    fn a_rewrite_never_replaces_a_later_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = root.path().join("navigator.yaml");
+        std::fs::write(&manifest, "later: edit\n").unwrap();
+        let rewrite = super::Rewrite {
+            path: "navigator.yaml".into(),
+            before: "earlier: text\n".into(),
+            after: "formatted: text\n".into(),
+        };
+        let error = rewrite.write(&manifest).unwrap_err().to_string();
+        assert!(error.contains("changed while formatting"), "{error}");
+        assert_eq!(std::fs::read(&manifest).unwrap(), b"later: edit\n");
+    }
+
+    /// A word longer than the line limit stays whole, and a `body` that is
+    /// not text stays as written.
+    #[test]
+    fn an_unbreakable_word_and_a_body_that_is_not_text_survive() {
+        let word = "x".repeat(130);
+        let source = format!("example@1:\n  body: |-\n    {word}\n  other:\n    body: 3\n");
+        let formatted = format_source(&source, Source::Library).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&formatted).unwrap();
+        assert_eq!(parsed["example@1"]["body"].as_str(), Some(word.as_str()));
+        assert_eq!(parsed["example@1"]["other"]["body"].as_i64(), Some(3));
     }
 
     /// The gate names each file whose layout would change, and nothing else.
@@ -588,11 +616,11 @@ mod tests {
         let library = root.path().join("clauses/library.yaml");
         std::fs::create_dir(library.parent().unwrap()).unwrap();
         std::fs::write(&library, "example@1:\n      body: |-\n          Plain.\n").unwrap();
-        let findings = super::gate(root.path(), |_| true);
+        let findings = super::gate(root.path(), &|_| true);
         assert_eq!(findings.len(), 1);
         assert!(findings[0].location.ends_with("clauses/library.yaml"));
         assert!(findings[0].message.contains("run navigator format"));
         apply(root.path(), false).unwrap();
-        assert!(super::gate(root.path(), |_| true).is_empty());
+        assert!(super::gate(root.path(), &|_| true).is_empty());
     }
 }

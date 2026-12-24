@@ -193,10 +193,12 @@ mod tests {
             venue_zone([(None, Some("IL")), (None, Some("CA"))].into_iter()),
             None
         );
-        assert_eq!(
-            venue_zone([(None, Some("IL")), (None, None)].into_iter()),
-            None
-        );
+        for other in [None, Some("JPN")] {
+            assert_eq!(
+                venue_zone([(None, Some("CA")), (None, other)].into_iter()),
+                None
+            );
+        }
     }
 
     #[test]
@@ -282,5 +284,22 @@ mod tests {
             }
         })
         .await;
+    }
+
+    #[test]
+    fn venues_share_a_zone_only_when_each_is_readable_and_none_differ() {
+        for (states, zone) in [
+            (vec![], None),
+            (vec!["CA", "CA"], Some(America::Los_Angeles)),
+            (vec!["CA", "unknown"], None),
+            (vec!["CA", "JPN"], None),
+        ] {
+            let venues = states.iter().map(|state| (None, Some(*state)));
+            assert_eq!(
+                shared_zone(venues, |_, state| jurisdiction_zone(state?)),
+                zone,
+                "{states:?}"
+            );
+        }
     }
 }

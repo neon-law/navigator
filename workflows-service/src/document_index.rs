@@ -472,6 +472,23 @@ async fn pool() -> Result<PostgresDb, dbos::Error<IndexError>> {
 /// # Errors
 /// When a workflow name is already registered.
 pub fn register(dbos: &DBOS, reader: Reader) -> dbos::Result<ScheduleStarter> {
+    let (_, sweep) = register_workflows(dbos, reader)?;
+    Ok(Box::new(move |stop| {
+        tokio::spawn(crate::sweep_schedule::run(
+            sweep,
+            Duration::from_mins(1),
+            stop,
+        ))
+    }))
+}
+
+/// The per-item workflow and the sweep that starts it.
+type Workflows = (
+    WorkflowRef<Request, Outcome, IndexError>,
+    WorkflowRef<DateTime<Utc>, (), IndexError>,
+);
+
+fn register_workflows(dbos: &DBOS, reader: Reader) -> dbos::Result<Workflows> {
     let document = dbos.register_workflow("DocumentIndexRead", move |request: Request| {
         let reader = reader.clone();
         async move {
@@ -525,8 +542,9 @@ pub fn register(dbos: &DBOS, reader: Reader) -> dbos::Result<ScheduleStarter> {
             result
         }
     })?;
+    let each = document.clone();
     let sweep = dbos.register_workflow("DocumentIndexSweep", move |_: DateTime<Utc>| {
-        let document = document.clone();
+        let document = each.clone();
         async move {
             loop {
                 let requests = dbos::step("select-requested-documents", || async {
@@ -560,33 +578,7 @@ pub fn register(dbos: &DBOS, reader: Reader) -> dbos::Result<ScheduleStarter> {
             dbos::Result::<_, IndexError>::Ok(())
         }
     })?;
-    Ok(Box::new(move |stop| tokio::spawn(schedule(sweep, stop))))
-}
-
-async fn schedule(
-    sweep: WorkflowRef<DateTime<Utc>, (), IndexError>,
-    stop: dbos::CancellationToken,
-) {
-    let mut ticks = tokio::time::interval(Duration::from_mins(1));
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            () = stop.cancelled() => return,
-            _ = ticks.tick() => {}
-        }
-        let minute = Utc::now().timestamp().div_euclid(60) * 60;
-        let Some(slot) = DateTime::from_timestamp(minute, 0) else {
-            continue;
-        };
-        let id = format!("DocumentIndexSweep:{minute}");
-        let options = dbos::StartOptions {
-            workflow_id: Some(&id),
-            ..Default::default()
-        };
-        if let Err(error) = sweep.start_with(slot, options).await {
-            tracing::warn!(%error, workflow_id = %id, "the document index sweep did not start");
-        }
-    }
+    Ok((document, sweep))
 }
 
 #[cfg(test)]
@@ -611,6 +603,12 @@ mod tests {
             }),
             None
         );
+        let exhausted = dbos::Error::MaxStepRetriesExceeded {
+            step: "read-document".into(),
+            attempts: 3,
+            errors: vec![dbos::Error::Application(IndexError::Model)],
+        };
+        assert_eq!(reason(&exhausted), Some(IndexError::Model));
     }
 
     #[test]
@@ -635,5 +633,190 @@ mod tests {
             no_text(&file("sample.zip", "application/zip", false), None),
             "application/zip file with no indexed text."
         );
+    }
+
+    use store::firm_assumptions as keys;
+    use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+    async fn file(reader: &Reader, project_id: uuid::Uuid, text: &str) -> Request {
+        assets::file_revision(
+            &reader.store,
+            &reader.storage,
+            &IngestArgs {
+                project_id,
+                source: documents::source::EMAIL,
+                filename: "memo.md",
+                kind: "unclassified",
+                content_type: "text/markdown",
+                description: None,
+                visibility: documents::visibility::INTERNAL,
+                secondary_storage_key: None,
+            },
+            &DocumentIdentity {
+                slug: Some("memo.md"),
+                ..DocumentIdentity::default()
+            },
+            text.as_bytes(),
+        )
+        .await
+        .unwrap();
+        let pg = PostgresDb::application().await.unwrap();
+        document_index::requested(&pg, 1).await.unwrap().remove(0)
+    }
+
+    /// Each database the run cannot reach is the run's own failure, and a
+    /// request that no longer stands reads nothing.
+    #[tokio::test]
+    async fn an_unreachable_index_fails_the_run_and_a_replaced_request_reads_nothing() {
+        with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let store = ApplicationStore::from(pg.clone());
+            let reader = Reader::new(
+                store.clone(),
+                Arc::new(store::test_support::MemoryStorage::default()),
+                None,
+            );
+            let replaced = Request {
+                id: uuid::Uuid::now_v7(),
+                requested_at: Utc::now(),
+            };
+            assert_eq!(
+                reader.transcribe(&pg, &replaced).await.unwrap(),
+                Some(Outcome::Superseded)
+            );
+            assert_eq!(
+                reader.read(&pg, &replaced).await.unwrap(),
+                Outcome::Superseded
+            );
+
+            let dbos = crate::launched_dbos::launch(&pg, "document-index-outage-test");
+            let (document, sweep) = register_workflows(&dbos, reader).unwrap();
+            dbos.launch().await.unwrap();
+            crate::launched_dbos::lose_database();
+            let lost = sweep.run(Utc::now()).await.unwrap_err();
+            assert_eq!(reason(&lost), Some(IndexError::Database), "{lost:?}");
+            crate::launched_dbos::name_database(&pg);
+            store::test_support::hide_table(&pg, "document_index").await;
+            let lost = sweep.run(Utc::now()).await.unwrap_err();
+            assert_eq!(reason(&lost), Some(IndexError::Database), "{lost:?}");
+            let lost = document.run(replaced).await.unwrap_err();
+            assert_eq!(reason(&lost), Some(IndexError::Database), "{lost:?}");
+            store::test_support::restore_table(&pg, "document_index").await;
+            crate::launched_dbos::release(dbos).await;
+        })
+        .await;
+    }
+
+    /// A transcript keeps the short slug only while it belongs to its source.
+    #[tokio::test]
+    async fn a_transcript_slug_held_by_another_document_is_not_reused() {
+        with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let store = ApplicationStore::from(pg.clone());
+            let (firm, _) = seed_firm_with_new_brand(&store, "neon").await;
+            let project = seed_project_on_firm(&store, Some(firm), "Synthetic scan").await;
+            let reader = Reader::new(
+                store.clone(),
+                Arc::new(store::test_support::MemoryStorage::default()),
+                None,
+            );
+            let request = file(&reader, project.id, "Synthetic memo.").await;
+            let subject = document_index::subject(&pg, &request)
+                .await
+                .unwrap()
+                .unwrap();
+            let Source::File(held) = &subject.source else {
+                panic!("the memo is a file");
+            };
+            let short = ocr::transcript_slug("memo.md").unwrap();
+            assert_eq!(
+                reader.transcript_slug(&subject, "memo.md").await.unwrap(),
+                short
+            );
+            reader
+                .file_transcript(&subject, held, "memo.md", "Synthetic words.")
+                .await
+                .unwrap();
+            assert_eq!(
+                reader.transcript_slug(&subject, "memo.md").await.unwrap(),
+                short
+            );
+            sqlx::query("UPDATE asset SET derived_from = NULL WHERE slug = $1")
+                .bind(&short)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(
+                reader.transcript_slug(&subject, "memo.md").await.unwrap(),
+                "transcripts/memo.md.transcript.md"
+            );
+        })
+        .await;
+    }
+
+    /// A model that answers without a summary has not answered, and a
+    /// document asked for again while the model works is not marked read.
+    #[tokio::test]
+    async fn a_blank_summary_fails_and_a_newer_request_supersedes_the_read() {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+        with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let store = ApplicationStore::from(pg.clone());
+            let (firm, lawyer) = seed_firm_with_new_brand(&store, "neon").await;
+            let project = seed_project_on_firm(&store, Some(firm), "Synthetic memo").await;
+            for (key, value) in [
+                (keys::DOCUMENT_MODEL_LOCATION, "us-west4"),
+                (keys::DOCUMENT_SUMMARY_MODEL, "summary-test"),
+            ] {
+                let assumption = keys::NewFirmAssumption {
+                    key: key.into(),
+                    value: json!(value),
+                    reason: None,
+                };
+                keys::set(&pg, firm, lawyer, &assumption).await.unwrap();
+            }
+            let reply = |summary: &str, delay: u64| {
+                let text = json!({ "summary": summary }).to_string();
+                Mock::given(any()).respond_with(
+                    ResponseTemplate::new(200)
+                        .set_delay(Duration::from_millis(delay))
+                        .set_body_json(json!({
+                            "candidates": [{ "content": { "parts": [{ "text": text }] } }]
+                        })),
+                )
+            };
+            let server = MockServer::start().await;
+            let models = DocumentModels::new(
+                "synthetic",
+                Arc::new(cloud::StaticTokenSource::new("synthetic")),
+                Some(server.uri()),
+            )
+            .unwrap();
+            let reader = Reader::new(
+                store.clone(),
+                Arc::new(store::test_support::MemoryStorage::default()),
+                Some(models),
+            );
+            let request = file(&reader, project.id, "Synthetic memo about a lease.").await;
+            reply("  ", 0).mount(&server).await;
+            assert_eq!(
+                reader.read(&pg, &request).await.unwrap_err(),
+                IndexError::Model
+            );
+
+            server.reset().await;
+            reply("A memo.", 2_000).mount(&server).await;
+            let asked_again = async {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                sqlx::query("UPDATE document_index SET refresh_requested_at = now() + interval '1 second' WHERE id = $1")
+                    .bind(request.id)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+            };
+            let (outcome, ()) = tokio::join!(reader.read(&pg, &request), asked_again);
+            assert_eq!(outcome.unwrap(), Outcome::Superseded);
+        })
+        .await;
     }
 }

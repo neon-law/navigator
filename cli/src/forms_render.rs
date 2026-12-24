@@ -434,10 +434,9 @@ fn cache_get(origin_url: &str, pin: &str) -> Option<Vec<u8>> {
 fn cache_put(origin_url: &str, pin: &str, bytes: &[u8]) -> Result<(), String> {
     let path = cache_path(origin_url, pin)
         .ok_or("no cache root — set XDG_CACHE_HOME or HOME to cache the blank")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("cache {}: {e}", parent.display()))?;
-    }
-    std::fs::write(&path, bytes).map_err(|e| format!("cache {}: {e}", path.display()))
+    crate::files::create_parent(&path)
+        .and_then(|()| crate::files::write(&path, bytes))
+        .map_err(|error| format!("cache the blank: {error:#}"))
 }
 
 /// Pull the blank from the assets lane — the same bucket `forms sync`
@@ -913,6 +912,9 @@ rect = [40.0, 550.0, 200.0, 560.0]
         let absent = format!("{}/absent.pdf", server.uri());
         let error = super::read_official_blank(&client, &absent, 13).await;
         assert!(error.unwrap_err().contains("returned 404"));
+        let cut = crate::test_paths::hangs_up_mid_body().await;
+        let error = super::read_official_blank(&client, &cut, 13).await;
+        assert!(error.is_err(), "a partial blank is not returned");
     }
 
     /// Without a working copy the blank comes from the assets lane, then from

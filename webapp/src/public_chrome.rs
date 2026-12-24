@@ -1143,13 +1143,6 @@ mod tests {
             })
             .await;
 
-            if branding.firm_memberships.is_empty() {
-                assert!(
-                    !output.contains(&expected) && !output.contains("site-footer__membership-link"),
-                    "{key:?} must not inherit another Firm's association standing"
-                );
-                continue;
-            }
             assert!(
                 output.contains(&expected),
                 "{key:?} must render its Firm's association standing: {output}"
@@ -1303,9 +1296,7 @@ mod tests {
     async fn guieb_shook_brands_never_credit_another_firm() {
         for key in views::brand::BrandKey::ALL {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
-            if branding.firm.legal_entity != "Guieb & Shook P.C." {
-                continue;
-            }
+            assert_eq!(branding.firm.legal_entity, "Guieb & Shook P.C.", "{key:?}");
             let chrome =
                 views::brand::scope(branding, async { chrome_for(&branding.firm, Vec::new()) })
                     .await;
@@ -1399,24 +1390,18 @@ mod tests {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
             let chrome = chrome_for(&branding.firm, Vec::new());
 
-            if branding.firm.site_name == branding.firm.legal_entity {
-                let key_name = key.as_str();
-                assert!(
-                    chrome.attribution.is_empty(),
-                    "{key_name} already wears the firm's name and needs no line",
-                );
-            } else {
-                let key_name = key.as_str();
-                assert_eq!(
-                    chrome.attribution,
-                    if *key == views::brand::BrandKey::Daybridge {
-                        ""
-                    } else {
-                        "A practice of Guieb & Shook P.C."
-                    },
-                    "{key_name} has the expected attribution treatment",
-                );
-            }
+            // A masthead that already wears the firm's name needs no line.
+            let own_name = branding.firm.site_name == branding.firm.legal_entity;
+            let key_name = key.as_str();
+            assert_eq!(
+                chrome.attribution,
+                if own_name || *key == views::brand::BrandKey::Daybridge {
+                    ""
+                } else {
+                    "A practice of Guieb & Shook P.C."
+                },
+                "{key_name} has the expected attribution treatment",
+            );
         }
     }
     #[cfg(feature = "server")]

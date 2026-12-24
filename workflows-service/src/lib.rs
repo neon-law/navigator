@@ -36,6 +36,9 @@ pub mod nightly_project_update;
 pub(crate) mod notation_logic;
 pub mod notation_reset;
 mod project_change_slack;
+mod sweep_schedule;
+#[cfg(test)]
+mod test_logs;
 
 pub mod notation_transport;
 pub mod project_slack;
@@ -114,6 +117,17 @@ pub(crate) mod launched_dbos {
     use store::postgres::PostgresDb;
 
     pub(crate) fn launch(pg: &PostgresDb, version: &str) -> dbos::DBOS {
+        name_database(pg);
+        let url = pg.pool().connect_options().to_url_lossy();
+        dbos::DBOS::new(workflows::dbos_engine::config(url.as_str(), version))
+    }
+
+    /// Leave executor tasks without a database, until [`name_database`].
+    pub(crate) fn lose_database() {
+        std::env::remove_var("NAVIGATOR_POSTGRES_DATABASE");
+    }
+
+    pub(crate) fn name_database(pg: &PostgresDb) {
         let options = pg.pool().connect_options();
         for (key, value) in [
             ("NAVIGATOR_POSTGRES_HOST", "127.0.0.1".to_owned()),
@@ -128,8 +142,6 @@ pub(crate) mod launched_dbos {
         ] {
             std::env::set_var(key, value);
         }
-        let url = options.to_url_lossy();
-        dbos::DBOS::new(workflows::dbos_engine::config(url.as_str(), version))
     }
 
     /// Shut the executor down and close the settings-bound pool so the

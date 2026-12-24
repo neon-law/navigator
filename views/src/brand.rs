@@ -2165,12 +2165,13 @@ pub fn service_description() -> &'static str {
 #[must_use]
 pub fn deployed_release() -> Option<&'static str> {
     static RELEASE: LazyLock<Option<&'static str>> =
-        LazyLock::new(|| match env::var("NAVIGATOR_RELEASE_TAG") {
-            Ok(v) if v.is_empty() || v == "unknown" => None,
-            Ok(v) => Some(&*Box::leak(v.into_boxed_str())),
-            Err(_) => None,
-        });
+        LazyLock::new(|| named_release(env::var("NAVIGATOR_RELEASE_TAG").ok()));
     *RELEASE
+}
+
+fn named_release(tag: Option<String>) -> Option<&'static str> {
+    let tag = tag.filter(|tag| !tag.is_empty() && tag != "unknown")?;
+    Some(Box::leak(tag.into_boxed_str()))
 }
 
 #[cfg(test)]
@@ -2236,7 +2237,7 @@ mod tests {
             "one default office per Firm"
         );
     }
-    use super::{scope, Branding, NavLink, DEFAULT_BRANDING, FIRM_BRAND};
+    use super::{scope, BarLicense, Branding, FirmAttorney, NavLink, DEFAULT_BRANDING, FIRM_BRAND};
     use crate::brand_bundle::BrandManifest;
 
     #[tokio::test]
@@ -2391,21 +2392,48 @@ mod tests {
     /// sets — the check runs against the resolved set, not a literal list.
     #[test]
     fn every_published_bar_number_appears_in_the_record_it_links() {
-        for attorney in DEFAULT_BRANDING.firm_attorneys {
-            let name = attorney.name;
-            assert!(
-                !attorney.licenses.is_empty(),
-                "{name} is listed with no licence"
-            );
-            for license in attorney.licenses {
-                let (bar, number, url) =
-                    (license.jurisdiction, license.number, license.license_url);
-                assert!(
-                    url.contains(number),
-                    "{name} {bar} No. {number} does not appear in {url}"
-                );
+        /// Each attorney the footer would list without a linked licence.
+        fn unlinked(attorneys: &[FirmAttorney]) -> Vec<String> {
+            let mut unlinked = Vec::new();
+            for attorney in attorneys {
+                if attorney.licenses.is_empty() {
+                    unlinked.push(format!("{} has no licence", attorney.name));
+                }
+                for license in attorney.licenses {
+                    if !license.license_url.contains(license.number) {
+                        unlinked.push(format!(
+                            "{} {} No. {} does not appear in {}",
+                            attorney.name,
+                            license.jurisdiction,
+                            license.number,
+                            license.license_url
+                        ));
+                    }
+                }
             }
+            unlinked
         }
+        assert_eq!(unlinked(DEFAULT_BRANDING.firm_attorneys), [""; 0]);
+        let license = |license_url| BarLicense {
+            jurisdiction: "Idaho",
+            number: "4242",
+            license_url,
+        };
+        let synthetic = |licenses: Vec<BarLicense>| FirmAttorney {
+            name: "Aquarius Lumen",
+            licenses: licenses.leak(),
+        };
+        assert_eq!(
+            unlinked(&[
+                synthetic(vec![license("https://isb.idaho.gov/4242")]),
+                synthetic(vec![license("https://isb.idaho.gov/")]),
+                synthetic(Vec::new()),
+            ]),
+            [
+                "Aquarius Lumen Idaho No. 4242 does not appear in https://isb.idaho.gov/",
+                "Aquarius Lumen has no licence",
+            ]
+        );
     }
 
     #[tokio::test]
@@ -2971,48 +2999,36 @@ mod tests {
             let branding = key.resolve_branding(&super::DEFAULT_BRANDING);
             scope(branding, async {
                 let nav = super::firm_footer_nav();
-                assert_eq!(
-                    nav.len(),
-                    FOOTER_LINK_COUNT,
-                    "{} footer: {:?}",
-                    key.as_str(),
-                    nav.iter().map(|n| n.label).collect::<Vec<_>>()
-                );
-                let design = nav
-                    .iter()
-                    .find(|n| n.label == "Design")
-                    .unwrap_or_else(|| panic!("{} footer links Design", key.as_str()));
-                assert_eq!(design.href, "/design", "{}", key.as_str());
-                let team_href = if *key == super::BrandKey::GuiebShook {
+                let name = key.as_str();
+                let labels: Vec<_> = nav.iter().map(|link| link.label).collect();
+                assert_eq!(labels.len(), FOOTER_LINK_COUNT, "{name} footer: {labels:?}");
+                let team = if *key == super::BrandKey::GuiebShook {
                     "/attorneys"
                 } else {
                     "https://www.guiebshook.com/attorneys"
                 };
-                assert_eq!(
-                    nav.iter().find(|link| link.label == "Team").unwrap().href,
-                    team_href,
-                    "{} Team",
-                    key.as_str()
-                );
-                let testimonials_href = if *key == super::BrandKey::Neon {
+                let testimonials = if *key == super::BrandKey::Neon {
                     super::GUIEB_SHOOK_TESTIMONIALS_URL
                 } else {
                     "/testimonials"
                 };
-                for (label, path) in [("Privacy", "/privacy"), ("Testimonials", testimonials_href)]
-                {
+                for (label, href) in [
+                    ("Design", "/design"),
+                    ("Team", team),
+                    ("Privacy", "/privacy"),
+                    ("Testimonials", testimonials),
+                ] {
+                    let link = nav.iter().find(|link| link.label == label);
                     assert_eq!(
-                        nav.iter().find(|link| link.label == label).unwrap().href,
-                        path,
-                        "{} {label} links to its publishing host",
-                        key.as_str()
+                        link.map(|link| link.href),
+                        Some(href),
+                        "{name} {label} links to its publishing host"
                     );
                 }
                 assert_eq!(
                     branding.firm_family,
                     super::BrandKey::GUIEB_SHOOK_FAMILY,
-                    "{} lists the complete Guieb & Shook family",
-                    key.as_str()
+                    "{name} lists the complete Guieb & Shook family"
                 );
             })
             .await;
@@ -3366,24 +3382,16 @@ mod tests {
     fn the_launch_gate_admits_exactly_the_live_set() {
         for key in BrandKey::ALL {
             for host in key.hosts() {
-                if key.is_live() {
-                    assert_eq!(
-                        super::admitted_brand_key(host),
-                        Some(*key),
-                        "{host} belongs to the live brand {key:?}"
-                    );
-                    assert!(!super::held_out_host(host), "{host} is live, not held out");
-                } else {
-                    assert_eq!(
-                        super::admitted_brand_key(host),
-                        None,
-                        "{host} belongs to {key:?}, which has not launched"
-                    );
-                    assert!(
-                        super::held_out_host(host),
-                        "{host} is ours and not yet public"
-                    );
-                }
+                assert_eq!(
+                    super::admitted_brand_key(host),
+                    key.is_live().then_some(*key),
+                    "{host} belongs to {key:?}, admitted only once it is live"
+                );
+                assert_eq!(
+                    super::held_out_host(host),
+                    !key.is_live(),
+                    "{host} is held out exactly until {key:?} launches"
+                );
             }
         }
     }
@@ -3396,16 +3404,12 @@ mod tests {
             let Some(apex) = key.apex() else {
                 continue;
             };
-            if key.is_live() {
-                assert_eq!(super::admitted_brand_key_for_apex(apex), Some(*key));
-                assert!(!super::held_out_host(apex));
-            } else {
-                assert_eq!(super::admitted_brand_key_for_apex(apex), None);
-                assert!(
-                    super::held_out_host(apex),
-                    "{apex} is ours and not yet public"
-                );
-            }
+            assert_eq!(
+                super::admitted_brand_key_for_apex(apex),
+                key.is_live().then_some(*key),
+                "{apex}"
+            );
+            assert_eq!(super::held_out_host(apex), !key.is_live(), "{apex}");
         }
     }
 
@@ -3447,15 +3451,10 @@ mod tests {
                 "{pair:?} is live and must still be in the release inventory"
             );
         }
-        let held_out: Vec<(BrandKey, &str)> = released
-            .iter()
-            .copied()
-            .filter(|(key, _)| !key.is_live())
-            .collect();
-        for (key, host) in held_out {
+        for (key, host) in released {
             assert_eq!(
-                super::admitted_brand_key(host),
-                None,
+                super::admitted_brand_key(host).is_some(),
+                key.is_live(),
                 "{host} is in the release inventory (gets a certificate) but must stay refused \
                  at the router until {key:?} launches"
             );
@@ -3911,5 +3910,31 @@ mod letterhead_and_path_tests {
         );
         assert!(href.starts_with("https://"), "{href}");
         assert!(super::project_portal_href("not-a-brand", "x", Some(host)).is_none());
+    }
+
+    #[test]
+    fn only_a_named_release_is_shown() {
+        for (tag, shown) in [
+            (None, None),
+            (Some(""), None),
+            (Some("unknown"), None),
+            (Some("26.12.1"), Some("26.12.1")),
+        ] {
+            assert_eq!(super::named_release(tag.map(str::to_owned)), shown);
+        }
+    }
+
+    #[test]
+    fn the_free_forms_catalog_publishes_on_the_two_house_hosts() {
+        for key in BrandKey::ALL {
+            for path in ["/free-legal-resources", "/free-legal-resources/example"] {
+                assert_eq!(
+                    key.publishes_firm_path(path),
+                    matches!(key, BrandKey::Neon | BrandKey::Vesta),
+                    "{} {path}",
+                    key.as_str()
+                );
+            }
+        }
     }
 }

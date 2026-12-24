@@ -33,7 +33,7 @@ pub(crate) fn unfiled(dir: &Path, held: &HashSet<String>) -> Result<Vec<Unfiled>
         {
             continue;
         }
-        let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        let bytes = crate::files::read(path)?;
         let attachments: Vec<String> = parse_eml_for_filing(&bytes)
             .into_iter()
             .flat_map(|message| message.attachments)

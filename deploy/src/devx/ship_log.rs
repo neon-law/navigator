@@ -155,7 +155,7 @@ pub fn run_logs(
 
 /// An id an operator can quote to find the transcript. Under Actions it is the
 /// run id and attempt, so the sink key is derivable from the run URL.
-pub(super) fn correlation_id(lookup: impl Fn(&str) -> Option<String>, unix_secs: u64) -> String {
+pub(super) fn correlation_id(lookup: &dyn Fn(&str) -> Option<String>, unix_secs: u64) -> String {
     match lookup("GITHUB_RUN_ID").filter(|id| !id.is_empty()) {
         Some(run) => {
             let attempt = lookup("GITHUB_RUN_ATTEMPT")
@@ -331,14 +331,19 @@ pub fn run_quiet(opts: &ShipOpts) -> Result<()> {
     // Refuse a bad sink before anything ships, not after.
     let target = SinkTarget::parse(uri)?;
     let exe = std::env::current_exe().context("locating this binary")?;
+    run_quiet_as(&exe, &target, opts)
+}
+
+/// Ship by running `exe` as the child command and storing its transcript.
+fn run_quiet_as(exe: &Path, target: &SinkTarget, opts: &ShipOpts) -> Result<()> {
     let args = child_args(opts);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let id = correlation_id(|k| std::env::var(k).ok(), now);
+    let id = correlation_id(&|k| std::env::var(k).ok(), now);
 
-    let verdict = quiet_run(&target, &opts.deployment, &id, |log| {
-        run_captured(&exe, &args, log)
+    let verdict = quiet_run(target, &opts.deployment, &id, |log| {
+        run_captured(exe, &args, log)
     })?;
     if verdict.ok() {
         println!("{}", verdict.render());
@@ -410,13 +415,12 @@ mod tests {
     fn the_id_comes_from_the_actions_run_else_the_clock() {
         let env = |k: &str| match k {
             "GITHUB_RUN_ID" => Some("991".to_string()),
-            "GITHUB_RUN_ATTEMPT" => Some("2".to_string()),
-            _ => None,
+            _ => Some("2".to_string()),
         };
-        assert_eq!(correlation_id(env, 5), "991-2");
-        assert_eq!(correlation_id(|_| None, 5), "local-5");
+        assert_eq!(correlation_id(&env, 5), "991-2");
+        assert_eq!(correlation_id(&|_| None, 5), "local-5");
         let no_attempt = |k: &str| (k == "GITHUB_RUN_ID").then(|| "991".to_string());
-        assert_eq!(correlation_id(no_attempt, 5), "991-1");
+        assert_eq!(correlation_id(&no_attempt, 5), "991-1");
     }
 
     #[test]
@@ -557,13 +561,12 @@ mod tests {
     #[test]
     fn an_empty_actions_id_falls_back_and_the_child_keeps_every_ship_flag() {
         let empty_run = |key: &str| (key == "GITHUB_RUN_ID").then(String::new);
-        assert_eq!(correlation_id(empty_run, 9), "local-9");
+        assert_eq!(correlation_id(&empty_run, 9), "local-9");
         let empty_attempt = |key: &str| match key {
             "GITHUB_RUN_ID" => Some("4".to_string()),
-            "GITHUB_RUN_ATTEMPT" => Some(String::new()),
-            _ => None,
+            _ => Some(String::new()),
         };
-        assert_eq!(correlation_id(empty_attempt, 9), "4-1");
+        assert_eq!(correlation_id(&empty_attempt, 9), "4-1");
 
         let mut options = ShipOpts {
             deployment: "example-prod".into(),
@@ -792,5 +795,54 @@ mod tests {
         assert!(refused
             .iter()
             .all(|host| host == "storage.googleapis.com:443"));
+    }
+
+    /// Without any Google identity the sink cannot open, and the error names no bucket.
+    #[test]
+    fn a_log_bucket_without_an_identity_does_not_open() {
+        let _restore =
+            crate::test_env::RestoreEnv::of(["PATH", "GOOGLE_APPLICATION_CREDENTIALS_JSON"]);
+        std::env::set_var("PATH", "/nonexistent");
+        std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS_JSON", "not a credential");
+        let target = SinkTarget::parse("gs://example-private-logs/ci").unwrap();
+        let opened = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(target.storage());
+        assert_eq!(
+            opened.err().unwrap().to_string(),
+            "could not open the log sink"
+        );
+    }
+
+    /// The child's exit decides the command; either way its output is only in the transcript.
+    #[test]
+    fn a_quiet_ship_reports_its_childs_verdict_and_stores_the_transcript() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (code, succeeds) in [(0, true), (3, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("ship");
+            std::fs::write(
+                &exe,
+                format!("#!/bin/sh\necho \"shipped $*\"\nexit {code}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let sink = dir.path().join("sink");
+            std::fs::create_dir(&sink).unwrap();
+            let target = SinkTarget::parse(&format!("file://{}", sink.display())).unwrap();
+            let opts = ShipOpts {
+                deployment: "example-prod".into(),
+                ..ShipOpts::default()
+            };
+            assert_eq!(run_quiet_as(&exe, &target, &opts).is_ok(), succeeds);
+            let stored: Vec<String> = walkdir::WalkDir::new(&sink)
+                .into_iter()
+                .filter_map(|entry| std::fs::read_to_string(entry.unwrap().path()).ok())
+                .collect();
+            assert!(
+                stored.iter().any(|text| text.starts_with("shipped ")),
+                "{stored:?}"
+            );
+        }
     }
 }

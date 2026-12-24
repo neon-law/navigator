@@ -1519,8 +1519,9 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let previous = std::env::var_os("PATH");
-        let inherited = previous
+        let previous = crate::test_env::RestoreEnv::of(["PATH"]);
+        let path = std::env::var_os("PATH");
+        let inherited = path
             .as_deref()
             .map(std::ffi::OsStr::to_string_lossy)
             .unwrap_or_default();
@@ -1555,10 +1556,7 @@ mod tests {
         assert!(!refused.contains("denied"), "{refused}");
         assert!(cluster.job("forgejo-job-1").is_err());
 
-        match previous {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
+        drop(previous);
         assert_eq!(
             std::fs::read_to_string(bin.path().join("created")).unwrap(),
             r#"{"kind":"Job"}"#
@@ -1666,7 +1664,7 @@ exit 0
                 .await;
             server
         });
-        let previous = std::env::var_os("PATH");
+        let previous = crate::test_env::RestoreEnv::of(["PATH"]);
         std::env::set_var("PATH", format!("{d}:/bin:/usr/bin"));
         let mut options = runner_args();
         options.url = format!("{}/", server.uri());
@@ -1678,10 +1676,7 @@ exit 0
         options.cleanup_registration = Some(7);
         options.cleanup_job = Some(format!("forgejo-job-{}", uuid::Uuid::new_v4().simple()));
         let recovered = run(&options);
-        match previous {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
+        drop(previous);
 
         let failed = failed.unwrap_err().to_string();
         assert!(failed.contains("one-job runner failed"), "{failed}");

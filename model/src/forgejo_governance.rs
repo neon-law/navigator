@@ -1660,4 +1660,42 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("code-comment count"));
     }
+
+    #[tokio::test]
+    async fn a_merged_commit_names_its_pull_and_a_required_check_reads_either_state_field() {
+        let sha = "c".repeat(40);
+        let pull = |repository: &str, number: u64| {
+            json!({"merged": true, "merge_commit_sha": "C".repeat(40), "number": number,
+                "base": {"ref": DEFAULT_BRANCH, "repo": {"full_name": repository}}})
+        };
+        for (answer, expected) in [
+            (pull("Example/Sample", 7), Some(7)),
+            (pull("example/sample", 0), None),
+            (pull("example/another", 7), None),
+        ] {
+            let forge = answering(answer).await;
+            let found = forge.merged_pull_for_commit("example/sample", &sha).await;
+            assert_eq!(found.unwrap(), expected);
+        }
+        for (status, expected) in [
+            (
+                json!({"id": 1, "context": "ci", "state": "success"}),
+                "success",
+            ),
+            (json!({"id": 1, "context": "ci"}), "missing"),
+        ] {
+            let forge = answering(json!({"sha": sha, "statuses": [status]})).await;
+            let state = forge.required_check_state("example/sample", &sha, "ci");
+            assert_eq!(state.await.unwrap(), expected);
+        }
+    }
+
+    /// A forge that answers every request with one body.
+    async fn answering(body: Value) -> Forgejo {
+        let router = Router::new().fallback(move || async move { Json(body) });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        Forgejo::new(&origin, "synthetic-token").unwrap()
+    }
 }

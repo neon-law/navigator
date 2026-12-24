@@ -609,6 +609,16 @@ mod tests {
             error.to_string().contains("something other than"),
             "{error}"
         );
+        let fresh = tempfile::tempdir().unwrap();
+        let named = ScaffoldOptions {
+            client_email: Some("client@example.com".into()),
+            ..options.clone()
+        };
+        let mut prompts = scripted(&[]);
+        let error = run_prompted(None, fresh.path(), None, named, true, &mut prompts)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("requires --resume"), "{error}");
         // A fresh scaffold never writes into a used directory either.
         let error = run_inner(None, root.path(), None, options)
             .await
@@ -884,6 +894,13 @@ mod tests {
             url
         );
         configure_repository_remote(root.path(), url).unwrap();
+        {
+            let break_command = crate::projects::test_git::break_command;
+            let _broken = break_command(&["config", "--local", "--get"]);
+            assert!(configure_repository_remote(root.path(), url).is_err());
+            let _broken = break_command(&["config", "--local", "remote.origin.pushurl"]);
+            assert!(configure_repository_remote(root.path(), url).is_err());
+        }
         let error = configure_repository_remote(root.path(), "https://github.com/example/other")
             .unwrap_err();
         assert!(

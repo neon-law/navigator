@@ -470,21 +470,18 @@ fn home_testimonial_card(
 /// The page's route entry.
 #[component]
 pub fn HomePageEntry() -> Element {
-    let resource = use_server_future(home_page_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        HomePage {
-            chrome: view.chrome,
-            content: view.content,
-            lead_capture: view.lead_capture,
-            lead_context: view.lead_context,
-            testimonials: view.testimonials,
-            video_posts: view.video_posts,
+    crate::loaded_page(home_page_view, |view| {
+        rsx! {
+            HomePage {
+                chrome: view.chrome,
+                content: view.content,
+                lead_capture: view.lead_capture,
+                lead_context: view.lead_context,
+                testimonials: view.testimonials,
+                video_posts: view.video_posts,
+            }
         }
-    }
+    })
 }
 
 /// The pure home page. Prop-driven, so it server-renders and unit-tests without
@@ -2079,5 +2076,24 @@ mod tests {
         assert!(home_video_post_with_publications(post(None, threads.clone()), &[]).is_none());
         let beside = home_video_post_with_publications(post(Some("sample.mp4"), threads), &[]);
         assert_eq!(beside.unwrap().social_links[0].label, "Threads");
+    }
+
+    #[test]
+    fn the_call_to_action_yields_the_primary_style_only_to_a_separate_call() {
+        let class = |phone: &str, contact_href: &str| {
+            HomeContent {
+                phone: phone.into(),
+                contact_href: contact_href.into(),
+                ..Default::default()
+            }
+            .cta_class()
+        };
+        let number = "+1 555 010 0100";
+        assert_eq!(class(number, "/contact"), "nav-btn nav-btn--secondary");
+        assert_eq!(class("", "/contact"), "nav-btn nav-btn--primary");
+        assert_eq!(
+            class(number, "tel:+15550100100"),
+            "nav-btn nav-btn--primary"
+        );
     }
 }

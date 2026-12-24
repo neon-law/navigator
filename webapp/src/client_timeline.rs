@@ -299,6 +299,35 @@ pub fn ClientTimeline(rows: Vec<ClientTimelineRow>) -> Element {
 mod tests {
     use super::{rows, ClientTimelineInputs, ClientTimelineKind};
 
+    /// The page says it could not load rather than showing a Timeline with
+    /// records missing.
+    #[tokio::test]
+    async fn an_unreadable_record_fails_the_whole_timeline() {
+        store::test_support::with_postgres(async {
+            let db = store::test_support::uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, _) =
+                store::test_support::seed_firm_with_new_brand(&db, "client-timeline").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Timeline matter").await;
+            let load = || super::load(&db, project.id, "acme", None);
+            assert_eq!(load().await, Ok(Vec::new()));
+            for table in [
+                "asset",
+                "communication",
+                "person_project_role",
+                "person",
+                "project_calendar_event_backup",
+            ] {
+                store::test_support::hide_table(&pg, table).await;
+                let refused = load().await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(refused.is_err(), "{table}");
+            }
+        })
+        .await;
+    }
+
     fn message(
         author: Option<uuid::Uuid>,
         counterparty: &str,

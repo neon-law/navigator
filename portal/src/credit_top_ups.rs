@@ -495,6 +495,11 @@ mod tests {
                 let new = store::jurisdictions::NewJurisdiction::new(name, code, kind);
                 store::jurisdictions::create(&db, &new).await.unwrap();
             }
+            // Nothing is pending for a client who has bought no credit.
+            assert_eq!(
+                returned(&client).await.headers()[header::LOCATION],
+                credit_profile(None).into_response().headers()[header::LOCATION]
+            );
             assert_eq!(personal(&client).await.status(), StatusCode::SEE_OTHER);
             store::test_support::hide_table(&pg, "purchase").await;
             let pending = returned(&client).await;
@@ -512,7 +517,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)] // One Purchase from the profile form to its expiry.
     async fn a_checkout_opens_once_and_an_expired_one_credits_nothing() {
-        use crate::stripe_customers_api::tests::{Restore, STRIPE_ENV};
+        use crate::stripe_customers_api::tests::{sandbox_stripe, STRIPE_ENV};
         use serde_json::json;
         use store::firm_secrets::{self, IntegrationProvider, IntegrationSecretKind};
         use wiremock::matchers::path;
@@ -520,7 +525,7 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_native_application_fixture(|db, pg| async move {
             let server = MockServer::start().await;
-            let _restore = Restore::set(&server.uri());
+            let _restore = sandbox_stripe(&server.uri());
             store::test_support::seed_compiled_brands_postgres(&db).await;
             let brand = BrandKey::ALL[0];
             let firm = store::firms::firm_id_for_brand_key(&db, brand.as_str())
@@ -588,6 +593,8 @@ mod tests {
                 let location = response.headers()[header::LOCATION].to_str().unwrap();
                 location.to_owned()
             };
+            assert!(submit(0).await.contains("top_up=minimum"));
+            assert!(submit(i64::MAX).await.contains("top_up=minimum"));
             // Stripe has no answer yet: the reserved Purchase is kept.
             assert!(submit(15).await.contains("top_up=unavailable"));
             assert!(submit(16).await.contains("top_up=open"));
@@ -668,6 +675,65 @@ mod tests {
             assert!(matches!(paid, Ok(true)));
             let credited = credit_top_ups::get(&pg, second).await.unwrap().unwrap();
             assert_eq!(credited.state, "active");
+
+            // Coming back from Checkout credits a paid Purchase on the profile.
+            sqlx::query("UPDATE purchase SET state='invoiced', activated_at=NULL WHERE id=$1")
+                .bind(second)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let back = async |state: ProfileCredit| {
+                let session = Extension(session.clone());
+                let response = profile_return(State(state), session, Extension(brand)).await;
+                let location = response.headers().get(header::LOCATION);
+                location.map(|location| location.to_str().unwrap().to_owned())
+            };
+            let credited = "/portal/profile#workspace-credit";
+            assert_eq!(back(state.clone()).await.as_deref(), Some(credited));
+            // Stripe names whichever Purchase opened the Checkout.
+            server.reset().await;
+            Mock::given(path("/v1/account"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": account})))
+                .mount(&server)
+                .await;
+            Mock::given(path("/v1/checkout/sessions"))
+                .respond_with(move |request: &wiremock::Request| {
+                    let (_, purchase) = url::form_urlencoded::parse(&request.body)
+                        .find(|(key, _)| key == "client_reference_id")
+                        .unwrap();
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "id": format!("cs_test_{purchase}"), "status": "open",
+                        "payment_status": "unpaid", "livemode": false,
+                        "client_reference_id": purchase, "url": checkout,
+                    }))
+                })
+                .mount(&server)
+                .await;
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let state = ProfileCredit {
+                    db,
+                    kms: kms.clone(),
+                };
+                let session = session.clone();
+                Box::pin(async move {
+                    let mut headers = HeaderMap::new();
+                    headers.insert(header::HOST, "www.example.test".parse().unwrap());
+                    let answer = profile_top_up(
+                        State(state),
+                        Extension(session),
+                        Extension(brand),
+                        headers,
+                        Form(ProfileTopUp { dollars: 30 }),
+                    )
+                    .await;
+                    let location = answer.headers().get(header::LOCATION);
+                    location.is_none_or(|location| {
+                        location.to_str().unwrap().contains("top_up=unavailable")
+                    })
+                })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
             std::env::remove_var("NAVIGATOR_STRIPE_TRUST_ROUTES");
         })
         .await;

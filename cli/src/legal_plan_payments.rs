@@ -54,7 +54,7 @@ fn attach(slot: &mut Value, folder: &Path) -> Result<()> {
             ))
         }
     };
-    let bytes = std::fs::read(&file).with_context(|| format!("read {}", file.display()))?;
+    let bytes = crate::files::read(&file)?;
     let filename = file
         .file_name()
         .and_then(|name| name.to_str())
@@ -68,8 +68,7 @@ fn attach(slot: &mut Value, folder: &Path) -> Result<()> {
 
 /// The request body: each explanation path replaced by its file.
 fn body(input: &Path, write: bool) -> Result<Value> {
-    let text =
-        std::fs::read_to_string(input).with_context(|| format!("read {}", input.display()))?;
+    let text = crate::files::read_to_string(input)?;
     let mut body: Value =
         serde_json::from_str(&text).map_err(|_| anyhow!("the remittance file must be JSON"))?;
     let folder = input.parent().unwrap_or_else(|| Path::new("."));

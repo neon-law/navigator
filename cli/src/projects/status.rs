@@ -576,6 +576,16 @@ mod envelope_tests {
             approve_service_proof(Some(&server.uri()), "synthetic", envelope, &digest).await,
             ExitCode::SUCCESS
         );
+        // A refusal with no message is still a failure.
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        let stale = "b".repeat(64);
+        assert_eq!(
+            approve_service_proof(Some(&server.uri()), "synthetic", envelope, &stale).await,
+            ExitCode::FAILURE
+        );
     }
 
     #[tokio::test]
@@ -716,6 +726,8 @@ mod ownership_tests {
             refresh_envelopes(Some(&host), "absent", None).await,
             ExitCode::FAILURE
         );
+        let every = run(Some("http://127.0.0.1:1"), None, false, true, false).await;
+        assert_ne!(every, ExitCode::SUCCESS);
     }
 
     /// A closed Project's read carries the archive state of its recorded

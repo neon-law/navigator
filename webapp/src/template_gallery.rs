@@ -120,25 +120,13 @@ pub async fn template_detail_view() -> Result<TemplateDetailView, ServerFnError>
 /// The gallery index's route entry.
 #[component]
 pub fn GalleryEntry() -> Element {
-    let resource = use_server_future(gallery_view)?;
-    // Clone the view out of the read guard before rendering so the borrow does
-    // not outlive it (the `rsx!` output escapes this scope).
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    gallery_body(&view)
+    crate::loaded_page(gallery_view, |view| gallery_body(&view))
 }
 
 /// A detail page's route entry.
 #[component]
 pub fn TemplateDetailEntry() -> Element {
-    let resource = use_server_future(template_detail_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    template_detail_body(&view)
+    crate::loaded_page(template_detail_view, |view| template_detail_body(&view))
 }
 
 /// The firm public-shell header for a gallery page.

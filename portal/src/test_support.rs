@@ -265,6 +265,96 @@ fn notation_choices(object_path: &str) -> std::collections::BTreeMap<String, Vec
         .collect()
 }
 
+/// A worker's workflow ingress that refuses the run named `refused` and starts
+/// every other one, named in this process's environment.
+#[cfg(test)]
+pub(crate) async fn workflow_ingress(refused: Option<&str>) -> wiremock::MockServer {
+    use wiremock::{matchers, Mock, ResponseTemplate};
+    let server = wiremock::MockServer::start().await;
+    if let Some(run) = refused {
+        Mock::given(matchers::path(format!("/internal/dbos/{run}")))
+            .respond_with(ResponseTemplate::new(500))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(matchers::any())
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    std::env::set_var(workflows::trigger::DBOS_INGRESS_URL_ENV, server.uri());
+    std::env::set_var(workflows::trigger::DBOS_INGRESS_TOKEN_ENV, "synthetic");
+    server
+}
+
+/// An origin whose every successful answer breaks off before its stated length.
+#[cfg(test)]
+pub(crate) fn truncating_origin() -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0_u8; 8192]);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 64\r\n\r\n{");
+        }
+    });
+    origin
+}
+
+/// Environment variables one test sets. Each returns to its earlier value on drop.
+#[cfg(test)]
+pub(crate) struct ScopedEnv(Vec<(&'static str, Option<String>)>);
+
+#[cfg(test)]
+impl ScopedEnv {
+    pub(crate) fn set(pairs: &[(&'static str, &str)]) -> Self {
+        let swap = |(key, value): &(&'static str, &str)| {
+            let previous = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            (*key, previous)
+        };
+        Self(pairs.iter().map(swap).collect())
+    }
+}
+
+#[cfg(test)]
+impl Drop for ScopedEnv {
+    fn drop(&mut self) {
+        for (key, previous) in &self.0 {
+            match previous {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_scoped_variable_returns_to_its_earlier_value() {
+    const KEY: &str = "NAVIGATOR_SCOPED_ENV_FIXTURE";
+    let outer = ScopedEnv::set(&[(KEY, "outer")]);
+    drop(ScopedEnv::set(&[(KEY, "inner")]));
+    assert_eq!(std::env::var(KEY).as_deref(), Ok("outer"));
+    drop(outer);
+    assert!(std::env::var(KEY).is_err());
+}
+
+/// Send this test process's HTTPS requests to a port nothing listens on.
+/// Nextest runs each test in its own process.
+#[cfg(test)]
+pub(crate) fn refuse_https() {
+    for key in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"] {
+        std::env::remove_var(key);
+    }
+    for key in ["HTTPS_PROXY", "https_proxy"] {
+        std::env::set_var(key, "http://127.0.0.1:1");
+    }
+}
+
 // --- OIDC id_token test crypto -------------------------------------------
 //
 // The OIDC redirect callback does full RS256 signature + `iss`/`aud`/`exp` +

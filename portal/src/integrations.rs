@@ -188,9 +188,11 @@ pub trait IntegrationProviders: Send + Sync {
 
     async fn notion(
         &self,
-        application_store: &ApplicationStore,
-        project_id: Uuid,
-    ) -> Result<Arc<dyn cloud::NotionService>, IntegrationError>;
+        _application_store: &ApplicationStore,
+        _project_id: Uuid,
+    ) -> Result<Arc<dyn cloud::NotionService>, IntegrationError> {
+        Err(IntegrationError::CredentialUnusable)
+    }
 
     async fn project_meetings(
         &self,
@@ -209,9 +211,11 @@ pub trait IntegrationProviders: Send + Sync {
 
     async fn slack(
         &self,
-        application_store: &ApplicationStore,
-        project_id: Uuid,
-    ) -> Result<Arc<dyn cloud::SlackService>, IntegrationError>;
+        _application_store: &ApplicationStore,
+        _project_id: Uuid,
+    ) -> Result<Arc<dyn cloud::SlackService>, IntegrationError> {
+        Err(IntegrationError::CredentialUnusable)
+    }
 
     /// A Brand's unique registered Voice number and its Firm-owned token.
     async fn twilio_voice(
@@ -639,7 +643,10 @@ impl IntegrationProviders for FakeIntegrations {
 
 #[cfg(test)]
 mod tests {
-    use super::{calendar_from_resolution, FirmRuntimeGap, IntegrationError};
+    use super::{
+        calendar_from_resolution, ApplicationStore, FirmRuntimeGap, IntegrationError,
+        IntegrationProviders, Uuid,
+    };
 
     #[test]
     fn each_firm_runtime_gap_names_its_own_configuration() {
@@ -689,6 +696,23 @@ mod tests {
             let rendered = error.to_string();
             assert!(!rendered.contains("token"), "{rendered}");
             assert!(!rendered.contains("ciphertext"), "{rendered}");
+        }
+    }
+
+    /// A provider that serves nothing refuses every integration.
+    #[tokio::test]
+    async fn an_integration_a_provider_does_not_serve_is_refused() {
+        struct Nothing;
+        impl IntegrationProviders for Nothing {}
+        let db = ApplicationStore::uninitialized();
+        let refused = [
+            Nothing.forgejo(&db, Uuid::nil()).await.err(),
+            Nothing.notion(&db, Uuid::nil()).await.err(),
+            Nothing.slack(&db, Uuid::nil()).await.err(),
+            Nothing.slack_signing_secret(&db, Uuid::nil()).await.err(),
+        ];
+        for error in refused {
+            assert!(matches!(error, Some(IntegrationError::CredentialUnusable)));
         }
     }
 }

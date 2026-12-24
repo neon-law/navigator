@@ -875,7 +875,8 @@ mod tests {
             "You learn.",
             "# Talk\n\n## Intro\n\n### Slide\n\n- Plain *item*.\n\n{{cards}}\n\n\
              - *Divorce* **File the petition.** Then serve it.\n\
-             - **Answer the summons.** On time.\n  - nested *detail*\n\nBetween.\n\n\
+             - **Answer the summons.** On time.\n  - nested *detail*\n\
+             - Serve *early*.\n\nBetween.\n\n\
              - **Ordinary** item.\n\n---\n\nNotes.\n",
         );
         let html = &m.sections[0].body_html;
@@ -886,7 +887,8 @@ mod tests {
              <li><em class=\"workshop-cards__tag\">Divorce</em> \
              <strong class=\"workshop-cards__title\">File the petition.</strong> Then serve it.</li>\n\
              <li><strong class=\"workshop-cards__title\">Answer the summons.</strong> On time.\n\
-             <ul>\n<li>nested <em>detail</em></li>\n</ul>\n</li>\n</ul>\n\
+             <ul>\n<li>nested <em>detail</em></li>\n</ul>\n</li>\n\
+             <li>Serve <em>early</em>.</li>\n</ul>\n\
              <p>Between.</p>\n<ul>\n<li><strong>Ordinary</strong> item.</li>\n</ul>\n"
         );
     }
@@ -1385,6 +1387,15 @@ mod tests {
         assert_eq!(strip_leading_h1("## Section\nBody"), "## Section\nBody");
         // No leading H1 at all → unchanged.
         assert_eq!(strip_leading_h1("Just text"), "Just text");
+    }
+
+    #[test]
+    fn text_before_the_first_chapter_is_the_introduction() {
+        let (intro, chapters) =
+            split_chapters("\n\n# T\nWelcome.\n### Before any chapter\n## Intro\n### Slide\n");
+        assert_eq!(intro, "Welcome.\n### Before any chapter");
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].2.len(), 1);
     }
 
     #[test]

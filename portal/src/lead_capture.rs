@@ -410,38 +410,11 @@ mod tests {
     use super::*;
 
     use axum::{body::Body, http::Request as HttpRequest, Router};
-    use std::{
-        io::Write,
-        sync::{Arc, Mutex},
-        time::Duration,
-    };
+    use std::time::Duration;
     use tower::ServiceExt;
     use tower_cookies::CookieManagerLayer;
-    use tracing_subscriber::fmt::MakeWriter;
     use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    #[derive(Clone)]
-    struct TestTracingBuffer(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for TestTracingBuffer {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for TestTracingBuffer {
-        type Writer = Self;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
 
     const CONSENT: &str = "By sending this, you agree that Neon Law may email you about this inquiry. Sending it does not make you a client, and nothing on this page is legal advice. See our Privacy Policy.";
     fn encoded(fields: &[(&str, &str)]) -> String {
@@ -1123,13 +1096,7 @@ mod tests {
         store::test_support::with_required_postgres(async {
             let db = store::application_store::ApplicationStore::uninitialized();
 
-            crate::test_tracing::ensure_callsite_interest();
-            let output = Arc::new(Mutex::new(Vec::new()));
-            let subscriber = tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_writer(TestTracingBuffer(output.clone()))
-                .finish();
-            let _guard = tracing::subscriber::set_default(subscriber);
+            let logs = crate::test_tracing::capture_text();
 
             let (app, sessions) = test_app(db, RateLimit::disabled()).await;
             let token = "audit-csrf";
@@ -1142,7 +1109,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::SEE_OTHER);
-            let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+            let output = logs.text();
             assert!(
                 output.contains("source_path=\"/services\""),
                 "audit: {output}"
@@ -1195,13 +1162,14 @@ mod tests {
 
             let (app, sessions) = conversion_test_app(db, server.uri()).await;
             let token = "conversion-csrf";
-            let response = app
-                .oneshot(request(
-                    body(token, "convert@example.com", "", false),
-                    Some(csrf_cookie(&sessions, token)),
-                ))
-                .await
-                .unwrap();
+            let mut submission = request(
+                body(token, "convert@example.com", "", false),
+                Some(csrf_cookie(&sessions, token)),
+            );
+            submission
+                .headers_mut()
+                .insert("user-agent", "synthetic-browser".parse().unwrap());
+            let response = app.oneshot(submission).await.unwrap();
             assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
             let requests = server
@@ -1209,6 +1177,7 @@ mod tests {
                 .await
                 .expect("request recording is on by default");
             assert_eq!(requests.len(), 1, "exactly one conversion beacon");
+            assert_eq!(requests[0].headers["user-agent"], "synthetic-browser");
             let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
             assert_eq!(sent["name"], "Contact: Submitted");
             assert_eq!(sent["domain"], "neonlaw.com");
@@ -1308,18 +1277,37 @@ mod tests {
         );
     }
 
-    /// Without the cookie layer no form token can be minted, so no page is served.
+    /// A page the deployment protects with hCaptcha carries the public key and
+    /// a form start that only this server can have signed.
     #[tokio::test]
-    async fn a_page_without_a_cookie_jar_is_refused() {
-        let state = (SessionStore::new("synthetic"), false);
+    async fn a_protected_page_carries_its_sitekey_and_a_signed_start() {
+        // The process reads its keys once. Nextest runs each test in its own process.
+        std::env::set_var(crate::hcaptcha::SITEKEY_ENV, "synthetic-sitekey");
+        std::env::set_var(crate::hcaptcha::SECRET_ENV, "synthetic-secret");
+        let sessions = SessionStore::new("synthetic");
+        let page = |Extension(context): Extension<webapp::lead_capture::LeadCaptureContext>| async move {
+            axum::Json(context)
+        };
         let app = Router::new()
-            .route("/", axum::routing::get(|| async { "page" }))
+            .route("/contact", axum::routing::get(page))
             .layer(axum::middleware::from_fn_with_state(
-                state,
+                (sessions.clone(), false),
                 inject_page_context,
-            ));
-        let request = HttpRequest::get("/").body(Body::empty()).unwrap();
-        let refused = app.oneshot(request).await.unwrap();
-        assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            ))
+            .layer(CookieManagerLayer::new());
+        let request = HttpRequest::get("/contact").body(Body::empty()).unwrap();
+        let served = app.oneshot(request).await.unwrap();
+        let bytes = axum::body::to_bytes(served.into_body(), 4096)
+            .await
+            .unwrap();
+        let context: webapp::lead_capture::LeadCaptureContext =
+            serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(context.source_path, "/contact");
+        assert_eq!(
+            context.hcaptcha_sitekey.as_deref(),
+            Some("synthetic-sitekey")
+        );
+        assert!(!context.form_started.is_empty());
+        assert_ne!(context.form_started, context.csrf_token);
     }
 }

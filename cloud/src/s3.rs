@@ -663,12 +663,18 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/documents/no-type"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"raw"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("last-modified", "Thu, 01 Jan 2026 00:00:00 GMT")
+                    .set_body_bytes(b"raw"),
+            )
             .mount(&server)
             .await;
 
         let storage = S3Storage::new(config(server.uri())).unwrap();
         let object = storage.get("no-type").await.unwrap();
+        let new_year = std::time::UNIX_EPOCH + Duration::from_hours(490_896);
+        assert_eq!(object.modified, Some(new_year));
         assert_eq!(object.bytes, b"raw");
         assert_eq!(object.content_type, "application/octet-stream");
     }

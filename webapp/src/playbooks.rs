@@ -158,23 +158,12 @@ fn sort_rows(rows: &mut [PlaybookRow], sort: &str) {
 /// in the markup; the sort headers and the per-row Edit link are real anchors.
 #[component]
 pub fn LawyerPlaybookList() -> Element {
-    let resource = use_server_future(get_playbook_list)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "playbooks", p { "Failed to load playbooks." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "playbooks", p { "Loading…" } }
-            }
-        }
-    };
-
-    playbook_list_body(&view)
+    crate::workspace_page(
+        get_playbook_list,
+        "playbooks",
+        "Failed to load playbooks.",
+        |view| playbook_list_body(&view),
+    )
 }
 
 /// The loaded list. Split from the component so the tests render a fixed view
@@ -320,23 +309,12 @@ pub async fn get_playbook_new_form() -> Result<PlaybookNewView, ServerFnError> {
 /// `/app/admin/playbooks` carrying the CSRF token, so it works without JavaScript.
 #[component]
 pub fn LawyerPlaybookNew() -> Element {
-    let resource = use_server_future(get_playbook_new_form)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "playbook-new", p { "Failed to load the form." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "playbook-new", p { "Loading…" } }
-            }
-        }
-    };
-
-    playbook_new_body(&view)
+    crate::workspace_page(
+        get_playbook_new_form,
+        "playbook-new",
+        "Failed to load the form.",
+        |view| playbook_new_body(&view),
+    )
 }
 
 /// The loaded create form. Split from the component so the tests render a fixed
@@ -491,23 +469,12 @@ pub async fn get_playbook_edit_form() -> Result<PlaybookEditView, ServerFnError>
 /// `/app/admin/playbooks/{id}` carrying the CSRF token.
 #[component]
 pub fn LawyerPlaybookEdit() -> Element {
-    let resource = use_server_future(get_playbook_edit_form)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "playbook-edit", p { "Failed to load the playbook." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "playbook-edit", p { "Loading…" } }
-            }
-        }
-    };
-
-    playbook_edit_body(&view)
+    crate::workspace_page(
+        get_playbook_edit_form,
+        "playbook-edit",
+        "Failed to load the playbook.",
+        |view| playbook_edit_body(&view),
+    )
 }
 
 /// The loaded edit form (or the not-found state). Split from the component so

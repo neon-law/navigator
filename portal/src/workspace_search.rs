@@ -125,6 +125,16 @@ mod tests {
                 lost.status() == StatusCode::SERVICE_UNAVAILABLE
             });
             assert!(store::faulty_postgres::refused_while_unavailable(&pg, away).await);
+            let matter = text(find(&session, "Searched matter").await).await;
+            assert!(matter.contains(&format!(r#""href":"/app/projects/{}""#, project.code)));
+            let relayed = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                Box::pin(async {
+                    let lost = find(&session, "Synthetic item").await;
+                    lost.status() == StatusCode::SERVICE_UNAVAILABLE
+                })
+            })
+            .await;
+            assert!(relayed[0]);
         })
         .await;
     }

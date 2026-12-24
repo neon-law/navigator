@@ -19,6 +19,7 @@ struct Case {
     url: String,
     summary: super::super::EmailSummaryWorkflow,
     router: axum::Router,
+    ingress: RecoveryIngress,
     request: workflows::EmailSummaryRequest,
     slack: Arc<workflows::CapturingSlackBot>,
     slack_http: Option<MockServer>,
@@ -248,15 +249,16 @@ impl Case {
             .unwrap();
         let recovery = register(&dbos, pg.clone(), VERSION.into()).unwrap();
         dbos.launch().await.unwrap();
+        let ingress = RecoveryIngress::new(
+            TOKEN.into(),
+            dbos.clone(),
+            pg.clone(),
+            recovery,
+            VERSION.into(),
+        );
         let router = crate::health::router_with_dbos_ingress(
             crate::dbos_ingress::WorkerIngress {
-                email_summary_recovery: Some(RecoveryIngress::new(
-                    TOKEN.into(),
-                    dbos.clone(),
-                    pg.clone(),
-                    recovery,
-                    VERSION.into(),
-                )),
+                email_summary_recovery: Some(ingress.clone()),
                 ..Default::default()
             },
             None,
@@ -267,6 +269,7 @@ impl Case {
             url,
             summary,
             router,
+            ingress,
             request,
             slack,
             slack_http,
@@ -1240,6 +1243,161 @@ async fn a_recovery_must_name_the_operation_that_owns_the_receipt() {
                 .unwrap(),
             Some(owner.operation_id)
         );
+    })
+    .await;
+}
+
+impl Case {
+    async fn sql(&self, query: &'static str, id: &str) {
+        let done = sqlx::query(query).bind(id).execute(self.pg.pool()).await;
+        assert!(done.unwrap().rows_affected() > 0, "{query}");
+    }
+
+    /// Run the controller on `input` itself, past the checks its door makes.
+    async fn control(&self, input: &RecoveryInput) -> dbos::Result<RecoveryReport, RecoveryError> {
+        self.ingress.workflow.run(input.clone()).await
+    }
+}
+
+const FOREIGN_FORK: &str =
+    "UPDATE dbos.workflow_status SET forked_from='foreign' WHERE workflow_uuid=$1";
+
+/// The door and the controller each refuse a handoff whose recorded history
+/// no longer agrees with the operation that owns the receipt.
+#[tokio::test]
+async fn a_handoff_whose_recorded_history_disagrees_is_refused() {
+    with_case(|case| async move {
+        case.failed_summary().await;
+        let first = case.command();
+        assert_eq!(case.submit(&first, true).await, StatusCode::ACCEPTED);
+        let report = case.complete(&first).await;
+        let controller = email_summary_recovery_id(first.operation_id);
+        let source = super::super::workflow_id(case.request.receipt_id);
+        // The first recovery delivered; make its child a failure worth another.
+        sqlx::query("UPDATE dbos.operation_outputs SET output=$2 WHERE workflow_uuid=$1 AND function_name='summarize-gemini'")
+            .bind(&report.target_workflow_id)
+            .bind(r#"{"Failed":{"model":"synthetic-model","status":"provider_error:synthetic"}}"#)
+            .execute(case.pg.pool())
+            .await
+            .unwrap();
+        let mut next = case.command();
+        next.from_recovery = Some(first.operation_id);
+        let handoff = prepare(&case.ingress, next.clone()).await.ok().unwrap();
+        assert_eq!(handoff.source_workflow_id, report.target_workflow_id);
+
+        case.sql(FOREIGN_FORK, &report.target_workflow_id).await;
+        assert_eq!(case.submit(&next, true).await, StatusCode::CONFLICT);
+        assert!(matches!(
+            case.control(&handoff).await,
+            Err(dbos::Error::Application(RecoveryError::Conflict))
+        ));
+
+        // A controller that succeeded must still have its child.
+        case.sql(
+            "DELETE FROM dbos.workflow_status WHERE workflow_uuid=$1",
+            &report.target_workflow_id,
+        )
+        .await;
+        assert_eq!(case.submit(&next, true).await, StatusCode::CONFLICT);
+        // One that failed before its fork leaves the original source to retry.
+        case.sql(
+            "UPDATE dbos.workflow_status SET status='ERROR', output=NULL WHERE workflow_uuid=$1",
+            &controller,
+        )
+        .await;
+        let retried = prepare(&case.ingress, next.clone()).await.ok().unwrap();
+        assert_eq!(retried.source_workflow_id, source);
+        case.sql(
+            "UPDATE dbos.workflow_status SET status='SUCCESS' WHERE workflow_uuid=$1",
+            &controller,
+        )
+        .await;
+        assert!(matches!(
+            case.control(&retried).await,
+            Err(dbos::Error::Application(RecoveryError::Admission))
+        ));
+        case.sql(
+            "UPDATE dbos.workflow_status SET status='ERROR' WHERE workflow_uuid=$1",
+            &controller,
+        )
+        .await;
+        assert_eq!(case.submit(&next, true).await, StatusCode::ACCEPTED);
+        assert_eq!(case.complete(&next).await.source_workflow_id, source);
+
+        case.sql(
+            "UPDATE dbos.workflow_status SET name='SyntheticOther' WHERE workflow_uuid=$1",
+            &controller,
+        )
+        .await;
+        assert_eq!(case.submit(&first, true).await, StatusCode::CONFLICT);
+    })
+    .await;
+}
+
+/// A controller that finds its child already made adopts it only when the
+/// receipt, the admitted request, and the fork all name this operation.
+#[tokio::test]
+async fn a_controller_adopts_only_the_child_its_own_operation_made() {
+    with_case(|case| async move {
+        case.failed_summary().await;
+        let command = case.command();
+        assert_eq!(case.submit(&command, true).await, StatusCode::ACCEPTED);
+        let report = case.complete(&command).await;
+        let controller = email_summary_recovery_id(command.operation_id);
+        let recorded = read_record(&case.dbos, &controller).await.unwrap();
+        let input = decode_recovery_input(&recorded.unwrap()).unwrap();
+        let adopted = case.control(&input).await.unwrap();
+        assert_eq!(adopted.target_workflow_id, report.target_workflow_id);
+        assert_eq!(case.slack.posted_messages().len(), 2);
+
+        // Submitting an operation whose controller was cancelled resumes it.
+        case.sql(
+            "UPDATE dbos.workflow_status SET status='CANCELLED' WHERE workflow_uuid=$1",
+            &controller,
+        )
+        .await;
+        assert_eq!(case.submit(&command, true).await, StatusCode::ACCEPTED);
+        case.complete(&command).await;
+        assert_eq!(case.slack.posted_messages().len(), 2);
+
+        let mut resume = input.clone();
+        resume.action = Action::Resume;
+        resume.target_workflow_id = Action::Resume.target(&input.source_workflow_id, &command);
+        assert!(matches!(
+            case.control(&resume).await,
+            Err(dbos::Error::Application(RecoveryError::Conflict))
+        ));
+
+        case.sql(FOREIGN_FORK, &report.target_workflow_id).await;
+        assert!(matches!(
+            case.control(&input).await,
+            Err(dbos::Error::Application(RecoveryError::Conflict))
+        ));
+        case.sql(
+            "DELETE FROM dbos_workflow_request WHERE workflow_id=$1",
+            &controller,
+        )
+        .await;
+        assert!(matches!(
+            case.control(&input).await,
+            Err(dbos::Error::Application(RecoveryError::Conflict))
+        ));
+        sqlx::query("UPDATE email_receipt SET summary_recovery_operation=$2 WHERE id=$1")
+            .bind(case.request.receipt_id)
+            .bind(Uuid::now_v7())
+            .execute(case.pg.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            case.control(&input).await,
+            Err(dbos::Error::Application(RecoveryError::Conflict))
+        ));
+        store::test_support::hide_table(&case.pg, "email_receipt").await;
+        assert!(matches!(
+            case.control(&input).await,
+            Err(dbos::Error::Application(RecoveryError::Unavailable))
+        ));
+        store::test_support::restore_table(&case.pg, "email_receipt").await;
     })
     .await;
 }

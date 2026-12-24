@@ -79,14 +79,11 @@ pub async fn catalog_material_view() -> Result<CatalogMaterialView, ServerFnErro
 /// The page's route entry.
 #[component]
 pub fn CatalogMaterialEntry() -> Element {
-    let resource = use_server_future(catalog_material_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        CatalogMaterialPage { chrome: view.chrome, content: view.content }
-    }
+    crate::loaded_page(catalog_material_view, |view| {
+        rsx! {
+            CatalogMaterialPage { chrome: view.chrome, content: view.content }
+        }
+    })
 }
 
 /// The pure material hub.

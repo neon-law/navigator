@@ -607,6 +607,27 @@ where
     Ok(())
 }
 
+/// The recorded outcome of one repository's capture. Only an exhausted step or
+/// a repository that keeps moving is a failed capture; any other error ends the
+/// run so that DBOS resumes it.
+fn settled(
+    captured: dbos::Result<Option<Verified>, BackupError>,
+) -> dbos::Result<Result<Verified, FailureReason>, BackupError> {
+    let errors = match captured {
+        Ok(verified) => return Ok(verified.ok_or(FailureReason::BundleChanged)),
+        Err(dbos::Error::MaxStepRetriesExceeded { errors, .. }) => errors,
+        Err(error) => return Err(error),
+    };
+    Ok(Err(match errors.last() {
+        Some(dbos::Error::Application(BackupError::BundleTooLarge)) => {
+            FailureReason::BundleTooLarge
+        }
+        Some(dbos::Error::Application(BackupError::Capture)) => FailureReason::CaptureFailed,
+        Some(dbos::Error::Application(BackupError::Publish)) => FailureReason::PublicationFailed,
+        _ => FailureReason::StepFailed,
+    }))
+}
+
 async fn capture_inventory<Prepare, PrepareResult>(
     inventory: Inventory,
     selected_slot: DateTime<Utc>,
@@ -622,34 +643,17 @@ where
     let mut failed = Vec::new();
     for source in inventory.eligible.iter().copied() {
         let prepare = &prepare;
-        let reason = match capture_project(
+        let captured = capture_project(
             || prepare(source),
             |plan, bytes| async move {
                 publish_capture(writer, reader, source, &plan, bytes, prepare(source)).await
             },
         )
-        .await
-        {
-            Ok(Some(result)) => {
-                verified.push(result);
-                continue;
-            }
-            Ok(None) => FailureReason::BundleChanged,
-            Err(dbos::Error::MaxStepRetriesExceeded { errors, .. }) => match errors.last() {
-                Some(dbos::Error::Application(BackupError::BundleTooLarge)) => {
-                    FailureReason::BundleTooLarge
-                }
-                Some(dbos::Error::Application(BackupError::Capture)) => {
-                    FailureReason::CaptureFailed
-                }
-                Some(dbos::Error::Application(BackupError::Publish)) => {
-                    FailureReason::PublicationFailed
-                }
-                _ => FailureReason::StepFailed,
-            },
-            Err(error) => return Err(error),
-        };
-        failed.push(FailedCapture { source, reason });
+        .await;
+        match settled(captured)? {
+            Ok(result) => verified.push(result),
+            Err(reason) => failed.push(FailedCapture { source, reason }),
+        }
     }
     let manifest = Manifest {
         slot: selected_slot,
@@ -1067,17 +1071,18 @@ mod tests {
     #[test]
     fn the_switch_alone_admits_the_backup_schedule() {
         for (staging, value, expected) in [
-            ("false", Some("true"), true),
-            ("true", Some("true"), true),
-            ("false", None, false),
-            ("true", Some("false"), false),
+            ("false", Some("true"), Some(true)),
+            ("true", Some("true"), Some(true)),
+            ("false", None, Some(false)),
+            ("true", Some("false"), Some(false)),
+            ("true", Some("perhaps"), None),
         ] {
             let lookup = |key: &str| match key {
                 ENABLED_ENV => value.map(str::to_owned),
                 "NAVIGATOR_STAGING" => Some(staging.to_owned()),
                 _ => None,
             };
-            assert_eq!(enabled(lookup).unwrap(), expected, "{staging} {value:?}");
+            assert_eq!(enabled(lookup).ok(), expected, "{staging} {value:?}");
         }
     }
 
@@ -1133,11 +1138,12 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn inventory_sorts_each_project_and_counts_unreadable_firms_and_stray_repositories() {
         let readable = Uuid::from_u128(1);
         let unreadable = Uuid::from_u128(2);
         let without_projects = Uuid::from_u128(3);
+        let unresponsive = Uuid::from_u128(4);
         let project = |id: u128, code: &str, remote: Option<&str>| projects::FirmProjectSource {
             id: Uuid::from_u128(id),
             code: code.into(),
@@ -1146,8 +1152,11 @@ mod tests {
         };
         let repository = |id, empty| cloud::forgejo_forge::BackupRepository { id, empty };
         let inventory = reconcile_inventory(
-            [readable, unreadable, without_projects],
+            [readable, unreadable, without_projects, unresponsive],
             |firm| async move {
+                if firm == unresponsive {
+                    std::future::pending::<()>().await;
+                }
                 if firm != readable {
                     return Err(anyhow::Error::from(cloud::ForgeError::Authentication));
                 }
@@ -1179,7 +1188,9 @@ mod tests {
                         "elsewhere",
                         Some("https://forgejo.example.com/y/elsewhere.git"),
                     )],
-                    (false, None) if firm == unreadable => vec![project(16, "eligible", None)],
+                    (false, None) if firm != without_projects => {
+                        vec![project(16, "eligible", None)]
+                    }
                     (false, _) => vec![],
                 }
                 .into_iter()
@@ -1213,7 +1224,7 @@ mod tests {
                 inventory.firm_library,
                 inventory.non_project,
             ),
-            (1, 1, 1, 3, 1, 1, 1)
+            (1, 1, 1, 5, 1, 1, 1)
         );
     }
 
@@ -1342,5 +1353,41 @@ mod tests {
                 .unwrap();
         })
         .await;
+    }
+
+    #[test]
+    fn only_an_exhausted_step_or_a_moving_repository_is_a_failed_capture() {
+        let exhausted = |error: Option<BackupError>| {
+            settled(Err(dbos::Error::MaxStepRetriesExceeded {
+                step: "synthetic".into(),
+                attempts: 3,
+                errors: error.map(dbos::Error::Application).into_iter().collect(),
+            }))
+            .unwrap()
+            .err()
+        };
+        for (error, reason) in [
+            (
+                Some(BackupError::BundleTooLarge),
+                FailureReason::BundleTooLarge,
+            ),
+            (Some(BackupError::Capture), FailureReason::CaptureFailed),
+            (Some(BackupError::Publish), FailureReason::PublicationFailed),
+            (Some(BackupError::Alert), FailureReason::StepFailed),
+            (None, FailureReason::StepFailed),
+        ] {
+            assert_eq!(exhausted(error), Some(reason));
+        }
+        assert_eq!(
+            settled(Ok(None)).unwrap().err(),
+            Some(FailureReason::BundleChanged)
+        );
+        assert!(
+            matches!(
+                settled(Err(dbos::Error::Application(BackupError::Archive))),
+                Err(dbos::Error::Application(BackupError::Archive))
+            ),
+            "any other error ends the run"
+        );
     }
 }

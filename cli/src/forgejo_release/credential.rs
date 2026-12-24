@@ -316,6 +316,19 @@ mod tests {
         read_git_credential("https://forge.invalid", &env, false, timeout)
     }
 
+    /// A helper whose answer is not text names the missing credential, never
+    /// the bytes it answered.
+    #[test]
+    fn a_helper_answer_that_is_not_text_is_no_credential() {
+        let helper = r"!printf 'username=sample\npassword=\377\n'";
+        let answered = read_synthetic_git_credential(helper, &[], Duration::from_secs(10));
+        let error = format!("{:#}", answered.unwrap_err());
+        assert!(
+            error.starts_with("no usable Forgejo credential for forge.invalid"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn stalled_git_credential_helper_times_out_without_leaking_output() {
         let dir = tempfile::tempdir().unwrap();

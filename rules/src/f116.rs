@@ -368,4 +368,10 @@ workflow:
         let v = F116LawyerReviewGatesSubmission.lint(&file(body));
         assert_eq!(v.iter().map(|v| v.line).collect::<Vec<_>>(), [6]);
     }
+
+    #[test]
+    fn a_state_with_no_line_of_its_own_is_reported_on_the_first() {
+        let contents = "---\nworkflow: {BEGIN: {_: END}}\n---\n";
+        assert_eq!(super::workflow_state_line(contents, "BEGIN"), 1);
+    }
 }

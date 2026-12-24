@@ -129,14 +129,11 @@ pub async fn litigation_page_view() -> Result<LitigationPageView, ServerFnError>
 /// The page's route entry.
 #[component]
 pub fn LitigationPageEntry() -> Element {
-    let resource = use_server_future(litigation_page_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        LitigationPage { chrome: view.chrome, content: view.content }
-    }
+    crate::loaded_page(litigation_page_view, |view| {
+        rsx! {
+            LitigationPage { chrome: view.chrome, content: view.content }
+        }
+    })
 }
 
 /// The pure litigation page. Prop-driven, so it server-renders and unit-tests

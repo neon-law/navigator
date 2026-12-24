@@ -1944,11 +1944,15 @@ mod tests {
             None,
             3600,
         );
+        let logs = crate::test_env::Logs::capture();
         let id = provider
             .create_record("example.com", &desired)
             .await
             .unwrap();
         assert_eq!(id, 0); // dry-run synthetic id
+        let plan = logs.text();
+        assert!(plan.contains("would call DNSimple"), "{plan}");
+        assert!(plan.contains("_dmarc"), "{plan}");
         let calls = provider.recorded_calls();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].method, "POST");
@@ -2245,10 +2249,10 @@ mod tests {
         dry.order_letsencrypt("neonlaw.com", true).await.unwrap();
         let calls = dry.recorded_calls();
         assert_eq!(calls.len(), 1);
+        let body = calls[0].body.as_deref().unwrap();
         assert!(
-            calls[0].body.as_deref().unwrap().contains("\"name\":\"\""),
-            "must order the bare apex, not `www`: {:?}",
-            calls[0].body
+            body.contains("\"name\":\"\""),
+            "must order the bare apex, not `www`: {body}"
         );
     }
 
@@ -2336,7 +2340,7 @@ mod tests {
     #[test]
     fn the_provider_needs_a_token_and_an_account_from_the_environment() {
         let keys = ["DNS_SIMPLE", "DNSIMPLE_API_TOKEN", "DNS_ACCT"];
-        let previous = keys.map(std::env::var_os);
+        let previous = crate::test_env::RestoreEnv::of(keys);
         for key in keys {
             std::env::remove_var(key);
         }
@@ -2345,12 +2349,7 @@ mod tests {
         let no_account = DnsimpleProvider::from_env().err().map(|e| e.to_string());
         std::env::set_var("DNS_ACCT", "1010");
         let complete = DnsimpleProvider::from_env().is_ok();
-        for (key, value) in keys.into_iter().zip(previous) {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
+        drop(previous);
         assert!(no_token.is_some_and(|message| message.contains("DNS_SIMPLE")));
         assert!(no_account.is_some_and(|message| message.contains("DNS_ACCT")));
         assert!(complete);

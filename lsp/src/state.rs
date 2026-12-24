@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CompletionItem, CompletionItemKind,
     Diagnostic, DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    Hover, HoverContents, MarkupContent, MarkupKind, OneOf, PublishDiagnosticsParams,
-    ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind, Uri, WorkspaceEdit,
+    Hover, HoverContents, MarkupContent, MarkupKind, PublishDiagnosticsParams, ServerCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncKind, Uri, WorkspaceEdit,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -347,9 +347,8 @@ fn change_surface_hover(text: &str, byte: usize) -> Option<(std::ops::Range<usiz
 /// reader would, so it recognizes the nesting rather than pattern-matching
 /// a fixed indentation.
 fn under_change_surface_choices(text: &str, byte: usize) -> bool {
-    let Some(role) = rules::CHANGE_SURFACE_STATE.split_once("__").map(|(_, r)| r) else {
-        return false;
-    };
+    let state = rules::CHANGE_SURFACE_STATE;
+    let role = state.split_once("__").map_or(state, |(_, role)| role);
     let line_start = text[..byte].rfind('\n').map_or(0, |i| i + 1);
     let mut indent = leading_width(line_at(text, line_start));
     let mut parent_is_role = false;
@@ -446,22 +445,17 @@ fn in_frontmatter_block(text: &str, byte: usize, block_key: &str) -> bool {
     if byte < fm_start || byte >= fm_end {
         return false;
     }
-    let mut in_block = false;
-    let mut offset = fm_start;
-    for line in text[fm_start..fm_end].split_inclusive('\n') {
-        let line_end = offset + line.len();
-        let indented = line.starts_with([' ', '\t']);
-        if !indented && line.trim_end().ends_with(':') {
-            // A top-level key resets the block: we're in it only under
-            // `block_key` itself.
-            in_block = line.trim_end() == block_key;
-        }
-        if byte >= offset && byte < line_end {
-            return in_block && indented;
-        }
-        offset = line_end;
+    let line_start = text[..byte].rfind('\n').map_or(0, |i| i + 1);
+    if !text[line_start..].starts_with([' ', '\t']) {
+        return false;
     }
-    false
+    // The nearest top-level key that opens a block owns this line.
+    text[fm_start..line_start]
+        .lines()
+        .rev()
+        .map(str::trim_end)
+        .find(|line| !line.starts_with([' ', '\t']) && line.ends_with(':'))
+        .is_some_and(|key| key == block_key)
 }
 
 /// True when `byte` lies on a top-level (non-indented) frontmatter line
@@ -529,26 +523,14 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn workspace_edit(uri: &Uri, text: &str, edits: &[rules::TextEdit]) -> WorkspaceEdit {
-    let lsp_edits: Vec<OneOf<lsp_types::TextEdit, lsp_types::AnnotatedTextEdit>> = edits
+    let lsp_edits = edits
         .iter()
-        .map(|e| {
-            OneOf::Left(lsp_types::TextEdit {
-                range: range_to_lsp_range(text, &e.range),
-                new_text: e.new_text.clone(),
-            })
+        .map(|e| lsp_types::TextEdit {
+            range: range_to_lsp_range(text, &e.range),
+            new_text: e.new_text.clone(),
         })
         .collect();
-    let mut changes = HashMap::new();
-    changes.insert(
-        uri.clone(),
-        lsp_edits
-            .into_iter()
-            .map(|e| match e {
-                OneOf::Left(te) => te,
-                OneOf::Right(_) => unreachable!("only constructed Left variants"),
-            })
-            .collect(),
-    );
+    let changes = HashMap::from([(uri.clone(), lsp_edits)]);
     WorkspaceEdit {
         changes: Some(changes),
         document_changes: None,
@@ -825,6 +807,66 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
             "choices:"
         ));
         assert!(!in_frontmatter_block(other, 1, "choices:"));
+    }
+
+    /// The editor offers only what a rule can fix: edits that overlap keep the
+    /// first, a violation without a fix offers nothing, and a clean file
+    /// offers no fix-all.
+    #[test]
+    fn code_actions_drop_overlapping_and_unfixable_violations() {
+        let uri = Uri::from_str("file:///t.md").unwrap();
+        let whole = Range {
+            start: Position::new(0, 0),
+            end: Position::new(u32::MAX, 0),
+        };
+        let mut server = Server::new();
+        open(
+            &mut server,
+            "file:///t.md",
+            "# Title\n\nTab\tbed   \n\n# Second title\n",
+        );
+        let actions = server.code_actions(&uri, whole);
+        let fix_all = actions
+            .iter()
+            .find_map(|action| match action {
+                lsp_types::CodeActionOrCommand::CodeAction(action)
+                    if action.kind == Some(lsp_types::CodeActionKind::SOURCE_FIX_ALL) =>
+                {
+                    action.edit.clone()
+                }
+                _ => None,
+            })
+            .expect("a fix-all action");
+        let edits = &fix_all.changes.unwrap()[&uri];
+        assert!(edits
+            .windows(2)
+            .all(|pair| pair[0].range.end <= pair[1].range.start));
+        assert!(actions.len() > edits.len() + 1, "{actions:?}");
+
+        open(&mut server, GITHUB_URI, GITHUB_NOTATION);
+        let clean = Uri::from_str(GITHUB_URI).unwrap();
+        assert_eq!(server.code_actions(&clean, whole), []);
+    }
+
+    /// Only the change-surface question's choices and the GitHub shelf carry
+    /// their extra documentation.
+    #[test]
+    fn hover_stays_plain_for_another_choice_and_another_kind() {
+        let mut server = Server::new();
+        let text =
+            "---\nkind: onboarding\ntitle: T\nchoices:\n  delivery:\n    web: By form\n---\n";
+        open(&mut server, "file:///t.md", text);
+        let uri = Uri::from_str("file:///t.md").unwrap();
+        let hover = |line, character| {
+            server
+                .hover(&uri, Position { line, character })
+                .map(|hover| markup(hover).value)
+                .unwrap_or_default()
+        };
+        assert!(!hover(5, 5).contains("browser"));
+        let kind = hover(1, 8);
+        assert!(kind.contains("kind: onboarding"), "{kind}");
+        assert!(!kind.contains("create_issue"), "{kind}");
     }
 
     fn github_hover(line: u32, character: u32) -> Option<String> {

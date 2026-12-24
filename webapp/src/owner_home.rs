@@ -72,23 +72,12 @@ pub async fn owner_home_view() -> Result<OwnerHomeView, ServerFnError> {
 /// The route entry for `/app/owner`.
 #[component]
 pub fn OwnerHome() -> Element {
-    let resource = use_server_future(owner_home_view)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "owner-home", p { "Failed to load the owner listing." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "owner-home", p { "Loading…" } }
-            }
-        }
-    };
-
-    owner_home_body(&view)
+    crate::workspace_page(
+        owner_home_view,
+        "owner-home",
+        "Failed to load the owner listing.",
+        |view| owner_home_body(&view),
+    )
 }
 
 /// The pages under Firm in the sidebar: the firms, moving a brand between them and the scheduled jobs.

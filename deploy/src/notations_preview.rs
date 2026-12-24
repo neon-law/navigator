@@ -1138,16 +1138,13 @@ mod tests {
 
     #[test]
     fn the_client_bundle_directory_follows_the_explicit_path_then_the_checkout() {
-        let previous = std::env::var_os(PUBLIC_PATH_ENV);
+        let previous = crate::test_env::RestoreEnv::of([PUBLIC_PATH_ENV]);
         let dir = tempfile::tempdir().expect("bundle dir");
         std::env::set_var(PUBLIC_PATH_ENV, dir.path());
         assert!(client_bundle_dir().is_none());
         std::fs::write(dir.path().join("index.html"), b"<html></html>").expect("index");
         assert_eq!(client_bundle_dir().as_deref(), Some(dir.path()));
-        match previous {
-            Some(value) => std::env::set_var(PUBLIC_PATH_ENV, value),
-            None => std::env::remove_var(PUBLIC_PATH_ENV),
-        }
+        drop(previous);
 
         let staged =
             std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../server/public"))
@@ -1198,10 +1195,21 @@ mod tests {
         assert!(by_name.to_string().starts_with("reading the template at"));
     }
 
-    /// A port already in use is named instead of leaving the author waiting.
+    /// A port already in use is named instead of leaving the author waiting,
+    /// after the staged client bundle is mounted beside the page.
     #[tokio::test]
     async fn offline_lint_names_a_port_already_in_use() {
         let dir = tempfile::tempdir().unwrap();
+        let _restore = crate::test_env::RestoreEnv::of([PUBLIC_PATH_ENV]);
+        let bundle = tempfile::tempdir().unwrap();
+        std::fs::create_dir(bundle.path().join("wasm")).unwrap();
+        std::fs::create_dir(bundle.path().join("assets")).unwrap();
+        std::fs::write(
+            bundle.path().join("index.html"),
+            "<html><head></head><body><div id=\"main\"></div></body></html>",
+        )
+        .unwrap();
+        std::env::set_var(PUBLIC_PATH_ENV, bundle.path());
         let file = dir.path().join("letter.md");
         std::fs::write(&file, "# Sample letter\n").unwrap();
         let found = resolve_template(dir.path(), &file).unwrap();

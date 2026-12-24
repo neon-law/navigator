@@ -136,29 +136,6 @@ mod tests {
     /// and — the load-bearing half — no query string.
     #[tokio::test]
     async fn the_event_names_the_person_the_role_and_the_endpoint_but_no_params() {
-        use std::io::Write;
-        use std::sync::{Arc, Mutex};
-        use tracing_subscriber::fmt::MakeWriter;
-
-        #[derive(Clone)]
-        struct Buf(Arc<Mutex<Vec<u8>>>);
-        impl Write for Buf {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(b);
-                Ok(b.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> MakeWriter<'a> for Buf {
-            type Writer = Buf;
-            fn make_writer(&'a self) -> Buf {
-                self.clone()
-            }
-        }
-
-        crate::test_tracing::ensure_callsite_interest();
         let person = Uuid::new_v4();
         let session = session_with(Some(person), store::persons::Role::Lawyer);
         let app = Router::new()
@@ -176,17 +153,11 @@ mod tests {
                 },
             ));
 
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(Buf(buf.clone()))
-            .finish();
+        let logs = crate::test_tracing::capture_json();
 
         // `#[tokio::test]` is a current-thread runtime, so the event fires on
         // this thread and the thread-local default captures it.
         {
-            let _guard = tracing::subscriber::set_default(subscriber);
             let resp = app
                 .oneshot(
                     axum::http::Request::builder()
@@ -201,7 +172,7 @@ mod tests {
             assert_eq!(resp.status(), StatusCode::OK);
         }
 
-        let logged = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let logged = logs.text();
         let line = logged
             .lines()
             .find(|l| l.contains("api.request"))
@@ -239,29 +210,6 @@ mod tests {
     /// interesting one, which is why the layer sits outside the policy gate.
     #[tokio::test]
     async fn a_refused_request_is_still_audited() {
-        use std::io::Write;
-        use std::sync::{Arc, Mutex};
-        use tracing_subscriber::fmt::MakeWriter;
-
-        #[derive(Clone)]
-        struct Buf(Arc<Mutex<Vec<u8>>>);
-        impl Write for Buf {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(b);
-                Ok(b.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> MakeWriter<'a> for Buf {
-            type Writer = Buf;
-            fn make_writer(&'a self) -> Buf {
-                self.clone()
-            }
-        }
-
-        crate::test_tracing::ensure_callsite_interest();
         let session = session_with(Some(Uuid::new_v4()), store::persons::Role::Client);
         let app = Router::new()
             .route("/app/api/people", get(|| async { StatusCode::FORBIDDEN }))
@@ -276,15 +224,9 @@ mod tests {
                 },
             ));
 
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(Buf(buf.clone()))
-            .finish();
+        let logs = crate::test_tracing::capture_text();
 
         {
-            let _guard = tracing::subscriber::set_default(subscriber);
             let _ = app
                 .oneshot(
                     axum::http::Request::builder()
@@ -296,13 +238,13 @@ mod tests {
                 .unwrap();
         }
 
-        let logged = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let logged = logs.text();
         let line = logged
             .lines()
             .find(|l| l.contains("api.request"))
             .unwrap_or_else(|| panic!("expected the api.request event in: {logged}"));
         assert!(
-            line.contains("\"status\":403") && line.contains("\"role\":\"client\""),
+            line.contains("status=403") && line.contains("role=\"client\""),
             "a refusal must be recorded with its status and the tier refused: {line}"
         );
     }

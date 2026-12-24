@@ -246,6 +246,16 @@ mod tests {
         assert!(body.contains("forgejo_publication_failed"), "{body}");
         drop(failing);
 
+        // Nothing listens at the configured origin.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        std::env::set_var(env, &origin);
+        let (status, body) = publish_as_owner(request(&origin)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert!(body.contains("Retry publication"), "{body}");
+        std::env::set_var(env, server.uri());
+
         Mock::given(any())
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)

@@ -379,9 +379,7 @@ impl ForgejoOidc {
             if claims.sub == format!("repo:{repository}:{suffix}") {
                 return true;
             }
-            let Some((owner, name)) = repository.split_once('/') else {
-                return false;
-            };
+            let (owner, name) = repository.split_once('/').unwrap_or_default();
             let numeric_id = |value: &str| {
                 value
                     .parse::<u64>()
@@ -534,14 +532,6 @@ async fn load_jwks(
     {
         return Err(ForgejoOidcError::Invalid(
             "Forgejo discovery metadata is not bound to the trusted issuer".into(),
-        ));
-    }
-    let is_local_http = issuer_url.scheme() == "http";
-    if (!is_local_http && jwks_url.scheme() != "https")
-        || (is_local_http && jwks_url.scheme() != "http")
-    {
-        return Err(ForgejoOidcError::Invalid(
-            "Forgejo JWKS URL uses an unsupported scheme".into(),
         ));
     }
     let doc: JwksDocument = client

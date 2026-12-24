@@ -198,7 +198,7 @@ mod tests {
     fn a_production_roll_clears_the_url_map_the_ingress_names_and_stops_without_one() {
         let bin = tempfile::tempdir().unwrap();
         fake_cloud_tools(bin.path());
-        let previous = std::env::var_os("PATH");
+        let previous = crate::test_env::RestoreEnv::of(["PATH"]);
         std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
         let cfg = config("www.example.test", false);
 
@@ -207,11 +207,11 @@ mod tests {
         let unprovisioned = invalidate(&cfg, false).unwrap_err().to_string();
         std::fs::write(bin.path().join("url-map"), "k8s2-um-web\n").unwrap();
         let cleared = invalidate(&cfg, false);
-        match previous {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
+        std::env::set_var("PATH", "/nonexistent");
+        let absent = invalidate(&cfg, false).unwrap_err().to_string();
+        drop(previous);
 
+        assert_eq!(absent, format!("run kubectl get ingress {INGRESS}"));
         assert_eq!(
             unreadable,
             format!("kubectl get ingress {INGRESS} failed: ingress not found")

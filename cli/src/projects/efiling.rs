@@ -1666,6 +1666,11 @@ mod tests {
         let attachment = email.attachment.unwrap();
         assert_eq!(attachment.filename, "conformed-motion.pdf");
         assert!(attachment.bytes.starts_with(b"%PDF-1.4"));
+        // An attachment sent as plain bytes is a PDF by its name.
+        let untyped = String::from_utf8_lossy(ACCEPTED)
+            .replace("application/pdf", "application/octet-stream");
+        let email = parse_email(untyped.as_bytes()).unwrap();
+        assert_eq!(email.attachment.unwrap().filename, "conformed-motion.pdf");
     }
 
     #[test]
@@ -2213,13 +2218,24 @@ Envelope No: 778899\r\nYour envelope has been rejected.\r\nReason: Missing cover
             dated,
         );
         paired.await.unwrap();
+        let named = Overrides {
+            filed_on: Some("2026-10-05".into()),
+            submitted: Some(submitted),
+            ..Overrides::default()
+        };
+        let key = Some("EX-20261005-0042");
+        pair_file(Some(&host), Some(CODE), &pdf, key, None, named)
+            .await
+            .unwrap();
         let requests = server.received_requests().await.unwrap();
         let posted: Vec<Value> = requests
             .iter()
             .filter(|request| request.method.as_str() == "POST")
             .map(|request| request.body_json().unwrap())
             .collect();
-        assert_eq!(posted.len(), 4);
+        assert_eq!(posted.len(), 6);
+        assert!(posted[3].get("submitted_document_id").is_none());
+        assert_eq!(posted[5]["submitted_document_id"], json!(submitted));
         assert_eq!(
             posted[0]["metadata"]["submitted_document_id"],
             json!(submitted)

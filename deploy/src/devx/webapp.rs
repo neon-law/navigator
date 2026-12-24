@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn a_missing_unpinned_or_failing_dioxus_cli_stops_the_build_before_staging() {
         use std::os::unix::fs::PermissionsExt as _;
-        let previous = std::env::var_os("PATH");
+        let previous = crate::test_env::RestoreEnv::of(["PATH"]);
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("PATH", format!("{}:/bin:/usr/bin", dir.path().display()));
         let absent = build(false).unwrap_err();
@@ -236,10 +236,7 @@ mod tests {
 
         fake("dioxus 0.7.10 (synthetic)");
         assert!(build(false).is_err());
-        match previous {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
+        drop(previous);
     }
 
     /// `build` runs in the checkout it starts from. A stand-in `dx` writes the bundle the real one would.

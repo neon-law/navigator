@@ -733,4 +733,14 @@ mod tests {
         let error = super::list_rows(&coordinates).await.unwrap_err();
         assert!(error.to_string().contains("list docket entry"), "{error}");
     }
+
+    #[test]
+    fn a_matter_case_already_among_the_dockets_is_one_case() {
+        let dir = checkout(
+            "host: h.example.com\nproject: acme\ndockets:\n  - 9:26-cv-00042\nmatter:\n  \
+             case_number: 9:26-CV-00042\n",
+        );
+        let body = case_coordinates(dir.path(), None).unwrap();
+        assert_eq!(body["docket_number"], "9:26-cv-00042");
+    }
 }

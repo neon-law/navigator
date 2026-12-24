@@ -178,10 +178,7 @@ fn redline_body(
         };
         // Deletions emit before the next surviving paragraph, so Word
         // strikes them in place.
-        while matches!(ops.get(op_index), Some(Op::Delete(_))) {
-            let Some(Op::Delete(old_index)) = ops.get(op_index) else {
-                unreachable!("invariant: the loop condition matched a Delete")
-            };
+        while let Some(Op::Delete(old_index)) = ops.get(op_index) {
             body.push_str(&deleted_paragraph(
                 &previous_paragraphs[*old_index],
                 author,

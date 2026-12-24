@@ -94,6 +94,23 @@ fn exit_without_shutdown_exits_with_status_one() {
     assert_eq!(status.code(), Some(1), "exit before shutdown");
 }
 
+/// An editor that closes the pipe ends the server without an error.
+#[test]
+fn a_closed_input_ends_the_server_cleanly() {
+    let mut server = LspChild::spawn();
+    server.send(&json!({
+        "jsonrpc": "2.0",
+        "method": "initialized",
+        "params": {},
+    }));
+    let LspChild {
+        mut child, stdin, ..
+    } = server;
+    drop(stdin);
+    let status = child.wait().expect("wait for exit");
+    assert_eq!(status.code(), Some(0));
+}
+
 #[test]
 fn initialize_responds_with_capabilities() {
     let mut server = LspChild::spawn();

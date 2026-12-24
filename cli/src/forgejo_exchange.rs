@@ -482,6 +482,14 @@ mod tests {
         }
     }
 
+    /// A session no request can carry is refused without a retry.
+    #[tokio::test]
+    async fn a_session_no_header_can_hold_is_a_terminal_failure() {
+        let client = reqwest::Client::new();
+        let minted = mint_once(&client, "http://127.0.0.1:1", "two\nlines", "forge.test").await;
+        assert!(matches!(minted, remote::AttemptOutcome::Terminal(_)));
+    }
+
     /// An unusable lifetime or an unreadable body is transient: the mint is
     /// retried every attempt and then reports the last failure.
     #[tokio::test]

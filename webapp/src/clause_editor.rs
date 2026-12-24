@@ -111,22 +111,12 @@ async fn notation_flow_label(
 /// The clause editor. Server-side rendered; every control is a native `POST`.
 #[component]
 pub fn ClauseEditor() -> Element {
-    let resource = use_server_future(get_clause_editor)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "clauses", p { "Failed to load the clause editor." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "clauses", p { "Loading…" } }
-            }
-        }
-    };
-    editor_body(&view)
+    crate::workspace_page(
+        get_clause_editor,
+        "clauses",
+        "Failed to load the clause editor.",
+        |view| editor_body(&view),
+    )
 }
 
 /// The loaded editor. Split from the component so the tests render a fixed view

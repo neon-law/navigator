@@ -574,7 +574,9 @@ mod tests {
                 Some(Outcome::NeedsReview { reason: "Confirm which referral and member this message belongs to.", .. })
             ));
 
-            let blocked = prepare(&db, Role::Owner, actor, &row, url).await.unwrap();
+            let mut signed = row.clone();
+            signed.external_name = Some("J. Orbit".into());
+            let blocked = prepare(&db, Role::Owner, actor, &signed, url).await.unwrap();
             assert!(matches!(
                 blocked,
                 Some(Outcome::NeedsReview {

@@ -793,3 +793,36 @@ async fn review_refuses_denials_edited_minutes_zero_billable_time_and_out_of_ran
     );
     pg.pool().close().await;
 }
+
+#[tokio::test]
+async fn an_attended_hearing_is_proposed_at_its_estimate_to_a_timekeeper() {
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let fixture = priced_matter(&pg).await;
+    // The hearing's owner keeps no time on the Project, so the caller does.
+    sqlx::query(
+        "INSERT INTO project_deadlines (id,project_id,due_at,authority_kind,authority,source,status,
+         calendar_role,inserted_at,updated_at,title,category,effort_minutes,owner_person_id)
+         VALUES ($1,$2,$3,'internal','Synthetic rule','lawyer','complete','firm',$3,$3,
+         'Synthetic status conference','hearing',40,$4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fixture.project_id)
+    .bind(Utc::now() - Duration::days(2))
+    .bind(fixture.client)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    let preview = backfill(&pg, fixture.project_id, fixture.lawyer, None, true)
+        .await
+        .unwrap();
+    let [hearing] = &preview.proposals[..] else {
+        panic!("one hearing is proposed: {:?}", preview.proposals);
+    };
+    assert_eq!(hearing.minutes, 42);
+    assert_eq!(hearing.timekeeper_id, fixture.lawyer);
+    assert_eq!(
+        hearing.narrative,
+        "Attended hearing: Synthetic status conference"
+    );
+}

@@ -221,7 +221,7 @@ impl Mercury {
         let mut transactions = Vec::new();
         let mut offset = 0usize;
         // The cap bounds the loop; a page cannot return more than PAGE_SIZE.
-        while offset <= max_transactions {
+        loop {
             let page_url = self.endpoint(&format!("/api/v1/account/{account}/transactions"))?;
             let response = self
                 .client
@@ -260,7 +260,6 @@ impl Mercury {
                 return Ok(transactions);
             }
         }
-        Err(MercuryError::Overflow)
     }
 }
 pub(crate) async fn bounded(

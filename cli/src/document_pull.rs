@@ -72,9 +72,7 @@ pub fn stamp_now() -> String {
 /// The copy cannot be made; the pull then replaces nothing.
 pub fn set_aside(root: &Path, document: &Path, stamp: &str) -> Result<PathBuf> {
     let aside = aside_path(root, document, stamp);
-    if let Some(parent) = aside.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
+    crate::files::create_parent(&aside)?;
     std::fs::copy(document, &aside)
         .with_context(|| format!("set aside {} at {}", document.display(), aside.display()))?;
     Ok(aside)

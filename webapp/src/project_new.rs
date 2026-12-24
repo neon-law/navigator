@@ -571,38 +571,29 @@ fn new_body(view: &ProjectNewView) -> Element {
 /// `/app/projects/new` — open a matter.
 #[component]
 pub fn LawyerProjectNew() -> Element {
-    let resource = use_server_future(get_project_new_form)?;
+    crate::workspace_page(
+        get_project_new_form,
+        "project-new",
+        "Failed to load the form.",
+        |view| {
+            rsx! {
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
 
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "project-new", p { "Failed to load the form." } }
+                crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+                div { id: "project-new",
+                    if view.found {
+                        {new_body(&view)}
+                    } else {
+                        document::Title { "{view.firm_name} | Lawyer | Not found" }
+                        h1 { "Not found" }
+                        p { "No matter-open form is available at this address." }
+                    }
+                }
+                }
             }
-        }
-        None => {
-            return rsx! {
-                main { id: "project-new", p { "Loading…" } }
-            }
-        }
-    };
-
-    rsx! {
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-
-        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
-        div { id: "project-new",
-            if view.found {
-                {new_body(&view)}
-            } else {
-                document::Title { "{view.firm_name} | Lawyer | Not found" }
-                h1 { "Not found" }
-                p { "No matter-open form is available at this address." }
-            }
-        }
-        }
-    }
+        },
+    )
 }
 
 #[cfg(test)]
@@ -859,10 +850,7 @@ mod tests {
     fn the_page_walks_the_prototypes_four_steps_in_order() {
         let html = render(&view(ProjectNewQuery::default()));
         assert!(html.contains("<h1>New matter</h1>"), "{html}");
-        let at = |needle: &str| {
-            html.find(needle)
-                .unwrap_or_else(|| panic!("missing {needle}: {html}"))
-        };
+        let at = |needle: &str| crate::test_text::position(&html, needle);
         let steps = [
             at(r#"id="nm-client""#),
             at(r#"id="nm-matter""#),

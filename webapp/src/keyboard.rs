@@ -744,20 +744,15 @@ mod tests {
     fn shipped_script() -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../server/public/js/keyboard-shortcuts.js");
-        std::fs::read_to_string(&path)
-            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+        crate::test_text::read(&path)
     }
 
     /// One top-level function of the shipped script, up to its closing brace —
     /// enough to assert what a single behavior does and in what order.
     fn function_body(source: &str, name: &str) -> String {
-        let start = source
-            .find(&format!("function {name}("))
-            .unwrap_or_else(|| panic!("the script has no `{name}`"));
+        let start = crate::test_text::position(source, &format!("function {name}("));
         let rest = &source[start..];
-        let end = rest
-            .find("\n  }\n")
-            .unwrap_or_else(|| panic!("`{name}` never closes"));
+        let end = crate::test_text::position(rest, "\n  }\n");
         rest[..end].to_string()
     }
 
@@ -990,9 +985,7 @@ mod tests {
         let snapshot = open
             .find("paletteReturnFocus = document.activeElement")
             .expect("the snapshot");
-        let modal = open
-            .find("showModal")
-            .unwrap_or_else(|| panic!("the palette never opens: {open}"));
+        let modal = crate::test_text::position(&open, "showModal");
         assert!(
             snapshot < modal,
             "the snapshot is taken before the dialog opens: {open}"
@@ -1092,12 +1085,8 @@ mod tests {
             "the selection is announced: {select}"
         );
         let choose = function_body(&source, "choosePaletteSelection");
-        let close = choose
-            .find("closePalette()")
-            .unwrap_or_else(|| panic!("Enter closes the palette: {choose}"));
-        let assign = choose
-            .find("window.location.assign")
-            .unwrap_or_else(|| panic!("Enter navigates: {choose}"));
+        let close = crate::test_text::position(&choose, "closePalette()");
+        let assign = crate::test_text::position(&choose, "window.location.assign");
         assert!(
             close < assign,
             "the palette closes before the jump: {choose}"

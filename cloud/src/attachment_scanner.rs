@@ -34,6 +34,12 @@ pub enum ScanError {
     MalformedReply(String),
 }
 
+impl From<std::io::Error> for ScanError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Unavailable(error.to_string())
+    }
+}
+
 #[async_trait]
 pub trait AttachmentScanner: Send + Sync {
     async fn scan(&self, bytes: &[u8]) -> Result<ScanVerdict, ScanError>;
@@ -78,18 +84,10 @@ impl ClamdAttachmentScanner {
     /// Returns an error if the scanner is unavailable, times out, or returns an invalid reply.
     pub async fn ping(&self) -> Result<(), ScanError> {
         let result = timeout(self.timeout, async {
-            let mut stream = TcpStream::connect(&self.addr)
-                .await
-                .map_err(|error| ScanError::Unavailable(error.to_string()))?;
-            stream
-                .write_all(b"zPING\0")
-                .await
-                .map_err(|error| ScanError::Unavailable(error.to_string()))?;
+            let mut stream = TcpStream::connect(&self.addr).await?;
+            stream.write_all(b"zPING\0").await?;
             let mut reply = [0_u8; 64];
-            let read = stream
-                .read(&mut reply)
-                .await
-                .map_err(|error| ScanError::Unavailable(error.to_string()))?;
+            let read = stream.read(&mut reply).await?;
             if reply[..read].windows(4).any(|part| part == b"PONG") {
                 Ok(())
             } else {
@@ -108,40 +106,19 @@ impl ClamdAttachmentScanner {
                 limit: self.max_stream_bytes,
             });
         }
-        let mut stream = TcpStream::connect(&self.addr)
-            .await
-            .map_err(|error| ScanError::Unavailable(error.to_string()))?;
-        stream
-            .write_all(b"zINSTREAM\0")
-            .await
-            .map_err(|error| ScanError::Unavailable(error.to_string()))?;
+        let mut stream = TcpStream::connect(&self.addr).await?;
+        stream.write_all(b"zINSTREAM\0").await?;
         for chunk in bytes.chunks(64 * 1024) {
             let len = u32::try_from(chunk.len())
                 .map_err(|_| ScanError::MalformedReply("stream chunk is too large".into()))?;
-            stream
-                .write_all(&len.to_be_bytes())
-                .await
-                .map_err(|error| ScanError::Unavailable(error.to_string()))?;
-            stream
-                .write_all(chunk)
-                .await
-                .map_err(|error| ScanError::Unavailable(error.to_string()))?;
+            stream.write_all(&len.to_be_bytes()).await?;
+            stream.write_all(chunk).await?;
         }
-        stream
-            .write_all(&0_u32.to_be_bytes())
-            .await
-            .map_err(|error| ScanError::Unavailable(error.to_string()))?;
-        stream
-            .flush()
-            .await
-            .map_err(|error| ScanError::Unavailable(error.to_string()))?;
+        stream.write_all(&0_u32.to_be_bytes()).await?;
+        stream.flush().await?;
 
         let mut reply = Vec::with_capacity(128);
-        stream
-            .take(4096)
-            .read_to_end(&mut reply)
-            .await
-            .map_err(|error| ScanError::Unavailable(error.to_string()))?;
+        stream.take(4096).read_to_end(&mut reply).await?;
         parse_clamd_reply(&reply)
     }
 }

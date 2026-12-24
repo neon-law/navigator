@@ -401,6 +401,11 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(client_ip(&req), ip("203.0.113.5"));
+        let unreadable = Request::builder()
+            .header("x-forwarded-for", "unknown, 10.0.0.1")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(client_ip(&unreadable), ip("0.0.0.0"));
     }
 
     #[test]
@@ -493,7 +498,13 @@ mod tests {
                 limits(2, 2),
                 super::enforce_pages,
             ));
+        let logs = crate::test_tracing::capture_text();
         assert_eq!(statuses(&app, "/notations", None, 3).await, [200, 200, 429]);
+        let audited = logs.text();
+        assert!(
+            audited.contains(r#"ip=203.0.113.9 budget="ip""#),
+            "{audited}"
+        );
         assert_eq!(statuses(&app, "/app/health", None, 1).await, [200]);
     }
 

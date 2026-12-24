@@ -147,6 +147,14 @@ mod tests {
     }
 
     #[test]
+    fn a_body_that_is_only_the_signature_stays_one_signature() {
+        for body in [format!("-- \n{SIGNATURE}"), SIGNATURE.to_owned()] {
+            let signed = with_signature(&body, Some(SIGNATURE)).unwrap();
+            assert_eq!(signed, format!("-- \n{SIGNATURE}"));
+        }
+    }
+
+    #[test]
     fn a_sign_off_directly_above_the_signature_is_named() {
         for (body, expected) in [
             ("Please review.\n\nThanks!", Some("Thanks!")),

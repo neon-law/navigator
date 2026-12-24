@@ -1314,6 +1314,20 @@ mod tests {
             .await;
     }
 
+    /// A run whose jobs the forge does not serve has no failure detail.
+    #[tokio::test]
+    async fn a_run_the_forge_cannot_describe_has_no_failure_detail() {
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), REPOSITORY, "t".into()).unwrap();
+        let run = DeploymentRun {
+            url: format!("{}/{REPOSITORY}/actions/runs/7", server.uri()),
+            commit: "a".repeat(40),
+            conclusion: Some("failure".into()),
+            jobs: Vec::new(),
+        };
+        assert_eq!(forge.failure_detail(&run).await, None);
+    }
+
     #[tokio::test]
     async fn the_required_status_and_mergeability_decide_the_verdict() {
         for (pull, state, expected) in [

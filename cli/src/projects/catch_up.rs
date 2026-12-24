@@ -972,5 +972,24 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
             rebase_working_copy(&checkout).await.unwrap(),
             Outcome::NothingLeft
         );
+
+        // Local work follows main when it moves, and stays put when it has not.
+        let draft = fs::read_dir(checkout.join("drafts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|extension| extension == "md"))
+            .unwrap();
+        let stub = fs::read_to_string(&draft).unwrap();
+        let local = stub.replacen("---\n", "---\njurisdiction: NV\n", 1);
+        fs::write(&draft, &local).unwrap();
+        fs::write(source.join("README.md"), "# Published\n").unwrap();
+        commit(&source, "Publish").await;
+        for _ in 0..2 {
+            assert!(catch_up(Some(&workspace), Some(host)).await.unwrap());
+            let kept = fs::read_to_string(&draft).unwrap();
+            assert_eq!(kept, local);
+            let followed = fs::read_to_string(checkout.join("README.md")).unwrap();
+            assert_eq!(followed, "# Published\n");
+        }
     }
 }

@@ -360,4 +360,24 @@ mod tests {
             "{error}"
         );
     }
+
+    /// A folder that cannot be listed is an error, never "no records".
+    #[test]
+    fn an_unreadable_timeline_folder_is_not_an_empty_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = checkout("host: h.example.com\nproject: acme\n");
+        let root = dir.path();
+        let folder = root.join("documents").join(FOLDER);
+        let mode = |bits| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        mode(0o555);
+        let refused = write_after(root, "acme", &row());
+        mode(0o000);
+        let listed = (plan(root, &[row()]).is_err(), has_records(root).is_err());
+        mode(0o755);
+        assert!(format!("{:#}", refused.unwrap_err()).contains("write documents/"));
+        assert_eq!(listed, (true, true));
+        assert!(!has_records(root).unwrap());
+    }
 }

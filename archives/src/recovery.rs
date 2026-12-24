@@ -886,6 +886,12 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(restored, b"second page");
+            let mut columns = batch.slice(0, 1).columns().to_vec();
+            columns[2] = Arc::new(arrow_array58::BooleanArray::from(vec![true]));
+            let names = ["loid", "pageno", "data"];
+            let flags = RecordBatch::try_from_iter(names.into_iter().zip(columns)).unwrap();
+            let refused = restore_largeobjects(&mut tx, &flags, &mut BTreeSet::from([oid])).await;
+            assert!(refused.unwrap_err().to_string().contains("Casting"));
             let mismatched =
                 RecordBatch::try_from_iter([("loid", Arc::new(Int32Array::from(vec![1])) as _)])
                     .unwrap();

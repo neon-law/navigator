@@ -1104,6 +1104,25 @@ mod tests {
         assert!(error.contains("geometry check reported"), "{error}");
     }
 
+    /// Each missing tool stops the copy at the step that needs it.
+    #[test]
+    fn a_missing_tool_names_the_step_it_stops() {
+        for (tool, step) in [
+            ("pdftoppm", "run local Poppler page rendering"),
+            ("pdftotext", "run local Poppler draft-text extraction"),
+            ("tesseract", "run "),
+            ("pdfinfo", "run "),
+        ] {
+            let scratch = tempfile::tempdir().unwrap();
+            let base = scratch.path();
+            let tools = fake_tools(base, "Letter", "Synthetic Firm", LETTER);
+            std::fs::remove_file(tools.join(tool)).unwrap();
+            let error = format!("{:#}", rewritten(&tools, "out.pdf", base).err().unwrap());
+            assert!(error.contains(step), "{tool}: {error}");
+            assert!(!base.join("out.pdf").exists());
+        }
+    }
+
     #[test]
     fn a_first_page_that_differs_from_the_letterhead_is_refused() {
         let scratch = tempfile::tempdir().unwrap();
@@ -1175,6 +1194,9 @@ mod tests {
         assert!(refuse(&outside.path().join("copy.txt")).contains(".pdf extension"));
         assert!(refuse(&outside.path().join("missing/copy.pdf")).contains("output directory"));
         assert!(refuse(&root_path.join("copy.pdf")).contains("git-ignored documents/"));
+        // `documents/` in a checkout without the ignore rule holds no copy.
+        std::fs::create_dir(root_path.join("documents")).unwrap();
+        assert!(output_path(&root_path, &root_path.join("documents/copy.pdf")).is_err());
         let fresh = outside.path().join("copy.pdf");
         assert_eq!(
             output_path(&root_path, &fresh).unwrap(),
@@ -1325,7 +1347,9 @@ mod tests {
         std::fs::create_dir(&checkout).unwrap();
         let source = base.join("source.pdf");
         let proof = base.join("proof.pdf");
-        fixture(&source, "Original synthetic letter.");
+        let mut scripted = fixture(&source, "Original synthetic letter.");
+        scripted.add_object(dictionary! { "Thumb" => 1, "JS" => "app.alert(1)" });
+        scripted.save(&source).unwrap();
         fixture(&proof, "Letterhead template.");
         let firm = crate::rendering_letterhead::for_project(Some("neon"), Some("www.neonlaw.com"))
             .unwrap()

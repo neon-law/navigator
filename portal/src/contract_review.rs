@@ -640,6 +640,25 @@ mod tests {
         );
         let err = r.review("pb", &positions(), "contract").await.unwrap_err();
         assert!(matches!(err, ReviewError::Transport(_)), "got {err:?}");
+
+        let broken = crate::test_support::truncating_origin();
+        let cut = GeminiContractReviewer::for_test(
+            "p",
+            "us-west4",
+            DEFAULT_VERTEX_MODEL,
+            "t",
+            broken.clone(),
+        );
+        let err = cut
+            .review("pb", &positions(), "contract")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("vertex body"), "{err}");
+        let err = metadata_reviewer(&broken, &broken)
+            .token()
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("metadata body"), "{err}");
     }
 
     fn metadata_reviewer(metadata: &str, vertex: &str) -> GeminiContractReviewer {
@@ -653,42 +672,15 @@ mod tests {
         }
     }
 
-    struct Restore(Vec<(&'static str, Option<String>)>);
-
-    impl Restore {
-        fn set(pairs: &[(&'static str, &str)]) -> Self {
-            let saved = pairs
-                .iter()
-                .map(|(key, value)| {
-                    let previous = std::env::var(key).ok();
-                    std::env::set_var(key, value);
-                    (*key, previous)
-                })
-                .collect();
-            Self(saved)
-        }
-    }
-
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            for (key, previous) in &self.0 {
-                match previous {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-
     static REVIEW_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn from_env_reads_overrides_and_a_metadata_token() {
         let _guard = REVIEW_ENV.lock().await;
-        let empty = Restore::set(&[("NAVIGATOR_GCP_PROJECT_ID", "")]);
+        let empty = crate::test_support::ScopedEnv::set(&[("NAVIGATOR_GCP_PROJECT_ID", "")]);
         assert!(GeminiContractReviewer::from_env().is_none());
         drop(empty);
-        let missing = Restore::set(&[("NAVIGATOR_GCP_PROJECT_ID", "")]);
+        let missing = crate::test_support::ScopedEnv::set(&[("NAVIGATOR_GCP_PROJECT_ID", "")]);
         std::env::remove_var("NAVIGATOR_GCP_PROJECT_ID");
         assert!(GeminiContractReviewer::from_env().is_none());
         drop(missing);
@@ -700,7 +692,7 @@ mod tests {
             })))
             .mount(&metadata)
             .await;
-        let configured = Restore::set(&[
+        let configured = crate::test_support::ScopedEnv::set(&[
             ("NAVIGATOR_GCP_PROJECT_ID", "synthetic-project"),
             ("NAVIGATOR_GCP_LOCATION", "us-west4"),
             ("NAVIGATOR_CONTRACT_REVIEW_MODEL", "gemini-test-model"),
@@ -714,7 +706,7 @@ mod tests {
         assert_eq!(reviewer.token().await.unwrap(), "synthetic-token");
         drop(configured);
 
-        let _defaults = Restore::set(&[
+        let _defaults = crate::test_support::ScopedEnv::set(&[
             ("NAVIGATOR_GCP_PROJECT_ID", "synthetic-project"),
             ("NAVIGATOR_GCP_LOCATION", ""),
             ("NAVIGATOR_CONTRACT_REVIEW_MODEL", ""),

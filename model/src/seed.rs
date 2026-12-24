@@ -774,4 +774,75 @@ mod refusal_tests {
         let both = "lookup_fields: [project_id, holder_id, share_class]\nrecords:\n  - {share_class: common, shares: 5, person: {email: sample@example.com}, entity: {name: sample}}\n";
         assert!(refusal(SeedModel::CapTableHolding, both).contains("both a person and an entity"));
     }
+
+    #[test]
+    fn each_seed_model_accepts_a_complete_record_and_refuses_the_same_record_twice() {
+        let person = "person: {email: sample@example.com}";
+        for (model, fields, record) in [
+            (SeedModel::Person, "email", "email: sample@example.com"),
+            (
+                SeedModel::Entity,
+                "name, entity_type_id",
+                "name: Sample LLC, entity_type: {name: LLC}",
+            ),
+            (
+                SeedModel::PersonProjectRole,
+                "person_id, project_id",
+                "person: {email: sample@example.com}, project: {code: sample}",
+            ),
+            (
+                SeedModel::PersonEntityRole,
+                "person_id, entity_id",
+                "person: {email: sample@example.com}, entity: {name: Sample LLC}, role: member",
+            ),
+            (
+                SeedModel::Address,
+                "person_id, line1, postal_code",
+                "person: {email: sample@example.com}, line1: 1 Sample Way, city: Sample, region: NV, postal_code: '00000', country: US",
+            ),
+            (
+                SeedModel::Address,
+                "entity_id, street, zip",
+                "entity: {name: Sample LLC, entity_type: {name: LLC}}, street: 1 Sample Way, city: Sample, state: NV, zip: '00000', country: US",
+            ),
+            (
+                SeedModel::RelationshipLog,
+                "subject_id, action, detail",
+                "subject: {email: sample@example.com}, action: called, detail: Sample detail",
+            ),
+            (
+                SeedModel::FiduciaryRole,
+                "project_id, role, successor_order",
+                "role: executor, successor_order: 0, person: {email: sample@example.com}",
+            ),
+            (
+                SeedModel::CapTableHolding,
+                "project_id, holder_id, share_class",
+                "share_class: common, shares: 5, person: {email: sample@example.com}",
+            ),
+            (
+                SeedModel::CapTableHolding,
+                "project_id, holder_id, share_class",
+                "share_class: common, shares: 5, entity: {name: Sample LLC}",
+            ),
+            (
+                SeedModel::AttorneyRate,
+                "person.email, effective_on",
+                "person: {email: sample@example.com}, effective_on: 2030-01-02, hourly_rate_cents: 100",
+            ),
+        ] {
+            let seed = |copies: usize| {
+                format!(
+                    "lookup_fields: [{fields}]\nrecords:\n{}",
+                    format!("  - {{{record}}}\n").repeat(copies)
+                )
+            };
+            assert!(validate_yaml(model, &seed(1)).is_ok(), "{fields}: {record}");
+            assert!(refusal(model, &seed(2)).contains("duplicate"), "{fields}");
+        }
+        let entity = "lookup_fields: [name, entity_type_id]\nrecords:\n  - {name: Sample LLC, entity_type: {name: LLC}, metadata: {ein: '1'}}\n";
+        assert!(refusal(SeedModel::Entity, entity).contains("EIN must be"));
+        let negative = format!("lookup_fields: [person.email, effective_on]\nrecords:\n  - {{{person}, effective_on: 2030-01-02, hourly_rate_cents: -1}}\n");
+        assert!(refusal(SeedModel::AttorneyRate, &negative).contains("non-negative rate"));
+    }
 }

@@ -143,7 +143,7 @@ pub fn frame(file: &std::path::Path) -> ExitCode {
 fn resolve_render_format(
     file: &std::path::Path,
     contents: &str,
-    field: impl Fn(&str) -> Option<String>,
+    field: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(String, pdf::OutputFormat), ExitCode> {
     let profile = field("output")
         .or_else(|| {
@@ -252,7 +252,7 @@ fn run_render_document(
             .and_then(|fm| rules::frontmatter::field(fm, key))
             .filter(|value| !value.is_empty())
     };
-    let (profile, format) = match resolve_render_format(file, &contents, field) {
+    let (profile, format) = match resolve_render_format(file, &contents, &field) {
         Ok(resolved) => resolved,
         Err(code) => return code,
     };
@@ -822,11 +822,7 @@ async fn runtime_letterhead(
         // compiled mark included — but the render still names the source.
         return compiled_letterhead(key);
     };
-    let mark = match runtime.letterhead.mark {
-        pdf::LetterheadMark::Png(_) => "logo",
-        pdf::LetterheadMark::Wordmark => "wordmark",
-        pdf::LetterheadMark::Compiled | pdf::LetterheadMark::GuiebShook => "compiled",
-    };
+    let mark = mark_label(&runtime.letterhead.mark);
     let revision = runtime
         .revision
         .clone()
@@ -846,14 +842,19 @@ async fn runtime_letterhead(
     })
 }
 
-/// The compiled frame for `key`, with its provenance line.
-fn compiled_letterhead(key: views::brand::BrandKey) -> Result<ProjectLetterhead, String> {
-    let compiled = letterhead::for_brand(key).map_err(|error| error.to_string())?;
-    let mark = match compiled.mark {
+/// The mark's name in a provenance line.
+fn mark_label(mark: &pdf::LetterheadMark) -> &'static str {
+    match mark {
         pdf::LetterheadMark::Png(_) => "logo",
         pdf::LetterheadMark::Wordmark => "wordmark",
         pdf::LetterheadMark::Compiled | pdf::LetterheadMark::GuiebShook => "compiled",
-    };
+    }
+}
+
+/// The compiled frame for `key`, with its provenance line.
+fn compiled_letterhead(key: views::brand::BrandKey) -> Result<ProjectLetterhead, String> {
+    let compiled = letterhead::for_brand(key).map_err(|error| error.to_string())?;
+    let mark = mark_label(&compiled.mark);
     Ok(ProjectLetterhead {
         provenance: format!(
             "letterhead: source=compiled brand={} revision=n/a mark={mark}",
@@ -1711,7 +1712,7 @@ mod tests {
     fn the_pleading_profile_reads_its_frame_from_the_document_and_matter() {
         let (dir, notice, contents) = washington_pleading(true);
         let field = |key: &str| (key == "kind").then(|| "pleading".to_owned());
-        let (profile, format) = resolve_render_format(&notice, &contents, field).unwrap();
+        let (profile, format) = resolve_render_format(&notice, &contents, &field).unwrap();
         assert_eq!(profile, PLEADING_PROFILE);
         assert!(matches!(format, pdf::OutputFormat::Pleading(_)));
 
@@ -1720,7 +1721,7 @@ mod tests {
         std::fs::write(&unframed, bare).unwrap();
         let output = |key: &str| (key == "output").then(|| PLEADING_PROFILE.to_owned());
         assert_eq!(
-            resolve_render_format(&unframed, bare, output).unwrap_err(),
+            resolve_render_format(&unframed, bare, &output).unwrap_err(),
             ExitCode::from(2)
         );
         assert_eq!(frame(&unframed), ExitCode::from(2));
@@ -1770,6 +1771,11 @@ mod tests {
             }),
             ExitCode::from(2)
         );
+        // The render itself is refused too, before any redline is staged.
+        assert_eq!(
+            run_render(&first, &occupied, &[], "docx", true, false),
+            ExitCode::from(2)
+        );
         let previous = dir.path().join("previous.docx");
         assert_eq!(
             run_render(&first, &previous, &[], "docx", true, false),
@@ -1799,6 +1805,52 @@ mod tests {
         );
     }
 
+    /// Each kind of mark is named in the provenance and heads a Word letter.
+    #[test]
+    fn every_letterhead_mark_renders_a_word_letter() {
+        use pdf::LetterheadMark;
+        let base = compiled_letterhead(views::brand::BrandKey::Neon).unwrap();
+        let logo = LetterheadMark::Png(pdf::firm_logo_png().to_vec());
+        for (mark, label) in [
+            (logo, "logo"),
+            (LetterheadMark::Wordmark, "wordmark"),
+            (LetterheadMark::Compiled, "compiled"),
+            (LetterheadMark::GuiebShook, "compiled"),
+        ] {
+            assert_eq!(mark_label(&mark), label);
+            let letterhead = pdf::Letterhead {
+                mark,
+                ..base.letterhead.clone()
+            };
+            let word = render_notation_artifact(
+                Path::new("letter.md"),
+                "Plain synthetic words.",
+                b"",
+                "docx",
+                pdf::OutputFormat::Letter(pdf::LetterBlocks::default()),
+                &letterhead,
+                true,
+                false,
+            );
+            assert!(word.unwrap().starts_with(b"PK"), "{label}");
+        }
+    }
+
+    /// The matter's counsel signs a redline no flag names an author for.
+    #[test]
+    fn a_redline_takes_its_author_from_the_matter() {
+        let (dir, _, _) = washington_pleading(true);
+        let earlier = will(dir.path(), "earlier.md", "I give my property to my sister.");
+        let previous = dir.path().join("previous.docx");
+        let saved = run_render(&earlier, &previous, &[], "docx", true, false);
+        assert_eq!(saved, ExitCode::SUCCESS);
+        let notice = will(dir.path(), "later.md", "I give my property to my brother.");
+        let out = dir.path().join("redlined.docx");
+        let code = run_word_redline(&notice, &out, &[], true, &previous, None);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(std::fs::read(&out).unwrap().starts_with(b"PK"));
+    }
+
     /// A Washington pleading that overrides its court paper still renders,
     /// with a margin warning, and keeps the matter's exhibit style and
     /// certificate of service in both the PDF and the Word frame.
@@ -1812,7 +1864,7 @@ mod tests {
         std::fs::write(&notice, &framed).unwrap();
         assert_eq!(frame(&notice), ExitCode::SUCCESS);
         let field = |key: &str| (key == "kind").then(|| "pleading".to_owned());
-        let (_, format) = resolve_render_format(&notice, &framed, field).unwrap();
+        let (_, format) = resolve_render_format(&notice, &framed, &field).unwrap();
         let compiled = compiled_letterhead(views::brand::BrandKey::GuiebShook).unwrap();
         assert!(compiled.provenance.ends_with("mark=compiled"));
         let word = render_notation_artifact(

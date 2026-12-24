@@ -377,39 +377,77 @@ mod tests {
         let computed =
             CalculatedChart::from_response(&computed).expect("validated rendering model");
         let embedded = specimen_chart().expect("retained reference");
-        assert_eq!(computed.positions.len(), embedded.positions.len());
-        assert_eq!(
-            computed.metadata()["provenance"]["manifest"],
-            embedded.metadata()["provenance"]["manifest"]
-        );
-        assert_eq!(
-            computed.metadata()["provenance"]["algorithm"],
-            embedded.metadata()["provenance"]["algorithm"]
-        );
-        for (actual, reference) in computed.positions.iter().zip(&embedded.positions) {
-            assert_eq!(actual.name, reference.name);
-            assert!(
-                (actual.longitude - reference.longitude).abs() < 1e-8,
-                "fixed reference positions must track the exact provider"
-            );
-            assert!(
+        assert_eq!(differences(&computed, &embedded), [""; 0]);
+    }
+
+    /// What two calculations of one chart disagree on: their sources, a
+    /// position, a signed rate, or an Equal-house cusp.
+    fn differences(actual: &CalculatedChart, reference: &CalculatedChart) -> Vec<&'static str> {
+        let close = |first: f64, second: f64, tolerance: f64| (first - second).abs() < tolerance;
+        let same_provenance = |key: &str| {
+            actual.metadata()["provenance"][key] == reference.metadata()["provenance"][key]
+        };
+        let mut pairs = actual.positions.iter().zip(&reference.positions);
+        [
+            ("manifest", same_provenance("manifest")),
+            ("algorithm", same_provenance("algorithm")),
+            (
+                "bodies",
                 actual
-                    .longitude_speed_deg_per_day
-                    .zip(reference.longitude_speed_deg_per_day)
-                    .is_some_and(|(first, second)| (first - second).abs() < 1e-7),
-                "fixed reference signed rates must track the exact provider"
-            );
-        }
-        assert!(
-            computed
-                .house_cusps
-                .zip(embedded.house_cusps)
-                .is_some_and(|(first, second)| first
-                    .into_iter()
-                    .zip(second)
-                    .all(|(first, second)| (first - second).abs() < 1e-8)),
-            "the supplied Equal-house cusps must track the exact provider"
+                    .positions
+                    .iter()
+                    .map(|position| &position.name)
+                    .eq(reference.positions.iter().map(|position| &position.name)),
+            ),
+            (
+                "positions",
+                pairs
+                    .clone()
+                    .all(|(first, second)| close(first.longitude, second.longitude, 1e-8)),
+            ),
+            (
+                "rates",
+                pairs.all(|(first, second)| {
+                    first
+                        .longitude_speed_deg_per_day
+                        .zip(second.longitude_speed_deg_per_day)
+                        .is_some_and(|(first, second)| close(first, second, 1e-7))
+                }),
+            ),
+            (
+                "houses",
+                actual
+                    .house_cusps
+                    .zip(reference.house_cusps)
+                    .is_some_and(|(first, second)| {
+                        first
+                            .into_iter()
+                            .zip(second)
+                            .all(|(first, second)| close(first, second, 1e-8))
+                    }),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, same)| (!same).then_some(name))
+        .collect()
+    }
+
+    #[test]
+    fn a_recomputed_reference_must_agree_on_sources_positions_rates_and_houses() {
+        let reference = specimen_chart().expect("retained reference");
+        assert_eq!(differences(&reference, &reference), [""; 0]);
+
+        let mut drifted = specimen_chart().expect("retained reference");
+        drifted.positions[0].longitude += 1e-6;
+        drifted.positions[0].longitude_speed_deg_per_day = None;
+        drifted.house_cusps = None;
+        assert_eq!(
+            differences(&drifted, &reference),
+            ["positions", "rates", "houses"]
         );
+
+        let other = CalculatedChart::from_response(&response(false, false)).expect("other chart");
+        assert!(differences(&other, &reference).starts_with(&["manifest", "algorithm", "bodies"]));
     }
 
     #[test]

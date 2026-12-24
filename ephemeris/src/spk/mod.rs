@@ -618,6 +618,19 @@ mod tests {
         assert_eq!(segment.end, 10.0 * DAY);
     }
 
+    #[test]
+    fn a_time_between_two_segments_reports_the_window_they_span() {
+        let mut file = synthetic_type2(3, 0, 0.0, DAY, &[(0.0, DAY, &[1.0], &[2.0], &[3.0])]);
+        let mut later = file.segments[0];
+        (later.start, later.end) = (4.0 * DAY, 5.0 * DAY);
+        file.segments.push(later);
+        assert!(matches!(
+            file.evaluate(3, 0, 2.0 * DAY),
+            Err(EphemerisError::OutsideCoverage { coverage_start, coverage_end, .. })
+                if coverage_start == 0.0 && coverage_end == 5.0 * DAY
+        ));
+    }
+
     /// One Chebyshev coefficient per axis interpolates to a constant.
     #[test]
     fn type2_single_coefficient_is_constant() {

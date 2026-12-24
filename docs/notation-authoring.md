@@ -31,9 +31,8 @@ Every legal template lives under exactly one of two shelves under `templates/not
 
 Every template declares `jurisdiction:` using a seeded jurisdiction code from `store/seeds/Jurisdiction.yaml`. The
 filename stem is the template code everywhere. Form templates are stricter: their filename stem and `form` binding must
-match, and the stem starts with the jurisdiction prefix (`nv__llc_formation`, `us__form_990`, `ca__...`). A mismatched
-legacy `code:` warns through release `26.9.29`; `navigator validate --fix` removes it. Later releases reject any
-remaining `code:` key.
+match, and the stem starts with the jurisdiction prefix (`nv__llc_formation`, `us__form_990`, `ca__...`). A frontmatter
+`code:` key is refused; `navigator validate --fix` removes it.
 
 ## Anatomy of a template file
 

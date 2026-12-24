@@ -640,4 +640,39 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn only_the_projects_own_client_dri_is_ever_an_approved_sender() {
+        test_support::with_required_postgres(async {
+            let (db, firm, actor, _, _, project) = setup().await;
+            for person in [Uuid::now_v7(), actor] {
+                let approved =
+                    is_approved(&db, firm, project, "account", person, "sender@example.com");
+                assert!(!approved.await.unwrap(), "{person}");
+            }
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let other: Uuid = sqlx::query_scalar(
+                "INSERT INTO firm (name,slug,status) VALUES ('Other Firm','other-firm','active') \
+                 RETURNING id",
+            )
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let approval = approve(
+                &db,
+                Role::Owner,
+                actor,
+                other,
+                project,
+                "account",
+                "sender@example.com",
+            );
+            let refused = approval.await.unwrap_err();
+            assert!(
+                matches!(refused, ApprovalError::NotAuthorized),
+                "{refused:?}"
+            );
+        })
+        .await;
+    }
 }

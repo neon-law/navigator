@@ -440,6 +440,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn exercise_queue(db: &ApplicationStore, pg: &store::postgres::PostgresDb, job: &Job) {
         let session = lawyer_session(db, job.project).await;
         let list = format!("/app/api/projects/{}/docket/service-list", job.project);
@@ -497,6 +498,18 @@ mod tests {
         missing_case["case_number"] = json!(" ");
         let mut oversized = body.clone();
         oversized["contacts"] = json!(vec![body["contacts"][0].clone(); 1001]);
+        sqlx::query("UPDATE case_docket_entry SET entry_number=NULL")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let (code, unnumbered) =
+            request(&app, &session, Method::POST, &enqueue, body.clone()).await;
+        assert!(code.is_client_error());
+        assert!(unnumbered.to_string().contains("numbered Docket Entry"));
+        sqlx::query("UPDATE case_docket_entry SET entry_number='17'")
+            .execute(pg.pool())
+            .await
+            .unwrap();
         for invalid in [bad_contact, missing_case, oversized] {
             let (code, _) = request(&app, &session, Method::POST, &enqueue, invalid).await;
             assert!(code.is_client_error());
@@ -505,6 +518,7 @@ mod tests {
         assert_eq!(code, StatusCode::OK);
         assert_eq!(queued, json!({"enqueued": 5, "already_queued": 0}));
         body["contacts"][0]["email"] = json!("docket-recipient@example.test");
+        let retry = body.clone();
         let (code, replayed) = request(&app, &session, Method::POST, &enqueue, body).await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(replayed, json!({"enqueued": 0, "already_queued": 5}));
@@ -523,6 +537,24 @@ mod tests {
         })
         .await
         .expect("accepted contacts finish writing");
+        sqlx::query("UPDATE dbos.workflow_status SET status='ERROR'")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        let (code, status) = request(&app, &session, Method::GET, &list, Value::Null).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(status, json!({"written": 0, "pending": 0, "failed": 5}));
+        sqlx::query("ALTER TABLE dbos.workflow_status RENAME TO workflow_status_away")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        for (method, uri, sent) in [
+            (Method::GET, &list, Value::Null),
+            (Method::POST, &enqueue, retry),
+        ] {
+            let (code, _) = request(&app, &session, method, uri, sent).await;
+            assert!(code.is_server_error());
+        }
         runtime.shutdown().await;
     }
 

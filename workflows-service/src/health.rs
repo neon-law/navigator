@@ -303,6 +303,23 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_is_logged_when_it_starts_and_when_it_ends() {
+        let logs = crate::test_logs::capture();
+        let mut samples = ["ok", "stopped", "stopped", "ok"].into_iter();
+        let readiness =
+            DbosReadiness::monitor_samples(move || std::future::ready(samples.next().unwrap()));
+        let mut health = readiness.snapshot.clone().unwrap();
+        for expected in ["ok", "stopped", "stopped", "ok"] {
+            health.changed().await.unwrap();
+            assert_eq!(health.borrow_and_update().status, expected);
+        }
+        drop((health, readiness));
+        let logs = logs.text();
+        assert_eq!(logs.matches("readyz: degraded").count(), 1);
+        assert_eq!(logs.matches("readyz: recovered").count(), 1);
+    }
+
     #[tokio::test]
     async fn the_probe_reports_a_running_executor_ok_and_a_stopped_one_stopped() {
         use workflows::dbos_engine::{Executor, Settings};

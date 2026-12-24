@@ -2916,4 +2916,51 @@ mod private_plan_tests {
         )
         .await;
     }
+
+    /// The deployment sets the invitation's credential and fee, and a fee that
+    /// is not a positive number is no fee at all. The star count is never
+    /// cached, and is absent when GitHub cannot be reached.
+    #[tokio::test]
+    async fn the_mounted_site_reads_its_invitation_from_the_environment() {
+        // Nextest runs each test in its own process.
+        for key in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"] {
+            std::env::remove_var(key);
+        }
+        for key in ["HTTPS_PROXY", "https_proxy"] {
+            std::env::set_var(key, "http://127.0.0.1:1");
+        }
+        std::env::set_var("NAVIGATOR_VESTA_APPLE_PLAN_PASSWORD", "apple-fixture");
+        let state = portal::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        for (fee, offer) in [
+            (" 500 ", "$500 plus any applicable filing fees"),
+            ("0", "a flat fee we confirm in writing"),
+            ("five hundred", "a flat fee we confirm in writing"),
+        ] {
+            std::env::set_var("NAVIGATOR_VESTA_APPLE_PLAN_FEE_DOLLARS", fee);
+            let app = portal::bootstrap(
+                state.clone(),
+                std::path::Path::new(portal::DEFAULT_PUBLIC_DIR),
+                crate::public_routes(),
+                crate::PUBLIC_PATHS,
+                super::firm_public_dioxus_routers(&state),
+            )
+            .unwrap();
+            let host = "www.vestaestateplanning.com";
+            let credential = Some("Basic dmVzdGE6YXBwbGUtZml4dHVyZQ==");
+            let invited = invitation_request(Method::GET, host, VESTA_APPLE_PLAN_PATH, credential);
+            let page = app.clone().oneshot(invited).await.unwrap();
+            assert_invitation_page(page, VESTA_APPLE_PLAN_PATH, offer).await;
+
+            let stars = crate::PRESENTATION_STARS_PATH;
+            let request = invitation_request(Method::GET, "www.neonlaw.com", stars, None);
+            let count = app.oneshot(request).await.unwrap();
+            assert_eq!(count.status(), StatusCode::OK);
+            assert_eq!(count.headers()[header::CACHE_CONTROL], "no-store");
+            let body = to_bytes(count.into_body(), 64).await.unwrap();
+            assert_eq!(&body[..], b"null");
+        }
+    }
 }

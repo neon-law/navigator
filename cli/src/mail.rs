@@ -23,7 +23,7 @@ pub(crate) mod backfill;
 mod drafts;
 mod email_attachment;
 mod login;
-pub(crate) use login::prompt_hidden;
+pub(crate) use login::{open_terminal, prompt_hidden, CONTROLLING_TERMINAL};
 mod outlook;
 mod outlook_auth;
 mod packet;
@@ -785,13 +785,7 @@ impl GmailClient {
     }
 
     async fn raw_message_bytes(&self, id: &str) -> Result<Vec<u8>> {
-        let field = self.raw_message(id).await?;
-        decode_gmail_raw(
-            field
-                .raw
-                .as_deref()
-                .ok_or_else(|| anyhow!("message {id} came back with no raw copy"))?,
-        )
+        raw_copy(&self.raw_message(id).await?, id)
     }
 
     async fn profile(&self) -> Result<MailProfile> {
@@ -1025,6 +1019,15 @@ struct RawGmailMessage {
     internal_date: Option<String>,
     /// URL-safe base64 of the complete RFC 822 message.
     raw: Option<String>,
+}
+
+/// The RFC 822 bytes of the message Gmail returned for `id`.
+fn raw_copy(message: &RawGmailMessage, id: &str) -> Result<Vec<u8>> {
+    let raw = message
+        .raw
+        .as_deref()
+        .ok_or_else(|| anyhow!("message {id} came back with no raw copy"))?;
+    decode_gmail_raw(raw)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1345,6 +1348,16 @@ fn base64_lines(bytes: &[u8]) -> String {
     lines
 }
 
+/// A multipart boundary that `content`, the part it encloses, does not hold.
+fn mime_boundary(kind: &str, id: Uuid, content: &str) -> Result<String> {
+    let boundary = format!("navigator-{kind}-{}", id.simple());
+    anyhow::ensure!(
+        !content.contains(&boundary),
+        "draft body collides with the MIME boundary"
+    );
+    Ok(boundary)
+}
+
 /// The draft's body entity: plain text alone, or, with an HTML body,
 /// `multipart/alternative` carrying the plain text and the base64 HTML part.
 fn body_entity(body: &str, html: Option<&str>) -> Result<String> {
@@ -1354,10 +1367,7 @@ fn body_entity(body: &str, html: Option<&str>) -> Result<String> {
             "Content-Type: text/plain; charset=UTF-8\r\n\r\n{text}"
         ));
     };
-    let boundary = format!("navigator-alternative-{}", Uuid::now_v7().simple());
-    if text.contains(&boundary) {
-        return Err(anyhow!("draft body collides with the MIME boundary"));
-    }
+    let boundary = mime_boundary("alternative", Uuid::now_v7(), &text)?;
     Ok(format!(
         "Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n\
          --{boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{text}\r\n\
@@ -1426,10 +1436,7 @@ fn attachment_entity(
     if attachments.is_empty() && retained.is_empty() {
         return Ok(entity.as_bytes().to_vec());
     }
-    let boundary = format!("navigator-mixed-{}", Uuid::now_v7().simple());
-    if entity.contains(&boundary) {
-        return Err(anyhow!("draft body collides with the MIME boundary"));
-    }
+    let boundary = mime_boundary("mixed", Uuid::now_v7(), entity)?;
     let mut raw = format!(
         "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n{entity}\r\n"
     )
@@ -1881,7 +1888,7 @@ fn write_saved_mail(path: &Path, bytes: &[u8]) -> Result<SavedMail> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    crate::files::create_dir_all(parent)?;
     // Publish complete bytes without replacing an existing file, even when
     // two saves choose the same name concurrently.
     let mut copy = tempfile::NamedTempFile::new_in(parent)
@@ -1891,8 +1898,7 @@ fn write_saved_mail(path: &Path, bytes: &[u8]) -> Result<SavedMail> {
     match copy.persist_noclobber(path) {
         Ok(_) => Ok(SavedMail::Written),
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let existing =
-                std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let existing = crate::files::read(path)?;
             if existing == bytes {
                 Ok(SavedMail::AlreadySaved)
             } else {
@@ -2200,6 +2206,10 @@ async fn client() -> Result<GmailClient> {
     client_from(&Keychain, GOOGLE_TOKEN_API).await
 }
 
+fn gmail_client() -> BoxFuture<'static, Result<GmailClient>> {
+    client().boxed()
+}
+
 async fn client_from(store: &dyn SecretStore, token_api: &str) -> Result<GmailClient> {
     let (account, client_id) = configured_setup()?;
     let (refresh_token, client_secret) = gmail_keychain_material(store, &account, &client_id)?;
@@ -2378,11 +2388,11 @@ pub async fn run(action: MailAction) -> ExitCode {
 
 async fn run_selected(mut action: MailAction) -> Result<()> {
     if let MailAction::Route { .. } | MailAction::Id { .. } = action {
-        return run_inner(action, &|| client().boxed()).await;
+        return run_inner(action, &gmail_client).await;
     }
     let host = match &action {
         MailAction::Parse { reference, .. } if Path::new(reference).is_file() => {
-            return run_inner(action, &|| client().boxed()).await
+            return run_inner(action, &gmail_client).await
         }
         MailAction::Setup { .. }
         | MailAction::Login { .. }
@@ -2391,7 +2401,7 @@ async fn run_selected(mut action: MailAction) -> Result<()> {
         | MailAction::DispositionReport { .. }
         | MailAction::Draft { eml: Some(_), .. }
         | MailAction::Packet { dry_run: true, .. } => {
-            return run_inner(action, &|| client().boxed()).await
+            return run_inner(action, &gmail_client).await
         }
         MailAction::Headers { host, .. }
         | MailAction::Parse { host, .. }
@@ -2453,7 +2463,7 @@ async fn run_selected(mut action: MailAction) -> Result<()> {
     let expected_mailbox = settings.and_then(|setting| setting.mailbox);
     run_inner(action, &move || {
         let expected_mailbox = expected_mailbox.clone();
-        async move { expecting_mailbox(client().await?, expected_mailbox).await }.boxed()
+        async move { expecting_mailbox(gmail_client().await?, expected_mailbox).await }.boxed()
     })
     .await
 }
@@ -3655,7 +3665,7 @@ async fn ingest_provider_message(
     flags: ProjectFlags<'_>,
     provider_account: Option<&str>,
 ) -> Result<()> {
-    let raw = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let raw = crate::files::read(path)?;
     let project = FilingProject::resolve(flags).await?;
     let body = json!({
         "raw": base64::engine::general_purpose::STANDARD.encode(&raw),
@@ -4199,7 +4209,7 @@ async fn parse_gmail_message(
         }
     }
     let raw = gmail.raw_message(message_id).await?;
-    let bytes = decode_gmail_raw(raw.raw.as_deref().context("Gmail returned no raw copy")?)?;
+    let bytes = raw_copy(&raw, message_id)?;
     let mut parsed =
         parse_eml_for_filing(&bytes).context("Gmail returned an unfileable email message")?;
     if options.no_attachments {
@@ -4351,7 +4361,7 @@ async fn parse_eml_file(
         thread_id: options.thread_id,
         checkout: checkout.map(|_| target.root.as_path()),
     };
-    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let bytes = crate::files::read(path)?;
     // Parse client-side first: nothing that cannot file (not MIME, no date,
     // no body) reaches the network, and no request below ever carries the
     // .eml bytes — they travel through the document lane into object
@@ -4905,12 +4915,7 @@ async fn save_message_command(
         project.is_none() || !raw_field.label_ids.iter().any(|label| label == "DRAFT"),
         "drafts are not filed; wait until the lawyer sends the message"
     );
-    let raw = decode_gmail_raw(
-        raw_field
-            .raw
-            .as_deref()
-            .ok_or_else(|| anyhow!("message {message_id} came back with no raw copy"))?,
-    )?;
+    let raw = raw_copy(&raw_field, &message_id)?;
     let message = mail_parser::MessageParser::default()
         .parse(&raw)
         .ok_or_else(|| anyhow!("the saved message is not a MIME email"))?;
@@ -5253,6 +5258,16 @@ fn read_disposition_report(path: &Path) -> Result<Vec<DispositionRow>> {
         .collect()
 }
 
+/// Refuse a report whose rows on disk differ in number from those written.
+fn ensure_rows_read_back(path: &Path, wrote: usize, read: usize) -> Result<()> {
+    anyhow::ensure!(
+        wrote == read,
+        "{} wrote {wrote} rows but reads back {read}",
+        path.display()
+    );
+    Ok(())
+}
+
 /// `navigator mail disposition-report`: write the triage run's report into a
 /// Project checkout's git-ignored `notes/` directory. The report holds client
 /// names and addresses, so it refuses any directory outside a Project
@@ -5276,13 +5291,7 @@ fn disposition_report_command(notes: &Path, input: &str) -> Result<()> {
     // Reread the report so the run's reconciliation starts from the bytes on
     // disk, and report the disposition counts the skill's last step names.
     let written = read_disposition_report(&path)?;
-    anyhow::ensure!(
-        written.len() == rows.len(),
-        "{} wrote {} rows but reads back {}",
-        path.display(),
-        rows.len(),
-        written.len()
-    );
+    ensure_rows_read_back(&path, rows.len(), written.len())?;
     let mut counts: Vec<(DispositionFiling, usize)> = Vec::new();
     for row in &written {
         match counts.iter_mut().find(|(filing, _)| filing == &row.filing) {
@@ -10856,7 +10865,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 .await;
             let budget = std::time::Duration::from_millis(20);
             let resolved =
-                signature_within(budget, Some("Example Lawyer"), None, Some(&host)).await;
+                signature_within(budget, Some("Example Lawyer"), Some(LAWYER), Some(&host)).await;
             let ResolvedSignature::Env { signature, .. } = resolved else {
                 panic!("the configured signature is used");
             };
@@ -11180,49 +11189,17 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 .unwrap_err();
             assert!(!error.to_string().contains("--land requires"), "{error:#}");
 
-            // Once the Project's main holds the exact pointers, each landing verb verifies them.
-            let bare = tempfile::tempdir().unwrap();
-            let origin = bare.path().to_str().unwrap();
-            let git = |arguments: &[&str]| {
-                let run = std::process::Command::new("git").args(arguments).output();
-                let output = run.unwrap();
-                assert!(output.status.success(), "{output:?}");
-            };
-            git(&["init", "--quiet", "--bare", origin]);
-            git(&["remote", "add", "origin", origin]);
-            let remotes = json!({
-                "origin": origin, "forgejo": null, "forgejo_status": "missing"
-            });
-            let project = json!({
-                "code": PROJECT, "status": "open", "firm_id": null, "brand": "sample",
-                "repository_remotes": remotes
-            });
-            let at = format!("/app/api/projects/{}", desk.project);
-            desk.answer("GET", &at, project).await;
-            for verb in [
-                ["file", "thread0003", "--land"],
-                ["parse", "message0003", "--land"],
-                ["parse", "note.eml", "--land"],
-            ] {
-                // Stages the verb's own pointers; delivery needs them on main.
-                let _ = desk.run(&verb).await;
-                git(&["add", "navigator.yaml", "blobs"]);
-                git(&[
-                    "-c",
-                    "user.name=Synthetic",
-                    "-c",
-                    "user.email=lawyer@example.test",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "commit",
-                    "--quiet",
-                    "--allow-empty",
-                    "-m",
-                    "pointers",
-                ]);
-                git(&["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
-                desk.run(&verb).await.unwrap();
-            }
+            // A message Gmail returns without its thread still files.
+            let full = text_message("message0006", &["INBOX"]);
+            desk.message("message0006", "full", full).await;
+            let raw = GMAIL_BASE64URL.encode(SIGNING_QUESTION);
+            desk.message(
+                "message0006",
+                "raw",
+                json!({ "id": "message0006", "raw": raw }),
+            )
+            .await;
+            desk.run(&["parse", "message0006"]).await.unwrap();
         }
 
         #[tokio::test]
@@ -11249,6 +11226,112 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 let error = run_inner(action, &no_gmail).await.unwrap_err();
                 assert_eq!(error.to_string(), "Gmail was contacted");
             }
+        }
+
+        /// A subject that would open a second header is refused before the
+        /// draft reaches a file or Gmail, and so is a file nobody may read.
+        #[tokio::test]
+        async fn a_draft_with_an_injected_header_or_an_unreadable_file_is_not_saved() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let desk = Desk::open().await;
+            let body = write_file(desk.dir.path(), "note.txt", b"Hello.");
+            let eml = desk.dir.path().join("unsent.eml");
+            let draft = |subject: &'static str| {
+                vec![
+                    "draft".to_owned(),
+                    "--to".into(),
+                    "client@example.test".into(),
+                    "--no-signature".into(),
+                    "--body-file".into(),
+                    body.display().to_string(),
+                    "--subject".into(),
+                    subject.into(),
+                ]
+            };
+            let run = async |arguments: Vec<String>| {
+                let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
+                desk.run(&arguments).await.unwrap_err().to_string()
+            };
+            let injected = "Update\r\nBcc: other@example.test";
+            let to_file = [
+                draft(injected),
+                vec!["--eml".into(), eml.display().to_string()],
+            ];
+            for arguments in [draft(injected), to_file.concat()] {
+                let error = run(arguments).await;
+                assert!(error.contains("subject"), "{error}");
+            }
+            assert!(!eml.exists());
+
+            let locked = write_file(desk.dir.path(), "scan.pdf", b"%PDF-");
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let attach = vec!["--attach".into(), locked.display().to_string()];
+            let error = run([draft("Update"), attach].concat()).await;
+            assert!(error.starts_with("read attachment "), "{error}");
+            assert!(error.ends_with("scan.pdf"), "{error}");
+            assert!(desk.sent("POST", "/users/me/drafts").await.is_empty());
+        }
+
+        /// A Gmail reply this client cannot use names what is missing.
+        #[tokio::test]
+        async fn an_unusable_gmail_answer_names_what_is_missing() {
+            let desk = Desk::open().await;
+            let undated = json!({ "id": "thread0001", "messages": [
+                { "id": "message0001", "labelIds": ["INBOX"] }
+            ]});
+            let listed = json!({ "threads": [{ "id": "thread0001" }] });
+            desk.answer("GET", "/users/me/threads", listed).await;
+            desk.answer("GET", "/users/me/threads/thread0001", undated)
+                .await;
+            let error = desk.run(&["inbox-preview"]).await.unwrap_err();
+            assert_eq!(error.to_string(), "Gmail Inbox message has no timestamp");
+            let base = Url::parse(&desk.server.uri()).unwrap();
+            let gmail = GmailClient::with_base_url("gmail-token".into(), base);
+            let imported = import_inbox_thread_messages(&gmail, "thread0001").await;
+            let error = imported.err().unwrap();
+            assert_eq!(error.to_string(), "Gmail Inbox message has no timestamp");
+
+            desk.message("message0002", "raw", json!({ "id": "message0002" }))
+                .await;
+            let error = gmail.raw_message_bytes("message0002").await.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "message message0002 came back with no raw copy"
+            );
+            desk.message(
+                "message0003",
+                "raw",
+                json!({ "id": "message0003", "raw": "" }),
+            )
+            .await;
+            let dir = desk.dir.path().to_str().unwrap();
+            let error = desk
+                .run(&["save", "message0003", "--dir", dir])
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "the saved message is not a MIME email");
+
+            let opaque = Url::parse("data:text/plain,mail").unwrap();
+            let gmail = GmailClient::with_base_url("gmail-token".into(), opaque);
+            let error = gmail.profile().await.err().unwrap();
+            assert!(
+                error.to_string().contains("cannot accept path segments"),
+                "{error}"
+            );
+        }
+
+        /// A verb that names no Project and reads only this machine never
+        /// asks a site which provider the Firm uses.
+        #[tokio::test]
+        async fn a_local_file_is_parsed_without_asking_for_a_mail_provider() {
+            let desk = Desk::open().await;
+            let eml = write_file(desk.dir.path(), "note.eml", SIGNING_QUESTION);
+            let line = ["mail", "parse", eml.to_str().unwrap()];
+            let error = run_selected(Cli::try_parse_from(line).unwrap().action)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("--project"), "{error}");
+            assert!(desk.sent("GET", "/app/api/mail-provider").await.is_empty());
         }
 
         /// Answer `at` with a bare refusal status.
@@ -11321,6 +11404,10 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 below.contains("create ") && below.contains("occupied"),
                 "{below}"
             );
+            let locked = crate::files::Locked::new(dir.path());
+            let refused = failure(&dir.path().join("2026.10.30_held.eml"));
+            drop(locked);
+            assert!(refused.starts_with("create a temporary"), "{refused}");
             let folder = dir.path().join("2026.10.30_folder.eml");
             std::fs::create_dir(&folder).unwrap();
             let occupied = failure(&folder);
@@ -11447,6 +11534,30 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             assert_eq!(error.to_string(), format!("open {}", missing.display()));
             let error = disposition_report_command(Path::new("/"), "[]").unwrap_err();
             assert!(error.to_string().contains("no parent checkout"));
+
+            // A row that names no mailbox at all cannot be found again, so it is no record.
+            let blank = DispositionRow {
+                date: "Thu, 09 Oct 2025 00:03:00 +0100".into(),
+                from: "client@example.test".into(),
+                subject: "Synthetic".into(),
+                project: None,
+                filing: DispositionFiling::Refused,
+                note: "synthetic".into(),
+                archived: false,
+                provider: DispositionProvider::Other {
+                    provider: String::new(),
+                    mailbox: String::new(),
+                    thread_id: String::new(),
+                    message_id: String::new(),
+                },
+                destination_approval: None,
+                filing_proof: None,
+                next_action: None,
+            };
+            let report = dir.path().join("report.csv");
+            write_disposition_report(&report, &[blank]).unwrap();
+            let error = read_disposition_report(&report).err().unwrap();
+            assert!(error.to_string().contains("cannot read"), "{error}");
         }
 
         #[tokio::test]
@@ -11638,6 +11749,16 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             .unwrap()
             .iter()
             .all(|request| request.method.as_str() == "GET"));
+    }
+
+    #[test]
+    fn a_disposition_report_that_reads_back_short_is_refused() {
+        let report = Path::new("report.csv");
+        assert!(ensure_rows_read_back(report, 2, 2).is_ok());
+        assert_eq!(
+            ensure_rows_read_back(report, 2, 1).unwrap_err().to_string(),
+            "report.csv wrote 2 rows but reads back 1"
+        );
     }
 
     /// The disposition report round-trips: every row a triage run records
@@ -12868,6 +12989,96 @@ Date: Thu, 09 Oct 2025 00:03:00 +0100\r\nSubject: Names\r\n\r\nBody.";
         assert_eq!(filed.cc, "Sample Clerk");
     }
 
+    /// A Date header naming no calendar day dates nothing, and a part with no
+    /// declared type files as plain bytes.
+    #[test]
+    fn a_message_files_only_under_a_real_date() {
+        let message = |date: &str| {
+            format!(
+                "From: Sample Contact <sample@example.com>\r\nTo: client@example.com\r\n\
+Date: {date}\r\nSubject: Dates\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\n\
+Content-Type: text/plain\r\n\r\nBody.\r\n--b\r\n\
+Content-Disposition: attachment; filename=\"scan.bin\"\r\n\r\nbytes\r\n--b--\r\n"
+            )
+        };
+        let filed = parse_eml_for_filing(message("Thu, 09 Oct 2025 00:03:00 +0100").as_bytes());
+        assert_eq!(
+            filed.unwrap().attachments[0].content_type,
+            "application/octet-stream"
+        );
+        let undated = message("Mon, 31 Feb 2025 00:03:00 +0100");
+        assert!(parse_eml_for_filing(undated.as_bytes()).is_none());
+    }
+
+    /// A reference that is no Gmail message or thread is refused by name.
+    #[test]
+    fn an_inbox_import_refuses_a_reference_gmail_cannot_resolve() {
+        for refused in [
+            import_inbox_message_id("notes.txt"),
+            import_inbox_thread_id("notes.txt"),
+        ] {
+            assert_eq!(
+                refused.unwrap_err().to_string(),
+                "the reference is neither a Gmail web URL nor a Gmail message id: notes.txt"
+            );
+        }
+        assert!(
+            gmail_lookup_order("https://mail.example.test/#inbox/18fa3bc2d4e5f6a7")
+                == GmailLookupOrder::MessageFirst
+        );
+    }
+
+    /// A token that decodes to a pair whose kind Gmail never writes is not a
+    /// web id.
+    #[test]
+    fn a_decoded_web_id_needs_a_gmail_kind() {
+        let web_id = |decoded: &str| {
+            const WEB: &[u8] = b"BCDFGHJKLMNPQRSTVWXZbcdfghjklmnpqrstvwxz";
+            const BASE64: &[u8] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(decoded);
+            let mut digits: Vec<usize> = Vec::new();
+            for byte in encoded.bytes() {
+                let mut carry = BASE64.iter().position(|&c| c == byte).unwrap();
+                for digit in &mut digits {
+                    let value = *digit * 64 + carry;
+                    *digit = value % 40;
+                    carry = value / 40;
+                }
+                while carry > 0 {
+                    digits.push(carry % 40);
+                    carry /= 40;
+                }
+            }
+            let token = digits.iter().rev().map(|&digit| char::from(WEB[digit]));
+            token.collect::<String>()
+        };
+        assert_eq!(
+            decode_web_id(&web_id("thread-f:1234567890")),
+            Some(("thread-f".into(), "1234567890".into()))
+        );
+        assert_eq!(decode_web_id(&web_id("Thread F:1234567890")), None);
+    }
+
+    /// Text that already holds the boundary, or a draft past Gmail's limit,
+    /// never becomes a MIME message.
+    #[test]
+    fn a_draft_the_mime_form_cannot_hold_is_refused() {
+        let id = Uuid::from_u128(7);
+        let boundary = mime_boundary("mixed", id, "Hello.").unwrap();
+        let error = mime_boundary("mixed", id, &format!("Hello {boundary}")).unwrap_err();
+        assert!(error.to_string().contains("collides"), "{error}");
+
+        let to = ["client@example.test".to_owned()];
+        let limit = usize::try_from(MAX_MESSAGE_BYTES).unwrap();
+        let error = draft_raw(&to, &[], &[], "Update", &"a".repeat(limit), None, None, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("the draft is"), "{error}");
+        assert!(error.contains("nothing was sent to Gmail"), "{error}");
+    }
+
     /// Choosing Gmail's signature or none needs no Navigator session at all.
     #[tokio::test]
     async fn an_explicit_signature_choice_reads_no_stored_login() {
@@ -12886,5 +13097,25 @@ Date: Thu, 09 Oct 2025 00:03:00 +0100\r\nSubject: Names\r\n\r\nBody.";
         let gmail = announced_signature(&choose(true, false)).await.unwrap();
         assert!(matches!(gmail, ResolvedSignature::Gmail));
         assert!(announced_signature(&choose(false, false)).await.is_err());
+
+        // Two stored logins need a host; one is used without asking.
+        let path = empty.path().join("navigator.json");
+        let mut creds = crate::credentials::Credentials::default();
+        for (host, expected) in [("http://127.0.0.1:1", true), ("http://127.0.0.1:2", false)] {
+            creds.set(
+                host,
+                crate::credentials::HostCredential {
+                    token: "synthetic-token".into(),
+                    person_email: None,
+                    role: None,
+                    expires_at: 4_000_000_000,
+                },
+            );
+            crate::credentials::save(&path, &creds).unwrap();
+            let _stored =
+                crate::test_paths::Override::new(&crate::test_paths::CREDENTIALS, path.clone());
+            let resolved = announced_signature(&choose(false, false)).await;
+            assert_eq!(resolved.is_ok(), expected, "{host}");
+        }
     }
 }

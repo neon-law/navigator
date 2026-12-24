@@ -203,7 +203,7 @@ impl CitationParser {
     /// `Exhibit A at 3`: the exhibit itself, plus a page when one follows it.
     fn exhibit_candidates(&self, text: &str, candidates: &mut Vec<Candidate>) {
         for captures in self.patterns.exhibit.captures_iter(text) {
-            let whole = captures.get(0).unwrap_or_else(|| captures.get(1).unwrap());
+            let whole = whole_match(&captures);
             let exhibit = captures
                 .get(2)
                 .map_or(String::new(), |m| m.as_str().to_string());
@@ -229,7 +229,7 @@ impl CitationParser {
     /// back at an earlier citation in the same draft.
     fn shorthand_candidates(&self, text: &str, candidates: &mut Vec<Candidate>) {
         for captures in self.patterns.id_at.captures_iter(text) {
-            let whole = captures.get(0).unwrap_or_else(|| captures.get(1).unwrap());
+            let whole = whole_match(&captures);
             candidates.push(Candidate {
                 span: Span {
                     start: whole.start(),
@@ -239,7 +239,7 @@ impl CitationParser {
             });
         }
         for captures in self.patterns.ibid.captures_iter(text) {
-            let whole = captures.get(0).unwrap_or_else(|| captures.get(1).unwrap());
+            let whole = whole_match(&captures);
             candidates.push(Candidate {
                 span: Span {
                     start: whole.start(),
@@ -253,7 +253,7 @@ impl CitationParser {
             });
         }
         for captures in self.patterns.supra.captures_iter(text) {
-            let whole = captures.get(0).unwrap_or_else(|| captures.get(1).unwrap());
+            let whole = whole_match(&captures);
             candidates.push(Candidate {
                 span: Span {
                     start: whole.start(),
@@ -267,7 +267,7 @@ impl CitationParser {
     /// `Complaint ¶ 14` / `Roe Declaration paragraphs 6–8`.
     fn paragraph_candidates(&self, text: &str, candidates: &mut Vec<Candidate>) {
         for captures in self.patterns.paragraph.captures_iter(text) {
-            let whole = captures.get(0).unwrap_or_else(|| captures.get(1).unwrap());
+            let whole = whole_match(&captures);
             let document = captures.get(1).map(|m| m.as_str());
             let paragraph = captures.get(3).and_then(|m| m.as_str().parse().ok());
             let through = captures.get(4).and_then(|m| m.as_str().parse().ok());
@@ -303,7 +303,7 @@ impl CitationParser {
             .captures_iter(text)
             .chain(self.patterns.page_and_line.captures_iter(text))
         {
-            let whole = captures.get(0).unwrap_or_else(|| captures.get(1).unwrap());
+            let whole = whole_match(&captures);
             let name = captures.get(1).map(|m| m.as_str());
             let page = captures.get(2).and_then(|m| m.as_str().parse().ok());
             let (Some(page), span) = (
@@ -469,6 +469,11 @@ fn resolve(reference: &RecordRef, aliases: &HashMap<String, String>) -> Option<S
         RecordRef::Shorthand { .. } => None,
     }?;
     aliases.get(&document.to_lowercase()).cloned()
+}
+
+/// The text a pattern matched; every match has one.
+fn whole_match<'t>(captures: &regex::Captures<'t>) -> regex::Match<'t> {
+    captures.get(0).expect("group 0 is the whole match")
 }
 
 /// Drop an article or citation signal before the document name. A following
@@ -913,5 +918,12 @@ mod tests {
             lines: None,
         };
         assert_eq!(parse("Id. at 4:٣-٤.")[0].reference, expected);
+    }
+
+    #[test]
+    fn an_article_is_dropped_only_before_a_capitalized_name() {
+        assert_eq!(super::without_article("The Complaint"), "Complaint");
+        assert_eq!(super::without_article("The complaint"), "The complaint");
+        assert_eq!(super::without_article("A"), "A");
     }
 }

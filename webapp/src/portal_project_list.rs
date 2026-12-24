@@ -128,30 +128,21 @@ pub async fn list_client_projects() -> Result<ClientProjectsView, ServerFnError>
 /// already in the markup (via [`use_server_future`]), readable before hydration.
 #[component]
 pub fn ClientProjects() -> Element {
-    let resource = use_server_future(list_client_projects)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "portal-projects", p { "Failed to load your projects." } }
+    crate::workspace_page(
+        list_client_projects,
+        "portal-projects",
+        "Failed to load your projects.",
+        |view| {
+            rsx! {
+                document::Title { "{view.firm_name} | Portal" }
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                crate::redesign::AppShell { active: "Projects", path: "/portal/projects",
+                    {client_projects_body(&view)}
+                }
             }
-        }
-        None => {
-            return rsx! {
-                main { id: "portal-projects", p { "Loading…" } }
-            }
-        }
-    };
-
-    rsx! {
-        document::Title { "{view.firm_name} | Portal" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Projects", path: "/portal/projects",
-            {client_projects_body(&view)}
-        }
-    }
+        },
+    )
 }
 
 /// The client's own page (the prototype's portal): their matters, each a row to open, with the open and closed

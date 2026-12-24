@@ -486,10 +486,7 @@ mod tests {
         let asset = root.join("server/public/site.css");
         std::fs::write(&source, "a").unwrap();
         std::fs::write(&asset, "a").unwrap();
-        let previous = (
-            std::env::var_os("PATH"),
-            std::env::var_os("CARGO_TARGET_DIR"),
-        );
+        let previous = crate::test_env::RestoreEnv::of(["PATH", "CARGO_TARGET_DIR"]);
         std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.display()));
         std::env::set_var("CARGO_TARGET_DIR", &target);
 
@@ -545,12 +542,7 @@ mod tests {
             .unwrap()
             .success());
         let error = watching.await.unwrap().unwrap_err();
-        for (key, value) in [("PATH", previous.0), ("CARGO_TARGET_DIR", previous.1)] {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
+        drop(previous);
         assert!(error.to_string().starts_with("neon exited:"), "{error}");
     }
 

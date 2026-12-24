@@ -212,10 +212,8 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
         ..ChatView::default()
     };
     if let Some(raw) = selected {
-        let chat = match raw.parse::<uuid::Uuid>() {
-            Ok(id) => chats.iter().find(|chat| chat.id == id),
-            Err(_) => None,
-        };
+        let id = raw.parse::<uuid::Uuid>().ok();
+        let chat = chats.iter().find(|chat| Some(chat.id) == id);
         let turns = match chat {
             Some(chat) => store::assistant_chat::turns(&pg, person, chat.id)
                 .await
@@ -264,30 +262,29 @@ fn label(chat: &store::assistant_chat::AssistantChat) -> ChatLabel {
 /// `/portal/chat` and `/portal/chat/{id}`, inside the app shell so the workspace sidebar stays on screen.
 #[component]
 pub fn AssistantChat() -> Element {
-    let resource = use_server_future(load_assistant_chat)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! { main { id: "assistant-chat", p { "Failed to load your chats." } } }
-        }
-        None => return rsx! { main { id: "assistant-chat", p { "Loading…" } } },
-    };
-    rsx! {
-        document::Title { "Assistant Chat · Navigator" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        document::Stylesheet { href: "/public/css/assistant-chat.css" }
-        crate::redesign::AppShell { active: "Assistant Chat", path: PATH,
-            if view.found {
-                AssistantChatPage { view }
-            } else {
-                div { id: "assistant-chat",
-                    h1 { "Chat not found" }
-                    p { a { href: PATH, "Back to your chats" } }
+    crate::workspace_page(
+        load_assistant_chat,
+        "assistant-chat",
+        "Failed to load your chats.",
+        |view| {
+            rsx! {
+                document::Title { "Assistant Chat · Navigator" }
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                document::Stylesheet { href: "/public/css/assistant-chat.css" }
+                crate::redesign::AppShell { active: "Assistant Chat", path: PATH,
+                    if view.found {
+                        AssistantChatPage { view }
+                    } else {
+                        div { id: "assistant-chat",
+                            h1 { "Chat not found" }
+                            p { a { href: PATH, "Back to your chats" } }
+                        }
+                    }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 #[component]

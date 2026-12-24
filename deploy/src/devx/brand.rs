@@ -36,11 +36,8 @@ pub fn run(cmd: BrandCmd) -> Result<()> {
 /// [`primary_domain`] over an explicit lookup instead of the process
 /// environment — `ops ship` resolves it from the selected deployment's
 /// `config.toml` coordinates.
-pub(super) fn primary_domain_with<F>(get: F) -> Result<String>
-where
-    F: Fn(&str) -> Option<String>,
-{
-    if let Some(bundle) = BrandBundle::from_env_with(&get).map_err(anyhow::Error::new)? {
+pub(super) fn primary_domain_with(get: &dyn Fn(&str) -> Option<String>) -> Result<String> {
+    if let Some(bundle) = BrandBundle::from_env_with(get).map_err(anyhow::Error::new)? {
         return bundle
             .manifest
             .brand
@@ -148,22 +145,22 @@ mod tests {
     fn primary_domain_defaults_to_neon_law() {
         // No custom branding, no override → the built-in Neon Law identity.
         assert_eq!(
-            primary_domain_with(|_| None).unwrap(),
+            primary_domain_with(&|_| None).unwrap(),
             views::brand::DEFAULT_BRANDING.primary_domain
         );
-        assert_eq!(primary_domain_with(|_| None).unwrap(), "neonlaw.com");
+        assert_eq!(primary_domain_with(&|_| None).unwrap(), "neonlaw.com");
     }
 
     #[test]
     fn primary_domain_override_applies_in_default_identity() {
         // NAVIGATOR_PRIMARY_DOMAIN overrides just the domain string without a
         // custom bundle; blank is ignored (falls back to the default).
-        let resolved = primary_domain_with(|key| {
+        let resolved = primary_domain_with(&|key| {
             (key == "NAVIGATOR_PRIMARY_DOMAIN").then(|| "staging.example".to_string())
         })
         .unwrap();
         assert_eq!(resolved, "staging.example");
-        let blank = primary_domain_with(|key| {
+        let blank = primary_domain_with(&|key| {
             (key == "NAVIGATOR_PRIMARY_DOMAIN").then(|| "  ".to_string())
         })
         .unwrap();
@@ -179,7 +176,7 @@ mod tests {
         )
         .unwrap();
         let path = bundle.path().to_string_lossy().into_owned();
-        let resolved = primary_domain_with(|key| {
+        let resolved = primary_domain_with(&|key| {
             (key == views::brand_bundle::CUSTOM_BRANDING_ENV).then(|| path.clone())
         })
         .unwrap();
@@ -191,7 +188,7 @@ mod tests {
         let bundle = tempdir().unwrap();
         fs::write(bundle.path().join(MANIFEST_FILE), "version: 1\n").unwrap();
         let path = bundle.path().to_string_lossy().into_owned();
-        let err = primary_domain_with(|key| {
+        let err = primary_domain_with(&|key| {
             (key == views::brand_bundle::CUSTOM_BRANDING_ENV).then(|| path.clone())
         })
         .unwrap_err();
@@ -223,13 +220,13 @@ mod tests {
 
     #[test]
     fn the_primary_domain_is_the_deployments_own_or_the_default() {
-        let named = primary_domain_with(|key| {
+        let named = primary_domain_with(&|key| {
             (key == "NAVIGATOR_PRIMARY_DOMAIN").then(|| "example.test".to_string())
         });
         assert_eq!(named.unwrap(), "example.test");
         let default = views::brand::DEFAULT_BRANDING.primary_domain;
         for unset in [None, Some("  ".to_string())] {
-            let domain = primary_domain_with(|key| {
+            let domain = primary_domain_with(&|key| {
                 unset.clone().filter(|_| key == "NAVIGATOR_PRIMARY_DOMAIN")
             });
             assert_eq!(domain.unwrap(), default);
@@ -249,7 +246,7 @@ mod tests {
             let get = |key: &str| {
                 (key == "NAVIGATOR_PRIMARY_DOMAIN").then(|| configured.map(str::to_owned))?
             };
-            assert_eq!(primary_domain_with(get).unwrap(), expected);
+            assert_eq!(primary_domain_with(&get).unwrap(), expected);
         }
     }
 

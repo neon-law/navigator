@@ -90,6 +90,15 @@ fn provider_error(message: &str) -> BillingError {
     BillingError::Provider(message.to_owned())
 }
 
+/// The Unix second at which an invoice's due day ends.
+fn due_at_day_end(request: &InvoiceRequest) -> Result<String, BillingError> {
+    let due = request
+        .due_date
+        .ok_or_else(|| provider_error("invoice due date missing"))?;
+    let day_start = due.and_time(chrono::NaiveTime::MIN).and_utc().timestamp();
+    Ok((day_start + 86_399).to_string())
+}
+
 /// A sandbox client may talk to a local Stripe stand-in (an end-to-end test
 /// or `stripe-mock`). Live keys always reach Stripe itself, and the override
 /// names only a loopback host, so a key is never sent elsewhere.
@@ -312,14 +321,7 @@ impl<'a> StripeInvoiceClient<'a> {
         request: &InvoiceRequest,
         customer: &str,
     ) -> Result<InvoiceId, BillingError> {
-        let due = request
-            .due_date
-            .ok_or_else(|| provider_error("invoice due date missing"))?
-            .and_hms_opt(23, 59, 59)
-            .ok_or_else(|| provider_error("invoice due date invalid"))?
-            .and_utc()
-            .timestamp()
-            .to_string();
+        let due = due_at_day_end(request)?;
         self.create_draft_for_customer(batch, request, customer, &due)
             .await
     }
@@ -336,15 +338,7 @@ impl<'a> StripeInvoiceClient<'a> {
             Some(code) => Some(self.promotion_code(code).await?),
             None => None,
         };
-        let due = draft
-            .request
-            .due_date
-            .ok_or_else(|| provider_error("invoice due date missing"))?
-            .and_hms_opt(23, 59, 59)
-            .ok_or_else(|| provider_error("invoice due date invalid"))?
-            .and_utc()
-            .timestamp()
-            .to_string();
+        let due = due_at_day_end(draft.request)?;
         let mut extra = vec![("metadata[navigator_invoice_id]", key.to_string())];
         if let Some(memo) = draft.memo {
             extra.push(("description", memo.to_owned()));
@@ -3303,5 +3297,57 @@ mod one_off_tests {
             .await;
         let error = client(&server).list_customers().await.err().unwrap();
         assert!(error.to_string().contains("Stripe response invalid"));
+    }
+
+    /// Answers every page of Customers with one new row and a promise of more.
+    struct EndlessCustomers(std::sync::atomic::AtomicUsize);
+
+    impl wiremock::Respond for EndlessCustomers {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            let page = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ResponseTemplate::new(200).set_body_json(json!({"has_more": true, "data": [
+                {"id": format!("cus_{page}"), "livemode": false}
+            ]}))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_customer_list_that_never_ends_stops_at_its_page_limit() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::path("/v1/customers"))
+            .respond_with(EndlessCustomers(std::sync::atomic::AtomicUsize::new(0)))
+            .expect(1_000)
+            .mount(&server)
+            .await;
+        let error = client(&server).list_customers().await.err().unwrap();
+        assert!(error.to_string().contains("exceeded its page limit"));
+    }
+
+    #[tokio::test]
+    async fn an_oversized_or_unreachable_document_and_a_bad_path_are_refused() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::path("/invoice/large/pdf"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_bytes(vec![b'%'; 20 * 1024 * 1024 + 1]),
+            )
+            .mount(&server)
+            .await;
+        let stripe = client(&server);
+        for url in [
+            format!("{}/invoice/large/pdf", server.uri()),
+            "http://127.0.0.1:1/pdf".to_owned(),
+        ] {
+            let pdf = FinalizedInvoicePdf {
+                number: "INV-42",
+                url: Url::parse(&url).unwrap(),
+            };
+            let error = stripe.download_invoice_pdf(&pdf).await.unwrap_err();
+            assert!(error.to_string().contains("PDF unavailable"), "{url}");
+        }
+        let error = stripe
+            .call::<serde_json::Value>(Method::GET, "//[", None, &[])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("API path invalid"));
     }
 }

@@ -189,21 +189,12 @@ fn sort_rows(rows: &mut [MatterRow], sort: &str) {
 /// `/app/admin/projects` — the matter directory.
 #[component]
 pub fn AdminMatterDirectory() -> Element {
-    let resource = use_server_future(matter_directory_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "matter-directory", p { "Failed to load the project directory." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "matter-directory", p { "Loading…" } }
-            }
-        }
-    };
-    matter_directory_body(&view)
+    crate::workspace_page(
+        matter_directory_view,
+        "matter-directory",
+        "Failed to load the project directory.",
+        |view| matter_directory_body(&view),
+    )
 }
 
 /// The loaded page. Prop-driven and free of any server future, so it

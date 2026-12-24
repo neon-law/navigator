@@ -6140,6 +6140,7 @@ workflow:
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn record_citation_review_rejects_cross_project_sources_and_stale_posts() {
         store::test_support::with_required_postgres(async {
             let (state, db) = postgres_walk_state().await;
@@ -6208,8 +6209,41 @@ workflow:
                 serde_json::from_str(reviews[0].payload.as_deref().unwrap()).unwrap();
             assert_eq!(event["note"], note);
             assert_eq!(event["decision"], "problem");
-            let html = citation_markup(cite_review_response(&state, notation, session).await).await;
+            let html =
+                citation_markup(cite_review_response(&state, notation, session.clone()).await)
+                    .await;
             assert!(html.contains("Confirm the source.") && html.contains("Problem"));
+
+            let changed = post_citation_mark(
+                &state,
+                notation,
+                Some(session.clone()),
+                pin,
+                "problem",
+                "The page is wrong.",
+            )
+            .await;
+            assert_eq!(changed.status(), StatusCode::SEE_OTHER);
+            let events = store::notation_events::for_notation(&db, notation)
+                .await
+                .unwrap();
+            assert!(events
+                .iter()
+                .any(|event| event.machine_kind == "record_citation_review"
+                    && event.from_state == "Problem"));
+
+            let anonymous = crate::record_citation_review::get(
+                axum::extract::State(state.clone()),
+                axum::extract::Path(notation),
+                axum::extract::Query(crate::record_citation_review::Selection::default()),
+                None,
+            )
+            .await;
+            assert_eq!(anonymous.unwrap_err().status(), StatusCode::NOT_FOUND);
+            let mut unstored = state.clone();
+            unstored.storage = std::sync::Arc::new(store::test_support::MemoryStorage::default());
+            let unread = cite_review_response(&unstored, notation, session).await;
+            assert_eq!(unread.status(), StatusCode::CONFLICT);
         })
         .await;
     }

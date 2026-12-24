@@ -563,11 +563,9 @@ mod tests {
             section_view(Uuid::nil(), PageLens::Clerk, Some("token"), Some(false)),
             ChartSectionView::Unavailable
         );
-        assert!(
-            matches!(
-                crate::sections::LoadContext::empty(PageLens::Lawyer).private_chart,
-                ChartSectionView::Unavailable
-            ),
+        assert_eq!(
+            crate::sections::LoadContext::empty(PageLens::Lawyer).private_chart,
+            ChartSectionView::Unavailable,
             "offline preview never receives write eligibility"
         );
     }

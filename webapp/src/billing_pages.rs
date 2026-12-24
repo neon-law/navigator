@@ -1827,6 +1827,7 @@ mod tests {
             let today = chrono::Utc::now().date_naive();
             for (project, rate, since) in [
                 (None, 30_000, today - chrono::Days::new(60)),
+                (Some(hourly.id), 33_000, today - chrono::Days::new(45)),
                 (Some(hourly.id), 35_000, today - chrono::Days::new(30)),
                 (None, 40_000, today + chrono::Days::new(30)),
             ] {
@@ -1990,43 +1991,50 @@ mod tests {
                 dioxus_ssr::render_element(invoices_body(&drafts)).contains("No drafts waiting")
             );
             let now = chrono::Utc::now();
-            store::billing_batches::insert(
-                &pg,
-                &store::billing_batches::MatterBillingBatch {
-                    id: Uuid::now_v7(),
-                    project_id: hourly.id,
-                    status: "pending".into(),
-                    reference: "Synthetic draft".into(),
-                    contact_name: "Synthetic Client".into(),
-                    contact_email: "client@example.com".into(),
-                    billed_person_id: None,
-                    stripe_account_id: None,
-                    stripe_iolta: false,
-                    trust_state: None,
-                    stripe_invoice_id: None,
-                    due_date: today + chrono::Days::new(14),
-                    first_attempted_at: None,
-                    line_items: serde_json::json!([]),
-                    total_cents: 42_000,
-                    currency: "USD".into(),
-                    entry_ids: vec![Uuid::now_v7()],
-                    cost_ids: Vec::new(),
-                    matter_invoice_id: None,
-                    destination_approval_id: None,
-                    flat_fee_cents: None,
-                    actor_id: lawyer,
-                    inserted_at: now,
-                    updated_at: now,
-                },
-            )
-            .await
-            .unwrap();
+            for (project, trust_state) in [(&hourly, None), (&plan, Some("CA"))] {
+                store::billing_batches::insert(
+                    &pg,
+                    &store::billing_batches::MatterBillingBatch {
+                        id: Uuid::now_v7(),
+                        project_id: project.id,
+                        status: "pending".into(),
+                        reference: "Synthetic draft".into(),
+                        contact_name: "Synthetic Client".into(),
+                        contact_email: "client@example.com".into(),
+                        billed_person_id: None,
+                        stripe_account_id: trust_state.map(|_| "acct_synthetic".into()),
+                        stripe_iolta: trust_state.is_some(),
+                        trust_state: trust_state.map(str::to_owned),
+                        stripe_invoice_id: None,
+                        due_date: today + chrono::Days::new(14),
+                        first_attempted_at: None,
+                        line_items: serde_json::json!([]),
+                        total_cents: 42_000,
+                        currency: "USD".into(),
+                        entry_ids: vec![Uuid::now_v7()],
+                        cost_ids: Vec::new(),
+                        matter_invoice_id: None,
+                        destination_approval_id: None,
+                        flat_fee_cents: None,
+                        actor_id: lawyer,
+                        inserted_at: now,
+                        updated_at: now,
+                    },
+                )
+                .await
+                .unwrap();
+            }
             let waiting = as_lawyer!("", get_billing_invoices());
-            assert_eq!(waiting.drafts.len(), 1);
-            assert_eq!(
-                (waiting.drafts[0].entries, waiting.drafts[0].total_cents),
-                (1, 42_000)
-            );
+            assert_eq!(waiting.drafts.len(), 2);
+            for (matter, account) in [
+                (&hourly, PaidInto::Operating),
+                (&plan, PaidInto::Trust(Some("CA".into()))),
+            ] {
+                let draft = waiting.drafts.iter().find(|d| d.code == matter.code);
+                let draft = draft.unwrap();
+                assert_eq!((draft.entries, draft.total_cents), (1, 42_000));
+                assert_eq!(draft.paid_into, account);
+            }
 
             for which in ["which=cur", "which=prev", "which=all"] {
                 let reports = as_lawyer!(which, get_billing_reports());
@@ -2082,7 +2090,10 @@ mod tests {
                 .history
                 .iter()
                 .any(|l| l.scope == "Hourly matter" && l.current));
-            assert!(me.history.iter().any(|l| l.cents == 40_000 && !l.current));
+            for replaced_or_upcoming in [33_000, 40_000] {
+                let line = me.history.iter().find(|l| l.cents == replaced_or_upcoming);
+                assert!(!line.unwrap().current);
+            }
             let html = dioxus_ssr::render_element(rates_body(&rates));
             assert!(
                 html.contains("upcoming") && html.contains("Hourly matter: $350 / hr"),
@@ -2098,6 +2109,7 @@ mod tests {
                 std::sync::Arc::new(store::test_support::MemoryStorage::default());
             for (project, payee) in [
                 (&hourly, "Example County Clerk"),
+                (&plan, "Example Recorder"),
                 (&elsewhere, "Example Courier"),
             ] {
                 let expense = store::project_costs::HandExpense {
@@ -2119,14 +2131,19 @@ mod tests {
             }
             let expenses = as_lawyer!("", get_billing_expenses());
             assert_eq!(expenses.show, "unbilled");
+            let costs: Vec<_> = expenses
+                .rows
+                .iter()
+                .map(|row| (row.code.as_str(), row.payee.as_str(), row.receipt.is_some()))
+                .collect();
             assert_eq!(
-                expenses.rows.len(),
-                1,
-                "only the lawyer's own matter's cost"
+                costs,
+                [
+                    (hourly.code.as_str(), "Example County Clerk", true),
+                    (plan.code.as_str(), "Example Recorder", true),
+                ],
+                "only the lawyer's own matters' costs, one day's in matter order"
             );
-            assert_eq!(expenses.rows[0].payee, "Example County Clerk");
-            assert_eq!(expenses.rows[0].code, hourly.code);
-            assert!(expenses.rows[0].receipt.is_some());
 
             let clerk = serve(
                 ViewerRole::Client,

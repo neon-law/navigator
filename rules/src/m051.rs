@@ -169,4 +169,10 @@ mod tests {
         assert!(super::fragments_in_line("[a](#missing").is_empty());
         assert_eq!(super::fragments_in_line("[a](#missing)"), ["missing"]);
     }
+
+    #[test]
+    fn an_unclosed_link_names_no_fragment() {
+        assert!(super::fragments_in_line("see [here](#open").is_empty());
+        assert_eq!(super::fragments_in_line("[a](#b (c)) [d](#e").len(), 1);
+    }
 }

@@ -52,12 +52,25 @@ pub fn brand() -> Site {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_tenant_brand_is_portal_only_with_a_root_redirect() {
+    #[tokio::test]
+    async fn the_tenant_brand_is_portal_only_with_a_root_redirect() {
         let site = super::brand();
         assert_eq!(site.key, "tenant");
         assert_eq!(site.service_name, "tenant-server");
         assert!(site.portal_only);
         assert_eq!(site.public_paths, &["/"]);
+        let state = crate::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        assert!((site.public_dioxus)(&state).is_empty());
+        let request = axum::http::Request::builder()
+            .uri("/")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let app = site.public_routes.with_state(state);
+        let home = tower::ServiceExt::oneshot(app, request).await.unwrap();
+        assert_eq!(home.status(), axum::http::StatusCode::SEE_OTHER);
+        assert_eq!(home.headers()["location"], "/auth/login");
     }
 }

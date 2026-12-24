@@ -566,6 +566,14 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_without_a_host_is_never_allowed() {
+        let mut config = parse_section(Some(&yaml_section(""))).expect("valid");
+        config.sites.values_mut().next().expect("a site").portal_url = "not a url".into();
+        let error = config.check_allowed_host(&site(), &BTreeMap::new());
+        assert!(matches!(error, Err(ConfigError::BadPortalUrl(_))));
+    }
+
+    #[test]
     fn an_entry_host_round_trips_through_the_url() {
         let config = parse_section(Some(&yaml_section(""))).expect("valid");
         let entry = config.find_site(&site()).expect("configured");

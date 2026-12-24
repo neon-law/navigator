@@ -1431,4 +1431,78 @@ mod tests {
         })
         .await;
     }
+
+    /// Whichever statement fails, the lawyer is told the Notation did not open.
+    #[tokio::test]
+    async fn every_failed_statement_is_reported_to_the_lawyer() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            seed_template(&db, "onboarding").await;
+            let client = seed_person(&db, "libra@example.com").await;
+            let lawyer = seed_lawyer(&db, "dri@example.com").await;
+            let project_id = seed_project(&db, client, Some(lawyer)).await;
+            let storage = storage().await;
+            let pg = db.postgres().await.unwrap();
+            let silent = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let storage = storage.clone();
+                Box::pin(async move {
+                    call(
+                        &db,
+                        &InMemoryRuntime::new(),
+                        Some(&storage),
+                        Some(&Principal::new("dri@example.com")),
+                        &json!({"template_code": "onboarding__letter", "project_id": project_id}),
+                    )
+                    .await
+                    .is_err()
+                })
+            })
+            .await;
+            assert_eq!(silent, Vec::<String>::new());
+        })
+        .await;
+    }
+
+    /// Two client DRIs who joined at the same instant are told apart by their
+    /// ID, and a Template with no questions is complete as soon as it opens.
+    #[tokio::test]
+    async fn dris_who_joined_together_are_ordered_by_id() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            seed_template(&db, "onboarding").await;
+            let first = seed_person(&db, "first@example.com").await;
+            let second = seed_person(&db, "second@example.com").await;
+            let project_id = seed_project(&db, second, None).await;
+            store::projects::designate_dri(
+                &db,
+                project_id,
+                first,
+                store::projects::DriSide::Client,
+            )
+            .await
+            .unwrap();
+            let pg = db.postgres().await.unwrap();
+            sqlx::query("UPDATE person_project_role SET inserted_at='2026-01-15T00:00:00Z'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let storage = storage().await;
+            let out = call(
+                &db,
+                &InMemoryRuntime::new(),
+                Some(&storage),
+                None,
+                &json!({"template_code": "onboarding__letter", "project_id": project_id}),
+            )
+            .await
+            .unwrap();
+            let id = out["structuredContent"]["notation_id"].as_str().unwrap();
+            let opened = store::notations::find_by_id(&db, id.parse().unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(opened.person_id, first.min(second));
+        })
+        .await;
+    }
 }

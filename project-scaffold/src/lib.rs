@@ -806,5 +806,6 @@ mod tests {
             assert!(onboarding.contains(block), "{block:?} missing");
         }
         assert!(is_unedited_stub(&onboarding));
+        assert!(!is_unedited_stub("A letter with no frontmatter.\n"));
     }
 }

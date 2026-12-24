@@ -36,10 +36,7 @@ pub fn answers_to_yaml(answers: &[FiledAnswer]) -> Result<String> {
         let Some(state) = answer.state_name.as_deref().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let value = serde_yaml::to_value(&answer.value).map_err(|error| {
-            anyhow::anyhow!("answer for `{state}` is not representable: {error}")
-        })?;
-        map.insert(state.to_string(), value);
+        map.insert(state, &answer.value);
     }
     serde_yaml::to_string(&map).context("serialize answers file")
 }

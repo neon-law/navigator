@@ -306,13 +306,10 @@ async fn serve(request: Request<'_>) -> Result<ExitCode> {
             super::MANIFEST
         ),
     }
-    if request.dry_run {
+    let Some(served_on) = request.served_on.filter(|_| !request.dry_run) else {
         println!("dry run: no service was recorded");
         return Ok(ExitCode::SUCCESS);
-    }
-    let served_on = request
-        .served_on
-        .ok_or_else(|| anyhow!("pass --served-on YYYY-MM-DD: the date service was made"))?;
+    };
     if !matrix.conflicts.is_empty() {
         bail!(
             "settle each address conflict in {} before recording service",

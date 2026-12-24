@@ -755,4 +755,40 @@ mod tests {
         })
         .await;
     }
+
+    /// Evidence filed on the Project is linked to the completion. Evidence
+    /// that cannot be read refuses it.
+    #[tokio::test]
+    async fn a_completion_carries_the_evidence_filed_on_its_project() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            let started = task(&m, "Started", "2026-11-01", tasks::TaskState::InProgress).await;
+            let evidence = store::test_support::seed_body_asset(&m.db, b"synthetic evidence").await;
+            sqlx::query("UPDATE asset SET project_id=$2 WHERE id=$1")
+                .bind(evidence)
+                .bind(m.project)
+                .execute(m.pg.pool())
+                .await
+                .unwrap();
+            let mut selection = item(&m, started, "task");
+            selection["evidence_document_id"] = json!(evidence);
+
+            store::test_support::hide_table(&m.pg, "asset").await;
+            let refused = complete_one(&m, selection.clone(), false).await;
+            assert_eq!(refused["reason"], "Evidence read failed.");
+            store::test_support::restore_table(&m.pg, "asset").await;
+
+            let done = complete_one(&m, selection, false).await;
+            assert_eq!(done["outcome"], "completed", "{done}");
+            let linked: String = sqlx::query_scalar(
+                "SELECT to_jsonb(project_task)::text FROM project_task WHERE id=$1",
+            )
+            .bind(started)
+            .fetch_one(m.pg.pool())
+            .await
+            .unwrap();
+            assert!(linked.contains(&evidence.to_string()), "{linked}");
+        })
+        .await;
+    }
 }

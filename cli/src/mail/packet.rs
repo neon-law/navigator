@@ -16,7 +16,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use chrono::NaiveDate;
 
 /// How the vendor mails the packet.
@@ -121,7 +121,7 @@ pub fn check(job: &MailJob) -> Result<()> {
         {
             bail!("{} is not a PDF", pdf.display());
         }
-        let bytes = std::fs::read(pdf).with_context(|| format!("read {}", pdf.display()))?;
+        let bytes = crate::files::read(pdf)?;
         if let Some(reason) = unsigned_reason(pdf, &bytes)? {
             bail!(
                 "{} is not the signed revision: {reason}; mail only the signed copy",

@@ -1867,4 +1867,23 @@ mod tests {
         });
         assert_eq!(super::accepted_text(&docx).unwrap(), "One.\nTwo.");
     }
+
+    /// A revision that never closes its tag is not listed, and a comments
+    /// part that is not text lists no comments.
+    #[test]
+    fn unreadable_revisions_and_comments_are_left_out() {
+        assert!(!super::list_revisions("<w:ins w:id=\"4\"").contains("revision 4"));
+        assert!(super::list_revisions("<w:ins w:id=\"4\">").contains("revision 4"));
+
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        archive
+            .start_file(
+                "word/comments.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        std::io::Write::write_all(&mut archive, &[0xff, 0xfe, 0x00]).unwrap();
+        let docx = archive.finish().unwrap().into_inner();
+        assert!(super::read_comments(&docx, &std::collections::HashMap::new()).is_empty());
+    }
 }

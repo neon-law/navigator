@@ -54,6 +54,33 @@ pub fn slug_of_document_bytes(
     Ok(crate::document_layout::slug_of_bytes(relative))
 }
 
+/// One pointer a checkout has on disk: its path below the root, the slug that
+/// path names, and what it records.
+pub(crate) struct CommittedPointer {
+    pub(crate) relative: PathBuf,
+    pub(crate) slug: PathBuf,
+    pub(crate) pointer: model::document_pointers::DocumentPointer,
+}
+
+/// Read every pointer below `blobs/` whose slug is `wanted`.
+pub(crate) fn committed_pointers(
+    root: &Path,
+    wanted: impl Fn(&Path) -> bool,
+) -> Result<Vec<CommittedPointer>> {
+    let mut found = Vec::new();
+    for relative in crate::document_read::discover_pointers(root)? {
+        if let Some(slug) = slug_for_pointer(&relative).filter(|slug| wanted(slug)) {
+            let pointer = read_pointer(&root.join(&relative))?;
+            found.extend(pointer.map(|pointer| CommittedPointer {
+                relative,
+                slug,
+                pointer,
+            }));
+        }
+    }
+    Ok(found)
+}
+
 type LocatedDocument = (PathBuf, Option<model::document_pointers::Folder>);
 
 /// Resolve an existing Blob by the path where it actually keeps the bytes.
@@ -63,12 +90,7 @@ pub(crate) fn committed_slug_of_document_bytes(
 ) -> Result<Option<LocatedDocument>> {
     let mut found = None;
     let target = crate::document_layout::bytes_path(root, relative);
-    for pointer_path in crate::document_read::discover_pointers(root)? {
-        let Some(pointer) = read_pointer(&root.join(&pointer_path))? else {
-            continue;
-        };
-        let slug =
-            slug_for_pointer(&pointer_path).ok_or_else(|| anyhow!("invalid document pointer"))?;
+    for CommittedPointer { slug, pointer, .. } in committed_pointers(root, |_| true)? {
         let folder = pointer
             .checkout_path
             .is_none()
@@ -274,16 +296,12 @@ pub fn link_envelope_to_pointer(
     if !blobs.is_dir() {
         return Ok(None);
     }
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    for entry in walkdir::WalkDir::new(&blobs).follow_links(false) {
-        let entry = entry.with_context(|| format!("walk {}", blobs.display()))?;
+    let mut candidates = Vec::new();
+    for entry in crate::files::walk(&blobs)? {
         if !entry.file_type().is_file() || !is_pointer_path(entry.path()) {
             continue;
         }
-        let relative = entry
-            .path()
-            .strip_prefix(&blobs)
-            .map_err(|_| anyhow!("{} is outside blobs/", entry.path().display()))?;
+        let relative = crate::files::below(entry.path(), &blobs)?;
         // A folder-scoped pointer has at least `blobs/<folder>/<name>.yaml`.
         if relative.components().count() < 2 {
             continue;
@@ -291,12 +309,11 @@ pub fn link_envelope_to_pointer(
         if top_folder(relative) != Some(template_kind) {
             continue;
         }
-        let Some(pointer) = read_pointer(entry.path())? else {
+        let Some(pointer) =
+            read_pointer(entry.path())?.filter(|pointer| pointer.docusign_envelope_id.is_none())
+        else {
             continue;
         };
-        if pointer.docusign_envelope_id.is_some() {
-            continue;
-        }
         let filename = entry
             .path()
             .file_name()
@@ -311,23 +328,19 @@ pub fn link_envelope_to_pointer(
         {
             continue;
         }
-        candidates.push(entry.into_path());
+        candidates.push((entry.into_path(), pointer));
     }
     // Prefer the signed-copy name, then the lexicographically first — a
     // stable, explainable choice a lawyer can reproduce.
-    candidates.sort_by_key(|path| !path.to_string_lossy().contains("_signed.pdf"));
-    let Some(path) = candidates.into_iter().next() else {
-        return Ok(None);
-    };
-    let Some(pointer) = read_pointer(&path)? else {
+    candidates.sort_by_key(|(path, _)| !path.to_string_lossy().contains("_signed.pdf"));
+    let Some((path, pointer)) = candidates.into_iter().next() else {
         return Ok(None);
     };
     let stamped = model::document_pointers::DocumentPointer {
         docusign_envelope_id: Some(envelope_id),
         ..pointer
     };
-    std::fs::write(&path, stamped.to_yaml()?)
-        .with_context(|| format!("write {}", path.display()))?;
+    crate::files::write(&path, stamped.to_yaml()?)?;
     Ok(Some(path))
 }
 
@@ -410,6 +423,13 @@ pub fn strip_pointer_extension(slug: &str) -> Option<&str> {
         .find_map(|extension| slug.strip_suffix(&format!(".{extension}")))
 }
 
+/// The text of `<root>/navigator.yaml` and what it declares.
+pub(crate) fn load_manifest(root: &Path) -> Result<(String, crate::projects::manifest::Manifest)> {
+    let contents = crate::files::read_to_string(&root.join(crate::projects::manifest::FILE))?;
+    let manifest = crate::projects::manifest::parse(&contents).map_err(|error| anyhow!(error))?;
+    Ok((contents, manifest))
+}
+
 /// Read and validate `<root>/navigator.yaml` — the one manifest every
 /// document command (`project sync`, and the read verbs under `navigator site document`)
 /// resolves its Project and login host from. Returns `(project, host)`.
@@ -419,10 +439,7 @@ pub fn strip_pointer_extension(slug: &str) -> Option<&str> {
 /// flat `project:`/`host:` shape, so a v2 manifest never fails with a
 /// `serde_yaml` type-mismatch instead of this command's own error.
 pub fn read_manifest(root: &Path) -> Result<(String, Option<String>)> {
-    let manifest_path = root.join("navigator.yaml");
-    let contents = std::fs::read_to_string(&manifest_path)
-        .with_context(|| format!("read {}", manifest_path.display()))?;
-    let manifest = crate::projects::manifest::parse(&contents).map_err(|error| anyhow!(error))?;
+    let (_, manifest) = load_manifest(root)?;
     let project = manifest
         .project
         .filter(|project| !project.trim().is_empty())
@@ -933,9 +950,10 @@ fn adopt_live_folders(
     plans: &[ProjectSyncPlan],
     dry_run: bool,
 ) -> Result<BTreeSet<PathBuf>> {
-    let moved: Vec<&ProjectSyncPlan> = plans
+    let moved: Vec<_> = plans
         .iter()
         .filter(|plan| folder_reconcile(plan).is_some())
+        .filter_map(|plan| Some((plan, plan.committed.clone()?)))
         .collect();
     if moved.is_empty() {
         return Ok(BTreeSet::new());
@@ -944,7 +962,7 @@ fn adopt_live_folders(
         return Ok(BTreeSet::new());
     };
     let mut adopted = BTreeSet::new();
-    for plan in moved {
+    for (plan, mut pointer) in moved {
         let relative = plan
             .pointer_target
             .strip_prefix(root)
@@ -953,9 +971,6 @@ fn adopt_live_folders(
         if relative.is_none_or(|relative| edited.contains(&relative)) {
             continue;
         }
-        let Some(mut pointer) = plan.committed.clone() else {
-            continue;
-        };
         pointer.folder =
             model::document_pointers::Folder::parse_optional(plan.live_folder.as_deref())?;
         let note = live_folder_note(plan);
@@ -1095,9 +1110,7 @@ pub fn write_uploaded_pointer(
     let blobs = root.join(POINTER_DIRECTORY);
     ensure_documents_tree_is_safe(&blobs)?;
     let path = pointer_target_for_document(root, &relative)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
+    crate::files::create_parent(&path)?;
     ensure_documents_tree_is_safe(&blobs)?;
     ensure_document_path_is_safe(root, &path, true, true)?;
     let mut pointer = pointer.clone();
@@ -1350,14 +1363,10 @@ fn project_sync_plans_scoped(
                 }
             }
         }
-        if let Some(previous) = &previous_document_target {
+        // Only a committed pointer names a previous placement.
+        if let (Some(previous), Some(prior)) = (&previous_document_target, &committed) {
             ensure_document_path_is_safe(root, previous, false, true)?;
-            let expected = &committed
-                .as_ref()
-                .ok_or_else(|| anyhow!("missing placement source pointer"))?
-                .current_version
-                .sha256;
-            if !matches_digest(previous, expected)? {
+            if !matches_digest(previous, &prior.current_version.sha256)? {
                 return Err(anyhow!(
                     "document placement changed but local bytes were edited: {}",
                     previous.display()
@@ -1479,16 +1488,11 @@ struct AuthorityCopy {
 /// pointers are not Project documents, so the inventory never lists them.
 fn authority_copies(root: &Path, scope: &DocumentScope) -> Result<Vec<AuthorityCopy>> {
     let mut copies = Vec::new();
-    for relative in crate::document_read::discover_pointers(root)? {
-        let Some(slug) = slug_for_pointer(&relative) else {
-            continue;
-        };
-        if !scope.includes(&slug) || authority_capture_folder(&slug).is_none() {
-            continue;
-        }
-        let Some(pointer) = read_pointer(&root.join(&relative))? else {
-            continue;
-        };
+    for CommittedPointer {
+        relative, pointer, ..
+    } in committed_pointers(root, |slug| {
+        scope.includes(slug) && authority_capture_folder(slug).is_some()
+    })? {
         let Some(authority_id) = pointer.authority_id else {
             continue;
         };
@@ -1738,9 +1742,7 @@ fn local_only_documents(
     let mut local = LocalOnly::default();
     for path in binaries {
         ensure_document_path_is_safe(root, &path, false, true)?;
-        let relative = path
-            .strip_prefix(&documents)
-            .map_err(|_| anyhow!("{} is outside documents/", path.display()))?;
+        let relative = crate::files::below(&path, &documents)?;
         // Bytes left under `documents/mail/` are the relocation's report, not
         // new documents: every `mail/…` slug keeps its bytes in the root `mail/`.
         if relative.starts_with(crate::document_layout::MAIL_DIRECTORY) {
@@ -1796,16 +1798,17 @@ fn local_only_documents(
         }
         local.new_files.push(NewFile { path, label });
     }
-    for pointer in crate::document_read::discover_pointers(root)? {
-        let Some(slug) = slug_for_pointer(&pointer) else {
-            continue;
-        };
+    let pointers = crate::document_read::discover_pointers(root)?;
+    for (pointer, slug) in pointers
+        .iter()
+        .filter_map(|pointer| Some((pointer, slug_for_pointer(pointer)?)))
+    {
         if !scope.includes(&slug) || authority_capture_folder(&slug).is_some() {
             continue;
         }
         let slug = slash_path(&slug)?;
         if !live.contains(slug.as_str()) {
-            local.orphan_pointers.push(slash_path(&pointer)?);
+            local.orphan_pointers.push(slash_path(pointer)?);
         }
     }
     Ok(local)
@@ -1881,9 +1884,7 @@ async fn stage_project_sync(
                 staged: staged_path,
             });
         }
-        if let Some(deletion) = previous_placement_deletion(plan)? {
-            staged.push(deletion);
-        }
+        staged.extend(previous_placement_deletion(plan));
     }
     for copy in authorities.iter().filter(|copy| copy.missing) {
         match client.download_authority_archive(copy.authority_id).await {
@@ -1918,20 +1919,15 @@ async fn stage_project_sync(
     Ok((staged, unreadable))
 }
 
-fn previous_placement_deletion(plan: &ProjectSyncPlan) -> Result<Option<StagedPull>> {
-    let Some(previous) = &plan.previous_document_target else {
-        return Ok(None);
-    };
-    let committed = plan
-        .committed
-        .as_ref()
-        .ok_or_else(|| anyhow!("missing placement source"))?;
-    Ok(Some(StagedPull {
+/// Remove the copy a committed pointer still places somewhere else.
+fn previous_placement_deletion(plan: &ProjectSyncPlan) -> Option<StagedPull> {
+    let previous = plan.previous_document_target.as_ref()?;
+    Some(StagedPull {
         target: previous.clone(),
         staged: previous.clone(),
         require_absent: false,
-        delete_sha256: Some(committed.current_version.sha256.clone()),
-    }))
+        delete_sha256: Some(plan.committed.as_ref()?.current_version.sha256.clone()),
+    })
 }
 
 /// Upload one local file as a new revision of its slug (or as a new
@@ -1946,7 +1942,7 @@ async fn upload_local_revision(
     review_head: Option<crate::remote::ReviewHead>,
 ) -> Result<()> {
     ensure_document_path_is_safe(root, path, false, true)?;
-    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let bytes = crate::files::read(path)?;
     let relative = crate::document_layout::relative_of_bytes(root, path)
         .ok_or_else(|| anyhow!("{} is outside documents/ and mail/", path.display()))?;
     let (slug_path, dropped_into) = slug_of_document_bytes(root, relative)?;
@@ -1955,9 +1951,8 @@ async fn upload_local_revision(
     prepare_pointer_parent(root, &pointer_path)?;
     ensure_document_path_is_safe(root, &pointer_path, true, false)?;
     let existing_pointer_raw = has_existing_pointer
-        .then(|| std::fs::read_to_string(&pointer_path))
-        .transpose()
-        .with_context(|| format!("read {}", pointer_path.display()))?;
+        .then(|| crate::files::read_to_string(&pointer_path))
+        .transpose()?;
     let mut pointer = resolve_pointer_for_binary(
         client,
         Some(client.base()),
@@ -2191,9 +2186,7 @@ async fn project_sync(root: &Path, request: SyncRequest, only: Option<&Path>) ->
     if scoped || pull {
         return Ok(());
     }
-    let path = root.join(crate::projects::manifest::FILE);
-    let contents = std::fs::read_to_string(&path)?;
-    let manifest = crate::projects::manifest::parse(&contents).map_err(|error| anyhow!(error))?;
+    let (_, manifest) = load_manifest(&root)?;
     if let Some(code) = manifest.jurisdiction {
         if dry_run {
             println!("would sync governing jurisdiction {code}");
@@ -2278,13 +2271,10 @@ async fn sync_case_timeline(
 /// there, and `pages: []` clears them all. A manifest with no `pages:` key
 /// declares nothing about pages, so the run leaves the stored set alone.
 async fn sync_pages(root: &Path, client: &DocumentClient, dry_run: bool) -> Result<()> {
-    let path = root.join(crate::projects::manifest::FILE);
-    let contents =
-        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    if !declares(&contents, rules::pages::KEY) {
+    let (contents, manifest) = load_manifest(root)?;
+    if top_level(&contents, rules::pages::KEY).is_none() {
         return Ok(());
     }
-    let manifest = crate::projects::manifest::parse(&contents).map_err(|error| anyhow!(error))?;
     let count = manifest.pages.len();
     if dry_run {
         println!("would store {count} matter page(s)");
@@ -2303,8 +2293,7 @@ async fn sync_pages(root: &Path, client: &DocumentClient, dry_run: bool) -> Resu
 /// nothing about the caption, so the run leaves the stored one alone.
 async fn sync_matter(root: &Path, client: &DocumentClient, dry_run: bool) -> Result<()> {
     let path = root.join(crate::projects::manifest::FILE);
-    let contents =
-        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let contents = crate::files::read_to_string(&path)?;
     let matter = match declared_matter(&contents)? {
         MatterBlock::Absent => return Ok(()),
         MatterBlock::Empty => None,
@@ -2329,16 +2318,14 @@ async fn sync_matter(root: &Path, client: &DocumentClient, dry_run: bool) -> Res
     Ok(())
 }
 
-/// Whether a manifest carries a top-level `key` at all.
-fn declares(contents: &str, key: &str) -> bool {
+/// What a manifest records under its top-level `key`, or `None` when it
+/// carries no such key.
+fn top_level(contents: &str, key: &str) -> Option<serde_yaml::Value> {
     serde_yaml::from_str::<serde_yaml::Value>(contents)
-        .ok()
-        .and_then(|document| {
-            document
-                .as_mapping()
-                .map(|mapping| mapping.contains_key(key))
-        })
-        .unwrap_or(false)
+        .ok()?
+        .as_mapping()?
+        .get(key)
+        .cloned()
 }
 
 /// What a manifest says about its `matter:` block.
@@ -2354,12 +2341,9 @@ enum MatterBlock {
 /// The manifest's `matter:` block.
 fn declared_matter(contents: &str) -> Result<MatterBlock> {
     let key = crate::projects::matter::KEY;
-    if !declares(contents, key) {
+    let Some(block) = top_level(contents, key) else {
         return Ok(MatterBlock::Absent);
-    }
-    let document: serde_yaml::Value = serde_yaml::from_str(contents)
-        .with_context(|| format!("parse {}", crate::projects::manifest::FILE))?;
-    let block = document.get(key).cloned().unwrap_or_default();
+    };
     if block.is_null() {
         return Ok(MatterBlock::Empty);
     }
@@ -2382,7 +2366,7 @@ fn declared_matter(contents: &str) -> Result<MatterBlock> {
 pub fn ensure_documents_ignored(root: &Path) -> Result<()> {
     let documents = root.join(DOCUMENT_DIRECTORY);
     check_documents_ignored(root)?;
-    std::fs::create_dir_all(&documents).with_context(|| format!("create {}", documents.display()))
+    crate::files::create_dir_all(&documents)
 }
 
 fn check_documents_ignored(root: &Path) -> Result<()> {
@@ -2402,8 +2386,7 @@ fn check_documents_ignored(root: &Path) -> Result<()> {
 pub(crate) fn ensure_root_gitignore(root: &Path) -> Result<PathBuf> {
     let ignore = root.join(".gitignore");
     if !ignore.exists() {
-        std::fs::write(&ignore, crate::projects::repository::ROOT_GITIGNORE)
-            .with_context(|| format!("write {}", ignore.display()))?;
+        crate::files::write(&ignore, crate::projects::repository::ROOT_GITIGNORE)?;
     }
     Ok(ignore)
 }
@@ -2429,8 +2412,7 @@ pub fn legacy_layout(root: &Path) -> Result<(Vec<LegacyPointer>, Option<PathBuf>
     }
     ensure_documents_tree_is_safe(&documents)?;
     let mut pointers = Vec::new();
-    for entry in walkdir::WalkDir::new(&documents).follow_links(false) {
-        let entry = entry.with_context(|| format!("walk {}", documents.display()))?;
+    for entry in crate::files::walk(&documents)? {
         if !entry.file_type().is_file() || !is_pointer_path(entry.path()) {
             continue;
         }
@@ -2438,9 +2420,7 @@ pub fn legacy_layout(root: &Path) -> Result<(Vec<LegacyPointer>, Option<PathBuf>
             continue;
         }
         let from = entry.into_path();
-        let relative = from
-            .strip_prefix(&documents)
-            .map_err(|_| anyhow!("{} is outside documents/", from.display()))?;
+        let relative = crate::files::below(&from, &documents)?;
         let slug = relative
             .to_str()
             .and_then(strip_pointer_extension)
@@ -2461,8 +2441,7 @@ pub fn migrate_legacy_layout(root: &Path) -> Result<usize> {
     let (pointers, guard) = legacy_layout(root)?;
     for pointer in &pointers {
         if let Ok(existing) = std::fs::read(&pointer.to) {
-            let legacy = std::fs::read(&pointer.from)
-                .with_context(|| format!("read {}", pointer.from.display()))?;
+            let legacy = crate::files::read(&pointer.from)?;
             if existing != legacy {
                 return Err(anyhow!(
                     "{} and {} both name this document with different contents; keep one and delete the other",
@@ -2475,15 +2454,11 @@ pub fn migrate_legacy_layout(root: &Path) -> Result<usize> {
     let blobs = root.join(POINTER_DIRECTORY);
     for pointer in &pointers {
         ensure_document_path_is_safe(root, &pointer.from, false, true)?;
-        if let Some(parent) = pointer.to.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("create {}", parent.display()))?;
-        }
+        crate::files::create_parent(&pointer.to)?;
         ensure_documents_tree_is_safe(&blobs)?;
         ensure_document_path_is_safe(root, &pointer.to, true, false)?;
         if pointer.to.exists() {
-            std::fs::remove_file(&pointer.from)
-                .with_context(|| format!("remove {}", pointer.from.display()))?;
+            crate::files::remove_file(&pointer.from)?;
         } else {
             std::fs::rename(&pointer.from, &pointer.to).with_context(|| {
                 format!(
@@ -2501,7 +2476,7 @@ pub fn migrate_legacy_layout(root: &Path) -> Result<usize> {
     if let Some(guard) = guard {
         ensure_root_gitignore(root)?;
         if root_ignores_documents(root) {
-            std::fs::remove_file(&guard).with_context(|| format!("remove {}", guard.display()))?;
+            crate::files::remove_file(&guard)?;
         } else {
             println!(
                 "kept {}: the root .gitignore does not ignore /{DOCUMENT_DIRECTORY}/ yet; run `navigator project repository sync-skills`",
@@ -2951,14 +2926,7 @@ async fn reconcile_project_with_removals(
     }
     if !staged.is_empty() {
         let mut transaction = begin_pull_transaction(root, staging, staged)?;
-        match publish_pull_transaction(root, &mut transaction) {
-            Ok(_) => {}
-            Err(PublicationFailure::BeforeCommit(error)) => {
-                rollback_pull_transaction(root, &transaction.path, &transaction.state)?;
-                return Err(error);
-            }
-            Err(PublicationFailure::AfterCommit(error)) => return Err(error),
-        }
+        publish_or_roll_back(root, &mut transaction)?;
     }
     if !set_aside.is_empty() {
         println!("replaced {} local cop(ies):", set_aside.len());
@@ -3221,9 +3189,7 @@ fn ensure_pull_target_parent_is_safe(root: &Path, target: &Path) -> Result<()> {
             blobs.display()
         ));
     }
-    let relative = target
-        .strip_prefix(root)
-        .map_err(|_| anyhow!("{} is outside {}", target.display(), root.display()))?;
+    let relative = crate::files::below(target, root)?;
     let mut current = root.to_path_buf();
     for component in relative.components() {
         current.push(component);
@@ -3270,7 +3236,7 @@ fn remove_pull_target(path: &Path) -> Result<()> {
             std::fs::remove_dir(path).with_context(|| format!("remove {}", path.display()))?;
         }
         Ok(_) => {
-            std::fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
+            crate::files::remove_file(path)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).with_context(|| format!("inspect {}", path.display())),
@@ -3289,11 +3255,7 @@ fn rollback_pull_transaction(
         remove_pull_target(&target)?;
         if entry.existed {
             let backup = transaction.join(&entry.backup);
-            let Some(parent) = target.parent() else {
-                return Err(anyhow!("{} has no parent directory", target.display()));
-            };
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("create {}", parent.display()))?;
+            crate::files::create_parent(&target)?;
             std::fs::copy(&backup, &target)
                 .with_context(|| format!("restore {}", target.display()))?;
         }
@@ -3319,16 +3281,14 @@ fn recover_interrupted_pull(root: &Path) -> Result<()> {
         Ok(bytes) => serde_json::from_slice::<PullTransactionState>(&bytes)
             .with_context(|| format!("read {}", state_path.display()))?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::remove_dir_all(&transaction)
-                .with_context(|| format!("remove {}", transaction.display()))?;
+            crate::files::remove_dir_all(&transaction)?;
             return Ok(());
         }
         Err(error) => return Err(error).with_context(|| format!("read {}", state_path.display())),
     };
     match state.phase {
         PullTransactionPhase::Staging | PullTransactionPhase::Committed => {
-            std::fs::remove_dir_all(&transaction)
-                .with_context(|| format!("remove {}", transaction.display()))?;
+            crate::files::remove_dir_all(&transaction)?;
         }
         PullTransactionPhase::Prepared | PullTransactionPhase::Publishing => {
             rollback_pull_transaction(root, &transaction, &state)?;
@@ -3373,17 +3333,11 @@ fn recover_interrupted_pull_scoped(root: &Path, scope: &DocumentScope) -> Result
 }
 
 fn cleanup_filed_sidecars(root: &Path, scope: &DocumentScope) -> Result<()> {
-    for relative in crate::document_read::discover_pointers(root)? {
-        let Some(slug) = slug_for_pointer(&relative) else {
-            continue;
-        };
-        if !scope.includes(&slug) || authority_capture_folder(&slug).is_none() {
-            continue;
-        }
-        let pointer_path = root.join(&relative);
-        let Some(pointer) = read_pointer(&pointer_path)? else {
-            continue;
-        };
+    for CommittedPointer {
+        relative, pointer, ..
+    } in committed_pointers(root, |slug| {
+        scope.includes(slug) && authority_capture_folder(slug).is_some()
+    })? {
         if pointer.authority_id.is_none() {
             continue;
         }
@@ -3395,8 +3349,7 @@ fn cleanup_filed_sidecars(root: &Path, scope: &DocumentScope) -> Result<()> {
         match std::fs::symlink_metadata(&sidecar) {
             Ok(_) => {
                 ensure_document_path_is_safe(root, &sidecar, false, true)?;
-                std::fs::remove_file(&sidecar)
-                    .with_context(|| format!("remove filed sidecar {}", sidecar.display()))?;
+                crate::files::remove_file(&sidecar)?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -3425,16 +3378,16 @@ fn ensure_pull_batch_targets_are_distinct(root: &Path, staged: &[StagedPull]) ->
             .strip_prefix(root)
             .context("pull destination outside checkout")?;
         let components = relative.components().collect::<Vec<_>>();
-        if components.is_empty()
-            || components
+        let Some((file_name, folders)) = components.split_last().filter(|_| {
+            components
                 .iter()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+        }) else {
             return Err(anyhow!("pull destination is not a safe relative path"));
-        }
+        };
         let mut parent = probe.path().to_path_buf();
         let mut spelling = PathBuf::new();
-        for component in &components[..components.len() - 1] {
+        for component in folders {
             parent.push(component.as_os_str());
             spelling.push(component.as_os_str());
             match std::fs::create_dir(&parent) {
@@ -3455,12 +3408,7 @@ fn ensure_pull_batch_targets_are_distinct(root: &Path, staged: &[StagedPull]) ->
                 directories.insert(native, spelling.clone());
             }
         }
-        let file = parent.join(
-            components
-                .last()
-                .ok_or_else(|| anyhow!("missing pull filename"))?
-                .as_os_str(),
-        );
+        let file = parent.join(file_name.as_os_str());
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -3480,11 +3428,7 @@ fn begin_pull_transaction(
     // Refuse every same-batch alias before keeping staging or creating recovery state.
     ensure_pull_batch_targets_are_distinct(root, &staged)?;
     let transaction = pull_transaction_path(root);
-    let parent = transaction
-        .parent()
-        .ok_or_else(|| anyhow!("pull transaction has no parent directory"))?;
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("create pull transaction parent {}", parent.display()))?;
+    crate::files::create_parent(&transaction)?;
     let staging_path = staging.keep();
     if let Err(error) = std::fs::rename(&staging_path, &transaction) {
         let _ = std::fs::remove_dir_all(&staging_path);
@@ -3510,21 +3454,9 @@ fn begin_pull_transaction(
     let mut prepared = state;
     for (index, item) in staged.iter().enumerate() {
         ensure_pull_target_is_safe(root, &item.target)?;
-        let target = item
-            .target
-            .strip_prefix(root)
-            .map_err(|_| anyhow!("{} is outside {}", item.target.display(), root.display()))?
-            .to_path_buf();
-        let existed = match std::fs::symlink_metadata(&item.target) {
-            Ok(metadata) if metadata.file_type().is_file() => true,
-            Ok(_) => {
-                return Err(anyhow!("{} is not a regular file", item.target.display()));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => {
-                return Err(error).with_context(|| format!("inspect {}", item.target.display()));
-            }
-        };
+        let target = crate::files::below(&item.target, root)?.to_path_buf();
+        // The check above leaves only a regular file or an absent one.
+        let existed = item.target.try_exists().context("inspect pull target")?;
         let backup = PathBuf::from(format!("backups/{index}"));
         if existed {
             std::fs::copy(&item.target, transaction.join(&backup))
@@ -3561,72 +3493,70 @@ fn begin_pull_transaction(
     })
 }
 
+/// Publish the transaction. One that fails before its commit is undone; one
+/// that fails after it keeps what it published and reports the leftover.
+fn publish_or_roll_back(root: &Path, transaction: &mut PullTransaction) -> Result<()> {
+    match publish_pull_transaction(root, transaction) {
+        Ok(_) => Ok(()),
+        Err(PublicationFailure::BeforeCommit(error)) => {
+            rollback_pull_transaction(root, &transaction.path, &transaction.state)?;
+            Err(error)
+        }
+        Err(PublicationFailure::AfterCommit(error)) => Err(error),
+    }
+}
+
 fn publish_pull_transaction(
     root: &Path,
     transaction: &mut PullTransaction,
 ) -> std::result::Result<usize, PublicationFailure> {
-    transaction.state.phase = PullTransactionPhase::Publishing;
-    write_pull_transaction_state(&transaction.path, &transaction.state)
-        .map_err(PublicationFailure::BeforeCommit)?;
-
-    for (index, item) in transaction.staged.iter().enumerate() {
-        ensure_pull_target_is_safe(root, &item.target).map_err(PublicationFailure::BeforeCommit)?;
-        if let Some(expected) = &item.delete_sha256 {
-            if !matches_digest(&item.target, expected).map_err(PublicationFailure::BeforeCommit)? {
-                transaction.state.targets.truncate(index);
-                write_pull_transaction_state(&transaction.path, &transaction.state)
-                    .map_err(PublicationFailure::BeforeCommit)?;
-                return Err(PublicationFailure::BeforeCommit(anyhow!(
-                    "placement source changed during pull"
-                )));
-            }
-            std::fs::remove_file(&item.target)
-                .map_err(anyhow::Error::from)
-                .map_err(PublicationFailure::BeforeCommit)?;
-            continue;
-        }
-        let Some(parent) = item.target.parent() else {
-            return Err(PublicationFailure::BeforeCommit(anyhow!(
-                "{} has no parent directory",
-                item.target.display()
-            )));
-        };
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create {}", parent.display()))
-            .map_err(PublicationFailure::BeforeCommit)?;
-        if item.require_absent {
-            // Keep a destination created by another writer after planning.
-            let mut file = match std::fs::File::create_new(&item.target) {
-                Ok(file) => file,
-                Err(error) => {
-                    transaction.state.targets.truncate(index);
-                    write_pull_transaction_state(&transaction.path, &transaction.state)
-                        .map_err(PublicationFailure::BeforeCommit)?;
-                    return Err(PublicationFailure::BeforeCommit(error.into()));
-                }
-            };
-            let mut source = std::fs::File::open(&item.staged)
-                .map_err(|e| PublicationFailure::BeforeCommit(e.into()))?;
-            std::io::copy(&mut source, &mut file)
-                .map_err(|e| PublicationFailure::BeforeCommit(e.into()))?;
-            continue;
-        }
-        std::fs::copy(&item.staged, &item.target)
-            .with_context(|| format!("publish {}", item.target.display()))
-            .map_err(PublicationFailure::BeforeCommit)?;
-    }
-
-    transaction.state.phase = PullTransactionPhase::Committed;
-    write_pull_transaction_state(&transaction.path, &transaction.state)
-        .map_err(PublicationFailure::BeforeCommit)?;
-    let pulled = transaction.staged.len();
+    publish_staged_targets(root, transaction).map_err(PublicationFailure::BeforeCommit)?;
     if let Err(error) = std::fs::remove_dir_all(&transaction.path) {
         return Err(PublicationFailure::AfterCommit(anyhow!(
             "remove completed pull transaction {}: {error}",
             transaction.path.display()
         )));
     }
-    Ok(pulled)
+    Ok(transaction.staged.len())
+}
+
+/// Write every staged target and record the commit.
+fn publish_staged_targets(root: &Path, transaction: &mut PullTransaction) -> Result<()> {
+    transaction.state.phase = PullTransactionPhase::Publishing;
+    write_pull_transaction_state(&transaction.path, &transaction.state)?;
+
+    for (index, item) in transaction.staged.iter().enumerate() {
+        ensure_pull_target_is_safe(root, &item.target)?;
+        if let Some(expected) = &item.delete_sha256 {
+            if !matches_digest(&item.target, expected)? {
+                transaction.state.targets.truncate(index);
+                write_pull_transaction_state(&transaction.path, &transaction.state)?;
+                return Err(anyhow!("placement source changed during pull"));
+            }
+            std::fs::remove_file(&item.target)?;
+            continue;
+        }
+        crate::files::create_parent(&item.target)?;
+        if item.require_absent {
+            // Keep a destination created by another writer after planning.
+            let mut file = match std::fs::File::create_new(&item.target) {
+                Ok(file) => file,
+                Err(error) => {
+                    transaction.state.targets.truncate(index);
+                    write_pull_transaction_state(&transaction.path, &transaction.state)?;
+                    return Err(error.into());
+                }
+            };
+            let mut source = std::fs::File::open(&item.staged)?;
+            std::io::copy(&mut source, &mut file)?;
+            continue;
+        }
+        std::fs::copy(&item.staged, &item.target)
+            .with_context(|| format!("publish {}", item.target.display()))?;
+    }
+
+    transaction.state.phase = PullTransactionPhase::Committed;
+    write_pull_transaction_state(&transaction.path, &transaction.state)
 }
 
 fn metadata_is_symlink(metadata: &std::fs::Metadata) -> bool {
@@ -3650,17 +3580,15 @@ pub fn ensure_documents_tree_is_safe(documents: &Path) -> Result<()> {
             return Err(error).with_context(|| format!("inspect {}", documents.display()));
         }
     }
-    for entry in walkdir::WalkDir::new(documents).follow_links(false) {
-        let entry = entry.with_context(|| format!("walk {}", documents.display()))?;
-        let metadata = std::fs::symlink_metadata(entry.path())
-            .with_context(|| format!("inspect {}", entry.path().display()))?;
-        if metadata_is_symlink(&metadata) {
+    for entry in crate::files::walk(documents)? {
+        let kind = entry.file_type();
+        if kind.is_symlink() {
             return Err(anyhow!(
                 "refusing to use symlink in documents tree: {}",
                 entry.path().display()
             ));
         }
-        if !metadata.is_file() && !metadata.is_dir() {
+        if !kind.is_file() && !kind.is_dir() {
             return Err(anyhow!(
                 "refusing unsupported documents tree entry {}",
                 entry.path().display()
@@ -3676,9 +3604,7 @@ pub fn ensure_document_path_is_safe(
     leaf_may_be_missing: bool,
     leaf_must_be_file: bool,
 ) -> Result<()> {
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| anyhow!("{} is outside {}", path.display(), root.display()))?;
+    let relative = crate::files::below(path, root)?;
     let components = relative.components().collect::<Vec<_>>();
     let mut current = root.to_path_buf();
     for (index, component) in components.iter().enumerate() {
@@ -3718,9 +3644,7 @@ pub fn ensure_document_path_is_safe(
 fn prepare_pointer_parent(root: &Path, pointer_path: &Path) -> Result<()> {
     let blobs = root.join(POINTER_DIRECTORY);
     ensure_documents_tree_is_safe(&blobs)?;
-    if let Some(parent) = pointer_path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
+    crate::files::create_parent(pointer_path)?;
     ensure_documents_tree_is_safe(&blobs)
 }
 
@@ -3795,7 +3719,7 @@ fn ensure_source_is_unchanged(path: &Path, expected: &[u8]) -> Result<()> {
             path.display()
         ));
     }
-    let actual = std::fs::read(path).with_context(|| format!("read source {}", path.display()))?;
+    let actual = crate::files::read(path)?;
     if actual != expected {
         return Err(anyhow!("source changed during upload: {}", path.display()));
     }
@@ -3813,7 +3737,7 @@ fn restore_pointer_after_source_change(
             previous.ok_or_else(|| anyhow!("previous pointer bytes are missing"))?,
         )
     } else {
-        std::fs::remove_file(path).with_context(|| format!("remove {}", path.display()))
+        crate::files::remove_file(path)
     }
 }
 
@@ -3826,16 +3750,7 @@ pub(crate) fn discover(documents: &Path) -> Result<Vec<PathBuf>> {
         return Ok(Vec::new());
     }
     let mut binaries = Vec::new();
-    for entry in walkdir::WalkDir::new(documents).follow_links(false) {
-        let entry = entry.with_context(|| format!("walk {}", documents.display()))?;
-        let metadata = std::fs::symlink_metadata(entry.path())
-            .with_context(|| format!("inspect {}", entry.path().display()))?;
-        if metadata_is_symlink(&metadata) {
-            return Err(anyhow!(
-                "refusing to use symlink in documents tree: {}",
-                entry.path().display()
-            ));
-        }
+    for entry in crate::files::walk(documents)? {
         // An editor's lock or temporary file (Word's `~$` owner file), the
         // `.DS_Store` a Finder window leaves, and anything below a hidden
         // folder such as `.replaced/` are never documents: they are not
@@ -3963,11 +3878,9 @@ fn display_relative(root: &Path, path: &Path) -> String {
 }
 
 pub fn write_pointer_atomically(path: &Path, yaml: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
+    crate::files::create_parent(path)?;
     let temp = PathBuf::from(format!("{}.tmp-{}", path.display(), uuid::Uuid::now_v7()));
-    std::fs::write(&temp, yaml).with_context(|| format!("write {}", temp.display()))?;
+    crate::files::write(&temp, yaml)?;
     std::fs::rename(&temp, path).with_context(|| format!("publish {}", path.display()))
 }
 
@@ -4834,12 +4747,10 @@ mod tests {
 
     #[test]
     fn only_a_manifest_with_a_pages_key_syncs_pages() {
-        assert!(!super::declares(
-            "version: 26.10.6\nproject:\n  name: acme\n",
-            rules::pages::KEY
-        ));
-        assert!(super::declares("pages: []\n", rules::pages::KEY));
-        assert!(!super::declares("not: [valid", rules::pages::KEY));
+        let pages = |contents| super::top_level(contents, rules::pages::KEY);
+        assert_eq!(pages("version: 26.10.6\nproject:\n  name: acme\n"), None);
+        assert!(pages("pages: []\n").is_some());
+        assert_eq!(pages("not: [valid"), None);
     }
 
     #[test]
@@ -6564,6 +6475,37 @@ mod authority_capture_tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("archived no asset"), "{error}");
+    }
+
+    /// A refused archive names the capture, and an archive of no bytes makes
+    /// no pointer.
+    #[tokio::test]
+    async fn a_capture_that_cannot_be_archived_writes_no_pointer() {
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([])).await;
+        let fixture = tempfile::tempdir().unwrap();
+        let capture = capture(fixture.path(), "case_law");
+        let host = server.uri();
+        let error = sync_authority_capture(Some(&host), &capture, b"x", None, "cases")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("archive {} as an Authority", capture.display())
+        );
+        Mock::given(method("POST"))
+            .and(path("/app/api/authorities"))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(authority(Some(Uuid::from_u128(9)))),
+            )
+            .mount(&server)
+            .await;
+        let error = sync_authority_capture(Some(&host), &capture, b"", None, "cases")
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().starts_with("invalid authority pointer"),
+            "{error}"
+        );
     }
 }
 

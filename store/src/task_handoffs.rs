@@ -398,7 +398,9 @@ mod tests {
             row.issue = Some("ENG-12".into());
             row.retry_on_release = Some("26.11.17".into());
 
-            create(&store, &pg, seed.project_id, seed.actor, &task(), &row)
+            let mut due = task();
+            due.due_on = chrono::NaiveDate::from_ymd_opt(2030, 1, 2);
+            create(&store, &pg, seed.project_id, seed.actor, &due, &row)
                 .await
                 .unwrap();
 
@@ -412,6 +414,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].due_on.as_deref(), Some("2030-01-02"));
             assert_eq!(pending[0].title, "Retry synthetic Calendar provisioning");
             assert_eq!(pending[0].state, "pending");
             assert_eq!(pending[0].responsible_role, "lawyer");

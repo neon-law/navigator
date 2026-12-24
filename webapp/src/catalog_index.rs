@@ -166,19 +166,16 @@ pub async fn catalog_index_view() -> Result<CatalogIndexView, ServerFnError> {
 /// The page's route entry, mounted once per category.
 #[component]
 pub fn CatalogIndexEntry() -> Element {
-    let resource = use_server_future(catalog_index_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        CatalogIndexPage {
-            chrome: view.chrome,
-            content: view.content,
-            search: view.search,
-            testimonials: view.testimonials,
+    crate::loaded_page(catalog_index_view, |view| {
+        rsx! {
+            CatalogIndexPage {
+                chrome: view.chrome,
+                content: view.content,
+                search: view.search,
+                testimonials: view.testimonials,
+            }
         }
-    }
+    })
 }
 
 /// The pure index page. Prop-driven, so it server-renders and unit-tests
@@ -855,5 +852,34 @@ mod tests {
         materials.push(material("Untagged", "/templates/untagged"));
         assert!(group_by_category(&materials) == groups);
         assert_eq!(distinct_kinds(&materials), kinds);
+    }
+
+    #[test]
+    fn a_material_without_a_kind_is_listed_but_offers_no_facet() {
+        let material = |title: &str, kind: &str| CatalogMaterial {
+            title: title.into(),
+            category_slug: "correspondence".into(),
+            kind: kind.into(),
+            kind_label: kind.to_uppercase(),
+            ..Default::default()
+        };
+        let materials = vec![
+            material("Synthetic letter", "letter"),
+            material("Synthetic note", ""),
+        ];
+        assert_eq!(
+            distinct_kinds(&materials),
+            [("letter".to_owned(), "LETTER".to_owned(), 1)]
+        );
+        let mut dom = VirtualDom::new_with_props(
+            TemplateGallery,
+            TemplateGalleryProps {
+                materials,
+                search: CatalogSearch::default(),
+            },
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Synthetic letter") && html.contains("Synthetic note"));
     }
 }

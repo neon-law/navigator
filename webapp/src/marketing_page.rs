@@ -541,20 +541,17 @@ pub(crate) async fn search_query() -> String {
 /// A marketing page's route entry.
 #[component]
 pub fn MarketingPageEntry() -> Element {
-    let resource = use_server_future(marketing_page_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        MarketingPage {
-            chrome: view.chrome,
-            content: view.content,
-            lead_capture: view.lead_capture,
-            query: view.query,
-            path: view.path,
+    crate::loaded_page(marketing_page_view, |view| {
+        rsx! {
+            MarketingPage {
+                chrome: view.chrome,
+                content: view.content,
+                lead_capture: view.lead_capture,
+                query: view.query,
+                path: view.path,
+            }
         }
-    }
+    })
 }
 
 /// The chrome both page components wrap their bands in.
@@ -1592,8 +1589,7 @@ mod tests {
                      navigator-26.8.20-{slug}."
                 )
                 .replace(char::is_whitespace, "");
-                out.find(&href)
-                    .unwrap_or_else(|| panic!("the {slug} box links its archive: {out}"))
+                crate::test_text::position(&out, &href)
             })
             .collect();
         assert!(
@@ -2527,10 +2523,10 @@ mod tests {
         );
         // A steps band with no graph — sample_page's "How it works" — stays
         // at the ordinary column width.
+        let plain = page_html();
         assert!(
-            !page_html().contains("fm-band--steps--wide"),
-            "no graph, no widening: {}",
-            page_html()
+            !plain.contains("fm-band--steps--wide"),
+            "no graph, no widening: {plain}"
         );
     }
 

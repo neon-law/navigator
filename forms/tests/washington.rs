@@ -146,3 +146,25 @@ fn gr34_preserves_confirmed_zero_and_never_invents_balances() {
         .unwrap()
         .contains(&"custom_usd__item_5_asset_total"));
 }
+
+#[test]
+fn cif_asks_for_what_each_yes_answer_needs() {
+    let missing = review_questions(
+        CONFIDENTIAL_INFORMATION,
+        &answers(&[
+            ("custom_yes_no__item_2_order_yes", "yes"),
+            ("custom_yes_no__item_3_privacy_yes", "yes"),
+        ]),
+    )
+    .unwrap();
+    for needed in [
+        "person__item_2_protected_person.name",
+        "custom_text__item_3_privacy_reason",
+        "address__item_4_residence.formatted",
+        "address__item_5_residence.formatted",
+        "custom_yes_no__item_4_petitioner",
+    ] {
+        assert!(missing.contains(&needed), "{needed}: {missing:?}");
+    }
+    assert!(!missing.contains(&"custom_yes_no__item_2_order_yes"));
+}
