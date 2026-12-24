@@ -1,0 +1,155 @@
+head_title: "{site_name} | E-1 treaty trader visas for $7,450"
+meta_description: >-
+  E-1 treaty trader applications for business owners and key employees who trade between the
+  United States and a treaty country. One flat attorney fee of $7,450. Government fees are
+  separate. Attorney advertisement.
+title: E-1 treaty trader visas
+skin: practice
+tagline: One flat fee of $7,450
+hero_lines:
+  - text: You already trade with the U.S.
+    accent_words: 0
+  - text: Come and run the business here.
+    accent_words: 0
+hero_lead: >-
+  The E-1 is for people whose business trades between the United States and their treaty country.
+  We prepare the application for one flat attorney fee of $7,450. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one business and one trader or key employee. We confirm the scope and fee
+      in writing before work begins.
+    pricing_style: true
+    items:
+      - title: E-1 application
+        chips:
+          - "$7,450"
+        cadence: flat attorney fee
+        features:
+          - Review of nationality, ownership, and trade
+          - A document plan for contracts, invoices, and shipping or service records
+          - The application for the consulate or USCIS, with a legal letter
+          - Interview preparation if you apply at a consulate
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                Visa and USCIS filing fees are separate and depend on how you apply.
+                We list the current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: Premium processing
+        body:
+          - - text: >-
+                If you file with USCIS in the United States, you can pay an added
+                government fee for action within 15 business days. That action can
+                be an approval, a denial, or a request for more evidence. It does
+                not apply at a consulate.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+      - title: Business and family filings
+        body:
+          - - text: >-
+                Company formation, contracts, tax advice, and family applications
+                are quoted separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: >-
+      Your dates depend on your evidence and on the agencies. We set a document schedule with
+      you at the start.
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us who owns the business, what it trades, and with which
+                countries. We check for a qualifying treaty and tell you whether the
+                E-1 or another visa fits.
+      - title: Document the trade
+        body:
+          - - text: >-
+                We help you collect records that show a steady flow of trade. More
+                than half of the business's international trade must be between the
+                United States and the treaty country.
+      - title: Prepare the application
+        body:
+          - - text: >-
+                We draft the forms and a letter that explains the ownership, the
+                trade, and your role, then review them with you.
+      - title: Apply at a consulate or with USCIS
+        body:
+          - - text: >-
+                If you are abroad, you apply for a visa at a U.S. consulate. If you
+                are in the United States in lawful status, you may be able to ask
+                USCIS to change your status. We cannot promise approval or a
+                government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common E-1 questions
+    description: ""
+    items:
+      - title: Who qualifies?
+        body:
+          - - text: >-
+                You must be a national of a treaty country and carry on substantial
+                trade, mainly between that country and the United States. Treaty
+                nationals must own at least half of the business.
+          - - text: USCIS E-1 guidance
+              href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/e-1-treaty-traders
+      - title: What counts as trade?
+        body:
+          - - text: >-
+                Goods count, and so can services such as banking, insurance,
+                transportation, tourism, and technology. The trade must already
+                exist. There is no set minimum value, but many transactions over
+                time help.
+      - title: How is the E-2 different?
+        body:
+          - - text: >-
+                The E-1 rests on trade. The E-2 rests on an investment in a U.S.
+                business. Some owners could use either, and we can compare them with
+                you.
+      - title: Can an employee apply?
+        body:
+          - - text: >-
+                Yes, if the employee shares the owner's treaty nationality and is an
+                executive, a supervisor, or has skills essential to the business.
+      - title: How long can I stay?
+        body:
+          - - text: >-
+                Up to two years at a time. There is no set limit on extensions while
+                you still qualify. You must plan to leave when your E-1 status ends.
+      - title: Can my family come with me?
+        body:
+          - - text: >-
+                Your spouse and unmarried children under 21 can apply, whatever
+                their nationality. A spouse in E-1 status may work.
+  - kind: cta
+    heading: Start with the business
+    body: >-
+      Tell us what you trade, who owns the business, and where you are now. A conversation
+      does not create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

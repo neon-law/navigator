@@ -1699,6 +1699,14 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
+    for (path, stem) in views::brand::ABHAYA_PETITION_PAGES {
+        routers.push(dioxus_app::marketing_page_router(
+            path,
+            locales::petition(BrandKey::Abhaya.resolve_branding(branding), stem),
+            state.sessions.clone(),
+            portal::secure_cookies(state),
+        ));
+    }
     // Only Neon publishes these practice gateways.
     routers.push(dioxus_app::marketing_page_router(
         "/delete-your-data",

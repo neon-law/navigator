@@ -1,0 +1,156 @@
+head_title: "{site_name} | O-1 visa petitions from $6,950"
+meta_description: >-
+  O-1 petitions for people with extraordinary ability in science, business, education, athletics,
+  the arts, film, and television. Flat attorney fees start at $6,950. Government fees are
+  separate. Attorney advertisement.
+title: O-1 visa petitions
+skin: practice
+tagline: Flat fees from $6,950
+hero_lines:
+  - text: Your work stands out.
+    accent_words: 0
+  - text: Build the case that shows it.
+    accent_words: 0
+hero_lead: >-
+  The O-1 is for people at the top of their field. We help you choose the evidence, organize it,
+  and prepare the petition. Flat attorney fees start at $6,950. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: Where the price starts
+    description: >-
+      The fee depends on your field and how much evidence your case needs. We quote one flat
+      amount in writing before work begins.
+    pricing_style: true
+    items:
+      - title: O-1 petition
+        chips:
+          - "From $6,950"
+        cadence: flat attorney fee, quoted for your case
+        features:
+          - Review of your record against the O-1 rules
+          - A plan for the evidence and support letters
+          - Form I-129, the legal argument, and the evidence index
+          - The request for a peer group's advisory opinion
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                Government filing fees are separate and can change. We list the
+                current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: Premium processing
+        body:
+          - - text: >-
+                For an added government fee, USCIS agrees to act within 15 business
+                days. That action can be an approval, a denial, or a request for
+                more evidence.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+      - title: Family and support staff
+        body:
+          - - text: >-
+                O-3 applications for your spouse and children, and O-2 petitions for
+                essential support staff, are quoted separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: >-
+      Your dates depend on your evidence and on the agencies. We set a document schedule with
+      you at the start.
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us about your work, your record, and your plans in the United
+                States. We tell you whether the O-1 looks like a fit and what is
+                missing.
+      - title: Confirm who will file
+        body:
+          - - text: >-
+                A U.S. employer or a U.S. agent files the petition. An agent can
+                suit people who work on several projects or for several clients.
+      - title: Gather the evidence
+        body:
+          - - text: >-
+                We give you a document list and help plan letters from people who
+                know your work. Most petitions also need a written opinion from a
+                peer group or expert.
+      - title: Prepare and file the petition
+        body:
+          - - text: >-
+                We draft the petition and review it with you. USCIS accepts it up to
+                one year before the work starts and suggests filing at least 45 days
+                ahead.
+      - title: Follow the decision
+        body:
+          - - text: >-
+                We send you each USCIS notice and explain what comes next. If you
+                are abroad, you generally apply for the visa at a U.S. consulate
+                after approval. We cannot promise approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common O-1 questions
+    description: ""
+    items:
+      - title: What is the difference between O-1A and O-1B?
+        body:
+          - - text: >-
+                O-1A covers science, education, business, and athletics. O-1B covers
+                the arts, film, and television. Each has its own standard.
+      - title: What evidence do I need?
+        body:
+          - - text: >-
+                A major international award can qualify. Without one, you generally
+                need at least three kinds of evidence, such as awards, press,
+                judging, original contributions, leading roles, or high pay.
+          - - text: USCIS O-1 guidance
+              href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/o-1-visa-individuals-with-extraordinary-ability-or-achievement
+      - title: Can I file for myself?
+        body:
+          - - text: >-
+                No. A U.S. employer or agent must file. If you are starting a
+                company, ask us how that affects who can file.
+      - title: How long can I stay?
+        body:
+          - - text: >-
+                Up to three years at first. Extensions come in periods of up to one
+                year, based on the work that remains.
+      - title: Can my family work?
+        body:
+          - - text: >-
+                Your spouse and unmarried children under 21 can apply for O-3
+                status. They may study in the United States but may not work.
+      - title: Is there a lottery?
+        body:
+          - - text: >-
+                No. The O-1 has no yearly cap, so you can file when your evidence
+                and your U.S. work are ready.
+  - kind: cta
+    heading: Start with your record
+    body: >-
+      Tell us what you do, what you are known for, and any date that matters. A conversation
+      does not create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

@@ -1,0 +1,160 @@
+head_title: "{site_name} | H-1B visa petitions for $3,450"
+meta_description: >-
+  H-1B petitions for U.S. employers and the people they hire. One flat attorney fee
+  of $3,450 covers the labor condition application and the petition. Government fees
+  are separate. Attorney advertisement.
+title: H-1B visa petitions
+skin: practice
+tagline: One flat fee of $3,450
+hero_lines:
+  - text: Hire the person you chose
+    accent_words: 0
+  - text: with an H-1B petition.
+    accent_words: 0
+hero_lead: >-
+  You found the right person for a specialized job. We prepare the H-1B filing for one flat
+  attorney fee of $3,450 and tell you what we need from the employer and the employee.
+  Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the petition
+    description: >-
+      The fee covers one employer's petition for one employee. We confirm the scope and
+      fee in writing before work begins.
+    pricing_style: true
+    items:
+      - title: H-1B petition
+        chips:
+          - "$3,450"
+        cadence: flat attorney fee
+        features:
+          - Review of the job, the wage level, and the employee's qualifications
+          - The labor condition application filed with the Department of Labor
+          - Form I-129, the employer's support letter, and the evidence
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                USCIS filing fees depend on the employer's size, its nonprofit status, and the
+                kind of petition. We list the current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: Premium processing
+        body:
+          - - text: >-
+                For an added government fee, USCIS agrees to act within 15 business days.
+                That action can be an approval, a denial, or a request for more evidence.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and agree on
+                the scope and any added fee in writing before we prepare the response.
+      - title: The $100,000 payment
+        body:
+          - - text: >-
+                A 2025 proclamation called for this payment on some new petitions, mainly for
+                workers outside the United States without a valid H-1B visa. In June 2026 a
+                federal court set aside the agency guidance behind it. The government says it
+                will collect the payment if that order is lifted. We check before you file.
+          - - text: USCIS H-1B guidance
+              href: https://www.uscis.gov/working-in-the-united-states/h-1b-specialty-occupations
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: >-
+      Your dates depend on the kind of petition and on the agencies. We set a document
+      schedule with you at the start.
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us about the job, the employee's degree and current status, and the start
+                date you want. We tell you which kind of petition fits.
+      - title: Register, if the cap applies
+        body:
+          - - text: >-
+                Most new H-1B jobs count against a yearly cap. The employer registers online,
+                usually in March, and can petition only if USCIS selects the registration.
+                Universities and some research organizations are exempt.
+          - - text: USCIS cap season dates
+              href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/h-1b-specialty-occupations/h-1b-cap-season
+      - title: Certify the wage and working conditions
+        body:
+          - - text: >-
+                We prepare the labor condition application. The employer posts notice and keeps
+                a public access file. The Department of Labor generally takes seven working days.
+      - title: Prepare and file the petition
+        body:
+          - - text: >-
+                We gather the evidence, draft the support letter, and review the forms with
+                you. The employer signs before we file with USCIS.
+      - title: Follow the decision
+        body:
+          - - text: >-
+                We send you the receipt and each USCIS notice, and explain what comes next. USCIS
+                decides the petition. We cannot promise approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common H-1B questions
+    description: ""
+    items:
+      - title: Who qualifies?
+        body:
+          - - text: >-
+                The job must normally require at least a bachelor's degree in a field directly
+                related to the work. The employee needs that degree or its equivalent, and the
+                employer must pay the required wage.
+      - title: Who pays the legal fee?
+        body:
+          - - text: >-
+                Plan for the employer to pay it. Federal wage rules treat legal fees for the labor
+                condition application and petition as the employer's business expense.
+          - - text: Read the Department of Labor rule
+              href: https://www.ecfr.gov/current/title-20/chapter-V/part-655/subpart-H/section-655.731
+      - title: Can I change H-1B employers?
+        body:
+          - - text: >-
+                Yes, if the new employer files its own petition. If you already hold H-1B status,
+                you can often start once that petition is properly filed. Speak with a lawyer
+                before you leave your current job.
+      - title: How long does H-1B status last?
+        body:
+          - - text: >-
+                Up to three years at a time and usually six years in total. Some people can
+                stay longer while a green card case is under way.
+      - title: Can my family come with me?
+        body:
+          - - text: >-
+                Your spouse and unmarried children under 21 may apply for H-4 status. Some H-4
+                spouses can apply for work permission. Family applications are quoted separately.
+      - title: What if we are not selected?
+        body:
+          - - text: >-
+                We can look at other options with you, such as a cap-exempt employer, O-1, L-1,
+                TN, or E-3, depending on your work and citizenship.
+        href: /#work
+        href_label: See other work visas
+  - kind: cta
+    heading: Start with the job and the person
+    body: >-
+      Tell us the role, where the employee is now, and any date that matters.
+      A conversation does not create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

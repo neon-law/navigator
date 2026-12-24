@@ -117,8 +117,11 @@ service directory](https://manifestlaw.com/), with visa descriptions checked aga
 [temporary worker](https://travel.state.gov/content/travel/en/us-visas/employment/temporary-worker-visas.html) and
 [employment
 immigration](https://travel.state.gov/content/travel/en/us-visas/immigrate/employment-based-immigrant-visas.html)
-guides. Gold Card work begins with review of current availability and rules. Former-officer reviews and pro bono
-programs require confirmation of Abhaya's own offering before they can be advertised.
+guides. The H-1B, O-1, TN, E-1, and EB-1 pages each publish one attorney fee, and the homepage's petition price cards
+repeat it: change both together. The O-1 price is a starting price. The H-1B page's legal statements follow
+[`skills/us/h1b.md`](../skills/us/h1b.md). Gold Card work begins with review of current availability and rules.
+Former-officer reviews and pro bono programs require confirmation of Abhaya's own offering before they can be
+advertised.
 
 Neon's `team.yaml` lists Nick Shook and Waleed Amer, each linked to a short individual profile with a LinkedIn link. The
 `profiles` map keys each biography by its public route. Profiles do not repeat the directory heading or copy a full

@@ -1,0 +1,159 @@
+head_title: "{site_name} | EB-1 green card petitions for $8,950"
+meta_description: >-
+  EB-1 petitions for people with extraordinary ability, outstanding professors and researchers,
+  and multinational managers and executives. One flat attorney fee of $8,950. Government fees are
+  separate. Attorney advertisement.
+title: EB-1 green card petitions
+skin: practice
+tagline: One flat fee of $8,950
+hero_lines:
+  - text: You have built a record.
+    accent_words: 0
+  - text: Use it to make a home here.
+    accent_words: 0
+hero_lead: >-
+  The EB-1 is a path to a green card for people at the top of their field, leading researchers,
+  and company executives. We prepare the petition for one flat attorney fee of $8,950. Government
+  fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one Form I-140 petition in one EB-1 category. We confirm the scope and
+      fee in writing before work begins.
+    pricing_style: true
+    items:
+      - title: EB-1 petition
+        chips:
+          - "$8,950"
+        cadence: flat attorney fee
+        features:
+          - Review of your record and the EB-1 category that fits
+          - A plan for the evidence and support letters
+          - Form I-140, the legal argument, and the evidence index
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                Government filing fees are separate and can change. We list the
+                current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: The green card application
+        body:
+          - - text: >-
+                The petition is the first step. The application for the green card
+                itself, in the United States or through a consulate, is quoted
+                separately for you and each family member.
+      - title: Premium processing
+        body:
+          - - text: >-
+                For an added government fee, USCIS agrees to act within 15 business
+                days on extraordinary ability and researcher petitions, and within
+                45 business days on multinational manager petitions. That action can
+                be a request for more evidence.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: >-
+      Your dates depend on your evidence and on the agencies. We set a document schedule with
+      you at the start.
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us about your work, your record, and any employer that would
+                sponsor you. We tell you which category fits and whether another
+                path may be stronger.
+      - title: Gather the evidence
+        body:
+          - - text: >-
+                We give you a document list and help plan support letters. For a
+                company transfer, we collect records on both businesses and your
+                role in each.
+      - title: Prepare and file the petition
+        body:
+          - - text: >-
+                We draft the petition and the legal argument and review them with
+                you before filing Form I-140 with USCIS.
+      - title: Apply for the green card
+        body:
+          - - text: >-
+                A visa number must be available before you can finish. In some cases
+                you can file this step together with the petition. We explain the
+                timing for your country of birth.
+      - title: Follow the decision
+        body:
+          - - text: >-
+                We send you each USCIS notice and explain what comes next. We cannot
+                promise approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common EB-1 questions
+    description: ""
+    items:
+      - title: Which EB-1 category fits me?
+        body:
+          - - text: >-
+                EB-1A is for extraordinary ability. EB-1B is for outstanding
+                professors and researchers. EB-1C is for managers and executives
+                moving within a multinational company.
+          - - text: USCIS EB-1 guidance
+              href: https://www.uscis.gov/working-in-the-united-states/permanent-workers/employment-based-immigration-first-preference-eb-1
+      - title: Can I file for myself?
+        body:
+          - - text: >-
+                Yes, for EB-1A. You do not need a job offer, but you must plan to
+                keep working in your field. EB-1B and EB-1C need a U.S. employer to
+                file.
+      - title: What evidence does EB-1A need?
+        body:
+          - - text: >-
+                A major international award, or at least three of ten kinds of
+                evidence, such as awards, press, judging, original contributions, or
+                high pay. USCIS then weighs the whole record.
+      - title: Do I need labor certification?
+        body:
+          - - text: >-
+                No. None of the EB-1 categories requires a test of the U.S. labor
+                market.
+      - title: I have an O-1. Will I qualify?
+        body:
+          - - text: >-
+                The two overlap, but approval of one does not decide the other. We
+                review your record against the EB-1 rules.
+      - title: Can my family come with me?
+        body:
+          - - text: >-
+                Your spouse and unmarried children under 21 can apply for green
+                cards based on your petition.
+  - kind: cta
+    heading: Start with your record
+    body: >-
+      Tell us what you do, what you are known for, and where you are now. A conversation does
+      not create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

@@ -59,7 +59,7 @@ bands:
       - id: h1b
         after: [start]
         title: H-1B employer sponsorship
-        price: "$3,000"
+        price: "$3,450"
         cadence: flat attorney fee
         body:
           - - text: >-
@@ -68,6 +68,8 @@ bands:
                 petition, confirm whether USCIS requires registration and selection.
           - - text: USCIS H-1B guidance
               href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/h-1b-specialty-occupations
+          - - text: See what our H-1B fee covers
+              href: /h-1b-visa
         details:
           - Covers most H-1B matters, including preparation of the labor condition application and petition.
       # Green Chavez lists $3,800 per combined filing below, and $1,500 for a joint I-751.
@@ -133,6 +135,55 @@ bands:
               href: https://www.uscis.gov/n-400
         details:
           - Covers a standard N-400 application, supporting evidence, and interview preparation.
+  - kind: cards
+    anchor: visa-prices
+    overline: Work visas and EB-1
+    heading: One flat fee for each petition
+    description: >-
+      Each page explains what the fee covers, what it leaves out, and what happens after you
+      hire us. Government fees are separate.
+    pricing_style: true
+    items:
+      - title: H-1B specialty occupations
+        chips:
+          - "$3,450"
+        cadence: flat attorney fee
+        body:
+          - - text: For U.S. employers hiring for a job that needs a specific degree.
+        href: /h-1b-visa
+        href_label: See what the fee covers
+      - title: O-1 extraordinary ability
+        chips:
+          - "From $6,950"
+        cadence: flat attorney fee
+        body:
+          - - text: For people at the top of their field.
+        href: /o-1-visa
+        href_label: See what the fee covers
+      - title: TN professionals
+        chips:
+          - "$2,450"
+        cadence: flat attorney fee
+        body:
+          - - text: For Canadian and Mexican citizens with a U.S. job offer.
+        href: /tn-visa
+        href_label: See what the fee covers
+      - title: E-1 treaty traders
+        chips:
+          - "$7,450"
+        cadence: flat attorney fee
+        body:
+          - - text: For businesses trading between the U.S. and a treaty country.
+        href: /e-1-visa
+        href_label: See what the fee covers
+      - title: EB-1 green card petition
+        chips:
+          - "$8,950"
+        cadence: flat attorney fee
+        body:
+          - - text: For top talent, researchers, and multinational executives.
+        href: /eb-1-green-card
+        href_label: See what the fee covers
   - kind: cards
     anchor: ppp
     overline: ""
@@ -328,7 +379,7 @@ bands:
     overline: Filings
     heading: Common filings we handle
     description: >-
-      See the eligibility guide above for standard flat fees. We quote other
+      See the fee guide and petition prices above for standard flat fees. We quote other
       filings after review and confirm every fee in writing before work begins.
     search_label: Search filings
     search_placeholder: O-1, H-1B, green card, work permit

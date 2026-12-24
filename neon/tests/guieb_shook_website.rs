@@ -312,8 +312,40 @@ async fn retired_services_redirects_to_the_brand_homepage() {
         !html.contains(r#"id="how""#),
         "the next-step band is retired"
     );
-    for marker in ["$3,040", "$1,200", "$3,000", "Government filing fees"] {
+    for marker in ["$3,040", "$1,200", "$3,450", "Government filing fees"] {
         assert!(html.contains(marker), "Abhaya services missing {marker}");
+    }
+
+    let sitemap = neon::sitemap_for(&[], views::brand::BrandKey::Abhaya);
+    let home = html.to_string();
+    for (path, price, title) in [
+        ("/h-1b-visa", "$3,450", "H-1B visa petitions"),
+        ("/o-1-visa", "From $6,950", "O-1 visa petitions"),
+        ("/tn-visa", "$2,450", "TN visas"),
+        ("/e-1-visa", "$7,450", "E-1 treaty trader visas"),
+        ("/eb-1-green-card", "$8,950", "EB-1 green card petitions"),
+    ] {
+        let response = get("www.abhayaimmigration.com", path).await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        let bytes = axum::body::to_bytes(response.into_body(), 600_000)
+            .await
+            .unwrap();
+        let page = std::str::from_utf8(&bytes).unwrap();
+        for marker in [price, "Government fees", "cannot promise approval"] {
+            assert!(page.contains(marker), "{path} missing {marker}");
+        }
+        assert!(
+            page.contains(&format!("<title>Abhaya Immigration | {title} ")),
+            "{path} keeps its written title"
+        );
+        assert!(home.contains(price), "the homepage repeats {price}");
+        assert!(home.contains(&format!(r#"href="{path}""#)), "{path} link");
+        assert!(sitemap.contains(path), "{path} in the sitemap");
+        assert_eq!(
+            get("www.neonlaw.com", path).await.unwrap().status(),
+            404,
+            "{path} belongs to Abhaya"
+        );
     }
 }
 

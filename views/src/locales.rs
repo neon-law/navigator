@@ -725,6 +725,11 @@ pub fn locale_page_kind(stem: &str) -> Option<LocalePageKind> {
         | "gateway-estate-planning"
         | "home-marketing"
         | "probate"
+        | "h1b"
+        | "o1"
+        | "tn"
+        | "e1"
+        | "eb1"
         | "private-estate-plan"
         | "apple-estate-plan"
         | "mobile-app" => Some(LocalePageKind::Marketing),

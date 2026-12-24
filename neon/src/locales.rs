@@ -91,6 +91,11 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Vesta, "probate") => Some(include_str!("../locales/en/vesta/probate.yaml")),
         (BrandKey::Vesta, "services") => Some(VESTA_SERVICES_YAML),
         (BrandKey::Abhaya, "home") => Some(ABHAYA_HOME_YAML),
+        (BrandKey::Abhaya, "h1b") => Some(include_str!("../locales/en/abhaya/h1b.yaml")),
+        (BrandKey::Abhaya, "o1") => Some(include_str!("../locales/en/abhaya/o1.yaml")),
+        (BrandKey::Abhaya, "tn") => Some(include_str!("../locales/en/abhaya/tn.yaml")),
+        (BrandKey::Abhaya, "e1") => Some(include_str!("../locales/en/abhaya/e1.yaml")),
+        (BrandKey::Abhaya, "eb1") => Some(include_str!("../locales/en/abhaya/eb1.yaml")),
         (BrandKey::Abhaya, "services") => Some(ABHAYA_SERVICES_YAML),
         (BrandKey::Abhaya, views::locales::services::SERVICES_CATALOG_STEM) => {
             Some(ABHAYA_SERVICES_CATALOG_YAML)
@@ -1286,6 +1291,11 @@ pub(crate) fn probate(branding: &views::brand::Branding) -> PageContent {
     marketing_page(load_page(branding, "probate"), None, branding)
 }
 
+/// One Abhaya petition service and its flat fee.
+pub(crate) fn petition(branding: &views::brand::Branding, stem: &str) -> PageContent {
+    marketing_page(load_page(branding, stem), None, branding)
+}
+
 /// Resolve the private invitation's audience and price after parsing the catalog.
 pub(crate) fn private_estate_plan() -> PageContent {
     let branding = &views::brand::VESTA_BRANDING;
@@ -2438,6 +2448,11 @@ mod tests {
             text.push(practice.body.clone());
         }
         text.push(dyd_page_text(&legal_services(branding)));
+        if key == BrandKey::Abhaya {
+            for (_, stem) in views::brand::ABHAYA_PETITION_PAGES {
+                text.push(dyd_page_text(&super::petition(branding, stem)));
+            }
+        }
         text.push(branding.mission_description.to_string());
         text.push(branding.service_description.to_string());
         text.join(" ")

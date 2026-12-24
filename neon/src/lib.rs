@@ -54,6 +54,12 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/services",
     "/pricing",
     views::brand::VESTA_PROBATE_PATH,
+    // Abhaya's petition pages, `views::brand::ABHAYA_PETITION_PAGES`.
+    "/h-1b-visa",
+    "/o-1-visa",
+    "/tn-visa",
+    "/e-1-visa",
+    "/eb-1-green-card",
     "/ppp",
     "/start/{service_id}",
     "/disputes",
@@ -150,13 +156,20 @@ pub fn sitemap_for(
     match key {
         // These brands publish their offer on the homepage and keep office
         // details and testimonials on their own pages.
-        BrandKey::DeleteYourData
-        | BrandKey::Daybridge
-        | BrandKey::Abhaya
-        | BrandKey::Cinch
-        | BrandKey::Signals => ["/", "/contact", "/testimonials"]
-            .iter()
-            .map(|path| (*path).to_string())
+        BrandKey::DeleteYourData | BrandKey::Daybridge | BrandKey::Cinch | BrandKey::Signals => {
+            ["/", "/contact", "/testimonials"]
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect()
+        }
+        BrandKey::Abhaya => ["/", "/contact", "/testimonials"]
+            .into_iter()
+            .chain(
+                views::brand::ABHAYA_PETITION_PAGES
+                    .iter()
+                    .map(|(path, _)| *path),
+            )
+            .map(str::to_string)
             .collect(),
         BrandKey::Vesta => [
             "/",
