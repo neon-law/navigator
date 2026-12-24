@@ -29522,7 +29522,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-tokio 1.54.2
+tokio 1.55.0
 tokio-stream 0.1.19
 tokio-util 0.7.20
 
