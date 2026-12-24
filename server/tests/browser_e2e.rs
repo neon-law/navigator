@@ -65,6 +65,9 @@ mod court_date_review;
 #[path = "common/private_chart.rs"]
 mod private_chart;
 
+#[path = "common/chatgpt_connection.rs"]
+mod chatgpt_connection;
+
 #[path = "common/scriptless.rs"]
 mod scriptless;
 #[path = "common/scriptless_review.rs"]
@@ -8268,11 +8271,11 @@ async fn nevada_formation_start_offers_personal_and_client_projects() {
         .await
         .unwrap();
     assert_eq!(browser.current_url().await.unwrap().path(), path);
-    assert!(!project
+    let eligible = project
         .find_all(Locator::Css("option[value]:not([value=''])"))
         .await
-        .unwrap()
-        .is_empty());
+        .unwrap();
+    let project_id = eligible[0].attr("value").await.unwrap().unwrap();
     let personal = browser
         .find(Locator::Css("form button.nav-btn--primary"))
         .await
@@ -8284,6 +8287,7 @@ async fn nevada_formation_start_offers_personal_and_client_projects() {
         .to_lowercase()
         .contains("personal"));
     assert_form_csrf(&browser, "form").await;
+    chatgpt_connection::verify(&browser, &base_url(), &project_id).await;
     browser.close().await.unwrap();
 }
 

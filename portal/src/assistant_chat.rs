@@ -523,6 +523,7 @@ mod tests {
                 email: admin.unwrap().email,
                 person_id: Some(person),
                 formation_project: None,
+                chatgpt_connection: None,
                 firm_id: None,
                 assistant_chat: None,
             };

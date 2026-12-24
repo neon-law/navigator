@@ -374,8 +374,12 @@ async fn assert_chatgpt_consent_surface(app: &axum::Router, consent: axum::respo
         .any(|directive| directive == "form-action 'self'"));
     let html = consent.into_body().collect().await.unwrap().to_bytes();
     let html = std::str::from_utf8(&html).unwrap();
+    assert!(html.contains(r#"<h1 id="consent-title">Sign in</h1>"#));
     assert!(html.contains("Allow access"));
-    assert!(html.contains("Personal Project"));
+    assert!(html.contains(">Cancel</button>"));
+    assert!(!html.contains("Project access"));
+    assert!(!html.contains("<select"));
+    assert!(!html.contains("Nevada LLC"));
     assert!(html.contains("/public/css/mcp-consent.css"));
     let stylesheet = app
         .clone()
@@ -393,7 +397,6 @@ async fn connect_chatgpt(
     app: &axum::Router,
     session: &portal::SessionData,
     cookie: &str,
-    project: Option<uuid::Uuid>,
 ) -> String {
     let get = |path: &str| Request::builder().uri(path).body(Body::empty()).unwrap();
     let path = mcp_endpoint_for_role(session.role);
@@ -476,14 +479,7 @@ async fn connect_chatgpt(
 
     let response = app
         .clone()
-        .oneshot(post(
-            path,
-            format!(
-                "csrf={}&project={}",
-                session.csrf_token,
-                project.map(|id| id.to_string()).unwrap_or_default()
-            ),
-        ))
+        .oneshot(post(path, format!("csrf={}", session.csrf_token)))
         .await
         .unwrap();
     let redirect = oauth_browser_destination(response).await;
@@ -632,7 +628,7 @@ async fn formation_journey() {
         session.email = Some(email.into());
         session.person_id = Some(person.id);
         let cookie = state.sessions.encode(&session);
-        tokens.push(connect_chatgpt(&app, &session, &cookie, None).await);
+        tokens.push(connect_chatgpt(&app, &session, &cookie).await);
         cookies.push(cookie);
         people.push(person.id);
     }
@@ -665,7 +661,7 @@ async fn formation_journey() {
         (scoped_cookie.as_str(), StatusCode::FORBIDDEN),
     ];
     personal_questionnaire(&app, &tokens, &cookies, &refused).await;
-    client_project_questionnaire(&app, &state, people[0], &tokens[1]).await;
+    client_project_questionnaire(&app, &state, people[0], &tokens[1], &cookies[1]).await;
     store::mcp_authorization_codes::set_access(people[0], false)
         .await
         .unwrap();
@@ -910,6 +906,7 @@ async fn client_project_questionnaire(
     state: &AppState,
     founder: uuid::Uuid,
     other_token: &str,
+    other_cookie: &str,
 ) {
     use store::participation::{AddParticipantCommand, DriActor, DriRequest};
     use store::projects::DriSide;
@@ -957,19 +954,40 @@ async fn client_project_questionnaire(
     session.email = Some(lawyer.email.clone());
     session.person_id = Some(lawyer.id);
     let cookie = state.sessions.encode(&session);
-    let token = connect_chatgpt(app, &session, &cookie, Some(project.id)).await;
-    let unscoped_token = connect_chatgpt(app, &session, &cookie, None).await;
-    verify_template_handoff(
+    let token = connect_chatgpt(app, &session, &cookie).await;
+    let selected = json!({"project_id":project.id});
+    let notations = store::notations::list_by_project(db, project.id)
+        .await
+        .unwrap()
+        .len();
+    let before_approval = formation_call(app, &token, "start_formation", selected.clone()).await;
+    let approval = approval_path(&before_approval);
+    assert_eq!(
+        store::notations::list_by_project(db, project.id)
+            .await
+            .unwrap()
+            .len(),
+        notations
+    );
+    assert_eq!(
+        client_formation_call(app, other_token, "start_formation", selected.clone()).await
+            ["isError"],
+        true
+    );
+    assert_cross_firm_formation_denied(app, db, &token).await;
+    approve_project(app, &approval, &session, &cookie, other_cookie).await;
+    verify_template_handoff(app, project.id, &token, other_token, &cookie).await;
+
+    let another_connection = connect_chatgpt(app, &session, &cookie).await;
+    let pending = formation_call(
         app,
-        project.id,
-        &token,
-        &unscoped_token,
-        other_token,
-        &cookie,
+        &another_connection,
+        "start_formation",
+        selected.clone(),
     )
     .await;
-    let selected = json!({"project_id":project.id});
-    let draft = formation_call(app, &token, "start_formation", selected).await;
+    assert_ne!(approval_path(&pending), approval);
+    let draft = formation_call(app, &token, "start_formation", selected.clone()).await;
     let notation = draft["structuredContent"]["notation_id"]
         .as_str()
         .expect("client Project draft");
@@ -983,13 +1001,96 @@ async fn client_project_questionnaire(
         saved["structuredContent"]["question_code"], "entity__company",
         "{saved}"
     );
+
+    let pg = db.postgres().await.unwrap();
+    sqlx::query("UPDATE project SET status = 'closed' WHERE id = $1")
+        .bind(project.id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        formation_call(app, &token, "start_formation", selected).await["isError"],
+        true
+    );
+}
+
+async fn assert_cross_firm_formation_denied(
+    app: &axum::Router,
+    db: &store::application_store::ApplicationStore,
+    token: &str,
+) {
+    let (firm, _) = store::test_support::seed_firm_with_new_brand(db, "example-neighbor").await;
+    let project =
+        store::test_support::seed_project_on_firm(db, Some(firm), "Example second Firm").await;
+    let result = formation_call(
+        app,
+        token,
+        "start_formation",
+        json!({"project_id":project.id}),
+    )
+    .await;
+    assert_eq!(result["isError"], true);
+}
+
+fn approval_path(result: &Value) -> String {
+    let approval = &result["structuredContent"];
+    assert_eq!(approval["status"], "project_approval_required");
+    let url = url::Url::parse(approval["url"].as_str().unwrap()).unwrap();
+    assert!(url.path().starts_with("/auth/mcp/project/"));
+    url.path().to_owned()
+}
+
+async fn approve_project(
+    app: &axum::Router,
+    path: &str,
+    session: &portal::SessionData,
+    cookie: &str,
+    outsider: &str,
+) {
+    let request = |method, cookie, csrf: &str| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .method(method)
+                .header("cookie", format!("navigator_session={cookie}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("csrf={csrf}")))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        request("GET", outsider, "").await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request("POST", outsider, &session.csrf_token)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let page = request("GET", cookie, "").await.unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let html = page.into_body().collect().await.unwrap().to_bytes();
+    let html = std::str::from_utf8(&html).unwrap();
+    assert!(html.contains("Allow Project"));
+    assert!(html.contains("Example Company"));
+    assert_eq!(
+        request("POST", cookie, "forged").await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let approved = request("POST", cookie, &session.csrf_token).await.unwrap();
+    assert_eq!(approved.status(), StatusCode::OK);
+    let html = approved.into_body().collect().await.unwrap().to_bytes();
+    assert!(std::str::from_utf8(&html)
+        .unwrap()
+        .contains("Project approved."));
 }
 
 async fn verify_template_handoff(
     app: &axum::Router,
     project_id: uuid::Uuid,
     lawyer_token: &str,
-    unscoped_token: &str,
     outsider_token: &str,
     cookie: &str,
 ) {
@@ -997,15 +1098,11 @@ async fn verify_template_handoff(
         "project_id": project_id,
         "target": {"template_code":"mutual_nda"}
     });
-    for (path, token) in [
-        ("/app/mcp", unscoped_token),
-        ("/portal/mcp", outsider_token),
-    ] {
-        assert_eq!(
-            call_tool_at(app, path, token, "notation_handoff", args.clone()).await["isError"],
-            true
-        );
-    }
+    assert_eq!(
+        client_formation_call(app, outsider_token, "notation_handoff", args.clone()).await
+            ["isError"],
+        true
+    );
     let handoff = formation_call(app, lawyer_token, "notation_handoff", args).await;
     let url = handoff["structuredContent"]["url"]
         .as_str()

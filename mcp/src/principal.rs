@@ -20,12 +20,20 @@
 pub struct Principal {
     pub email: String,
     pub person_id: Option<uuid::Uuid>,
-    /// Client Project the lawyer explicitly authorized at browser consent.
+    /// Client Project approved by a connection bearing an existing scoped token.
     pub formation_project: Option<uuid::Uuid>,
+    pub chatgpt_connection: Option<ChatGptConnection>,
     /// Firm bound into a remote connector's signed access token.
     pub firm_id: Option<uuid::Uuid>,
     /// The in-process, read-only Assistant Chat admission scope.
     pub assistant_chat: Option<AssistantChatScope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatGptConnection {
+    pub id: uuid::Uuid,
+    pub origin: String,
+    pub expires_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +47,7 @@ impl Principal {
         Self {
             email: email.into(),
             formation_project: None,
+            chatgpt_connection: None,
             firm_id: None,
             person_id: None,
             assistant_chat: None,

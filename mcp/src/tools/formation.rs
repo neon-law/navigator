@@ -1,6 +1,6 @@
 //! The authenticated founder's self-service Nevada LLC draft.
 use super::ToolError;
-use crate::McpState;
+use crate::{McpState, Principal};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use store::personal_projects::{self, FORMATION};
@@ -13,7 +13,7 @@ pub const ANSWER: &str = "answer_formation";
 
 #[must_use]
 pub fn descriptors() -> [Value; 3] {
-    let project = json!({"type":"string","format":"uuid","description":"Client Project selected in chat and authorized during sign-in. Omit for personal drafts."});
+    let project = json!({"type":"string","format":"uuid","description":"Client Project selected when starting the workflow. If approval is required, open the Navigator link and retry after approval. Omit for personal drafts."});
     let id = json!({"type":"string","format":"uuid"});
     [
         descriptor(
@@ -110,7 +110,7 @@ fn formation_arguments(name: &str, arguments: &Value) -> Result<FormationArgumen
 pub async fn call(
     state: &McpState,
     owner: Uuid,
-    permitted_project: Option<Uuid>,
+    principal: Option<&Principal>,
     name: &str,
     arguments: &Value,
 ) -> Result<Value, ToolError> {
@@ -129,10 +129,10 @@ pub async fn call(
         answer,
     } = formation_arguments(name, arguments)?;
     let draft = if let Some(id) = requested {
-        if permitted_project != Some(id) {
-            return Err(ToolError::Forbidden(
-                "Reconnect Navigator and approve drafting for this client Project.".into(),
-            ));
+        if let Some(approval) =
+            super::project_approval::required(state, principal, owner, id).await?
+        {
+            return Ok(approval);
         }
         client_draft(state, owner, id, selected).await?
     } else {
