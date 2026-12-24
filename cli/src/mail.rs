@@ -3923,11 +3923,7 @@ async fn land_gmail_thread(
     pointers.sort();
     crate::projects::pointer_land::land(root, &pointers).await?;
     for receipt in &receipts {
-        print_filing_receipt(
-            &receipt.filed,
-            receipt.evidence_source.as_deref(),
-            &receipt.pointers,
-        );
+        receipt.print_filing_receipt();
     }
     let current = gmail
         .thread(&thread.id)
@@ -4437,19 +4433,18 @@ async fn upload_and_file_eml(
     filing: EmlFiling<'_>,
 ) -> Result<(serde_json::Value, Option<Delivery>)> {
     let land = filing.land;
+    let receipt_requested = filing.kind == "receipt";
     let staged = stage_eml_filing(client, source, parsed, bytes, filing).await?;
     let mut delivery = None;
     if let Some(root) = source.checkout {
         if land {
             delivery = Some(crate::projects::pointer_land::land(root, &staged.pointers).await?);
-            print_filing_receipt(
-                &staged.filed,
-                staged.evidence_source.as_deref(),
-                &staged.pointers,
-            );
         } else {
             println!("Pointers are staged; use --land or project repository push to land them.");
         }
+    }
+    if receipt_requested || delivery.is_some() {
+        staged.print_filing_receipt();
     }
     Ok((staged.filed, delivery))
 }
@@ -4458,6 +4453,35 @@ struct StagedEml {
     filed: serde_json::Value,
     pointers: Vec<PathBuf>,
     evidence_source: Option<String>,
+    attachment_document_ids: Vec<Uuid>,
+}
+
+impl StagedEml {
+    fn filing_receipt(&self) -> Option<serde_json::Value> {
+        let communication_id = self.filed["communication_id"]
+            .as_str()?
+            .parse::<Uuid>()
+            .ok()?;
+        let gmail_thread_id = self
+            .evidence_source
+            .as_deref()
+            .and_then(|source| source.strip_prefix("Gmail thread "));
+        Some(json!({
+            "filing_receipt": {
+                "communication_id": communication_id,
+                "direction": self.filed["direction"].as_str(),
+                "gmail_thread_id": gmail_thread_id,
+                "pointers": self.pointers,
+                "attachment_document_ids": self.attachment_document_ids,
+            }
+        }))
+    }
+
+    fn print_filing_receipt(&self) {
+        if let Some(receipt) = self.filing_receipt() {
+            println!("{receipt}");
+        }
+    }
 }
 
 async fn stage_eml_filing(
@@ -4523,9 +4547,10 @@ async fn stage_eml_filing(
     // references only — no MIME bytes — so the request stays far under any
     // body limit at any message size. Re-filing the same message dedups on
     // (channel, source_ref) and reports `deduped`.
+    let attachment_document_ids = attachments.documents;
     let mut request = json!({
         "source_document": source_pointer.current_version.asset_id,
-        "attachment_documents": attachments.documents,
+        "attachment_documents": attachment_document_ids,
         "source_ref": parsed.source_ref,
         "from": parsed.from,
         "to": parsed.to,
@@ -4567,19 +4592,8 @@ async fn stage_eml_filing(
         filed,
         pointers,
         evidence_source: evidence.source,
+        attachment_document_ids,
     })
-}
-
-fn print_filing_receipt(filed: &serde_json::Value, source: Option<&str>, pointers: &[PathBuf]) {
-    if let Some(id) = filed["communication_id"].as_str() {
-        let thread = source.and_then(|source| source.strip_prefix("Gmail thread "));
-        println!(
-            "{}",
-            json!({
-                "filing_receipt": { "communication_id": id, "gmail_thread_id": thread, "pointers": pointers }
-            })
-        );
-    }
 }
 
 /// One local `.eml` parsed for filing — the shape the reference request
@@ -7709,10 +7723,26 @@ SYNTHETIC-DOCX-BYTES\r\n\
         documents_door: &str,
         raw: &[u8],
     ) -> Uuid {
+        mock_reference_documents(
+            server,
+            documents_door,
+            raw,
+            "Emails/signing-1-example.test/2025.10.09_sample-notebook.docx",
+            "letter",
+        )
+        .await
+    }
+
+    async fn mock_reference_documents(
+        server: &wiremock::MockServer,
+        documents_door: &str,
+        raw: &[u8],
+        attachment_slug: &str,
+        attachment_kind: &str,
+    ) -> Uuid {
         use wiremock::matchers::{body_partial_json, method, path, query_param};
         use wiremock::{Mock, ResponseTemplate};
 
-        let attachment_slug = "Emails/signing-1-example.test/2025.10.09_sample-notebook.docx";
         let attachment_id = Uuid::now_v7();
         let parsed = parse_eml_for_filing(raw).expect("the synthetic message parses");
         let attachment_bytes = &parsed.attachments[0].bytes;
@@ -7721,23 +7751,28 @@ SYNTHETIC-DOCX-BYTES\r\n\
             "sha256": model::documents::sha256_hex(attachment_bytes), "size_bytes": attachment_bytes.len()
         });
         let attachment_response = json!({
-            "kind": "letter", "visibility": "internal", "current_version": attachment_version
+            "kind": attachment_kind, "visibility": "internal", "current_version": attachment_version
         });
         let mut attachment_revision = attachment_version;
-        attachment_revision["filename"] = json!("2025.10.09_sample-notebook.docx");
+        attachment_revision["filename"] = json!(attachment_slug.rsplit('/').next().unwrap());
         attachment_revision["operative"] = json!(true);
         Mock::given(method("GET"))
             .and(path(format!("{documents_door}/revisions")))
             .and(query_param("slug", attachment_slug))
             .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"kind":"letter", "revisions":[attachment_revision]})),
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"kind":attachment_kind, "revisions":[attachment_revision]}),
+                ),
             )
             .mount(server)
             .await;
         Mock::given(method("POST"))
             .and(path(documents_door))
-            .and(body_partial_json(json!({"slug": attachment_slug})))
+            .and(body_partial_json(json!({
+                "slug": attachment_slug,
+                "kind": attachment_kind,
+                "visibility": "internal",
+            })))
             .respond_with(ResponseTemplate::new(201).set_body_json(attachment_response))
             .mount(server)
             .await;
@@ -7773,6 +7808,87 @@ SYNTHETIC-DOCX-BYTES\r\n\
             .mount(server)
             .await;
         attachment_id
+    }
+
+    #[tokio::test]
+    async fn a_saved_vendor_reply_reports_the_communication_and_receipt_document() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let raw = String::from_utf8(mail_with_parts(&[(
+            "mailing receipt.pdf",
+            "application/pdf",
+            "attachment",
+            b"%PDF-synthetic-receipt",
+        )]))
+        .unwrap()
+        .replace(
+            "Client <client@example.test>",
+            "Mail Center <mail-center@example.test>",
+        )
+        .replace("signing-1@example.test", "receipt-1@example.test")
+        .replace("Signing question", "Mailing receipt");
+        let server = MockServer::start().await;
+        let project = Uuid::now_v7();
+        let communication = Uuid::now_v7();
+        let documents = format!("/app/api/projects/{project}/documents");
+        let document = mock_reference_documents(
+            &server,
+            &documents,
+            raw.as_bytes(),
+            "Emails/receipt-1-example.test/2025.10.09_mailing-receipt.pdf",
+            "receipt",
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{project}/mail/eml")))
+            .and(body_partial_json(
+                json!({"attachment_documents": [document]}),
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "communication_id": communication,
+                "direction": "inbound",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = crate::remote::DocumentClient::for_check_tests(server.uri(), project);
+        let source = source::SourceFile {
+            path: Path::new("2025.10.09_mailing-receipt.eml"),
+            saved: true,
+            checkout: None,
+            visibility: "internal",
+            thread_id: None,
+        };
+        let parsed = parse_eml_for_filing(raw.as_bytes()).unwrap();
+        let staged = stage_eml_filing(
+            &client,
+            &source,
+            &parsed,
+            raw.as_bytes(),
+            EmlFiling {
+                land: false,
+                kind: "receipt",
+                mailbox: None,
+                gmail_message_id: None,
+                sent: None,
+                body_receipt: receipt_body::Request::Skip,
+            },
+        )
+        .await
+        .unwrap();
+        let receipt = staged.filing_receipt().unwrap();
+        assert_eq!(
+            receipt["filing_receipt"]["communication_id"],
+            json!(communication)
+        );
+        assert_eq!(
+            receipt["filing_receipt"]["attachment_document_ids"],
+            json!([document])
+        );
+        assert_eq!(receipt["filing_receipt"]["direction"], "inbound");
+        assert_eq!(receipt["filing_receipt"]["pointers"], json!([]));
+        server.verify().await;
     }
 
     #[tokio::test]
@@ -12857,13 +12973,21 @@ mod offline_verb_tests {
     }
 
     #[test]
-    fn a_filing_receipt_prints_only_for_a_communication() {
-        print_filing_receipt(
-            &json!({"communication_id": Uuid::nil().to_string()}),
-            Some("Gmail thread 18fa3bc2d4e5f6a7"),
-            &[PathBuf::from("documents/mail/synthetic.eml.yaml")],
+    fn a_filing_receipt_requires_a_communication_id() {
+        let mut staged = StagedEml {
+            filed: json!({}),
+            pointers: vec![PathBuf::from("blobs/Emails/synthetic.eml.yaml")],
+            evidence_source: Some("Gmail thread 18fa3bc2d4e5f6a7".into()),
+            attachment_document_ids: Vec::new(),
+        };
+        assert!(staged.filing_receipt().is_none());
+        staged.filed["communication_id"] = json!("invalid");
+        assert!(staged.filing_receipt().is_none());
+        staged.filed["communication_id"] = json!(Uuid::nil());
+        assert_eq!(
+            staged.filing_receipt().unwrap()["filing_receipt"]["gmail_thread_id"],
+            "18fa3bc2d4e5f6a7"
         );
-        print_filing_receipt(&json!({}), None, &[]);
     }
 }
 
