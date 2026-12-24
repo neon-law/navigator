@@ -671,7 +671,10 @@ fn HomePageBody(
         }
         PublicShell { header, footer,
             if let Some(copy) = content.signals.clone() {
-                signals::SignalsHome { copy }
+                signals::SignalsHome {
+                    copy,
+                    beta_form: lead_capture.clone().map(|lead| (lead, lead_context.clone())),
+                }
             } else if let Some(company) = content.company.as_ref() {
                 company::CompanyHome {
                     content: content.clone(),

@@ -3,6 +3,13 @@
   --sg-evergreen: #174c40;
   --sg-ivory: #faf6eb;
   --sg-paper: #fffdf7;
+  --nav-color-surface: var(--sg-paper);
+  --nav-color-text: var(--sg-ink);
+  --nav-color-text-muted: #485a57;
+  --nav-color-border: #879c94;
+  --nav-color-primary: var(--sg-evergreen);
+  --nav-color-danger: #9d271d;
+  color-scheme: light;
   color: var(--sg-ink);
   background: var(--sg-ivory);
   padding: clamp(1rem, 4vw, 3.5rem);
@@ -85,19 +92,14 @@
 .sg-label {
   display: inline-block;
   padding: .25rem .5rem;
+  margin-inline-end: .5rem;
   border-radius: .25rem;
   color: #633708;
   background: #ffe2b1;
 }
 
-.signals :is(#services, .sg-family) {
+.signals :is(#beta, .sg-family) {
   margin-block-start: 2.5rem;
   padding-block-start: 1.5rem;
   border-block-start: 1px solid #b7c1b6;
-}
-
-.sg-services {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: 1rem 2rem;
 }

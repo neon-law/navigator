@@ -2,15 +2,20 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::lead_capture::{LeadCaptureContext, LeadCaptureCopy, LeadCaptureForm};
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignalsCopy {
-    pub services: Vec<[String; 2]>,
     heading: String,
     tagline: String,
     lead: String,
     contact_label: String,
     notice: String,
-    services_heading: String,
+    demo_label: String,
+    beta_heading: String,
+    beta_lead: String,
+    beta_disclosure: String,
+    pub beta_receipt: String,
     family_heading: String,
     family_body: String,
     family_action: String,
@@ -63,8 +68,11 @@ enum Step {
 }
 
 #[component]
-pub fn SignalsHome(copy: SignalsCopy) -> Element {
-    use Step::*;
+pub fn SignalsHome(
+    copy: SignalsCopy,
+    #[props(default)] beta_form: Option<(LeadCaptureCopy, LeadCaptureContext)>,
+) -> Element {
+    use Step::{Account, Active, Canceled, Check, Consent, Failed, Manage, Preview, Verified};
     let mut step = use_signal(|| Preview);
     let mut consent = use_signal(|| false);
     let mut recognized = use_signal(|| None::<bool>);
@@ -81,9 +89,10 @@ pub fn SignalsHome(copy: SignalsCopy) -> Element {
                     p { class: "sg-firm", "{copy.tagline}" }
                     h1 { "{copy.heading}" }
                     p { "{copy.lead}" }
-                    if current == Preview {
-                        a { class: "sg-primary", href: "#demo", "{copy.contact_label} →" }
+                    if beta_form.is_some() {
+                        a { class: "sg-primary", href: "#beta", "{copy.contact_label}" }
                     }
+                    a { href: "#demo", "{copy.demo_label}" }
                     small { "{copy.notice}" }
                 }
                 div { class: "sg-field",
@@ -151,11 +160,15 @@ pub fn SignalsHome(copy: SignalsCopy) -> Element {
                     }
                 }
             }
-            section { id: "services",
-                h2 { "{copy.services_heading}" }
-                div { class: "sg-services",
-                    for [title, body] in copy.services {
-                        article { h3 { "{title}" } p { "{body}" } }
+            if let Some((lead, context)) = beta_form {
+                section { id: "beta", "aria-labelledby": "beta-heading",
+                    h2 { id: "beta-heading", "{copy.beta_heading}" }
+                    p { "{copy.beta_lead}" }
+                    LeadCaptureForm {
+                        copy: LeadCaptureCopy { consent_sentence: copy.beta_disclosure.clone(), ..lead },
+                        context,
+                        submit_label: copy.contact_label.clone(),
+                        email_only: true,
                     }
                 }
             }
@@ -182,7 +195,10 @@ mod tests {
         let copy = catalog();
         let mut page = crate::test_events::Mounted::new(VirtualDom::new_with_props(
             SignalsHome,
-            SignalsHomeProps { copy: copy.clone() },
+            SignalsHomeProps {
+                copy: copy.clone(),
+                beta_form: None,
+            },
         ));
 
         // Each new step appends its listeners. Reset is mounted after Continue
@@ -224,6 +240,26 @@ mod tests {
         click_new(&mut page, 1);
         click_new(&mut page, 2);
         assert!(page.html().contains("disabled"));
+    }
+
+    #[test]
+    fn beta_signup_asks_for_email_and_submits_through_the_protected_lead_form() {
+        let copy = catalog();
+        let context = LeadCaptureContext {
+            csrf_token: "synthetic-csrf".into(),
+            source_path: "/".into(),
+            ..LeadCaptureContext::default()
+        };
+        let html = dioxus_ssr::render_element(rsx! {
+            SignalsHome { copy, beta_form: Some((LeadCaptureCopy::default(), context)) }
+        });
+        assert!(html.contains(r##"href="#beta""##));
+        assert!(html.contains(r#"action="/leads""#));
+        assert!(html.contains(r#"name="email""#));
+        assert!(html.contains("synthetic-csrf"));
+        assert!(html.contains("Privacy Policy"));
+        assert!(!html.contains(r#"name="phone""#));
+        assert!(!html.contains(r#"name="sms_consent""#));
     }
 
     #[test]

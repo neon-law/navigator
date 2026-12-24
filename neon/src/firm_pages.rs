@@ -1941,6 +1941,8 @@ fn resolve_firm_contact_content(
         booking_label: "Book Consultation".to_string(),
         firm_phone: branding.published_phone().to_string(),
         lead_capture: locales::lead_capture(branding),
+        receipt: (branding.brand_key == BrandKey::Signals)
+            .then(|| locales::signals_home(branding).beta_receipt),
     }
 }
 

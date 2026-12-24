@@ -760,15 +760,15 @@ pub static SIGNALS_BRANDING: Branding = Branding {
         tagline: "by Guieb & Shook P.C.",
         logo_href: "/public/brand/signals/logo.svg",
         social_image: "",
-        nav: &[NavLink::leaf("Services", "/#services"), NavLink::leaf("Try the demo", "/#demo")],
+        nav: &[NavLink::leaf("Sign up for the beta", "/#beta"), NavLink::leaf("Try the demo", "/#demo")],
         ..GUIEB_SHOOK_BRANDING.firm
     },
     primary_domain: "signals.law",
     support_domain: "signals.law",
     firm_email: "contact@signals.example",
     mission_description: "Signals by Guieb & Shook P.C. is developing credit and privacy monitoring and support for families after a death.",
-    service_description: "Preview credit alerts with sample data. Enrollment is not open.",
-    consultation_url: "#demo",
+    service_description: "Sign up for the Signals beta or try a sample credit alert.",
+    consultation_url: "/#beta",
     brand_key: BrandKey::Signals,
     ..GUIEB_SHOOK_BRANDING
 };

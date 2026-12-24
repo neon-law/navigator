@@ -99,8 +99,17 @@ pub fn LeadCaptureForm(
     copy: LeadCaptureCopy,
     context: LeadCaptureContext,
     #[props(default = "Send".to_string())] submit_label: String,
+    #[props(default)] email_only: bool,
 ) -> Element {
-    let fields = lead_capture_fields(&copy);
+    let fields = if email_only {
+        vec![lead_email_field().help_runs(linked_runs(
+            &copy.consent_sentence,
+            "Privacy Policy",
+            "/privacy",
+        ))]
+    } else {
+        lead_capture_fields(&copy)
+    };
     rsx! {
         FormCard {
             title: "Lead capture".to_string(),
@@ -126,10 +135,7 @@ pub fn LeadCaptureForm(
 /// unnamed when they must stay in the browser.
 pub(crate) fn lead_capture_fields(copy: &LeadCaptureCopy) -> Vec<Field> {
     vec![
-        Field::email("Email", "email", "")
-            .required()
-            .autocomplete("email")
-            .maxlength(254),
+        lead_email_field(),
         Field::input("Mobile phone", "phone", "", "tel")
             .autocomplete("tel")
             .maxlength(32)
@@ -145,6 +151,13 @@ pub(crate) fn lead_capture_fields(copy: &LeadCaptureCopy) -> Vec<Field> {
             "/privacy",
         )),
     ]
+}
+
+fn lead_email_field() -> Field {
+    Field::email("Email", "email", "")
+        .required()
+        .autocomplete("email")
+        .maxlength(254)
 }
 
 fn linked_runs(text: &str, token: &str, href: &str) -> Vec<CopyRun> {

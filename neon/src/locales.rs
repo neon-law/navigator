@@ -814,6 +814,12 @@ fn marketing_page(
     }
 }
 
+pub(crate) fn signals_home(
+    branding: &views::brand::Branding,
+) -> webapp::home::signals::SignalsCopy {
+    load_page(branding, "home")
+}
+
 /// Resolve the shared consent language for the mounted brand. The marketing
 /// page constructors replace this default with the request's brand copy below;
 /// the helper is kept at the same catalog boundary as the page readers.
@@ -1112,7 +1118,7 @@ pub fn home_for_host(branding: &views::brand::Branding) -> webapp::home::HomeCon
         contact_label: copy.contact_label,
         // Filled from the request's chrome at render.
         phone: String::new(),
-        signals: (branding.brand_key == BrandKey::Signals).then(|| load_page(branding, "home")),
+        signals: (branding.brand_key == BrandKey::Signals).then(|| signals_home(branding)),
         signup: (!matches!(
             branding.brand_key,
             BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch | BrandKey::Signals

@@ -37,6 +37,8 @@ pub struct ContactContent {
     pub firm_phone: String,
     #[serde(default)]
     pub lead_capture: LeadCaptureCopy,
+    #[serde(default)]
+    pub receipt: Option<String>,
 }
 
 /// The [`ContactContent`] injected into the render context by the portal router.
@@ -148,6 +150,7 @@ pub fn ContactPage(
 pub struct ContactSentPageView {
     pub chrome: PublicChrome,
     pub firm_phone: String,
+    pub receipt: Option<String>,
 }
 
 /// Resolve the public chrome and the firm's published phone for the neutral
@@ -161,6 +164,7 @@ pub async fn contact_sent_page_view() -> Result<ContactSentPageView, ServerFnErr
     Ok(ContactSentPageView {
         chrome: crate::public_chrome::firm_public_chrome_from_context().await,
         firm_phone: content.firm_phone,
+        receipt: content.receipt,
     })
 }
 
@@ -176,6 +180,7 @@ pub fn ContactSentPageEntry() -> Element {
         ContactSentPage {
             chrome: view.chrome,
             firm_phone: view.firm_phone,
+            receipt: view.receipt,
         }
     }
 }
@@ -183,7 +188,11 @@ pub fn ContactSentPageEntry() -> Element {
 /// The page shown after a lead form submission, regardless of whether the
 /// submission was accepted or silently rejected.
 #[component]
-pub fn ContactSentPage(chrome: PublicChrome, firm_phone: String) -> Element {
+pub fn ContactSentPage(
+    chrome: PublicChrome,
+    firm_phone: String,
+    #[props(default)] receipt: Option<String>,
+) -> Element {
     let firm_tel = crate::components::site_footer::tel_href(&firm_phone);
     let header = rsx! {
         PublicHeader { chrome: chrome.clone() }
@@ -194,10 +203,14 @@ pub fn ContactSentPage(chrome: PublicChrome, firm_phone: String) -> Element {
         PublicShell { header, footer,
             article { class: "contact-sent-page",
                 h1 { "Thank you" }
-                p {
-                    "We received your note. Check your email for a link that confirms your address and signs you in, where you can book a consultation. Someone from the firm will reply by email. This does not make you a client yet, and nothing here is legal advice. If it is urgent, call "
-                    a { href: "{firm_tel}", "{firm_phone}" }
-                    "."
+                if let Some(receipt) = receipt {
+                    p { "{receipt}" }
+                } else {
+                    p {
+                        "We received your note. Check your email for a link that confirms your address and signs you in, where you can book a consultation. Someone from the firm will reply by email. This does not make you a client yet, and nothing here is legal advice. If it is urgent, call "
+                        a { href: "{firm_tel}", "{firm_phone}" }
+                        "."
+                    }
                 }
             }
         }
@@ -250,6 +263,7 @@ mod tests {
                 booking_href: "https://calendar.example/book".to_string(),
                 booking_label: "Book Consultation".to_string(),
                 firm_phone: "+1 555 010 0100".to_string(),
+                receipt: None,
                 lead_capture: LeadCaptureCopy {
                     consent_sentence: "By sending this, you agree that Neon Law may email you about this inquiry. Sending it does not make you a client, and nothing on this page is legal advice. See our Privacy Policy.".to_string(),
                     phone_helper: "Optional. Message frequency varies. Message and data rates may apply. Reply STOP to opt out or HELP for help. Our Privacy Policy and texting terms explain how we text and what we keep.".to_string(),
@@ -373,6 +387,22 @@ mod tests {
             out.contains("Attorney advertisement"),
             "advertising notice: {out}"
         );
+    }
+
+    #[test]
+    fn a_custom_receipt_does_not_offer_a_consultation_or_sign_in_link() {
+        let html = ssr(|| {
+            rsx! {
+                ContactSentPage {
+                    chrome: PublicChrome::default(),
+                    firm_phone: String::new(),
+                    receipt: Some("Thank you for signing up for the beta.".to_owned()),
+                }
+            }
+        });
+        assert!(html.contains("Thank you for signing up for the beta."));
+        assert!(!html.contains("Check your email for a link"));
+        assert!(!html.contains("book a consultation"));
     }
 
     #[test]

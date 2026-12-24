@@ -1,15 +1,15 @@
 head_title: "{site_name} | Credit and privacy"
-meta_description: Preview credit monitoring and alerts with sample data. Learn about planned privacy services and find help after a death.
+meta_description: Sign up for the Signals beta or try a sample credit alert.
 heading: Credit monitoring and alerts
 tagline: by Guieb & Shook P.C.
-lead: See what changed on your credit report, decide whether you recognize it and find your next step.
-contact_label: Try the demo
-notice: Enrollment is closed. This demo uses sample data only.
-services_heading: What we’re planning
-services:
-  - [Credit, "View a credit report and score from one bureau. Track your score, explore how borrowing might affect it and review alerts when the bureau reports a change."]
-  - [Identity, "Get a heads-up if your information appears in a breach or a new address is linked to your identity. Review possible signs of phone number spoofing or exposure on linked social accounts."]
-  - [Privacy, "Check data broker sites for your personal details. See where you can request removal and which sites need you to take the next step."]
+lead: Sign up for the Signals beta, or try a sample credit alert to see how it works.
+contact_label: Sign up for the beta
+notice: The demo uses sample data only.
+demo_label: Try the demo
+beta_heading: Join the Signals beta
+beta_lead: Leave your email for updates about beta access. Signing up does not start credit monitoring.
+beta_disclosure: By signing up, you agree to receive emails about the Signals beta. Read our Privacy Policy.
+beta_receipt: Thank you for your interest in Signals. We’ll use the email address you provided to follow up.
 family_heading: Has someone died?
 family_body: Ask the firm about getting certified copies of a death certificate and handling estate paperwork. Please leave sensitive documents out of your first message.
 family_action: Contact the firm
@@ -45,4 +45,4 @@ confirm: End monitoring and stop new alerts for this sample account?
 keep: Keep monitoring
 stopped: Monitoring canceled. No new alerts will appear.
 reset: Reset demo
-terms: Demo only · No charge · One bureau · Alerts depend on bureau updates.
+terms: Demo only · No credit report or payment.
