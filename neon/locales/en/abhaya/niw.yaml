@@ -1,0 +1,140 @@
+head_title: "{site_name} | EB-2 national interest waivers for $8,950"
+meta_description: >-
+  EB-2 national interest waiver petitions for people whose work matters to the United States. One
+  flat attorney fee of $8,950. Government fees are separate. Attorney advertisement.
+title: EB-2 national interest waivers
+skin: practice
+tagline: One flat fee of $8,950
+hero_lines:
+  - text: Your work matters here.
+    accent_words: 0
+  - text: Ask for a green card on its merits.
+    accent_words: 0
+hero_lead: >-
+  A national interest waiver lets you seek a green card without an employer's sponsorship. We
+  prepare the petition for one flat attorney fee of $8,950. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one Form I-140 petition with a national interest waiver request. We
+      confirm the scope and fee in writing before work begins.
+    pricing_style: true
+    items:
+      - title: EB-2 NIW petition
+        chips:
+          - "$8,950"
+        cadence: flat attorney fee
+        features:
+          - Review of your degree or ability and your planned work
+          - A plan for the evidence and support letters
+          - Form I-140, the legal argument, and the evidence index
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                Government filing fees are separate and can change. We list the
+                current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: The green card application
+        body:
+          - - text: >-
+                The application for the green card itself, in the United States or
+                through a consulate, is quoted separately for you and each family
+                member.
+      - title: Premium processing
+        body:
+          - - text: >-
+                For an added government fee, USCIS agrees to act within 45 business
+                days. That action can be an approval, a denial, or a request for
+                more evidence.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us about your work, your record, and what you plan to do in the
+                United States.
+      - title: Define the work
+        body:
+          - - text: >-
+                We help you describe your planned work and show why it matters
+                beyond one employer or client.
+      - title: Gather the evidence and file
+        body:
+          - - text: >-
+                We help plan letters and records, draft the petition, and review it
+                with you before filing.
+      - title: Apply for the green card
+        body:
+          - - text: >-
+                A visa number must be available before you can finish. The wait
+                depends on the category and usually on your country of birth. We
+                explain the timing at the start.
+      - title: Follow the decision
+        body:
+          - - text: >-
+                We send you each notice and explain what comes next. We cannot
+                promise approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common national interest waiver questions
+    description: ""
+    items:
+      - title: Who qualifies?
+        body:
+          - - text: >-
+                You need an advanced degree, a bachelor's degree plus five years of
+                progressive experience, or exceptional ability. You must also meet
+                the national interest test.
+          - - text: USCIS EB-2 guidance
+              href: https://www.uscis.gov/working-in-the-united-states/permanent-workers/employment-based-immigration-second-preference-eb-2
+      - title: What is the national interest test?
+        body:
+          - - text: >-
+                Your work must have substantial merit and national importance, you
+                must be well placed to advance it, and it must benefit the United
+                States to waive the job offer.
+      - title: Can I file for myself?
+        body:
+          - - text: >-
+                Yes. You do not need an employer or a test of the labor market.
+      - title: How does it compare with EB-1A?
+        body:
+          - - text: >-
+                EB-1A asks whether you are at the top of your field. The waiver
+                looks at your planned work and its value. Some people file both.
+  - kind: cta
+    heading: Start with your work
+    body: >-
+      Tell us what you do, why it matters, and where you are now. A conversation does not
+      create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

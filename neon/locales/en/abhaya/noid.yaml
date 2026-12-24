@@ -1,0 +1,109 @@
+head_title: "{site_name} | Notice of Intent to Deny (NOID)"
+meta_description: >-
+  Help answering a Notice of Intent to Deny (NOID). We read the notice first and quote a flat fee.
+  Government fees are separate. Attorney advertisement.
+title: Notice of Intent to Deny (NOID)
+skin: practice
+tagline: Quoted after we read the notice
+hero_lines:
+  - text: USCIS plans to deny the case.
+    accent_words: 0
+  - text: You still have a chance to answer.
+    accent_words: 0
+hero_lead: >-
+  A Notice of Intent to Deny tells you why USCIS plans to deny your case and gives you a short
+  time to respond. Contact us as soon as it arrives.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: A flat fee, quoted after review
+    description: >-
+      The work depends on what USCIS asks for. We read the whole notice, then quote one flat
+      amount in writing before we start.
+    items:
+      - title: What we do
+        body:
+          - - text: >-
+                We read the notice and the original filing, tell you what is
+                missing, plan the evidence, and draft the response and legal
+                argument. A licensed attorney reviews it before it goes to USCIS.
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What is separate
+    description: ""
+    items:
+      - title: Expert and document costs
+        body:
+          - - text: >-
+                Translations, expert opinions, and records are separate. We tell you
+                before you order them.
+      - title: Appeals and new filings
+        body:
+          - - text: >-
+                If USCIS denies the case, a motion, an appeal, or a new filing is
+                quoted separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the work goes
+    description: ""
+    items:
+      - title: Send us the notice today
+        body:
+          - - text: >-
+                The time is short. We check the deadline and whether we can take the
+                work.
+      - title: Agree on the scope
+        body:
+          - - text: >-
+                We explain each reason USCIS gave and quote the fee.
+      - title: Answer each reason
+        body:
+          - - text: >-
+                We gather evidence with you and draft the legal argument.
+      - title: File once, before the deadline
+        body:
+          - - text: >-
+                USCIS must receive the response on time. We cannot promise approval
+                or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common NOID questions
+    description: ""
+    items:
+      - title: How long do I have?
+        body:
+          - - text: >-
+                Usually no more than 30 days, with a few days added for mail. Use
+                the deadline printed on the notice. USCIS does not extend it.
+          - - text: USCIS policy on requests and notices
+              href: https://www.uscis.gov/policy-manual/volume-1-part-e-chapter-6
+      - title: How is it different from an RFE?
+        body:
+          - - text: >-
+                An RFE asks for something missing. A NOID says the officer has found
+                reasons to deny and gives you a chance to answer them.
+      - title: What if I do not respond?
+        body:
+          - - text: >-
+                USCIS can deny the case as abandoned, on the record, or both.
+      - title: Can the case still be approved?
+        body:
+          - - text: >-
+                Yes, some are. The response has to meet each reason in the notice.
+                We tell you plainly if we think it cannot.
+  - kind: cta
+    heading: Send the whole notice
+    body: >-
+      Tell us the deadline printed on it and the date you received it. A conversation does not
+      create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

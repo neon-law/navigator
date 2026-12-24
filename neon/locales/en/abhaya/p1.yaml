@@ -1,0 +1,138 @@
+head_title: "{site_name} | P-1 visas for athletes and entertainers, $4,950"
+meta_description: >-
+  P-1 petitions for internationally recognized athletes, teams, and entertainment groups. One flat
+  attorney fee of $4,950. Government fees are separate. Attorney advertisement.
+title: P-1 visas for athletes and entertainers
+skin: practice
+tagline: One flat fee of $4,950
+hero_lines:
+  - text: The season or the tour is set.
+    accent_words: 0
+  - text: Get the team here for it.
+    accent_words: 0
+hero_lead: >-
+  We prepare the petition for an athlete, team, or entertainment group with international
+  recognition for one flat attorney fee of $4,950. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one petition for one athlete, team, or group. We confirm the scope and
+      fee in writing before work begins.
+    pricing_style: true
+    items:
+      - title: P-1 petition
+        chips:
+          - "$4,950"
+        cadence: flat attorney fee
+        features:
+          - Review of the record, the event, and the P-1 category
+          - The itinerary, contracts, and evidence of recognition
+          - The request for a labor organization's written opinion
+          - Form I-129 and the evidence index
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                USCIS and visa fees are separate and depend on how you apply. We
+                list the current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: Premium processing
+        body:
+          - - text: >-
+                For an added government fee, USCIS agrees to act within 15 business
+                days. That action can be an approval, a denial, or a request for
+                more evidence.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+      - title: Family and support staff
+        body:
+          - - text: >-
+                P-4 applications for family and separate petitions for essential
+                support staff are quoted separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us about the athlete or group, the events, and the dates.
+      - title: Confirm who will file
+        body:
+          - - text: >-
+                A U.S. employer, sponsor, or agent files the petition.
+      - title: Gather the evidence
+        body:
+          - - text: >-
+                We collect rankings, awards, press, contracts, and the schedule, and
+                ask for the written opinion.
+      - title: File and follow the decision
+        body:
+          - - text: >-
+                We file with USCIS and send you each notice. People who are abroad
+                generally apply for the visa at a U.S. consulate. We cannot promise
+                approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common P-1 questions
+    description: ""
+    items:
+      - title: Who qualifies?
+        body:
+          - - text: >-
+                P-1A is for athletes and teams recognized internationally. P-1B is
+                for entertainment groups recognized internationally.
+          - - text: USCIS P-1A guidance
+              href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/p-1a-athlete
+      - title: Can a solo performer use P-1B?
+        body:
+          - - text: >-
+                Generally no. P-1B is for members of a group. A solo performer may
+                want to look at the O-1.
+      - title: Do group members need time together?
+        body:
+          - - text: >-
+                Generally yes. At least 75 percent of an entertainment group's
+                members must have been with it for at least one year.
+      - title: How long can we stay?
+        body:
+          - - text: >-
+                An individual athlete may get up to five years at first. Teams and
+                groups usually get the time needed for the event or season, up to
+                one year.
+      - title: Can family come?
+        body:
+          - - text: >-
+                A spouse and unmarried children under 21 can apply for P-4 status.
+                They may study but may not work.
+  - kind: cta
+    heading: Start with the schedule
+    body: >-
+      Tell us who is coming, for which events, and when. A conversation does not create an
+      attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

@@ -1,0 +1,135 @@
+head_title: "{site_name} | Family petitions for $2,950"
+meta_description: >-
+  Petitions for parents, children, brothers, and sisters of U.S. citizens and green card holders.
+  One flat attorney fee of $2,950. Government fees are separate. Attorney advertisement.
+title: Family petitions
+skin: practice
+tagline: One flat fee of $2,950
+hero_lines:
+  - text: Bring your family
+    accent_words: 0
+  - text: closer to home.
+    accent_words: 0
+hero_lead: >-
+  We prepare the petition for a parent, child, brother, or sister for one flat attorney fee of
+  $2,950. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one Form I-130 petition for one relative. We confirm the scope and fee in
+      writing before work begins.
+    pricing_style: true
+    items:
+      - title: Petition for one relative
+        chips:
+          - "$2,950"
+        cadence: flat attorney fee
+        features:
+          - Review of the relationship and which category applies
+          - A document list for proof of the relationship
+          - Form I-130 and the evidence index
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                Government filing fees are separate and can change. We list the
+                current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: The green card application
+        body:
+          - - text: >-
+                The petition is the first step. Consular processing and applications
+                filed inside the United States are quoted separately.
+          - - text: See consular processing
+              href: /consular-processing
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+      - title: Spouses
+        body:
+          - - text: >-
+                Petitions for a husband or wife have their own page and price.
+          - - text: See marriage-based green cards
+              href: /marriage-green-card
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us who you want to petition for and your own status.
+      - title: Prove the relationship
+        body:
+          - - text: >-
+                We tell you which records to gather and what to do if one is
+                missing.
+      - title: File the petition
+        body:
+          - - text: >-
+                We prepare Form I-130 and review it with you before filing with
+                USCIS.
+      - title: Wait for a visa number, if one is needed
+        body:
+          - - text: >-
+                Some relatives can move ahead right away. Others wait by category
+                and country, sometimes for years. We cannot promise approval or a
+                government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common family petition questions
+    description: ""
+    items:
+      - title: Who can I petition for?
+        body:
+          - - text: >-
+                U.S. citizens can petition for a spouse and children, and from age
+                21 for parents, brothers, and sisters. Green card holders can
+                petition for a spouse and unmarried children.
+          - - text: USCIS family guidance
+              href: https://www.uscis.gov/family
+      - title: Who does not have to wait for a visa number?
+        body:
+          - - text: >-
+                The spouse, parents, and unmarried children under 21 of a U.S.
+                citizen. A citizen must be at least 21 to petition for a parent.
+      - title: Does the petition let my relative come now?
+        body:
+          - - text: >-
+                No. An approved petition holds a place in line. It does not give
+                status, work permission, or a right to travel.
+      - title: Do I need to show income?
+        body:
+          - - text: >-
+                Usually, at a later step. You sign an affidavit of support, and a
+                joint sponsor may help if your income is too low.
+  - kind: cta
+    heading: Start with your relative
+    body: >-
+      Tell us who they are, where they live, and your own status. A conversation does not
+      create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

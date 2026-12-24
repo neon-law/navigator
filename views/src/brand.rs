@@ -163,13 +163,30 @@ pub const GUIEB_SHOOK_CONTACT_URL: &str = "https://guiebshook.com/contact";
 /// Trust administration and probate guidance on Vesta.
 pub const VESTA_PROBATE_PATH: &str = "/probate";
 
-/// Abhaya's petition pages: the public path and the catalog stem behind it.
+/// Abhaya's service pages: the public path and the catalog stem behind it.
 pub const ABHAYA_PETITION_PAGES: &[(&str, &str)] = &[
     ("/h-1b-visa", "h1b"),
     ("/o-1-visa", "o1"),
     ("/tn-visa", "tn"),
     ("/e-1-visa", "e1"),
     ("/eb-1-green-card", "eb1"),
+    ("/e-2-visa", "e2"),
+    ("/e-3-visa", "e3"),
+    ("/j-1-visa", "j1"),
+    ("/l-1-visa", "l1"),
+    ("/p-1-visa", "p1"),
+    ("/r-1-visa", "r1"),
+    ("/eb-2-niw", "niw"),
+    ("/eb-2-perm", "perm"),
+    ("/eb-3-green-card", "eb3"),
+    ("/eb-5-green-card", "eb5"),
+    ("/gold-card", "goldcard"),
+    ("/marriage-green-card", "marriage"),
+    ("/family-green-card", "family"),
+    ("/k-1-visa", "k1"),
+    ("/consular-processing", "consular"),
+    ("/rfe-response", "rfe"),
+    ("/noid-response", "noid"),
 ];
 
 /// Guieb & Shook’s public client testimonials.
@@ -1140,7 +1157,11 @@ impl BrandKey {
             Self::Vesta => &["home", "services", "free-resources", "probate"],
             Self::GuiebShook => &["home", "team"],
             Self::Cinch | Self::Signals => &["home"],
-            Self::Abhaya => &["home", "services", "h1b", "o1", "tn", "e1", "eb1"],
+            Self::Abhaya => &[
+                "home", "services", "h1b", "o1", "tn", "e1", "eb1", "e2", "e3", "j1", "l1", "p1",
+                "r1", "niw", "perm", "eb3", "eb5", "goldcard", "marriage", "family", "k1",
+                "consular", "rfe", "noid",
+            ],
             Self::Daybridge | Self::DeleteYourData => &["home", "services"],
         }
     }

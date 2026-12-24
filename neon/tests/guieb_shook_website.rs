@@ -312,7 +312,7 @@ async fn retired_services_redirects_to_the_brand_homepage() {
         !html.contains(r#"id="how""#),
         "the next-step band is retired"
     );
-    for marker in ["$3,040", "$1,200", "$3,450", "Government filing fees"] {
+    for marker in ["$4,950", "$1,150", "$3,450", "Government filing fees"] {
         assert!(html.contains(marker), "Abhaya services missing {marker}");
     }
 
@@ -324,6 +324,27 @@ async fn retired_services_redirects_to_the_brand_homepage() {
         ("/tn-visa", "$2,450", "TN visas"),
         ("/e-1-visa", "$7,450", "E-1 treaty trader visas"),
         ("/eb-1-green-card", "$8,950", "EB-1 green card petitions"),
+        ("/e-2-visa", "$6,950", "E-2 investor visas"),
+        ("/e-3-visa", "$3,450", "E-3 visas for Australians,"),
+        ("/j-1-visa", "$3,450", "J-1 exchange visitor visas"),
+        ("/l-1-visa", "$6,950", "L-1 company transfer visas"),
+        (
+            "/p-1-visa",
+            "$4,950",
+            "P-1 visas for athletes and entertainers,",
+        ),
+        ("/r-1-visa", "$3,450", "R-1 religious worker visas"),
+        ("/eb-2-niw", "$8,950", "EB-2 national interest waivers"),
+        ("/eb-2-perm", "$7,950", "EB-2 sponsorship with PERM"),
+        ("/eb-3-green-card", "$7,950", "EB-3 employer sponsorship"),
+        ("/eb-5-green-card", "$29,950", "EB-5 investor petitions"),
+        ("/gold-card", "quote", "Gold Card"),
+        ("/marriage-green-card", "$4,950", "Marriage green cards"),
+        ("/family-green-card", "$2,950", "Family petitions"),
+        ("/k-1-visa", "$3,450", "K-1 fiancé visas"),
+        ("/consular-processing", "$1,450", "Consular processing"),
+        ("/rfe-response", "quote", "Request for Evidence"),
+        ("/noid-response", "quote", "Notice of Intent to Deny"),
     ] {
         let response = get("www.abhayaimmigration.com", path).await.unwrap();
         assert_eq!(response.status(), 200, "{path}");

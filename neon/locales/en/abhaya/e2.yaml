@@ -1,0 +1,147 @@
+head_title: "{site_name} | E-2 investor visas for $6,950"
+meta_description: >-
+  E-2 treaty investor applications for people starting or buying a U.S. business. One flat
+  attorney fee of $6,950. Government fees are separate. Attorney advertisement.
+title: E-2 investor visas
+skin: practice
+tagline: One flat fee of $6,950
+hero_lines:
+  - text: You are putting money into a U.S. business.
+    accent_words: 0
+  - text: Come and lead it.
+    accent_words: 0
+hero_lead: >-
+  The E-2 is for investors from treaty countries who will run a business here. We prepare the
+  application for one flat attorney fee of $6,950. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one business and one investor or key employee. We confirm the scope and
+      fee in writing before work begins.
+    pricing_style: true
+    items:
+      - title: E-2 application
+        chips:
+          - "$6,950"
+        cadence: flat attorney fee
+        features:
+          - Review of nationality, ownership, and the investment
+          - A document plan for the source and path of the money
+          - The application for the consulate or USCIS, with a legal letter
+          - Interview preparation if you apply at a consulate
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                USCIS and visa fees are separate and depend on how you apply. We
+                list the current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: Premium processing
+        body:
+          - - text: >-
+                If you file with USCIS in the United States, you can pay an added
+                government fee for action within 15 business days. That action can
+                be an approval, a denial, or a request for more evidence. It does
+                not apply at a consulate.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+      - title: Business work
+        body:
+          - - text: >-
+                A business plan, company formation, contracts, tax advice, and
+                family applications are quoted separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us your nationality, the business, and how much you have
+                invested or plan to invest. We check for a qualifying treaty.
+      - title: Document the investment
+        body:
+          - - text: >-
+                We help you show where the money came from, that it is committed to
+                the business, and that the business is real and active.
+      - title: Prepare the application
+        body:
+          - - text: >-
+                We draft the forms and a letter on ownership, the investment, and
+                your role, then review them with you.
+      - title: Apply at a consulate or with USCIS
+        body:
+          - - text: >-
+                If you are abroad, you apply for a visa at a U.S. consulate. If you
+                are here in lawful status, you may be able to ask USCIS to change
+                your status. We cannot promise approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common E-2 questions
+    description: ""
+    items:
+      - title: Who qualifies?
+        body:
+          - - text: >-
+                You must be a national of a treaty country, invest a substantial
+                amount in a real business, and come to develop and direct it. You
+                generally need to own at least half or have operational control.
+          - - text: USCIS E-2 guidance
+              href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/e-2-treaty-investors
+      - title: How much must I invest?
+        body:
+          - - text: >-
+                The law sets no fixed minimum. USCIS compares your investment with
+                the cost of the business, and the business must be able to earn more
+                than a bare living for you and your family.
+      - title: Can I still be raising the money?
+        body:
+          - - text: >-
+                The money must be yours to use and at risk in the business. A plan
+                to invest later is not enough. Speak with us before you move funds.
+      - title: Can an employee apply?
+        body:
+          - - text: >-
+                Yes, if the employee shares the owner's treaty nationality and is an
+                executive, a supervisor, or has skills essential to the business.
+      - title: How long can I stay?
+        body:
+          - - text: >-
+                Up to two years at a time, with no set limit on extensions while you
+                still qualify.
+      - title: Can my spouse work?
+        body:
+          - - text: >-
+                A spouse in E-2 status may generally work. Your unmarried children
+                under 21 may come with you.
+  - kind: cta
+    heading: Start with the business
+    body: >-
+      Tell us what you are buying or building and where you are now. A conversation does not
+      create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

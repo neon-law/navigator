@@ -1,0 +1,111 @@
+head_title: "{site_name} | Gold Card review"
+meta_description: >-
+  A lawyer's review of the federal Gold Card program and other green card options. We quote a flat
+  fee first. Government fees are separate. Attorney advertisement.
+title: Gold Card program review
+skin: practice
+tagline: Quoted after a first conversation
+hero_lines:
+  - text: Know the rules
+    accent_words: 0
+  - text: before you make the gift.
+    accent_words: 0
+hero_lead: >-
+  The Gold Card is a new federal program that asks for a large gift to the government. We review
+  the current rules and your other options before you apply. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: A flat fee, quoted after review
+    description: >-
+      We start with a review and quote one flat amount in writing before any application work.
+    items:
+      - title: What we do
+        body:
+          - - text: >-
+                We review the current program terms, whether you may qualify, how it
+                compares with the EB-1, EB-2, and EB-5, and what happens to your
+                payments. A licensed attorney does the review.
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What is separate
+    description: ""
+    items:
+      - title: Payments to the government
+        body:
+          - - text: >-
+                The program's website lists a nonrefundable $15,000 processing fee,
+                and a gift of $1 million for an individual or $2 million for each
+                employee a company sponsors.
+          - - text: Official program website
+              href: https://trumpcard.gov/
+      - title: Tax and financial advice
+        body:
+          - - text: >-
+                Speak with your own tax and financial advisers before you make a
+                gift of this size.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the work goes
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us your goals, your timing, and your family's situation.
+      - title: Review the current rules
+        body:
+          - - text: >-
+                We check what the government is accepting on that date and any court
+                challenge.
+      - title: Compare your options
+        body:
+          - - text: >-
+                We explain in writing how the program compares with other green
+                cards.
+      - title: Decide on next steps
+        body:
+          - - text: >-
+                If you choose to apply, we agree on the scope and fee first. We
+                cannot promise approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common Gold Card questions
+    description: ""
+    items:
+      - title: Is it a separate kind of green card?
+        body:
+          - - text: >-
+                The program says approved applicants become permanent residents in
+                the EB-1 or EB-2 category, if a visa is available.
+      - title: Can I get my money back?
+        body:
+          - - text: >-
+                The program calls the processing fee nonrefundable. Ask us to review
+                the terms of the gift before you pay anything.
+      - title: How is it different from the EB-5?
+        body:
+          - - text: >-
+                The EB-5 is an investment in a business that creates jobs. The Gold
+                Card asks for a gift to the government, which you do not get back.
+      - title: Could the program change?
+        body:
+          - - text: >-
+                Yes. It is new, and the government or a court could change it. We
+                check its status before you act.
+  - kind: cta
+    heading: Start with your goals
+    body: >-
+      Tell us what you want for your family and when. A conversation does not create an
+      attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

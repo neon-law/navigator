@@ -117,8 +117,10 @@ service directory](https://manifestlaw.com/), with visa descriptions checked aga
 [temporary worker](https://travel.state.gov/content/travel/en/us-visas/employment/temporary-worker-visas.html) and
 [employment
 immigration](https://travel.state.gov/content/travel/en/us-visas/immigrate/employment-based-immigrant-visas.html)
-guides. The H-1B, O-1, TN, E-1, and EB-1 pages each publish one attorney fee, and the homepage's petition price cards
-repeat it: change both together. The O-1 price is a starting price. The H-1B page's legal statements follow
+guides. Each filing in the homepage flowchart has its own page, listed in `ABHAYA_PETITION_PAGES`, and the flowchart
+repeats the page's price: change both together. Published fees end in 50 and sit at the first such amount below the
+Manifest page for the same service. Three pages (RFE, NOID, and Gold Card) quote a fee after review. The EB-5 page names
+no minimum investment because the law adjusts it from January 1, 2027. The H-1B page's legal statements follow
 [`skills/us/h1b.md`](../skills/us/h1b.md). Gold Card work begins with review of current availability and rules.
 Former-officer reviews and pro bono programs require confirmation of Abhaya's own offering before they can be
 advertised.
