@@ -1,11 +1,11 @@
 head_title: "{site_name} | Estate plans for Apple employees"
-meta_description: A basic estate plan with an attorney for current and former Apple employees.
+meta_description: A trust and estate plan with an attorney for current and former Apple employees.
 title: Estate plans for current and former Apple employees
 tagline: For current and former Apple employees
 hero_lines:
   - text: Put your wishes in writing
 hero_lead: >-
-  It includes a will, a financial power of attorney, a
+  It includes a living trust, a will, a financial power of attorney, a
   health-care directive and a health-care power of attorney. An attorney meets
   with you, prepares your documents, reviews one round of revisions and guides
   you through signing.
@@ -31,5 +31,6 @@ bands:
     body: >-
       Leave your contact details. Guieb & Shook P.C. will contact you to confirm
       your Apple employment and your state, discuss your wishes and put the scope
-      and fee in writing. Trusts and property transfers require a separate quote.
+      and fee in writing. Transferring property into the
+      trust and government recording fees are not included.
     email: "{firm_email}"

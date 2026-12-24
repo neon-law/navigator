@@ -397,7 +397,6 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
             "Neon's gateway page naming Vesta Estate Planning \
              as the destination for estate plans tailored to each person, including \
              wills, trusts, powers of attorney, and health-care directives. \
-             Nevada asset protection planning is assessed under applicable law. \
              No tax, probate, or asset-protection outcome is promised.",
         ),
         indexed_page(

@@ -1,7 +1,7 @@
 head_title: "{site_name} | Estate plans tailored to you"
 meta_description: >-
-  Estate plans tailored to your life and wishes. Nevada asset protection
-  planning when appropriate under applicable law. Attorney advertisement.
+  A living trust estate plan for one person, $950 flat fee, prepared and
+  reviewed by an attorney. Attorney advertisement.
 title: Estate planning
 hero_mark: gavel
 hero_cta:
@@ -12,55 +12,41 @@ bands:
   - kind: steps
     anchor: prices
     overline: 2027 prices
-    heading: Estate plans, priced
+    heading: Your plan today, and support over time
     description: >-
-      Start with the basic plan and add each asset you want it to cover.
+      Put your trust and estate documents in place for one flat fee. Signals.law
+      is being built to stay with your plan for the long term.
       These are our 2027 prices. We publish each year's prices by September 30 of the year
       before. We confirm the services and fee in writing before you engage us.
-      If your income qualifies, purchasing power parity (PPP) lowers every price here by 50%, 90%, or 100%.
+      If your income qualifies, purchasing power parity (PPP) lowers the estate plan fee by 50%, 90%, or 100%.
     items:
-      - title: A basic estate plan
+      - title: Your trust and estate plan
         id: plan
-        price: "$1,111"
+        price: "$950"
         cadence: flat fee
         body:
           - - text: >-
-                For one person: a will, financial power of attorney, health-care directive, and health-care
-                power of attorney, with a planning meeting, attorney preparation and review,
+                For one person: a living trust, will, financial power of attorney, health-care directive,
+                and health-care power of attorney, with a planning meeting, attorney preparation and review,
                 one round of revisions, and signing guidance. Naming your beneficiaries and
                 the conditions on what each receives are included.
+          - - text: >-
+                Transferring property into the trust and government recording fees are not included.
           - - text: How income-based fee reductions work
               href: "#ppp"
-      - title: Real property with a title
-        id: property
-        after: [plan]
-        price: "$300"
-        cadence: each
+      - title: Signals.law subscription
+        id: signals
+        price: "$50"
+        cadence: per month, coming soon
         body:
           - - text: >-
-                A home or land with a recorded title, planned into your estate.
-      - title: A car with a title
-        id: car
-        after: [plan]
-        price: "$300"
-        cadence: each
-        body:
-          - - text: >-
-                A car or other titled vehicle, planned into your estate.
-      - title: A collection of images
-        id: images
-        after: [plan]
-        price: "$300"
-        cadence: each
-        body:
-          - - text: >-
-                A collection of photos or digital images, with your wishes for who keeps
-                them.
-      - title: Living trusts and Nevada asset protection trusts
-        body:
-          - - text: >-
-                We quote a flat fee in writing after we review your property, goals, and the
-                laws that apply.
+                Your documents are signed once. Life keeps moving. Signals.law is planned as the
+                long-term companion to your estate plan, with ongoing privacy and data monitoring
+                and health and vital statistics, so the people you choose can know when your plan is needed.
+          - - text: "Enrollment is not open yet, and there is nothing to pay today. "
+            - text: Ask us to tell you when it opens
+              href: /contact
+            - text: .
   - kind: cards
     anchor: ppp
     overline: ""
@@ -78,52 +64,22 @@ bands:
         href: /contact
         href_label: Ask about a reduced fee
   - kind: cards
-    anchor: nevada-trusts
-    overline: Nevada asset protection trusts
-    heading: Start with the right questions
-    description: >-
-      Nevada law permits certain irrevocable spendthrift trusts that may
-      benefit the person who creates them. Whether one fits depends on your
-      residence, assets, obligations, tax position, and the laws of other
-      relevant states. We set the scope in writing. No trust guarantees
-      protection from every creditor claim.
-    items:
-      - title: Your position
-        body:
-          - - text: >-
-                We review your goals, existing obligations, and the assets you
-                would consider transferring. A trust is not a way to erase a
-                claim or avoid a duty you already owe.
-      - title: Nevada requirements
-        body:
-          - - text: >-
-                If the person creating the trust is also a beneficiary, Nevada
-                law requires a qualified Nevada trustee and administration in
-                Nevada. We plan for those requirements from the start.
-      - title: Across state lines
-        body:
-          - - text: >-
-                Your home state's law may matter. We assess where we may act,
-                explain any limits on our role, and coordinate with local
-                counsel or tax advisers when needed.
-  - kind: cards
     anchor: plan
     overline: Your plan
     heading: Make your wishes clear
     description: >-
       We listen to what matters to you, then shape an estate plan around it.
       A licensed attorney prepares and reviews your plan. We agree on the
-      services and fees in writing, including any Nevada asset protection
-      planning and updates.
+      services and fee in writing.
     items:
       - title: Your property
         body:
-          - - text: Decide who receives what, and discuss whether a will or living trust fits your plans.
-          - - text: See what a basic estate plan includes
+          - - text: Decide who receives what, and how your living trust and will work together.
+          - - text: See what your estate plan includes
               href: /#estate-plan
       - title: Your finances and care
         body:
           - - text: Name the people who can act for you and record your wishes for medical care.
       - title: Your changes
         body:
-          - - text: Return as your life changes to discuss updates to your plan.
+          - - text: Tell us when your life changes, and we will talk through what it means for your plan.

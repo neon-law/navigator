@@ -492,11 +492,14 @@ async fn assert_vesta_one_page(app: axum::Router) {
     let pricing = html.find(r#"id="prices""#).expect("fee schedule");
     let reduced_fees = html.find(r#"id="ppp""#).expect("income-based fees");
     assert!(hero < pricing && pricing < reduced_fees);
-    for price in ["$1,111", "$300"] {
+    for price in ["$950", "$50"] {
         assert!(
             html[pricing..reduced_fees].contains(price),
             "missing {price}"
         );
+    }
+    for retired in ["$1,111", "$300", "Nevada asset protection", "blockchain"] {
+        assert!(!html.contains(retired), "retired offer {retired}");
     }
     assert!(html[reduced_fees..].contains("Purchasing power parity (PPP)"));
     for href in ["/testimonials", "/consultation"] {

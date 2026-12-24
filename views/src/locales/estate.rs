@@ -10,7 +10,6 @@ pub struct EstateCopy {
     pub plan_description: String,
     pub features: Vec<String>,
     pub fee_note: String,
-    pub nevada_label: String,
     pub video_updates_label: String,
     pub video_updates_body: String,
     pub video_updates_blog_label: String,
@@ -29,16 +28,6 @@ pub struct EstateCopy {
     pub process_label: String,
     pub process_heading: String,
     pub steps: Vec<[String; 2]>,
-    pub record_label: String,
-    pub record_unit: String,
-    pub record_status: String,
-    pub record_heading: String,
-    pub record_body: String,
-    pub record_note: String,
     pub closing_heading: String,
     pub closing_body: String,
-    /// Sibling practices this home points a reader to, such as
-    /// DeleteYourData.com.
-    #[serde(default)]
-    pub sibling_practices: Vec<super::SiblingPracticeCopy>,
 }

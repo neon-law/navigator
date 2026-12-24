@@ -846,7 +846,7 @@ pub static VESTA_BRANDING: Branding = Branding {
     firm: SiteBrand {
         site_name: "Vesta Estate Planning",
         home_href: "/",
-        tagline: "Estate plans tailored to you, with Nevada asset protection planning when it fits.",
+        tagline: "A living trust estate plan, tailored to you.",
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/vesta.svg",
         social_image: "/public/brand/vesta.png",

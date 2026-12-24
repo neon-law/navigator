@@ -10,5 +10,5 @@ distributions from it. Nevada law requires a qualified Nevada trustee when the s
 trust's administration must occur in Nevada. Its effect on creditor claims depends on the transfer, the trust terms, and
 the laws that apply to the person and property. It does not promise protection from every claim.
 
-Vesta offers planning through a custom [Engagement / Retainer](engagement--retainer.md). The public scope lives in
-[Vesta's services catalog](../../neon/locales/en/vesta/services.yaml).
+Vesta does not advertise this trust. Its published offer is the living trust plan in [Vesta's services
+catalog](../../neon/locales/en/vesta/services.yaml).

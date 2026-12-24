@@ -1,7 +1,7 @@
 head_title: "{site_name} | A legacy beyond your lifetime"
 meta_description: >-
   A spiritual approach to estate planning, shaped around your life, wishes,
-  and legacy. Nevada asset protection planning when it fits your circumstances and applicable law.
+  and legacy. A living trust estate plan for one person, $950 flat fee.
   Attorney advertisement.
 heading: Your life is part of a larger story.
 lead: >-
@@ -15,20 +15,19 @@ estate:
   process_link: Explore your estate plan
   booking_label: Book a consultation
   plan_label: Estate Planning
-  plan_description: A basic estate plan for one person includes the following.
+  plan_description: Your $950 trust and estate plan for one person includes the following.
   features:
     - A get-to-know-you session with an optional astrology reading
-    - A will and financial power of attorney
+    - A living trust and will
+    - A financial power of attorney
     - A health-care directive and health-care power of attorney
     - A planning meeting and attorney preparation and review
     - One round of revisions before signing
     - Guidance on signing your documents
   fee_note: >-
-    Fees depend on the scope of work. We confirm the included services,
-    applicable law, and signing arrangements in writing before you engage us.
-    Living trusts, advanced asset protection or tax planning, property transfers,
-    and later updates require a separate quote.
-  nevada_label: Nevada asset protection trusts
+    One flat fee of $950. We confirm the included services, applicable law,
+    and signing arrangements in writing before you engage us. Transferring
+    property into the trust and government recording fees are not included.
   video_updates_label: Video updates
   video_updates_body: Swipe or scroll sideways through our latest five videos, newest first.
   video_updates_blog_label: All blog posts
@@ -118,30 +117,8 @@ estate:
     - [Plan together, "At your planning meeting, discuss the people you love, your property, your care, and what you would like to happen after you pass."]
     - [Prepare your estate plan, "We prepare and review the documents that put your wishes in writing."]
     - [Meet again to sign, "We meet again to review and finish your documents, arranging required witnesses and notarization for the documents and law that apply."]
-  record_label: Optional blockchain record
-  record_unit: For one signed version
-  record_status: Available by request
-  record_heading: A lasting record of one version.
-  record_body: >-
-    On request, we can record evidence of one signed version of your plan
-    on Solana. A later edit calls for a new record.
-  record_note: >-
-    A blockchain record does not replace required signatures, witnesses, or
-    notarization. An earlier record remains on the chain if you record a new
-    version.
   closing_heading: What will your story leave in motion?
   closing_body: >-
     Tell us where you live, whom you want to plan for, and your concerns.
-    We will discuss your plan and whether Nevada trust planning fits.
+    We will discuss your plan and answer your questions.
     Work begins after a conflict check and a written agreement.
-  sibling_practices:
-    - brand: delete-your-data
-      eyebrow: Your privacy, now and after
-      heading: Pair your plan with DeleteYourData.com.
-      body: >-
-        DeleteYourData.com is a non-legal service that helps you ask companies
-        to delete your personal data. When we write your estate plan, we set
-        its triggers together.
-        While your subscription is active, an optional death check can set
-        those triggers in motion, such as starting a life insurance claim.
-      cta_label: Visit DeleteYourData.com

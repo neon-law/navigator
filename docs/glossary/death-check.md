@@ -10,8 +10,8 @@ DeleteYourData.com subscription and has turned it on.
 
 It is client-English, not a schema noun: like [Referral](referral.md), it names an offer, authored as a
 `sibling_practices` card in the DeleteYourData.com home catalog
-([`neon/locales/en/delete-your-data/home.yaml`](../../neon/locales/en/delete-your-data/home.yaml)) with a reciprocal
-card on Vesta's home. The copy promises the check, not any probate, tax, insurance, or removal outcome.
+([`neon/locales/en/delete-your-data/home.yaml`](../../neon/locales/en/delete-your-data/home.yaml)). The copy promises
+the check, not any probate, tax, insurance, or removal outcome.
 
 ## Why a life insurance claim needs a trigger
 

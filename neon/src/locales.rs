@@ -855,7 +855,6 @@ fn estate_content(
         plan_description: copy.plan_description,
         features: copy.features,
         fee_note: copy.fee_note,
-        nevada_label: copy.nevada_label,
         video_updates_label: copy.video_updates_label,
         video_updates_body: copy.video_updates_body,
         video_updates_blog_label: copy.video_updates_blog_label,
@@ -881,15 +880,8 @@ fn estate_content(
         process_label: copy.process_label,
         process_heading: copy.process_heading,
         steps: copy.steps,
-        record_label: copy.record_label,
-        record_unit: copy.record_unit,
-        record_status: copy.record_status,
-        record_heading: copy.record_heading,
-        record_body: copy.record_body,
-        record_note: copy.record_note,
         closing_heading: copy.closing_heading,
         closing_body: copy.closing_body,
-        sibling_practices: sibling_practices(copy.sibling_practices),
     }
 }
 
@@ -1296,7 +1288,7 @@ pub(crate) fn apple_estate_plan(fee_dollars: Option<u32>) -> PageContent {
         |fee| format!("${fee} plus any applicable filing fees"),
     );
     copy.hero_lead = format!(
-        "If you work at Apple now or worked there before, a basic estate plan for one person costs {fee}. {}",
+        "If you work at Apple now or worked there before, a trust and estate plan for one person costs {fee}. {}",
         copy.hero_lead
     );
     marketing_page(copy, None, branding)
@@ -2244,20 +2236,30 @@ mod tests {
         assert_ne!(content.tagline, "Exacting Agentic Lawyering");
     }
 
-    /// Vesta Estate Planning links back to DeleteYourData.com, so the
-    /// referrals run both ways.
+    /// Vesta sells one estate plan and one subscription. The Signals card says
+    /// enrollment is closed and sends the reader to Vesta's contact page.
     #[test]
-    fn vesta_links_to_delete_your_data() {
-        let vesta = home_for_host(&views::brand::VESTA_BRANDING)
+    fn vesta_sells_the_estate_plan_and_signals_only() {
+        let bands = home(&views::brand::VESTA_BRANDING)
             .estate
             .expect("estate offer")
-            .sibling_practices;
-        assert_eq!(vesta.len(), 1);
-        assert_eq!(vesta[0].href, "https://www.deleteyourdata.com");
-        assert_eq!(vesta[0].cta_label, "Visit DeleteYourData.com");
-        assert!(!vesta[0].body.contains('$'));
-        assert!(!vesta[0].body.contains("additional member"));
-        assert!(vesta[0].body.contains("death check"));
+            .services;
+        let priced: Vec<_> = bands
+            .iter()
+            .filter_map(|band| match band {
+                RenderedBand::Steps { items, .. } => Some(items),
+                _ => None,
+            })
+            .flatten()
+            .map(|item| (item.id.as_deref(), item.price.as_deref()))
+            .collect();
+        assert_eq!(
+            priced,
+            [(Some("plan"), Some("$950")), (Some("signals"), Some("$50"))]
+        );
+        let text = serde_yaml::to_string(&bands).expect("bands serialize");
+        assert!(text.contains("Enrollment is not open yet"), "{text}");
+        assert!(!text.contains("www.signals.law"), "{text}");
     }
 
     #[test]
@@ -2327,8 +2329,7 @@ mod tests {
     }
 
     /// The `/estate-planning` gateway's CTA resolves from the registry, names
-    /// Vesta Estate Planning, names tailored estate planning and Nevada trust
-    /// assessment, and never promises a tax or creditor outcome.
+    /// Vesta Estate Planning, names the living trust plan, and never promises a tax or creditor outcome.
     #[test]
     fn estate_planning_gateway_names_vesta_and_promises_no_outcome() {
         let production = estate_planning_gateway(&views::brand::DEFAULT_BRANDING);
@@ -2352,7 +2353,7 @@ mod tests {
         );
         let text = content.hero_lead.to_lowercase();
         assert!(text.contains("vesta estate planning"), "{text}");
-        assert!(text.contains("nevada asset protection trust"), "{text}");
+        assert!(text.contains("living trust"), "{text}");
         assert!(text.contains("across the country"), "{text}");
         assert!(text.contains("applicable law permit"), "{text}");
         for promise in ["tax result", "avoid probate", "asset protection is"] {
