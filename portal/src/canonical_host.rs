@@ -889,6 +889,7 @@ mod tests {
             BrandKey::Vesta,
             BrandKey::Abhaya,
             BrandKey::Daybridge,
+            BrandKey::Cinch,
             BrandKey::GuiebShook,
         ] {
             assert!(super::other_firm_legal_page(key, "/contact").is_none());

@@ -7386,6 +7386,11 @@ a.nav-steps__step:focus-visible {
 }
 .workspace-create__menu a { padding: .5rem; }
 
+/* Cinch Compliance loads one face, so its footer wordmark wears it too. */
+html:has(link[href="/public/css/brand-cinch-tokens.css"]) .site-footer__wordmark {
+  font-family: inherit;
+}
+
 /* Keep the Daybridge navigation and secondary pages on the footer measure.
    The homepage uses a wider shell for its hero and price schedule. */
 html:has(link[href="/public/css/brand-daybridge-tokens.css"]) :is(

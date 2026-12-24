@@ -196,6 +196,7 @@ release-maintainer checks for every row, even where the family has a declared li
 | Item | Evidence | Redistribution status | Notice | Unresolved owner or counsel review |
 | --- | --- | --- | --- | --- |
 | eb-garamond web | [F3][F3] | OFL 1.1 declared | F | Release: verify bytes and full notice |
+| fira-sans web | [F13][F13] | OFL 1.1 declared | F | Release: verify bytes and full notice |
 | libre-franklin web | [F4][F4] | OFL 1.1 declared | F | Release: verify bytes and full notice |
 | mukta web | [F5][F5] | OFL 1.1 declared | F | Release: verify bytes and full notice |
 | plus-jakarta-sans web | [F7][F7] | OFL 1.1 declared | F | Release: verify bytes and full notice |
@@ -209,6 +210,7 @@ release-maintainer checks for every row, even where the family has a declared li
 
 [F3]: ../../server/public/fonts/eb-garamond/OFL.txt
 [F4]: ../../server/public/fonts/libre-franklin/OFL.txt
+[F13]: ../../server/public/fonts/fira-sans/OFL.txt
 [F5]: ../../server/public/fonts/mukta/OFL.txt
 [F7]: ../../server/public/fonts/plus-jakarta-sans/OFL.txt
 [F8]: ../../server/public/fonts/public-sans/OFL.txt

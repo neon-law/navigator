@@ -125,6 +125,12 @@ pub const TYPEFACES: &[Typeface] = &[
         stack: "\"Libre Franklin\", ui-sans-serif, system-ui, sans-serif",
         operator_licence_required: false,
     },
+    Typeface {
+        id: "fira-sans",
+        label: "Fira Sans",
+        stack: "\"Fira Sans\", ui-sans-serif, system-ui, sans-serif",
+        operator_licence_required: false,
+    },
 ];
 
 /// Primaries and accents taken from the compiled house-brand token
@@ -395,6 +401,45 @@ pub const PALETTE: &[Palette] = &[
             border: Some("#9C7A3C"),
         },
     },
+    // Yellow is a surface, never ink: it fails AA as text on white. Light
+    // mode sets near-black controls on white; dark mode sets the yellow on
+    // near-black, where it clears AA as a control colour.
+    Palette {
+        id: "cinch",
+        label: "Cinch yellow and near-black",
+        light: PaletteScheme {
+            primary: "#201a17",
+            primary_hover: "#3d322c",
+            primary_active: "#54473f",
+            on_primary: "#ffffff",
+            on_brand: "#ffffff",
+            link: "#1d56c9",
+            link_hover: "#123c94",
+            surface_subtle: "#fff0c2",
+            bg: Some("#ffffff"),
+            surface: Some("#ffffff"),
+            surface_raised: Some("#fff0c2"),
+            text: Some("#201a17"),
+            text_muted: Some("#5c4f45"),
+            border: Some("#6f6256"),
+        },
+        dark: PaletteScheme {
+            primary: "#ffc62e",
+            primary_hover: "#ffd45e",
+            primary_active: "#ffe08a",
+            on_primary: "#201a17",
+            on_brand: "#201a17",
+            link: "#9dbdff",
+            link_hover: "#c3d6ff",
+            surface_subtle: "#352b24",
+            bg: Some("#201a17"),
+            surface: Some("#201a17"),
+            surface_raised: Some("#352b24"),
+            text: Some("#fff6e2"),
+            text_muted: Some("#cbbfae"),
+            border: Some("#8b7d6c"),
+        },
+    },
 ];
 
 /// Look up a typeface by the id stored on a brand row.
@@ -425,6 +470,7 @@ impl BrandKey {
             Self::Daybridge => {
                 typeface_by_id("source-serif-4").expect("source-serif-4 is catalogued")
             }
+            Self::Cinch => typeface_by_id("fira-sans").expect("fira-sans is catalogued"),
         }
     }
 
@@ -447,7 +493,8 @@ impl BrandKey {
             | Self::GuiebShook
             | Self::Vesta
             | Self::Abhaya
-            | Self::Daybridge => None,
+            | Self::Daybridge
+            | Self::Cinch => None,
         }
     }
 
@@ -463,6 +510,7 @@ impl BrandKey {
             Self::Vesta => palette_by_id("vesta").expect("vesta is catalogued"),
             Self::Abhaya => palette_by_id("abhaya").expect("abhaya is catalogued"),
             Self::Daybridge => palette_by_id("daybridge").expect("daybridge is catalogued"),
+            Self::Cinch => palette_by_id("cinch").expect("cinch is catalogued"),
         }
     }
 }
@@ -619,6 +667,7 @@ pub fn webfont_css_at(face: &Typeface, origin: &str) -> Option<String> {
             "libre-franklin",
             "LibreFranklin",
         )),
+        "fira-sans" => Some(bucket_face("Fira Sans", "fira-sans", "FiraSans")),
         _ => None,
     }
 }
@@ -942,7 +991,8 @@ mod tests {
                 "source-serif-4",
                 "mukta",
                 "public-sans",
-                "libre-franklin"
+                "libre-franklin",
+                "fira-sans"
             ]
         );
         assert!(
@@ -1333,6 +1383,7 @@ mod tests {
             "mukta",
             "public-sans",
             "libre-franklin",
+            "fira-sans",
         ] {
             let face = typeface_by_id(id).expect("practice face is catalogued");
             assert!(
@@ -1343,6 +1394,32 @@ mod tests {
                 webfont_css(face).is_some(),
                 "{id} must be self-hosted, not left to a system fallback",
             );
+        }
+    }
+
+    /// Cinch reads in both schemes: body text, muted text and links against
+    /// the page and the raised surface, and near-black on the yellow bands.
+    #[test]
+    fn cinch_sets_fira_sans_and_keeps_yellow_as_a_surface() {
+        let face = BrandKey::Cinch.default_typeface();
+        let palette = BrandKey::Cinch.default_palette();
+        assert_eq!((face.id, palette.id), ("fira-sans", "cinch"));
+        let css = tokens_stylesheet(face, None, palette);
+        assert!(css.contains("fonts/fira-sans/FiraSans-Regular.woff2"));
+        assert!(css.contains("fonts/fira-sans/FiraSans-Bold.woff2"));
+        assert!(contrast("#ffc62e", "#ffffff") < AA_BODY);
+        assert!(contrast("#201a17", "#ffc62e") >= AA_BODY);
+        for scheme in [palette.light, palette.dark] {
+            for surface in [scheme.bg.unwrap(), scheme.surface_raised.unwrap()] {
+                for ink in [
+                    scheme.text.unwrap(),
+                    scheme.text_muted.unwrap(),
+                    scheme.link,
+                ] {
+                    let ratio = contrast(ink, surface);
+                    assert!(ratio >= AA_BODY, "{ink} on {surface} is {ratio:.2}:1");
+                }
+            }
         }
     }
 

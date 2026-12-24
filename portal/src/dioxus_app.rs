@@ -413,12 +413,15 @@ fn document_brand_assets(rendered: &str, path: &str, workspace: Option<&str>) ->
     } else {
         ""
     };
-    let brand_fonts = font_head(views::brand::brand_key());
+    let brand = views::brand::brand_key();
+    let brand_fonts = font_head(brand);
     let font_head = if crate::is_workspace_path(path) {
         workspace_font_head().to_string()
     } else if rendered.contains(r#"id="guieb-shook-website""#) {
         String::new()
-    } else if brand_fonts.contains("EB Garamond") {
+    } else if brand == views::brand::BrandKey::Cinch || brand_fonts.contains("EB Garamond") {
+        // Cinch Compliance sets every word, the footer wordmark included, in
+        // its one face.
         brand_fonts.to_string()
     } else {
         // The shared footer sets its wordmark in EB Garamond.
@@ -585,6 +588,9 @@ static ABHAYA_HEAD: std::sync::LazyLock<String> =
 static DAYBRIDGE_HEAD: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| bucket_font_head("Source Serif 4", "source-serif-4/SourceSerif4"));
 
+static CINCH_HEAD: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| bucket_font_head("Fira Sans", "fira-sans/FiraSans"));
+
 /// The `@font-face` head fragment a page wears when this process serves
 /// `key` — the preload and declarations injected at the end of every rendered
 /// `<head>`.
@@ -603,6 +609,7 @@ pub fn font_head(key: views::brand::BrandKey) -> &'static str {
         views::brand::BrandKey::Vesta => &VESTA_HEAD,
         views::brand::BrandKey::Abhaya => &ABHAYA_HEAD,
         views::brand::BrandKey::Daybridge => &DAYBRIDGE_HEAD,
+        views::brand::BrandKey::Cinch => &CINCH_HEAD,
     }
 }
 

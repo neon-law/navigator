@@ -1,0 +1,192 @@
+/* Cinch Compliance. Yellow is a surface in both schemes; ink on it is the
+   near-black, and controls on it are near-black with white text. */
+.public-shell__main:has(.cinch-home) {
+  width: 100%;
+  max-width: none;
+  padding: 0;
+}
+
+.cinch-home {
+  --cinch-sun: #ffc62e;
+  --cinch-dark: #201a17;
+  --cinch-red: #d9301f;
+  --cinch-blue: #1d56c9;
+  font-size: 1.0625rem;
+  line-height: 1.55;
+}
+
+.cinch-home :is(h1, h2, h3, p, ul) { margin: 0; }
+.cinch-home p { max-width: 62ch; }
+
+.cinch-home h1 {
+  font-size: clamp(2.25rem, 5.4vw, 3.25rem);
+  font-weight: 700;
+  line-height: 1.05;
+  text-wrap: balance;
+}
+
+.cinch-home h2 {
+  font-size: clamp(1.8rem, 4vw, 2.5rem);
+  font-weight: 700;
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+.cinch-home h3 { font-size: 1.25rem; font-weight: 700; line-height: 1.25; }
+
+.cinch-band { padding: clamp(2.25rem, 5vw, 4.5rem) max(5vw, 1rem); }
+
+.cinch-band > * {
+  max-width: 73.75rem;
+  margin-inline: auto;
+}
+
+.cinch-band > p { max-width: 73.75rem; }
+.cinch-band--soft { background: var(--nav-color-surface-raised); }
+
+/* Native controls on yellow stay light in the dark scheme. */
+.cinch-band--sun { color-scheme: light; }
+
+.cinch-band--sun,
+.cinch-band--sun :is(h1, h2, h3, p, legend, label) {
+  background-color: var(--cinch-sun);
+  color: var(--cinch-dark);
+}
+
+.cinch-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  align-items: center;
+  gap: clamp(1.5rem, 4vw, 3.5rem);
+}
+
+.cinch-home .cinch-price {
+  margin-top: 1.5rem;
+  font-size: clamp(3.25rem, 8vw, 5.25rem);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.cinch-home .cinch-lead { margin: 1.125rem 0 1.5rem; font-size: 1.1875rem; }
+.cinch-home .cinch-note { margin: .875rem auto 1.375rem; }
+
+.cinch-strapped { display: block; width: 100%; height: auto; }
+
+.cinch-strapped text {
+  fill: #fff;
+  font: 700 28px var(--brand-font-body);
+}
+
+.cinch-home a.cinch-btn {
+  display: inline-block;
+  padding: 1rem 1.625rem;
+  border-radius: 999px;
+  background: var(--cinch-dark);
+  color: #fff;
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+}
+
+.cinch-home a.cinch-btn:hover { background: var(--cinch-red); }
+
+.cinch-home :focus-visible {
+  outline: 3px solid var(--cinch-blue);
+  outline-offset: 3px;
+}
+
+.cinch-band--sun :focus-visible { outline-color: var(--cinch-dark); }
+
+.cinch-columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(1.25rem, 3vw, 2.5rem);
+  margin-top: 2rem;
+}
+
+.cinch-columns--four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+.cinch-columns > div {
+  padding-top: 1rem;
+  border-top: 3px solid var(--nav-color-border);
+}
+
+.cinch-columns p { margin-top: .5rem; }
+
+.cinch-split,
+.cinch-fit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(1.75rem, 5vw, 4.5rem);
+}
+
+.cinch-fit { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
+.cinch-fit h2 + p { margin-top: 1rem; }
+
+.cinch-home ul { margin-top: 1.25rem; padding: 0; list-style: none; }
+
+.cinch-home li {
+  padding: .75rem 0;
+  border-bottom: 1px solid var(--nav-color-border);
+}
+
+.cinch-fit__question { margin: 0 0 1.25rem; padding: 0; border: 0; }
+.cinch-fit__question legend { margin-bottom: .5rem; padding: 0; font-weight: 700; }
+.cinch-fit__options { display: flex; flex-wrap: wrap; gap: .625rem; }
+
+.cinch-fit__options label {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 2.75rem;
+  padding: .5rem 1.125rem;
+  border: 2px solid var(--cinch-dark);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.cinch-fit__options label:has(:checked) { background: var(--cinch-dark); color: #fff; }
+
+.cinch-fit__options input {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  accent-color: var(--cinch-red);
+}
+
+.cinch-fit__result {
+  min-height: 6rem;
+  margin-bottom: 1.25rem;
+  padding-top: 1rem;
+  border-top: 3px solid var(--cinch-dark);
+  color: var(--cinch-dark);
+}
+
+.cinch-fit__result strong { display: block; font-size: 1.375rem; line-height: 1.25; }
+
+.cinch-questions { margin-top: 1.25rem; }
+.cinch-questions details { border-bottom: 1px solid var(--nav-color-border); }
+
+.cinch-questions summary {
+  padding: 1rem 0;
+  font-size: 1.1875rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cinch-questions details p { padding-bottom: 1.125rem; }
+
+.cinch-notices { padding-block: 1.5rem; font-size: .9375rem; }
+.cinch-notices p + p { margin-top: .625rem; }
+
+@media (max-width: 1000px) {
+  .cinch-columns--four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 680px) {
+  .cinch-hero,
+  .cinch-split,
+  .cinch-fit,
+  .cinch-columns,
+  .cinch-columns--four { grid-template-columns: minmax(0, 1fr); }
+}

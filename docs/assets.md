@@ -310,7 +310,7 @@ own family. The generated `brand-{key}-tokens.css` declares the same faces along
 
 ### The practice brands' typefaces
 
-The practice brands wear seven more OFL-1.1 families on the same lane. `cli::assets::BUCKET_FONT_FAMILIES` is the one
+The practice brands wear eight more OFL-1.1 families on the same lane. `cli::assets::BUCKET_FONT_FAMILIES` is the one
 list all of it reads: `--family` names an entry, `assets verify` probes every entry's two faces, and the orphan scan
 spares every listed family. A family joins those three at once, so a face cannot ship without joining both the
 verification and orphan-scan contracts.
@@ -325,6 +325,7 @@ verification and orphan-scan contracts.
 | `mukta` | Mukta | Abhaya Immigration |
 | `public-sans` | Public Sans | catalog typeface |
 | `libre-franklin` | Libre Franklin | catalog typeface |
+| `fira-sans` | Fira Sans | Cinch Compliance |
 
 Each value is spelled as the bucket directory it publishes to, and the directory holds `<Stem>-Regular.woff2` and
 `<Stem>-Bold.woff2` — the same `<dir>/<stem>` pair `portal::dioxus_app`'s `bucket_font_head` splits, so the operator

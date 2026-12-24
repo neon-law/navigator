@@ -82,6 +82,20 @@ Daybridge Divorce (`daybridge/`):
 | `neon/locales/en/daybridge/home.yaml` | `/` agreed and contested divorce |
 | `neon/locales/en/daybridge/services.yaml` | Homepage pricing, reduced fees, and representation disclosures |
 
+Cinch Compliance (`cinch/`):
+
+| File | Page |
+| --- | --- |
+| `neon/locales/en/cinch/home.yaml` | `/` one-page readiness offer, fit check, add-ons, and questions |
+
+Cinch Compliance publishes one flat fee for SOC 2, ISO 27001, HIPAA and CCPA readiness. The price is one catalog value,
+`compliance.price`, and the page writes it after the two headings that repeat it. The copy says "readiness" and "audit
+support": a CPA firm issues a SOC 2 report, a certification body issues an ISO 27001 certificate, and HIPAA and CCPA
+have no official government certification. The fit check runs in the page, keeps its answers in the browser, and sends
+nothing. Each "Book a call" link opens the Brand's own consultation page, and booking a call creates no attorney-client
+relationship. The FedRAMP add-on follows the [FedRAMP Consolidated Rules for 2026](https://www.fedramp.gov/); recheck
+its wording there before changing it.
+
 Daybridge's homepage offers a contact form dialog and consultation booking for agreed or contested divorce. The contact
 page offers booking, phone, and email. The homepage links to Vesta Estate Planning for a review after divorce under a
 separate engagement. The service sections explain the limits on joint representation and identify expenses that are

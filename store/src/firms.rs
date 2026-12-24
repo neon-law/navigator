@@ -48,6 +48,7 @@ pub const CLOSED_BRAND_KEYS: &[&str] = &[
     "vesta",
     "abhaya",
     "daybridge",
+    "cinch",
     "guieb-shook",
 ];
 

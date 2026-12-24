@@ -1,0 +1,132 @@
+head_title: "{site_name} | SOC 2, ISO 27001, HIPAA and CCPA readiness"
+meta_description: >-
+  Readiness and audit support for SOC 2, ISO 27001, HIPAA and CCPA for one flat
+  fee, built for cloud-native companies. Attorney advertisement.
+heading: SOC 2, ISO 27001, HIPAA and CCPA readiness for one flat fee
+lead: >-
+  One time. We review your cloud, find the gaps and prepare you for the outside
+  audit. Built for cloud-native companies.
+contact_label: Book a call
+compliance:
+  price: "$5,555"
+  fit_label: See if you qualify
+  booking_label: Book a call
+  hero_alt: >-
+    Four stacked boxes labelled SOC 2, ISO 27001, HIPAA and CCPA, held together
+    by one buckled strap
+  hero_labels: [SOC 2, ISO 27001, HIPAA, CCPA]
+  frameworks_heading: One project gets you ready for all four
+  frameworks:
+    - - SOC 2
+      - >-
+        We map your controls, write the missing policies and organize the
+        evidence your CPA firm will ask to see.
+    - - ISO 27001
+      - >-
+        We help you define the scope, assess risk and build the management
+        system a certification body reviews.
+    - - HIPAA
+      - >-
+        We work through the risk analysis, safeguards, policies and business
+        associate agreements.
+    - - CCPA
+      - >-
+        We map the personal data you collect, update your privacy notice and
+        set up how you answer consumer requests.
+  included_heading: In the
+  included:
+    - Initial assessment of your environment
+    - Cloud review, including your Kubernetes setup
+    - One gap list across all four frameworks
+    - Policies and evidence preparation
+    - Support while your outside auditor works
+  excluded_heading: Not in the
+  excluded:
+    - The outside CPA firm's SOC 2 fee
+    - The ISO 27001 certification body's fee
+    - Cloud, software and tool subscriptions
+    - Rebuilding or migrating your infrastructure
+    - Add-on frameworks
+  fit:
+    heading: Is your setup a fit?
+    body: >-
+      The flat fee works because we work on tidy, similar environments, and we
+      strongly prefer Kubernetes. We assess yours first. If it is spread all
+      over the place, we'll say so and won't start the flat-fee project.
+    questions:
+      - legend: Do you run on Kubernetes?
+        options: ["Yes", Partly, "No"]
+        decisive: true
+      - legend: How many cloud providers do you use?
+        options: [One, Two, Three or more]
+        decisive: true
+      - legend: Is your infrastructure defined in code?
+        options: ["Yes", Partly, "No"]
+      - legend: Does one person or team own it?
+        options: ["Yes", Not really]
+    start:
+      title: Answer four quick questions
+      body: Your answers stay on this page. You can also skip straight to a call.
+    remaining:
+      title: to go
+      body: Your answers stay on this page. You can also skip straight to a call.
+    good:
+      title: Looks like a good fit
+      body: Book a call to talk about the initial assessment.
+    possible:
+      title: Possibly a fit
+      body: Book a call and we can talk it through.
+    unlikely:
+      title: Probably not a flat-fee fit
+      body: >-
+        You would likely need some cleanup first, or a separate quote. We can
+        talk it through on a call.
+  addons_heading: Need something else? Add it à la carte
+  addons_note: Each one is scoped and quoted separately.
+  addons:
+    - - FedRAMP 20x certification
+      - >-
+        Classes A, B and C under the Consolidated Rules for 2026. No agency
+        sponsor needed.
+    - - PCI DSS
+      - For companies that handle payment card data.
+    - - HITRUST
+      - For healthcare customers that ask for more than HIPAA.
+    - - CMMC
+      - For defense contractors and their suppliers.
+    - - GDPR
+      - For personal data from Europe.
+    - - Penetration test
+      - Performed by an outside testing partner.
+  questions_heading: Before you ask
+  questions:
+    - - Do I get a certificate from you?
+      - >-
+        No. An independent CPA firm issues a SOC 2 report, and a certification
+        body issues an ISO 27001 certificate. We get you ready for them. HIPAA
+        and CCPA have no official government certification.
+    - - Why Kubernetes?
+      - >-
+        It describes your infrastructure in a consistent way, so the review is
+        faster and the evidence is easier to collect. That is what makes a flat
+        fee possible.
+    - - What if we don't use Kubernetes?
+      - >-
+        Tell us what you run. A simple setup may still work, but it may need
+        its own quote.
+    - - Will we definitely pass?
+      - >-
+        Nobody can promise that. The outside auditor makes an independent
+        decision, and your team has to keep the controls running.
+  closing_heading: Talk it through with us
+  closing_body: >-
+    Tell us what you run and which reports your customers are asking for.
+    Please don't share confidential details when you book.
+  notices:
+    - >-
+      Readiness and audit support. We do not issue SOC 2 reports or ISO 27001
+      certificates.
+    - >-
+      Cinch Compliance is a service of Guieb & Shook P.C. Attorney
+      advertisement. Booking a call does not create an attorney-client
+      relationship.

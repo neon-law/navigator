@@ -15,11 +15,13 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+mod compliance;
 mod daybridge;
 mod estate;
 mod privacy;
 mod sibling_practice;
 mod team;
+pub use compliance::{ComplianceCopy, FitCheckCopy, FitQuestionCopy, FitResultCopy};
 pub use daybridge::DaybridgeCopy;
 pub use privacy::PrivacyCopy;
 pub use sibling_practice::SiblingPracticeCopy;
@@ -144,6 +146,9 @@ pub struct HomeCopy {
     /// The mutual-split divorce fee and scope.
     #[serde(default)]
     pub daybridge: Option<DaybridgeCopy>,
+    /// The flat-fee compliance-readiness offer and its fit check.
+    #[serde(default)]
+    pub compliance: Option<ComplianceCopy>,
 }
 
 /// A rights-cleared public photo. The loader resolves `src` through the asset lane.

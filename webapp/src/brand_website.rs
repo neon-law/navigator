@@ -43,6 +43,11 @@ const COMPILED_SITES: &[CompiledSite] = &[
         live: true,
     },
     CompiledSite {
+        key: "cinch",
+        www: "www.cinchcompliance.com",
+        live: true,
+    },
+    CompiledSite {
         key: "guieb-shook",
         www: "www.guiebshook.com",
         live: true,
@@ -155,6 +160,7 @@ mod tests {
                 "vesta",
                 "abhaya",
                 "daybridge",
+                "cinch",
                 "guieb-shook",
             ],
             "the live listing set is the launched house brands"

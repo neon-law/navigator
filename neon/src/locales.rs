@@ -57,6 +57,7 @@ const ABHAYA_SERVICES_YAML: &str = include_str!("../locales/en/abhaya/services.y
 const ABHAYA_SERVICES_CATALOG_YAML: &str =
     include_str!("../locales/en/abhaya/services-catalog.yaml");
 const GUIEB_SHOOK_HOME_YAML: &str = include_str!("../locales/en/guieb-shook/home.yaml");
+const CINCH_HOME_YAML: &str = include_str!("../locales/en/cinch/home.yaml");
 const DAYBRIDGE_HOME_YAML: &str = include_str!("../locales/en/daybridge/home.yaml");
 const DAYBRIDGE_SERVICES_YAML: &str = include_str!("../locales/en/daybridge/services.yaml");
 const DELETE_YOUR_DATA_SERVICES_YAML: &str =
@@ -96,6 +97,7 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         }
         (BrandKey::GuiebShook, "home") => Some(GUIEB_SHOOK_HOME_YAML),
         (BrandKey::GuiebShook, "team") => Some(include_str!("../locales/en/guieb-shook/team.yaml")),
+        (BrandKey::Cinch, "home") => Some(CINCH_HOME_YAML),
         (BrandKey::Daybridge, "home") => Some(DAYBRIDGE_HOME_YAML),
         (BrandKey::Daybridge, "services") => Some(DAYBRIDGE_SERVICES_YAML),
         (BrandKey::Neon, "litigation") => Some(NEON_LITIGATION_YAML),
@@ -990,6 +992,58 @@ fn daybridge_content(
     }
 }
 
+/// Resolve the compliance home and where its booking links lead.
+fn compliance_content(
+    copy: views::locales::ComplianceCopy,
+    branding: &views::brand::Branding,
+) -> webapp::home::ComplianceContent {
+    let result = |copy: views::locales::FitResultCopy| webapp::home::FitResult {
+        title: copy.title,
+        body: copy.body,
+    };
+    let fit = copy.fit;
+    webapp::home::ComplianceContent {
+        price: copy.price,
+        fit_label: copy.fit_label,
+        booking_href: branding.consultation_url.to_string(),
+        booking_label: copy.booking_label,
+        hero_alt: copy.hero_alt,
+        hero_labels: copy.hero_labels,
+        frameworks_heading: copy.frameworks_heading,
+        frameworks: copy.frameworks,
+        included_heading: copy.included_heading,
+        included: copy.included,
+        excluded_heading: copy.excluded_heading,
+        excluded: copy.excluded,
+        fit: webapp::home::FitCheckContent {
+            heading: fit.heading,
+            body: fit.body,
+            questions: fit
+                .questions
+                .into_iter()
+                .map(|question| webapp::home::FitQuestion {
+                    legend: question.legend,
+                    options: question.options,
+                    decisive: question.decisive,
+                })
+                .collect(),
+            start: result(fit.start),
+            remaining: result(fit.remaining),
+            good: result(fit.good),
+            possible: result(fit.possible),
+            unlikely: result(fit.unlikely),
+        },
+        addons_heading: copy.addons_heading,
+        addons_note: copy.addons_note,
+        addons: copy.addons,
+        questions_heading: copy.questions_heading,
+        questions: copy.questions,
+        closing_heading: copy.closing_heading,
+        closing_body: copy.closing_body,
+        notices: copy.notices,
+    }
+}
+
 fn practice_link(copy: PracticeLinkCopy) -> webapp::home::PracticeLink {
     webapp::home::PracticeLink {
         mark: practice_mark(copy.mark),
@@ -1057,8 +1111,11 @@ pub fn home_for_host(branding: &views::brand::Branding) -> webapp::home::HomeCon
         contact_label: copy.contact_label,
         // Filled from the request's chrome at render.
         phone: String::new(),
-        signup: (!matches!(branding.brand_key, BrandKey::Daybridge | BrandKey::Vesta))
-            .then(|| signup_prompt(branding)),
+        signup: (!matches!(
+            branding.brand_key,
+            BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch
+        ))
+        .then(|| signup_prompt(branding)),
         lead_heading: copy.lead_heading,
         lead_intro: copy.lead_intro,
         photo: copy.photo.map(|photo| webapp::home::HomePhoto {
@@ -1126,6 +1183,7 @@ pub fn home_for_host(branding: &views::brand::Branding) -> webapp::home::HomeCon
         daybridge: copy
             .daybridge
             .map(|daybridge| daybridge_content(daybridge, branding)),
+        compliance: copy.compliance.map(|c| compliance_content(c, branding)),
     }
 }
 
@@ -1348,7 +1406,7 @@ mod tests {
             let content = home(key.resolve_branding(&views::brand::DEFAULT_BRANDING));
             assert_eq!(
                 content.signup.is_none(),
-                matches!(key, BrandKey::Daybridge | BrandKey::Vesta),
+                matches!(key, BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch),
                 "{key:?}"
             );
         }

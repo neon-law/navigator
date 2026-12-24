@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Cinch Compliance</title>
+  <rect width="64" height="64" rx="12" fill="#ffc62e"/>
+  <path d="M0 24h64v16H0Z" fill="#201a17"/>
+  <path d="M4 32h56" stroke="#ffc62e" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <path d="M22 14h20a6 6 0 0 1 6 6v24a6 6 0 0 1-6 6H22a6 6 0 0 1-6-6V20a6 6 0 0 1 6-6Zm1 8v20h18V22Z" fill="#fff" stroke="#201a17" stroke-width="2" fill-rule="evenodd"/>
+  <rect x="29.5" y="20" width="5" height="18" rx="2.5" fill="#a89f94" stroke="#201a17" stroke-width="1.5"/>
+</svg>

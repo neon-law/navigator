@@ -3342,6 +3342,13 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
         primary_hex: "#A84C08",
     },
     CompiledBrand {
+        key: "cinch",
+        website_url: "https://www.cinchcompliance.com",
+        name: "Cinch Compliance",
+        typeface: "fira-sans",
+        primary_hex: "#201a17",
+    },
+    CompiledBrand {
         key: "guieb-shook",
         website_url: "https://www.guiebshook.com",
         name: "Guieb & Shook",
