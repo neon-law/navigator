@@ -164,6 +164,7 @@ mod tests {
                 "delete-your-data",
                 "vesta",
                 "abhaya",
+                "signals",
                 "daybridge",
                 "cinch",
                 "guieb-shook",

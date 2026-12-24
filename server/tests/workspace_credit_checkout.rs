@@ -203,53 +203,37 @@ async fn profile_top_up_does_not_credit_an_unconfirmed_checkout() {
             assert_eq!(response.headers()["location"], personal.as_str());
         }
 
-        // Profile offers the Project as Signals and, on a sibling Brand, links the site that opens it.
+        // The Project is named Signals, and a sibling Brand opens it on the site that holds it.
         let project = store::personal_projects::credit_project(&pg, client.id, firm)
             .await
             .unwrap()
             .unwrap();
-        sqlx::query("UPDATE project SET brand='daybridge' WHERE id=$1")
-            .bind(project)
-            .execute(pg.pool())
-            .await
-            .unwrap();
-        let profile = |host: &'static str| {
-            let request = Request::get("/portal/profile")
-                .header("host", host)
-                .header("cookie", &cookie)
-                .body(Body::empty())
-                .unwrap();
-            let router = router.clone();
-            async move {
-                let response = router.oneshot(request).await.unwrap();
-                assert_eq!(response.status(), StatusCode::OK, "{host}");
-                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-                    .await
-                    .unwrap();
-                String::from_utf8(bytes.to_vec()).unwrap()
-            }
+        let named = store::projects::find_by_id(&db, project).await.unwrap();
+        assert_eq!(named.unwrap().name, "Signals");
+        let rebrand = |brand: &'static str| {
+            sqlx::query("UPDATE project SET brand=$2 WHERE id=$1")
+                .bind(project)
+                .bind(brand)
+                .execute(pg.pool())
         };
-        let sibling = profile("www.vestaestateplanning.com").await;
-        assert!(sibling.contains("Open Signals"));
-        assert!(sibling.contains(&format!(
-            r#"href="https://www.daybridgedivorce.com{personal}""#
-        )));
-        assert!(profile("www.daybridgedivorce.com")
-            .await
-            .contains(&format!(r#"href="{personal}""#)));
-        assert_eq!(
-            store::projects::find_by_id(&db, project)
-                .await
-                .unwrap()
-                .unwrap()
-                .name,
-            "Signals"
-        );
-        sqlx::query("UPDATE project SET brand='neon' WHERE id=$1")
-            .bind(project)
-            .execute(pg.pool())
+        rebrand("daybridge").await.unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/portal/profile/personal-project")
+                    .header("host", "www.vestaestateplanning.com")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("_csrf={}", session.csrf_token)))
+                    .unwrap(),
+            )
             .await
             .unwrap();
+        assert_eq!(
+            response.headers()["location"],
+            format!("https://www.daybridgedivorce.com{personal}").as_str()
+        );
+        rebrand("neon").await.unwrap();
 
         // A valid amount uses that Project, but this fixture Firm has no Stripe trust route.
         assert_eq!(
