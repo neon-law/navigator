@@ -349,6 +349,11 @@ list to the matter. The end is exclusive and the window can span up to 31 days. 
 appears in every window that touches its date in its governing time zone. An incomplete search prints the sources it
 could read and exits nonzero.
 
+`navigator agenda [--date <YYYY-MM-DD>]` shows open Deadlines, Calendar events, dated Tasks, and overdue work for the
+selected local day. It defaults to today. `navigator calendar --date` shows the same agenda. If a Deadline’s notes name
+a Gmail draft on a line beginning with `Gmail draft ID:`, the agenda lists the recorded identifier. Pass `--json` for
+structured output.
+
 ### Booking availability
 
 Create the booking calendar as a private secondary Google Calendar in the attorney's Workspace account with the

@@ -12,6 +12,8 @@ use crate::remote;
 
 type Instant = DateTime<FixedOffset>;
 
+const DEFAULT_AGENDA_HORIZON: i64 = 120;
+
 mod dated;
 mod invitation;
 
@@ -36,6 +38,38 @@ pub struct PersonalCalendarArgs {
     agenda: Agenda,
     #[command(subcommand)]
     action: Option<PersonalAction>,
+}
+
+#[derive(Args)]
+pub struct DatedAgendaArgs {
+    /// Navigator host.
+    #[arg(long)]
+    host: Option<String>,
+    /// Local date (YYYY-MM-DD or today).
+    #[arg(long, default_value = "today")]
+    date: String,
+    /// IANA time zone for the dated agenda.
+    #[arg(long)]
+    timezone: Option<String>,
+    /// Upcoming trial and deposition horizon. Defaults to 120d.
+    #[arg(long, value_parser = super::deadline_brief::horizon_days)]
+    horizon: Option<i64>,
+    /// Print the agenda as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+impl DatedAgendaArgs {
+    pub async fn run(self) -> ExitCode {
+        dated::run(
+            self.host.as_deref(),
+            &self.date,
+            self.timezone.as_deref(),
+            self.horizon.unwrap_or(DEFAULT_AGENDA_HORIZON),
+            self.json,
+        )
+        .await
+    }
 }
 
 #[derive(Args)]
@@ -207,7 +241,7 @@ impl PersonalCalendarArgs {
                 host,
                 date,
                 self.timezone.as_deref(),
-                self.horizon.unwrap_or(120),
+                self.horizon.unwrap_or(DEFAULT_AGENDA_HORIZON),
                 self.json,
             )
             .await;
