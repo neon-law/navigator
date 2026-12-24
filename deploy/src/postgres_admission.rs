@@ -40,12 +40,30 @@ fn native_coordinates_match(
             .is_some_and(|(actual, expected)| actual == expected)
 }
 
+fn ready_report(scopes: &[&str], native: bool) -> serde_json::Value {
+    let mut report = serde_json::json!({"ready":true,"scopes":scopes});
+    if native {
+        report["native_kind_verified"] = true.into();
+    }
+    report
+}
+
 pub fn run(json: bool) -> ExitCode {
     // This verifier builds its own runtime. It must finish before admission's runtime exists.
-    let native = match crate::devx::verified_native_admission_target() {
-        Ok(Some(target)) if native_coordinates_match(&target, |key| std::env::var(key).ok()) => {
-            Some(target)
-        }
+    admit(
+        crate::devx::verified_native_admission_target(),
+        |key| std::env::var(key).ok(),
+        json,
+    )
+}
+
+fn admit(
+    target: anyhow::Result<Option<crate::devx::NativeAdmissionTarget>>,
+    env: impl Fn(&str) -> Option<String>,
+    json: bool,
+) -> ExitCode {
+    let native = match target {
+        Ok(Some(target)) if native_coordinates_match(&target, env) => Some(target),
         Ok(None) => None,
         Ok(Some(_)) | Err(_) => {
             eprintln!("hudson: native PostgreSQL coordinates or private tier verification failed");
@@ -66,11 +84,7 @@ pub fn run(json: bool) -> ExitCode {
     match result {
         Ok(scopes) => {
             if json {
-                let mut report = serde_json::json!({"ready":true,"scopes":scopes});
-                if native.is_some() {
-                    report["native_kind_verified"] = true.into();
-                }
-                println!("{report}");
+                println!("{}", ready_report(&scopes, native.is_some()));
             } else {
                 println!("PostgreSQL application history is ready");
             }
@@ -165,5 +179,38 @@ mod tests {
             ));
         })
         .await;
+    }
+
+    /// A native tier that fails its own verification, or whose coordinates
+    /// name another database, is refused before any connection; a matching
+    /// one is admitted only when its history can be read.
+    #[test]
+    fn a_native_tier_is_refused_unless_verified_and_named_by_the_environment() {
+        let directory = tempfile::tempdir().unwrap();
+        let ca = directory.path().join("ca.crt");
+        std::fs::write(&ca, "synthetic public test CA").unwrap();
+        let target = || crate::devx::NativeAdmissionTarget {
+            port: 21501,
+            database: "navigator_native_synthetic".into(),
+            root_cert: ca.clone(),
+        };
+        let matching = |key: &str| {
+            Some(match key {
+                "NAVIGATOR_POSTGRES_HOST" => "127.0.0.1".to_owned(),
+                "NAVIGATOR_POSTGRES_PORT" => "21501".to_owned(),
+                "NAVIGATOR_POSTGRES_DATABASE" => "navigator_native_synthetic".to_owned(),
+                "NAVIGATOR_POSTGRES_SSLMODE" => "verify-full".to_owned(),
+                "NAVIGATOR_POSTGRES_ROOT_CERT" => ca.to_string_lossy().into_owned(),
+                _ => return None,
+            })
+        };
+        let refused = ExitCode::from(2);
+        assert_eq!(admit(Err(anyhow::anyhow!("tier")), matching, true), refused);
+        assert_eq!(admit(Ok(Some(target())), |_| None, true), refused);
+        assert_eq!(admit(Ok(Some(target())), matching, true), refused);
+        assert_eq!(ready_report(&["s"], true)["native_kind_verified"], true);
+        assert!(ready_report(&["s"], false)
+            .get("native_kind_verified")
+            .is_none());
     }
 }

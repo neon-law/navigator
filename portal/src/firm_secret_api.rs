@@ -420,6 +420,18 @@ mod tests {
                 )
             };
             assert!(matches!(listed(&scoped).await, Err(ApiError::Forbidden)));
+            let mode = firm_secrets::stripe_mode().unwrap();
+            let slot = || Path((firm, Account::Operating, KeyKind::Secret, mode));
+            let stored = set(
+                State(state.clone()),
+                AdminSession(scoped.clone()),
+                slot(),
+                Extension(kms.clone()),
+                Bytes::from_static(b"fixture"),
+            );
+            assert!(matches!(stored.await, Err(ApiError::Forbidden)));
+            let removed = delete(State(state.clone()), AdminSession(scoped.clone()), slot());
+            assert!(matches!(removed.await, Err(ApiError::Forbidden)));
             assert!(matches!(
                 blank(&scoped, b"fixture").await,
                 Err(ApiError::Forbidden)

@@ -1490,4 +1490,16 @@ mod tests {
             Err(UnknownFolderError("Sample Folder".into()))
         );
     }
+
+    #[test]
+    fn a_folder_names_the_kind_its_files_take_by_default() {
+        for (folder, kind) in [
+            (MatterFolder::MotionsWorkProduct, "filing"),
+            (MatterFolder::StipulationsWorkProduct, "stipulation"),
+            (MatterFolder::ResearchWorkProduct, "memo"),
+            (MatterFolder::Engagement, "onboarding"),
+        ] {
+            assert_eq!(folder.default_kind(), kind);
+        }
+    }
 }

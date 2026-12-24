@@ -266,8 +266,13 @@ mod tests {
     use super::*;
     use crate::agent_router::ChatPricing;
 
-    /// Loses the allowance table while the provider is answering.
-    struct LosesTheLedger<'a>(&'a PostgresDb);
+    /// Loses the ledger table while the provider is answering, and reports
+    /// usage only when told to.
+    struct LosesTheLedger<'a> {
+        pg: &'a PostgresDb,
+        table: &'static str,
+        measured: bool,
+    }
 
     #[async_trait::async_trait]
     impl AgentRouter for LosesTheLedger<'_> {
@@ -281,8 +286,39 @@ mod tests {
         }
 
         async fn next_step(&self, history: &[Turn], tools: &[Value]) -> Result<Step, RouterError> {
-            store::test_support::hide_table(self.0, "daily_chat_allowance").await;
+            store::test_support::hide_table(self.pg, self.table).await;
             Scripted.next_step(history, tools).await
+        }
+
+        async fn measured_step(
+            &self,
+            history: &[Turn],
+            tools: &[Value],
+        ) -> Result<(Step, TokenUsage), RouterError> {
+            let step = self.next_step(history, tools).await?;
+            if self.measured {
+                return Scripted.measured_step(history, tools).await;
+            }
+            Ok((step, TokenUsage::default()))
+        }
+    }
+
+    /// Names a model with no published rate.
+    struct Unpriced;
+
+    #[async_trait::async_trait]
+    impl AgentRouter for Unpriced {
+        fn chat_pricing(&self, _: &[Turn], _: &[Value], _: &str) -> Option<ChatPricing<'_>> {
+            Some(ChatPricing {
+                model: "synthetic-model",
+                location: "global",
+                input_bytes: 1,
+                max_output_tokens: 1,
+            })
+        }
+
+        async fn next_step(&self, _: &[Turn], _: &[Value]) -> Result<Step, RouterError> {
+            Ok(Step::Done("unpriced".into()))
         }
     }
 
@@ -296,6 +332,8 @@ mod tests {
             let project = store::test_support::seed_project_on_firm(&db, Some(firm), "Credit")
                 .await
                 .id;
+            store::test_support::seed_project_notation(&db, project, person, Some("onboarding"))
+                .await;
             let ask = [Turn::User("What is a Matter?".into())];
             let client = Payer::Client(Some(project));
             let metered = |payer| MeteredRouter::new(&Scripted, &db, &pg, payer, firm, "");
@@ -314,12 +352,36 @@ mod tests {
                 store::test_support::restore_table(&pg, table).await;
                 assert!(matches!(refused, Err(RouterError::Transport(_))));
             }
-            let lost = LosesTheLedger(&pg);
-            let unsettled = MeteredRouter::new(&lost, &db, &pg, Payer::Firm(person), firm, "")
+            let funded = workspace_credit::top_up(&db, &pg, firm, project, 10_000_000, "funds");
+            assert!(funded.await.unwrap());
+            for (table, payer, measured) in [
+                ("daily_chat_allowance", Payer::Firm(person), false),
+                ("workspace_credit_movement", client, false),
+                ("workspace_credit_movement", client, true),
+            ] {
+                let lost = LosesTheLedger {
+                    pg: &pg,
+                    table,
+                    measured,
+                };
+                let unsettled = MeteredRouter::new(&lost, &db, &pg, payer, firm, "")
+                    .next_step(&ask, &[])
+                    .await;
+                store::test_support::restore_table(&pg, table).await;
+                assert!(unsettled.is_err());
+            }
+            let unpriced = MeteredRouter::new(&Unpriced, &db, &pg, client, firm, "")
                 .next_step(&ask, &[])
                 .await;
-            store::test_support::restore_table(&pg, "daily_chat_allowance").await;
-            assert!(unsettled.is_err());
+            assert!(matches!(unpriced, Err(RouterError::Transport(_))));
+
+            // A tool name the model invented is never recorded as it was written.
+            let meter = metered(client);
+            let invented =
+                crate::agent_router::RoutedCall::named("invented", serde_json::json!({}));
+            meter.record(&Step::Call(invented), TokenUsage::default(), 0);
+            let totals = meter.totals.lock().unwrap();
+            assert_eq!(totals.tools.iter().collect::<Vec<_>>(), ["unknown"]);
         })
         .await;
     }

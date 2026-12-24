@@ -316,6 +316,18 @@ async fn assert_reach(
 /// the suggested Project grant no mailbox access.
 async fn tags_and_suggestions_grant_nothing(f: &Fixture, world: &MailboxWorld) {
     use crate::inbox::work;
+    for change in [
+        work::WorkChange::ReceiptTag {
+            tag: "Invented tag".into(),
+            enabled: true,
+        },
+        work::WorkChange::Snooze {
+            until: Some(chrono::Utc::now() - chrono::Duration::hours(1)),
+        },
+    ] {
+        let refused = work::update_work(f.lawyer, world.private.conversation_id, change).await;
+        assert!(matches!(refused, Err(InboxError::Invalid(_))));
+    }
     let private = (&world.private, "Synthetic private subject");
     work::update_work(
         f.lawyer,
@@ -6224,6 +6236,50 @@ async fn a_text_is_not_linked_to_a_contact_whose_numbers_cannot_be_read_or_saved
         assert_eq!(linked, None);
         crate::test_support::accept_writes(&f.pg, "person_phone").await;
         link().await.unwrap();
+    })
+    .await;
+}
+
+/// A delivery whose ingress row is refused by an unseen winner leaves no
+/// message behind, and a link that loses its conversation says so.
+#[tokio::test]
+async fn a_lost_ingress_or_link_race_is_reported_and_stores_nothing() {
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let account = format!("+{}", 15_550_100_000_u64);
+        let number = format!("+{}", 15_555_550_132_u64);
+        let contact = NewPerson::with_role("Sample Contact", "sample@example.com", Role::Client);
+        let contact = persons::create(&f.db, &contact).await.unwrap();
+        let sms = inbound(f.firm, channel::SMS, &account, "synthetic-race", &number);
+        let sms = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &sms)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE RULE lost_link AS ON UPDATE TO inbox_conversation \
+             WHERE NEW.person_id IS NOT NULL DO INSTEAD NOTHING",
+        )
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        let link = pg_inbox::link_contact_phone_on(
+            &f.pg,
+            &f.db,
+            f.owner,
+            sms.conversation_id,
+            &contact.email,
+        );
+        assert!(matches!(link.await, Err(InboxError::Contact(_))));
+        sqlx::raw_sql("DROP RULE lost_link ON inbox_conversation")
+            .execute(f.pg.pool())
+            .await
+            .unwrap();
+        let before = message_count(&f.pg).await;
+        crate::faulty_postgres::discard_inserts(&f.pg, "inbox_ingress").await;
+        let other = format!("+{}", 15_555_550_133_u64);
+        let next = inbound(f.firm, channel::SMS, &account, "synthetic-loser", &other);
+        let lost = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &next).await;
+        assert!(matches!(lost, Err(InboxError::Db(_))));
+        assert_eq!(message_count(&f.pg).await, before);
     })
     .await;
 }

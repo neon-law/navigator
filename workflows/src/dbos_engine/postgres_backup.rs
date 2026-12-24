@@ -5,7 +5,7 @@
 //! probe checks the bucket's object ages under the backup identity, so this
 //! pod never reads the bucket: it reads the probe's termination message.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::Context as _;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -222,36 +222,64 @@ fn workloads(pods: &Value, jobs: &Value, now: DateTime<Utc>) -> Workloads {
 }
 
 async fn read_workloads(namespace: &str, now: DateTime<Utc>) -> anyhow::Result<Workloads> {
-    let host = std::env::var("KUBERNETES_SERVICE_HOST").context("not in a cluster")?;
-    let port = std::env::var("KUBERNETES_SERVICE_PORT").unwrap_or_else(|_| "443".into());
-    let token = tokio::fs::read_to_string(format!("{SERVICE_ACCOUNT}/token")).await?;
-    let ca = tokio::fs::read(format!("{SERVICE_ACCOUNT}/ca.crt")).await?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .add_root_certificate(reqwest::Certificate::from_pem(&ca)?)
-        .build()?;
-    let get = |path: String| {
-        let request = client
-            .get(format!("https://{host}:{port}{path}"))
-            .bearer_auth(token.trim());
-        async move {
-            anyhow::Ok(
-                request
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<Value>()
-                    .await?,
-            )
-        }
-    };
-    let (pods, jobs) = tokio::try_join!(
+    ClusterApi::from_pod(&|key| std::env::var(key).ok(), Path::new(SERVICE_ACCOUNT))
+        .await?
+        .workloads(namespace, now)
+        .await
+}
+
+/// The Kubernetes API as this pod's service account reads it.
+struct ClusterApi {
+    client: reqwest::Client,
+    base: String,
+    token: String,
+}
+
+impl ClusterApi {
+    async fn from_pod(
+        env: &(dyn Fn(&str) -> Option<String> + Sync),
+        mount: &Path,
+    ) -> anyhow::Result<Self> {
+        let host = env("KUBERNETES_SERVICE_HOST").context("not in a cluster")?;
+        let port = env("KUBERNETES_SERVICE_PORT").unwrap_or_else(|| "443".into());
+        let token = tokio::fs::read_to_string(mount.join("token")).await?;
+        let ca = tokio::fs::read(mount.join("ca.crt")).await?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .add_root_certificate(reqwest::Certificate::from_pem(&ca)?)
+            .build()?;
+        Ok(Self {
+            client,
+            base: format!("https://{host}:{port}"),
+            token,
+        })
+    }
+
+    async fn workloads(&self, namespace: &str, now: DateTime<Utc>) -> anyhow::Result<Workloads> {
+        let get = |path: String| {
+            let request = self
+                .client
+                .get(format!("{}{path}", self.base))
+                .bearer_auth(self.token.trim());
+            async move {
+                anyhow::Ok(
+                    request
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json::<Value>()
+                        .await?,
+                )
+            }
+        };
+        let (pods, jobs) = tokio::try_join!(
         get(format!(
             "/api/v1/namespaces/{namespace}/pods?labelSelector=app%20in%20%28{WAL_ARCHIVE_APP}%2C{HEALTH_APP}%29"
         )),
         get(format!("/apis/batch/v1/namespaces/{namespace}/jobs")),
     )?;
-    Ok(workloads(&pods, &jobs, now))
+        Ok(workloads(&pods, &jobs, now))
+    }
 }
 
 async fn observe(context: &Context, now: DateTime<Utc>) -> Observation {
@@ -745,4 +773,79 @@ mod tests {
         })
         .await;
     }
+
+    /// The monitor reads its own namespace with the pod's token, and a refused
+    /// read is an error, never a healthy cluster.
+    #[tokio::test]
+    async fn the_cluster_is_read_with_the_pod_token_and_a_refusal_is_unreadable() {
+        use wiremock::matchers::{header, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let bearer = format!("Bearer {}", "synthetic");
+        Mock::given(path("/api/v1/namespaces/sample/pods"))
+            .and(query_param(
+                "labelSelector",
+                format!("app in ({WAL_ARCHIVE_APP},{HEALTH_APP})"),
+            ))
+            .and(header("authorization", bearer.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": [{
+                "metadata": { "labels": { "app": WAL_ARCHIVE_APP } },
+                "status": { "containerStatuses": [{ "name": "receive",
+                    "lastState": { "terminated": { "finishedAt": "2026-12-17T11:59:00Z" } } }] },
+            }]})))
+            .mount(&server)
+            .await;
+        Mock::given(path("/apis/batch/v1/namespaces/sample/jobs"))
+            .and(header("authorization", bearer.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": []})))
+            .mount(&server)
+            .await;
+        let api = ClusterApi {
+            client: reqwest::Client::new(),
+            base: server.uri(),
+            token: "synthetic\n".into(),
+        };
+        let seen = api.workloads("sample", now()).await.unwrap();
+        assert!(seen.receive_restarted && !seen.base_job_failed);
+        assert!(api.workloads("another", now()).await.is_err());
+    }
+
+    /// Outside a pod, or with an unreadable mount, there is no client.
+    #[tokio::test]
+    async fn a_pod_identity_needs_the_api_address_a_token_and_a_certificate() {
+        let mount = tempfile::tempdir().unwrap();
+        let pod =
+            |key: &str| (key == "KUBERNETES_SERVICE_HOST").then(|| "cluster.example.test".into());
+        assert!(ClusterApi::from_pod(&|_| None, mount.path()).await.is_err());
+        assert!(ClusterApi::from_pod(&pod, mount.path()).await.is_err());
+        std::fs::write(mount.path().join("token"), "synthetic").unwrap();
+        assert!(ClusterApi::from_pod(&pod, mount.path()).await.is_err());
+        std::fs::write(
+            mount.path().join("ca.crt"),
+            "-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        assert!(ClusterApi::from_pod(&pod, mount.path()).await.is_err());
+        std::fs::write(mount.path().join("ca.crt"), SAMPLE_CA).unwrap();
+        let api = ClusterApi::from_pod(&pod, mount.path()).await.unwrap();
+        assert_eq!(api.base, "https://cluster.example.test:443");
+    }
+
+    /// A self-signed certificate for `sample.example.test`; its private key
+    /// was discarded.
+    const SAMPLE_CA: &str = "-----BEGIN CERTIFICATE-----
+MIICEzCCAboCCQCYyheMrbhCwjAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAxleGFt
+cGxlLnRlc3QwIBcNMjYxMjIzMTUzNTI5WhgPMjEyNjExMjkxNTM1MjlaMBcxFTAT
+BgNVBAMMDGV4YW1wbGUudGVzdDCCAUswggEDBgcqhkjOPQIBMIH3AgEBMCwGByqG
+SM49AQECIQD/////AAAAAQAAAAAAAAAAAAAAAP///////////////zBbBCD/////
+AAAAAQAAAAAAAAAAAAAAAP///////////////AQgWsY12Ko6k+ez671VdpiGvGUd
+BrDMU7D2O848PifSYEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+kARBBGsX0fLhLEJH
++Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7O
+y7ZAaDe/UfUCIQD/////AAAAAP//////////vOb6racXnoTzucrC/GMlUQIBAQNC
+AASNrP+/cVS9CiwH+rALoQf7te1R2wGDbxLWWAcX9RsiU2VcCq1PIGpTDNIXKoEW
+L2f46gnQMdpHnJfo4tmM0m5gMAoGCCqGSM49BAMCA0cAMEQCIH8YLND5GziB5z4+
+twMIj8YrQxGzeDA+AxFvAJy2L9ciAiAuxnATii4YBDAKK1H2IWjVaa2hbanrniWK
+/PwZ48ELTA==
+-----END CERTIFICATE-----
+";
 }

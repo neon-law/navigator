@@ -1,4 +1,4 @@
-use super::{DeploymentRun, ReviewRef};
+use super::{DeploymentRun, ReviewRef, Upstream};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ pub(super) struct Ledger {
     _lock: File,
     scratch: Option<tempfile::TempDir>,
     pub(super) approved_head: Option<String>,
+    pub(super) upstream: Upstream,
 }
 
 impl Ledger {
@@ -37,6 +38,7 @@ impl Ledger {
             _lock: lock,
             scratch: None,
             approved_head: None,
+            upstream: Upstream::default(),
         })
     }
 
@@ -84,6 +86,7 @@ impl Ledger {
             receipt,
             path: Some(path),
             approved_head: self.approved_head.clone(),
+            upstream: self.upstream,
             scratch: self
                 .scratch
                 .as_ref()
@@ -123,9 +126,10 @@ pub(super) struct Receipt {
 #[derive(Default)]
 pub(super) struct Progress {
     pub(super) receipt: Receipt,
-    path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
     pub(super) scratch: Option<PathBuf>,
     pub(super) approved_head: Option<String>,
+    pub(super) upstream: Upstream,
 }
 
 impl Progress {

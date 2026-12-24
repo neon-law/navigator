@@ -33,17 +33,10 @@ pub const DEFAULT_LOCALE: &str = "en";
 
 /// Base page stems the Neon English catalog holds. Practice-only explainer
 /// stems are recognized by [`locale_page_kind`] and declared by each brand.
-///
-/// `gateway-delete-your-debt` is the first of a family: a Neon-only practice
-/// gateway, published solely under `neon/locales/en/neon/` and never shipped
-/// by another `BrandKey` (see [`crate::brand::BrandKey::catalog_pages`]). Each
-/// gateway page still deserializes as [`MarketingPageCopy`] like `lawyers`
-/// does; only the stem is new.
 pub const KNOWN_PAGES: &[&str] = &[
     "fractional-gc",
     "free-resources",
     "gateway-delete-your-data",
-    "gateway-delete-your-debt",
     "gateway-divorce",
     "gateway-estate-planning",
     "home",
@@ -723,7 +716,6 @@ pub fn locale_page_kind(stem: &str) -> Option<LocalePageKind> {
         | "notations"
         | "services"
         | "gateway-delete-your-data"
-        | "gateway-delete-your-debt"
         | "gateway-divorce"
         | "gateway-estate-planning"
         | "home-marketing"
@@ -987,25 +979,23 @@ bands:
     #[test]
     fn gateway_catalog_deserializes() {
         parse_locale_file(
-            "gateway-delete-your-debt",
+            "gateway-delete-your-data",
             r#"
-head_title: "Debt-collection defense | {site_name}"
-meta_description: Debt-collection defense is offered through DeleteYourDebt.com.
-title: Debt-collection defense
-tagline: Defend yourself against debt collectors.
+head_title: "Data removal | {site_name}"
+meta_description: Privacy services through DeleteYourData.com.
+title: Data removal
+tagline: Protect your privacy.
 hero_mark: scales
-hero_lead: >-
-  Collection-lawsuit defense is offered through DeleteYourDebt.com. It does not
-  settle debts or negotiate balances.
+hero_lead: Request help removing personal information.
 hero_cta:
-  href: "https://www.deleteyourdebt.com/"
-  label: Visit DeleteYourDebt.com
+  href: "https://www.deleteyourdata.com/"
+  label: Visit DeleteYourData.com
 skin: practice
 "#,
         )
         .expect("gateway catalog");
         assert_eq!(
-            locale_page_kind("gateway-delete-your-debt"),
+            locale_page_kind("gateway-delete-your-data"),
             Some(LocalePageKind::Marketing)
         );
     }
@@ -1017,20 +1007,20 @@ skin: practice
     #[test]
     fn gateway_catalog_rejects_missing_or_invalid_fields() {
         let err = parse_locale_file(
-            "gateway-delete-your-debt",
+            "gateway-delete-your-data",
             "meta_description: d\ntitle: t\n",
         )
         .expect_err("missing head_title");
-        assert!(err.contains("gateway-delete-your-debt"), "{err}");
+        assert!(err.contains("gateway-delete-your-data"), "{err}");
 
         let err = parse_locale_file(
-            "gateway-delete-your-debt",
+            "gateway-delete-your-data",
             r#"
-head_title: "Debt-collection defense | {site_name}"
+head_title: "Data removal | {site_name}"
 meta_description: d
 title: t
 hero_cta:
-  href: "https://www.deleteyourdebt.com/"
+  href: "https://www.deleteyourdata.com/"
 "#,
         )
         .expect_err("hero_cta with no label");

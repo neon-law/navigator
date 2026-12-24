@@ -251,6 +251,24 @@ mod tests {
                     .len(),
                 1
             );
+            // No failed read or write passes for a renewed channel.
+            let calendar = std::sync::Arc::new(calendar);
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let (direct, calendar) = (pg.clone(), calendar.clone());
+                Box::pin(async move {
+                    sqlx::query(
+                        "UPDATE calendar_watch_channels SET expires_at=now()+interval '1 day'",
+                    )
+                    .execute(direct.pool())
+                    .await
+                    .unwrap();
+                    ensure_channel(&db, calendar.as_ref(), project_id, base)
+                        .await
+                        .is_err()
+                })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
         })
         .await;
     }

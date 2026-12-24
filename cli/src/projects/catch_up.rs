@@ -883,4 +883,94 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
             .iter()
             .any(|request| request.url.path().contains("another-matter")));
     }
+
+    /// A checkout that is current and passes both gates is reported clean, and
+    /// a live document its tree does not point at sends it to review.
+    #[tokio::test]
+    async fn a_current_checkout_passes_its_gates_until_the_live_inventory_differs() {
+        use crate::projects::test_login::{answer, site};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_current_checkout_passes_its_gates_until_the_live_inventory_differs"
+        )) {
+            return;
+        }
+        // The gate names a repository from its workflow run before its path.
+        std::env::remove_var("GITHUB_REPOSITORY");
+        let scratch = tempfile::tempdir().unwrap();
+        let workspace = scratch.path().canonicalize().unwrap();
+        if jj_fixture(&workspace).await.is_none() {
+            return;
+        }
+        let id = uuid::Uuid::from_u128(1);
+        let firm = uuid::Uuid::from_u128(2);
+        let recorded = "https://forge.example.test/firm/sample-matter.git";
+        let brand = views::brand::BrandKey::Neon.as_str();
+        let (server, _login) = site(serde_json::json!([
+            {"id": id, "code": "sample-matter", "status": "open", "firm_id": firm,
+             "brand": brand, "repository_url": recorded},
+        ]))
+        .await;
+        let host = "site.example.test";
+        crate::projects::test_login::serve(host, &server.uri());
+        let source = workspace.join("origin");
+        fs::create_dir(&source).unwrap();
+        // Name the branch first: the scaffold keeps a repository it finds.
+        init_git(&source).await;
+        crate::projects::repository::emit_scaffold(
+            &source,
+            "sample-matter",
+            "site.example.test",
+            "lawyer@example.test",
+            "client@example.com",
+        )
+        .unwrap();
+        let manifest = source.join("navigator.yaml");
+        let mut contents = fs::read_to_string(&manifest).unwrap();
+        for (key, value) in [("firm", firm.to_string()), ("brand", brand.to_owned())] {
+            contents = crate::projects::set::replace_project_key(&contents, key, &value).unwrap();
+        }
+        fs::write(&manifest, contents).unwrap();
+        commit(&source, "Base").await;
+        let checkout = workspace.join("sample-matter");
+        let from = source.to_str().unwrap();
+        fixture_command(&workspace, "git", &["clone", "-q", from, "sample-matter"]).await;
+
+        // The recorded forge is not served, so `jj` fetches from the local source.
+        let jj = workspace.join("fixture-jj");
+        let script = fs::read_to_string(&jj).unwrap().replace(
+            "exec ",
+            &format!(
+                "case \" $* \" in *\" git fetch \"*)\n\
+                 git remote set-url origin '{from}'\n\
+                 \"${{NAVIGATOR_TEST_JJ_BIN:-jj}}\" \"$@\"\nfetched=$?\n\
+                 git remote set-url origin '{recorded}'\nexit $fetched;;\nesac\nexec "
+            ),
+        );
+        fs::write(&jj, script).unwrap();
+        let _jj = crate::test_paths::Override::new(&crate::test_paths::JJ, jj);
+        fixture_command(&checkout, "jj", &["git", "init", "--colocate"]).await;
+        fixture_command(&checkout, "git", &["remote", "set-url", "origin", recorded]).await;
+
+        let project = format!("/app/api/projects/{id}");
+        let remotes = serde_json::json!({"repository_remotes": {"origin": recorded}});
+        answer(&server, "GET", &project, 200, remotes).await;
+        let handles = serde_json::json!({
+            "code": "sample-matter", "repository_url": recorded,
+            "lawyer_dri": ["lawyer@example.test"], "client_dri": ["client@example.com"],
+            "private_slack_channel": null, "private_notion_page": null,
+            "calendar_id": null, "legal_plan": null, "dangling_dri_person_ids": [],
+        });
+        let surfaces = format!("/app/api/project-surfaces/{id}");
+        answer(&server, "GET", &surfaces, 200, handles).await;
+        let integrity = format!("{project}/documents/integrity");
+        assert!(!catch_up(Some(&workspace), Some(host)).await.unwrap());
+        let empty = serde_json::json!({"assets": []});
+        answer(&server, "GET", &integrity, 200, empty).await;
+        assert!(catch_up(Some(&workspace), Some(host)).await.unwrap());
+        assert_eq!(
+            rebase_working_copy(&checkout).await.unwrap(),
+            Outcome::NothingLeft
+        );
+    }
 }

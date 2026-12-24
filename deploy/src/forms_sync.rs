@@ -220,14 +220,19 @@ async fn print_fields(
         )
     })?;
     form.verify(&blank.bytes)?;
-    if positions {
-        print!("{}", positions_table(&blank.bytes)?);
-    } else {
-        for name in pdf::field_names(&blank.bytes)? {
-            println!("{name}");
-        }
-    }
+    print!("{}", field_listing(&blank.bytes, positions)?);
     Ok(())
+}
+
+/// The blank's field names one per line, or their positions as a table.
+fn field_listing(blank: &[u8], positions: bool) -> anyhow::Result<String> {
+    if positions {
+        return positions_table(blank);
+    }
+    Ok(pdf::field_names(blank)?
+        .into_iter()
+        .map(|name| name + "\n")
+        .collect())
 }
 
 /// The Markdown table a form notation's body carries: where each answer
@@ -823,8 +828,8 @@ async fn sync_one(storage: &dyn StorageService, item: &SyncItem) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::{
-        assets_lookup, bucket_without_object_store, fetch_official_blank, items_from_registry,
-        load_reauthor_map, positions_table, print_fields, questionnaire_states, reauthor,
+        assets_lookup, bucket_without_object_store, fetch_official_blank, field_listing,
+        items_from_registry, load_reauthor_map, print_fields, questionnaire_states, reauthor,
         reauthor_bytes, reauthor_source, run_fields, run_reauthor, run_sync, run_verify_source,
         stamp_last_downloaded, sync_all, sync_one, tracked_manifest, verify_source_all,
         with_assets_storage_from, workspace_root, SyncItem, SyncOutcome,
@@ -1446,10 +1451,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            positions_table(&blank).unwrap(),
+            field_listing(&blank, true).unwrap(),
             "| Answer | Page | x | y |\n| --- | --- | --- | --- |\n\
              | `person__client.name` | 1 | 72 | 700 |\n"
         );
+        assert_eq!(
+            field_listing(&blank, false).unwrap(),
+            "person__client.name\nunmapped__judge_signature\n"
+        );
+        assert!(field_listing(b"not a PDF", false).is_err());
     }
 
     #[tokio::test]

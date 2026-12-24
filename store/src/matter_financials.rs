@@ -361,4 +361,39 @@ mod tests {
         let entries = [entry(1, true, BillingStatus::Unbilled)];
         assert_eq!(unbilled_time_cents(&entries), 416);
     }
+
+    /// An invoice that already counts a reserved hour keeps it out of WIP,
+    /// until that invoice is voided.
+    #[tokio::test]
+    async fn work_an_open_invoice_already_counts_is_not_wip() {
+        crate::test_support::with_native_application_fixture(|db, pg| async move {
+            let project = crate::test_support::seed_project_id(&db, "sample-matter").await;
+            let actor = crate::persons::NewPerson::with_role(
+                "Sample Lawyer",
+                "sample@example.com",
+                crate::persons::Role::Lawyer,
+            );
+            let actor = crate::persons::create(&db, &actor).await.unwrap().id;
+            let (hour, invoice) = (Uuid::now_v7(), Uuid::now_v7());
+            let scene = format!(
+                "SET navigator.time_entry_actor='{actor}'; SET navigator.time_entry_event_kind='created'; \
+                 INSERT INTO person_project_role (person_id,project_id,participation) VALUES ('{actor}','{project}','lawyer'); \
+                 INSERT INTO time_entry (id,project_id,attorney_id,performed_on,minutes,description,billable,rate_cents_per_hour,source,billing_status,inserted_at,updated_at) \
+                 VALUES ('{hour}','{project}','{actor}','2026-11-01',60,'Sample work',true,25000,'manual','reserved',now(),now()); \
+                 INSERT INTO matter_invoice (id,project_id,source,reference,status,amount_cents,currency) \
+                 VALUES ('{invoice}','{project}','other','Sample invoice','sent',25000,'USD'); \
+                 INSERT INTO matter_billing_batch (id,project_id,status,reference,contact_name,contact_email,due_date,line_items,total_cents,currency,entry_ids,cost_ids,actor_id,matter_invoice_id,inserted_at,updated_at) \
+                 VALUES (gen_random_uuid(),'{project}','pending','Sample invoice','Sample Client','sample@example.com','2026-12-01','[]',25000,'USD',ARRAY['{hour}']::uuid[],'{{}}','{actor}','{invoice}',now(),now())"
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(scene)).execute(pg.pool()).await.unwrap();
+            let read = async || super::for_project(&db, &pg, project).await.unwrap();
+            assert_eq!(read().await.wip_cents, 0);
+            sqlx::query("UPDATE matter_invoice SET status='void'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(read().await.wip_cents, 25_000);
+        })
+        .await;
+    }
 }

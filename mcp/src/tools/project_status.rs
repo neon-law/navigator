@@ -682,4 +682,54 @@ mod tests {
         })
         .await;
     }
+
+    /// A section that cannot be read fails the status, so a caller never
+    /// takes a missing section for an empty one.
+    #[tokio::test]
+    async fn an_unreadable_section_fails_the_status_instead_of_reading_as_empty() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            let matter = project(&db, "Status Matter").await;
+            let person = lawyer(&db, Some(matter)).await;
+            notation_with_event(&db, matter, person.id).await;
+            notation_with_event(&db, matter, person.id).await;
+            let pg = db.postgres().await.unwrap();
+            let status = async || {
+                call(
+                    &db,
+                    &ReadScope::Membership {
+                        person_id: person.id,
+                        role: person.role,
+                    },
+                    &json!({ "project_id": matter }),
+                )
+                .await
+            };
+            let read = status().await.unwrap();
+            let events = read["structuredContent"]["notation_events"]
+                .as_array()
+                .unwrap()
+                .clone();
+            assert_eq!(events.len(), 2);
+            for table in ["notation_event", "project"] {
+                store::test_support::hide_table(&pg, table).await;
+                assert!(matches!(
+                    status().await,
+                    Err(crate::tools::ToolError::Database(_))
+                ));
+                store::test_support::restore_table(&pg, table).await;
+            }
+            let handoffs = super::read_pending_handoffs(
+                store::access::MatterViewer::Client,
+                &store::projects::find_by_id(&db, matter)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert!(handoffs.is_none(), "a client is never shown Firm handoffs");
+        })
+        .await;
+    }
 }

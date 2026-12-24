@@ -528,4 +528,12 @@ mod tests {
         let error = request(lost, "list Attorney Rates").await.unwrap_err();
         assert_eq!(error.to_string(), "list Attorney Rates through Navigator");
     }
+
+    #[tokio::test]
+    async fn a_rate_answer_cut_short_names_the_action() {
+        let base = crate::test_paths::hangs_up_mid_body().await;
+        let answer = request(reqwest::Client::new().get(base), "list Attorney Rates").await;
+        let error = answer.unwrap_err().to_string();
+        assert_eq!(error, "read list Attorney Rates response");
+    }
 }

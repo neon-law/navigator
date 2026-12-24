@@ -1846,6 +1846,12 @@ mod tests {
                 with_comment_part(&export_then_edit(TABLE, |_| {}), &format!("{whole}{tail}"));
             super::read_comments(&docx, &anchors)
         };
+        assert_eq!(
+            super::comment_reference_ids(
+                r#"<w:commentReference w:id="1"/><w:commentReference w:id="2"#
+            ),
+            ["1"]
+        );
         for tail in ["<w:comment w:id=\"2\"", "<w:comment w:id=\"2\"><w:p>"] {
             let comments = read(tail);
             assert_eq!(comments.len(), 1);

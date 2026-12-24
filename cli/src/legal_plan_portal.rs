@@ -403,19 +403,23 @@ impl Prompt for Terminal {
     }
 
     fn confirm(&mut self, prompt: &str) -> Result<bool> {
-        use std::io::{BufRead as _, Write as _};
         let tty = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open("/dev/tty")
             .context("no terminal to confirm on; run this interactively")?;
-        let mut writer = &tty;
-        writer.write_all(prompt.as_bytes())?;
-        writer.flush()?;
-        let mut line = String::new();
-        std::io::BufReader::new(&tty).read_line(&mut line)?;
-        Ok(line.trim().eq_ignore_ascii_case("yes"))
+        confirm_on(&tty, prompt)
     }
+}
+
+fn confirm_on(tty: &std::fs::File, prompt: &str) -> Result<bool> {
+    use std::io::{BufRead as _, Write as _};
+    let mut writer = tty;
+    writer.write_all(prompt.as_bytes())?;
+    writer.flush()?;
+    let mut line = String::new();
+    std::io::BufReader::new(tty).read_line(&mut line)?;
+    Ok(line.trim().eq_ignore_ascii_case("yes"))
 }
 
 #[cfg(test)]
@@ -629,6 +633,24 @@ mod tests {
         .unwrap();
         assert_eq!(replaced["replaced"], true);
         assert_eq!(vault.0.borrow().values().next().unwrap(), "synthetic-2");
+    }
+
+    /// A pseudo-terminal, so the confirmation is read as the lawyer types it.
+    #[test]
+    fn only_a_typed_yes_confirms_a_replacement() {
+        use std::io::Write as _;
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let tty = std::fs::File::from(pty.slave);
+        let mut lawyer = std::fs::File::from(pty.master);
+        for (typed, confirmed) in [
+            ("yes\n", true),
+            ("YES\n", true),
+            ("y\n", false),
+            ("\n", false),
+        ] {
+            lawyer.write_all(typed.as_bytes()).unwrap();
+            assert_eq!(confirm_on(&tty, "Replace? ").unwrap(), confirmed);
+        }
     }
 
     #[test]

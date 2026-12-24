@@ -414,17 +414,21 @@ mod tests {
         assert!(text_pages(b"not a pdf").is_err());
     }
 
-    #[test]
-    fn an_unmatched_restore_and_a_colour_without_an_image_are_read() {
+    /// One page drawing `content`, whose only `XObject` is `Im0` in `DeviceRGB`.
+    fn drawn(content: &[u8], subtype: &str) -> Vec<u8> {
         let mut document = lopdf::Document::with_version("1.5");
         let pages = document.new_object_id();
-        let content = document.add_object(Stream::new(
-            dictionary! {},
-            b"Q q 2 0 0 2 0 0 cm Q 1 0 0 rg".to_vec(),
+        let content = document.add_object(Stream::new(dictionary! {}, content.to_vec()));
+        let image = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => subtype, "Width" => 144, "Height" => 144,
+                "BitsPerComponent" => 8, "ColorSpace" => "DeviceRGB",
+            },
+            Vec::new(),
         ));
         let page = document.add_object(dictionary! {
             "Type" => "Page", "Parent" => pages, "Contents" => content,
-            "Resources" => dictionary! {},
+            "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => image } },
             "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
         });
         document.objects.insert(
@@ -435,7 +439,25 @@ mod tests {
         document.trailer.set("Root", catalog);
         let mut bytes = Vec::new();
         document.save_to(&mut bytes).unwrap();
-        let inspection = inspect(&bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_colour_image_marks_its_page_and_a_form_drawing_does_not() {
+        let inspection = inspect(&drawn(b"q 72 0 0 72 0 0 cm /Im0 Do Q", "Image")).unwrap();
+        assert_eq!(inspection.images.len(), 1);
+        assert_eq!(
+            (inspection.images[0].page, inspection.images[0].dpi),
+            (1, 144)
+        );
+        assert!(inspection.colour_pages.contains(&1));
+        let inspection = inspect(&drawn(b"q 72 0 0 72 0 0 cm /Im0 Do Q", "Form")).unwrap();
+        assert!(inspection.images.is_empty() && inspection.colour_pages.is_empty());
+    }
+
+    #[test]
+    fn an_unmatched_restore_and_a_colour_without_an_image_are_read() {
+        let inspection = inspect(&drawn(b"Q q 2 0 0 2 0 0 cm Q 1 0 0 rg", "Image")).unwrap();
         assert_eq!(inspection.pages.len(), 1);
         assert!(inspection.images.is_empty());
         assert_eq!(inspection.text(), "");

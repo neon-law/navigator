@@ -938,6 +938,8 @@ mod tests {
             Some("entity__company.name")
         );
         assert_eq!(canonical_target("nonexistent", &states), None);
+        let twice = BTreeSet::from(["person__signer", "entity__signer"]);
+        assert_eq!(canonical_target("signer", &twice), None);
     }
 
     #[test]

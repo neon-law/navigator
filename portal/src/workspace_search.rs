@@ -120,6 +120,11 @@ mod tests {
                 store::test_support::restore_table(&pg, table).await;
                 assert_eq!(lost.status(), StatusCode::SERVICE_UNAVAILABLE);
             }
+            let away = Box::pin(async {
+                let lost = find(&session, "Synthetic item").await;
+                lost.status() == StatusCode::SERVICE_UNAVAILABLE
+            });
+            assert!(store::faulty_postgres::refused_while_unavailable(&pg, away).await);
         })
         .await;
     }

@@ -392,6 +392,22 @@ mod tests {
                 assert_eq!(resolved.firm_id, firm);
                 assert_eq!(resolved.registration.number_e164, number);
             }
+            // A number registered for texts alone answers no voice callback.
+            sqlx::query("UPDATE brand_phone_number SET channel_kinds='sms' WHERE number_e164=$1")
+                .bind("+15551230011")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let refused = spine
+                .resolve(
+                    Lane::VoiceStatus,
+                    host_lookup(&[("NAVIGATOR_PUBLIC_HOST", "www.example.com")]),
+                    "+15551230011",
+                    &[],
+                    None,
+                )
+                .await;
+            assert!(matches!(refused, Err(ResolutionError::LaneNotServed)));
         })
         .await;
     }

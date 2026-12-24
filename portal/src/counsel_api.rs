@@ -366,6 +366,21 @@ mod tests {
                 .unwrap(),
                 StatusCode::NO_CONTENT
             );
+            // An Admin does not write an Owner's admission.
+            let owner = ensure_person(
+                &db,
+                &NewPerson::with_role("Test Owner", "owner@example.com", Role::Owner),
+            )
+            .await;
+            let (_, input) = edit_args();
+            let refused = edit(
+                State(db.clone()),
+                lawyer_session(admin_id, Role::Admin),
+                Path((owner.id, "WA".into())),
+                input,
+            )
+            .await;
+            assert!(matches!(refused, Err(ApiError::NotFound)));
             for (number, license_url, accepted) in [
                 (" \t ", None, false),
                 ("00042", Some("http://bar.example.org/00042"), false),

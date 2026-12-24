@@ -1398,4 +1398,37 @@ mod tests {
         })
         .await;
     }
+
+    /// A failed read is a database error, never "no such project" or "no
+    /// client-side DRI", and it starts no Notation.
+    #[tokio::test]
+    async fn an_unreadable_project_or_roster_starts_nothing() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            seed_template(&db, "onboarding").await;
+            let client = seed_person(&db, "roster@example.com").await;
+            let project_id = seed_project(&db, client, None).await;
+            let pg = db.postgres().await.unwrap();
+            let runtime = InMemoryRuntime::new();
+            for table in ["project", "person_project_role"] {
+                store::test_support::hide_table(&pg, table).await;
+                let refused = call(
+                    &db,
+                    &runtime,
+                    None,
+                    None,
+                    &json!({"template_code": "onboarding__letter", "project_id": project_id}),
+                )
+                .await;
+                assert!(matches!(refused, Err(ToolError::Database(_))));
+                store::test_support::restore_table(&pg, table).await;
+            }
+            let started: i64 = sqlx::query_scalar("SELECT count(*) FROM notation")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(started, 0);
+        })
+        .await;
+    }
 }

@@ -253,6 +253,16 @@ mod server {
                 None
             }
         };
+        summarize(db, storage, project, published, overview).await
+    }
+
+    async fn summarize(
+        db: &store::application_store::ApplicationStore,
+        storage: &Arc<dyn cloud::StorageService>,
+        project: &store::projects::Project,
+        published: Option<store::template_source::PublishedDraftTree>,
+        mut overview: DraftOverview,
+    ) -> Result<DraftOverview, String> {
         let templates = store::templates::list_for_project(db, project.id)
             .await
             .map_err(|error| error.to_string())?;
@@ -542,6 +552,25 @@ mod server {
                 assert_eq!(overview.facts.len(), 1);
                 assert_eq!(overview.facts[0].label, "Which city?");
                 assert_eq!(overview.outline[0].detail, "1 open");
+
+                // Published Drafts count only the answers given to their own revision.
+                let published = |revision: &str, bytes: &[u8]| {
+                    Some(store::template_source::PublishedDraftTree {
+                        revision: revision.into(),
+                        files: vec![("drafts/synthetic-complaint.md".into(), bytes.to_vec())],
+                    })
+                };
+                let read = |tree| summarize(&db, &storage, &project, tree, DraftOverview::default());
+                let pinned = published(store::test_support::SYNTHETIC_COMMIT_SHA, text.as_bytes());
+                let current = read(pinned).await.unwrap();
+                assert!(!current.unavailable);
+                assert_eq!(current.facts.len(), 1);
+                assert_eq!(current.facts[0].label, "Which city?");
+                assert_eq!(current.facts[0].source, "drafts/synthetic-complaint.md line 14");
+                let later = read(published("another-revision", text.as_bytes())).await.unwrap();
+                assert_eq!(later.facts.len(), 2);
+                let unreadable = read(published("another-revision", b"\xff")).await.unwrap();
+                assert!(unreadable.unavailable && unreadable.facts.is_empty());
                 let pg = store::postgres::PostgresDb::application().await.unwrap();
                 for table in ["template", "notation", "answer"] {
                     store::test_support::hide_table(&pg, table).await;

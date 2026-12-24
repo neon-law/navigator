@@ -65,18 +65,9 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/navigator",
     "/legal-aid",
     "/lawyers",
-    // The Neon-hosted gateway to the DeleteYourDebt.com practice. Neon-only —
-    // 404s on every other registered brand host; see
-    // `views::brand::BrandKey::publishes_firm_path`.
-    "/delete-your-debt",
-    // The Neon-hosted gateway to the DeleteYourData.com practice. Same
-    // Neon-only shape as `/delete-your-debt` above.
+    // Practice gateways publish only on Neon.
     "/delete-your-data",
-    // The Neon-hosted gateway to the Vesta Estate Planning practice. Same
-    // Neon-only shape as `/delete-your-debt` above.
     "/estate-planning",
-    // The Neon-hosted gateway to the Daybridge Divorce practice. Same
-    // Neon-only shape as `/delete-your-debt` above.
     "/divorce",
     "/notations",
     "/notations/about",
@@ -159,13 +150,12 @@ pub fn sitemap_for(
     match key {
         // These brands publish their offer on the homepage and keep office
         // details and testimonials on their own pages.
-        BrandKey::DeleteYourData
-        | BrandKey::Daybridge
-        | BrandKey::Abhaya
-        | BrandKey::DeleteYourDebt => ["/", "/contact", "/testimonials"]
-            .iter()
-            .map(|path| (*path).to_string())
-            .collect(),
+        BrandKey::DeleteYourData | BrandKey::Daybridge | BrandKey::Abhaya => {
+            ["/", "/contact", "/testimonials"]
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect()
+        }
         BrandKey::Vesta => [
             "/",
             "/contact",
@@ -195,7 +185,6 @@ pub fn sitemap_for(
                 "/",
                 "/legal-aid",
                 "/lawyers",
-                "/delete-your-debt",
                 "/delete-your-data",
                 "/estate-planning",
                 "/divorce",
@@ -271,10 +260,9 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
         // Each practice brand indexes the two pages it serves, from its own
         // compiled `Branding` — the descriptions are the brand's own words,
         // never another brand's.
-        key @ (BrandKey::Vesta
-        | BrandKey::Abhaya
-        | BrandKey::DeleteYourDebt
-        | BrandKey::Daybridge) => practice_brand_llms_txt(key),
+        key @ (BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge) => {
+            practice_brand_llms_txt(key)
+        }
         BrandKey::GuiebShook => {
             let mut index = practice_brand_llms_txt(BrandKey::GuiebShook);
             index.pages.push(indexed_page(
@@ -358,13 +346,6 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
             "Lawyers",
             "/lawyers",
             &locales::lawyers(&views::brand::DEFAULT_BRANDING).meta_description,
-        ),
-        indexed_page(
-            "Debt relief with PandA Law",
-            "/delete-your-debt",
-            "Neon's gateway page naming DeleteYourDebt.com as \
-             a way to work with PandA Law on debt relief in Nevada, Washington, New York, \
-             and California, with in-person meetings in Brooklyn. No result is promised.",
         ),
         indexed_page(
             "Privacy and data removal",
@@ -490,5 +471,52 @@ mod tests {
             assert!(index.pages.len() >= super::llms_for(&[], key).pages.len());
             assert!(!index.title.is_empty());
         }
+    }
+
+    async fn contact_status(state: &portal::AppState) -> axum::http::StatusCode {
+        use tower::ServiceExt as _;
+        let request = axum::http::Request::get("/contact")
+            .extension(BrandKey::Neon)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        super::firm_pages::firm_public_dioxus_routers(state)
+            .into_iter()
+            .fold(axum::Router::new(), axum::Router::merge)
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status()
+    }
+
+    /// A deployment that names its own Firm has no Guieb & Shook family to send a reader to, so it indexes its
+    /// own contact page and never redirects it.
+    #[tokio::test]
+    async fn a_single_firm_deployment_keeps_and_indexes_its_own_contact_page() {
+        let mut state = portal::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        assert!(!super::sitemap_paths(&state, BrandKey::Neon).contains("/contact"));
+        assert!(contact_status(&state).await.is_redirection());
+        let manifest = views::brand_bundle::BrandManifest {
+            version: views::brand_bundle::SCHEMA_VERSION,
+            brand: views::brand_bundle::Brand {
+                firm: Some("Example Firm".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let branding = views::brand::Branding::from_manifest(&manifest);
+        state.brand_bundle = Some(views::brand_bundle::BrandBundle {
+            manifest,
+            directory: std::path::PathBuf::new(),
+        });
+        views::brand::scope(branding, async {
+            assert!(super::sitemap_paths(&state, BrandKey::Neon).contains("/contact"));
+            let index = super::llms_txt(&state, BrandKey::Neon);
+            assert!(index.pages.iter().any(|page| page.path == "/contact"));
+            assert!(!contact_status(&state).await.is_redirection());
+        })
+        .await;
     }
 }

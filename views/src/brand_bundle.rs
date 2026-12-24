@@ -467,6 +467,18 @@ mod tests {
     }
 
     #[test]
+    fn a_named_bundle_without_a_manifest_is_refused() {
+        let empty = tempdir().unwrap();
+        let named = empty.path().to_string_lossy().into_owned();
+        let refused = BrandBundle::from_env_with(|_| Some(named.clone())).unwrap_err();
+        assert_eq!(refused.0.len(), 1);
+        assert!(refused.0[0].starts_with("reading "));
+        assert!(BrandBundle::from_env_with(|_| Some("  ".into()))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn custom_branding_loads_the_named_bundle() {
         let dir = write_bundle("version: 1\nbrand:\n  primary_domain: acme.example\n");
         let path = dir.path().to_string_lossy().into_owned();

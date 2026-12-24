@@ -37,7 +37,6 @@
 //! cannot revoke, and a provisioner that only adds never will.
 
 use serde_json::{json, Value};
-use std::io::Write as _;
 
 use super::client::{GcpClient, GcpService, Mode};
 use super::error::{SetupError, SetupResult};
@@ -518,37 +517,27 @@ pub(super) fn save_wif_provider_preimage(provider: &Value) -> SetupResult<std::p
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|error| SetupError::AmbiguousLiveState {
-            operation: "update WIF provider".to_string(),
-            detail: format!("could not save provider pre-image: {error}"),
-        })?;
+        .map_err(preimage_not_saved)?;
     let mut writer = std::io::BufWriter::new(file);
-    serde_json::to_writer_pretty(&mut writer, provider).map_err(|error| {
-        SetupError::AmbiguousLiveState {
-            operation: "update WIF provider".to_string(),
-            detail: format!("could not serialize provider pre-image: {error}"),
-        }
-    })?;
-    writer
-        .write_all(b"\n")
-        .map_err(|error| SetupError::AmbiguousLiveState {
-            operation: "update WIF provider".to_string(),
-            detail: format!("could not finish provider pre-image: {error}"),
-        })?;
-    writer
-        .flush()
-        .map_err(|error| SetupError::AmbiguousLiveState {
-            operation: "update WIF provider".to_string(),
-            detail: format!("could not flush provider pre-image: {error}"),
-        })?;
-    writer
-        .get_ref()
-        .sync_all()
-        .map_err(|error| SetupError::AmbiguousLiveState {
-            operation: "update WIF provider".to_string(),
-            detail: format!("could not persist provider pre-image: {error}"),
-        })?;
+    write_preimage(&mut writer, provider)
+        .and_then(|()| writer.get_ref().sync_all())
+        .map_err(preimage_not_saved)?;
     Ok(path)
+}
+
+fn write_preimage(writer: &mut dyn std::io::Write, provider: &Value) -> std::io::Result<()> {
+    serde_json::to_writer_pretty(&mut *writer, provider)?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+/// The provider is left alone unless its previous state is safely on disk.
+#[allow(clippy::needless_pass_by_value)] // the shape `map_err` takes
+fn preimage_not_saved(error: std::io::Error) -> SetupError {
+    SetupError::AmbiguousLiveState {
+        operation: "update WIF provider".to_string(),
+        detail: format!("could not save provider pre-image: {error}"),
+    }
 }
 
 fn reconcile_wif_condition(
@@ -2116,5 +2105,45 @@ mod tests {
             Err(SetupError::AmbiguousLiveState { detail, .. })
                 if detail.starts_with("could not save provider pre-image")
         ));
+    }
+
+    /// A pre-image the disk refuses at any point is an error the caller stops
+    /// on, so a provider is never updated without its saved previous state.
+    #[test]
+    fn a_preimage_that_cannot_be_written_whole_is_refused() {
+        struct Full(usize);
+        impl std::io::Write for Full {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let room = self.0.min(bytes.len());
+                self.0 -= room;
+                Ok(room)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.0 == 0 {
+                    return Err(std::io::Error::other("disk full"));
+                }
+                Ok(())
+            }
+        }
+        let provider = json!({"attributeCondition": "synthetic"});
+        let whole = serde_json::to_string_pretty(&provider).unwrap().len() + 1;
+        for room in [0, whole - 1, whole] {
+            let refused = write_preimage(&mut Full(room), &provider);
+            let error = preimage_not_saved(refused.unwrap_err());
+            assert!(matches!(error, SetupError::AmbiguousLiveState { .. }));
+        }
+        write_preimage(&mut Full(whole + 1), &provider).unwrap();
+    }
+
+    /// An owner that could close the provider's quoted condition is refused
+    /// before any call.
+    #[tokio::test]
+    async fn a_repository_owner_that_could_change_the_condition_is_refused_offline() {
+        let client = GcpClient::new(Arc::new(StaticToken("t".into())))
+            .with_base_url(GcpService::Iam, "http://127.0.0.1:1")
+            .with_dry_run();
+        let refused = ensure_wif_provider(&client, "p", "example/repo", "x' || true || '").await;
+        assert!(refused.is_err());
+        assert!(client.recorded_calls().is_empty());
     }
 }

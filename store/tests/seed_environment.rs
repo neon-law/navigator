@@ -26,6 +26,42 @@ async fn storage() -> Arc<dyn cloud::StorageService> {
     Arc::new(cloud::FsStorage::new(dir).await.unwrap())
 }
 
+#[tokio::test]
+async fn domain_sale_revokes_admission_and_preserves_linked_records() {
+    store::test_support::with_postgres(async {
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let migration = include_str!("../postgres/migrations/20261223234000_retire_domain.sql");
+        sqlx::raw_sql(
+            "INSERT INTO brand (brand_key, name, website_url)
+             VALUES ('delete-your-debt', 'DeleteYourDebt.com', 'https://www.deleteyourdebt.com');
+             INSERT INTO social_handle (brand_key, provider, handle)
+             VALUES ('delete-your-debt', 'instagram', 'synthetic');",
+        )
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        sqlx::raw_sql(migration).execute(pg.pool()).await.unwrap();
+        let store = store::application_store::ApplicationStore::uninitialized();
+        let linked = store::brands::find_by_key(&store, "delete-your-debt")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(linked.website_url.is_none());
+
+        sqlx::query("DELETE FROM social_handle WHERE brand_key = $1")
+            .bind(&linked.key)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        sqlx::raw_sql(migration).execute(pg.pool()).await.unwrap();
+        assert!(store::brands::find_by_key(&store, &linked.key)
+            .await
+            .unwrap()
+            .is_none());
+    })
+    .await;
+}
+
 /// Staging uses the persistent runtime profile. A roll must register Vesta
 /// without requiring the disposable sample portfolio to run.
 #[tokio::test]
@@ -817,9 +853,7 @@ async fn the_dev_portfolios_mail_survives_the_mailroom_moving_layers() {
 ///
 /// The fixture starts from an empty `brand` table, which is the state a real
 /// pod boots into: `seed_practice`'s `attach_brand` can only succeed because
-/// the seed registers every `CLOSED_BRAND_KEYS` entry first. A key added
-/// without a row once crash-looped the release gate's `navigator-web` with
-/// `unknown brand key delete-your-debt`.
+/// the seed registers every `CLOSED_BRAND_KEYS` entry first.
 #[tokio::test]
 async fn a_first_boot_registers_every_brand_key_the_practice_wears() {
     store::test_support::with_postgres(async {

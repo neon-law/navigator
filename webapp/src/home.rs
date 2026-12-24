@@ -687,8 +687,6 @@ fn HomePageBody(
                     signed_in: chrome.utility.iter().any(|link| link.href == "/auth/logout"),
                 }
                 if let Some(photo) = content.photo.clone() { HomePhotograph { photo } }
-            } else if chrome.tokens_href == crate::brand_style::brand_tokens_href("delete-your-debt") {
-                DebtHome { content: content.clone() }
                 if let Some(photo) = content.photo.clone() { HomePhotograph { photo } }
             } else {
             // The page opens on the question. No photograph above it and no
@@ -806,36 +804,6 @@ fn HomeLeadSection(
                 p { class: "home-lead__intro", "{intro}" }
             }
             LeadCaptureForm { copy, context }
-        }
-    }
-}
-
-/// The debt-relief introduction pairs the next step with the meeting options.
-/// All words and destinations come from the brand's home catalog.
-#[component]
-fn DebtHome(content: HomeContent) -> Element {
-    rsx! {
-        div { class: "debt-home",
-            section { class: "debt-home__intro",
-                div { class: "home-statement",
-                    h1 { class: "home-statement__heading", "{content.heading}" }
-                    p { class: "home-statement__lead", "{content.lead}" }
-                    div { class: "home-statement__actions",
-                        HeroCall { content: content.clone() }
-                        a {
-                            class: "{content.cta_class()} home-statement__cta",
-                            href: "{content.contact_href}",
-                            "{content.contact_label}"
-                        }
-                    }
-                }
-                if let Some(service) = content.service.clone() {
-                    aside { class: "debt-home__conversation",
-                        ServiceProse { service }
-                    }
-                }
-            }
-            PracticeLinks { heading: content.practices_heading.clone(), practices: content.practices.clone() }
         }
     }
 }
@@ -2062,5 +2030,27 @@ mod tests {
             home_video_post_with_publications(post(Some("sample.mp4"), serde_json::json!([])), &[])
                 .unwrap();
         assert!(shown.video_url.is_some() && shown.social_links.is_empty());
+        for (provider, permalink, label) in [
+            (
+                "facebook",
+                "https://www.facebook.com/reel/1",
+                Some("Facebook"),
+            ),
+            ("facebook", "https://www.facebook.com/sample/posts/1", None),
+            (
+                "tiktok",
+                "https://www.tiktok.com/@sample/video/1",
+                Some("TikTok"),
+            ),
+        ] {
+            let home =
+                home_video_post_with_publications(post(None, link(provider, "1", permalink)), &[]);
+            let labels = home.map(|home| home.social_links[0].label.clone());
+            assert_eq!(labels.as_deref(), label);
+        }
+        let threads = link("threads", "1", "https://www.threads.net/@sample/post/1");
+        assert!(home_video_post_with_publications(post(None, threads.clone()), &[]).is_none());
+        let beside = home_video_post_with_publications(post(Some("sample.mp4"), threads), &[]);
+        assert_eq!(beside.unwrap().social_links[0].label, "Threads");
     }
 }

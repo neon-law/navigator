@@ -293,7 +293,7 @@ Implement only the defined fix:
 - Restart and click through UI or behavior changes. Embed requested captures through GitHub user attachments, never a
   raw `/tmp` path.
 - Run the focused test for the fix. Coverage findings require a non-gated router test, not harness-gated e2e alone.
-  CI enforces the 98.50% line floor. Opening a PR does not re-run that suite; see [Create a PR](#create-a-pr).
+  CI enforces the 99.00% line floor. Opening a PR does not re-run that suite; see [Create a PR](#create-a-pr).
 - Commit on the branch as a Conventional Commit referencing the finding, and push so CI re-runs:
 
 ```bash
@@ -358,7 +358,7 @@ Treat a failed Action as a narrow task and start from its first actionable failu
 5. When the failure exposes a behavior gap, add the non-gated covering test that would have caught it. Do not add a test
    merely to restate an infrastructure outage.
 6. Re-run the failed command and the directly affected gate. The workspace job prints an expanded line coverage
-   report and enforces the 98.50% floor on the required source scope. The remaining coverage baseline exclusions are in
+   report and enforces the 99.00% floor on the required source scope. The remaining coverage baseline exclusions are in
    `.github/coverage-baseline-exclusions.txt`. Both reports use the same completed test runs.
 7. Commit, push, and report the root cause, minimum fix, local proof, and any unrelated failing checks left untouched.
 

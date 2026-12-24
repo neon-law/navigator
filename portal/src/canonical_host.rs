@@ -253,6 +253,23 @@ pub async fn resolve_brand_and_enforce_host(
         .headers()
         .get(header::HOST)
         .and_then(|v| v.to_str().ok());
+    // The sale host has no application routes, sessions or site chrome.
+    if raw_host.is_some_and(|host| {
+        let host = strip_port(host).trim_end_matches('.');
+        let www = views::brand::DOMAIN_SALE_HOST;
+        host.eq_ignore_ascii_case(www) || host.eq_ignore_ascii_case(www.trim_start_matches("www."))
+    }) {
+        if req.uri().path() != "/" || !matches!(*req.method(), Method::GET | Method::HEAD) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let page = include_str!("../../neon/locales/en/domain-sale.html");
+        return axum::response::Html(if req.method() == Method::HEAD {
+            ""
+        } else {
+            page
+        })
+        .into_response();
+    }
     if let Some(callback_host) = cfg.slack_callback_host.as_deref() {
         let on_callback_host =
             raw_host.is_some_and(|host| host.eq_ignore_ascii_case(callback_host));
@@ -437,6 +454,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn domain_for_sale_serves_only_the_plain_offer() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::{header, Method, Request, StatusCode};
+        use axum::{middleware, Router};
+        use tower::ServiceExt as _;
+
+        let config = CanonicalHost::new(Some("www.example.test".into()))
+            .with_sign_in_origin(Some("https://www.example.test/auth/callback"));
+        assert!(!config.is_handoff_host("www.deleteyourdebt.com"));
+        let app = Router::new()
+            .fallback(|| async { StatusCode::NO_CONTENT })
+            .layer(middleware::from_fn_with_state(
+                config,
+                super::resolve_brand_and_enforce_host,
+            ));
+        for (host, method, path, expected) in [
+            ("www.deleteyourdebt.com", Method::GET, "/", StatusCode::OK),
+            ("DELETEYOURDEBT.COM:443", Method::GET, "/", StatusCode::OK),
+            ("www.deleteyourdebt.com", Method::HEAD, "/", StatusCode::OK),
+            (
+                "www.deleteyourdebt.com",
+                Method::GET,
+                "/auth/login",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "www.deleteyourdebt.com",
+                Method::GET,
+                "/services",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "www.deleteyourdebt.com",
+                Method::POST,
+                "/",
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri(path)
+                        .header(header::HOST, host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{host}{path}");
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            if method == Method::GET && expected == StatusCode::OK {
+                let html = std::str::from_utf8(&body).unwrap();
+                assert!(html.contains("deleteyourdebt.com is for sale for $2,000 USD"));
+                assert!(html.contains(r#"href="mailto:nick@neonlaw.com">nick@neonlaw.com</a>"#));
+                for tag in ["<link", "<style", "<script", "<img"] {
+                    assert!(!html.contains(tag));
+                }
+            } else {
+                assert!(body.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn dedicated_slack_host_serves_only_the_callback_without_redirecting() {
         use axum::body::Body;
         use axum::http::{header, Method, Request, StatusCode};
@@ -556,6 +639,16 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), expected, "{host}{path}");
         }
+        // The redirect keeps the page the reader asked for.
+        let moved = Request::get("/about?from=card")
+            .header(header::HOST, "other.example.test")
+            .body(Body::empty())
+            .unwrap();
+        let moved = app.oneshot(moved).await.unwrap();
+        assert_eq!(
+            moved.headers()[header::LOCATION],
+            "https://www.example.test/about?from=card"
+        );
     }
 
     /// Production: the workspace and CLI sign-in answer on the canonical
@@ -795,7 +888,6 @@ mod tests {
             BrandKey::DeleteYourData,
             BrandKey::Vesta,
             BrandKey::Abhaya,
-            BrandKey::DeleteYourDebt,
             BrandKey::Daybridge,
             BrandKey::GuiebShook,
         ] {

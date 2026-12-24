@@ -270,6 +270,14 @@ mod tests {
         assert!(M038NoSpaceInCode.lint(&f("Use `foo` here.\n")).is_empty());
     }
     #[test]
+    fn a_fix_leaves_spans_on_other_lines_alone() {
+        let file = f("Use ` one ` here.\n\nThen ` two ` there.\n");
+        let found = M038NoSpaceInCode.lint(&file);
+        assert_eq!(found.len(), 2);
+        let edit = M038NoSpaceInCode.fix(&file, &found[1]).unwrap();
+        assert!(edit.new_text.contains("`two`") && !edit.new_text.contains("one"));
+    }
+    #[test]
     fn flags_space_inside_code_span() {
         let v = M038NoSpaceInCode.lint(&f("Use ` foo ` here.\n"));
         assert_eq!(v.len(), 1);

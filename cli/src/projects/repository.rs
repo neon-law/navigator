@@ -4345,6 +4345,18 @@ mod tests {
         write_files(root.path(), &["notes/sample.txt", "LICENSE"]);
         // A non-Markdown note and a root licence file are each an error.
         assert_eq!(super::validate_tracked_files_only(root.path()), 2);
+
+        // The gate reports a rewritten attributes file and never repairs it.
+        std::fs::write(root.path().join(".gitattributes"), "# local\n").unwrap();
+        assert_eq!(super::validate_tracked_files_only(root.path()), 3);
+        assert_eq!(
+            std::fs::read_to_string(root.path().join(".gitattributes")).unwrap(),
+            "# local\n"
+        );
+
+        // A Pointer that cannot be read leaves saved mail unchecked.
+        write_files(root.path(), &["mail/request.eml", "blobs/saved.eml.yaml"]);
+        assert!(super::validate_tracked_files_only(root.path()) > 3);
     }
 
     /// The scaffold-shaped minimal tree is Markdown, YAML, and
@@ -5105,6 +5117,24 @@ mod tests {
             &mut errors,
             &mut warnings,
         );
+        // A Firm binding outside a Git checkout cannot supply a draft's Clauses.
+        let bound = dir.path().join("matter");
+        std::fs::create_dir(&bound).unwrap();
+        std::fs::write(bound.join("navigator.yaml"), "firm: sample-firm\n").unwrap();
+        let binding = "<!-- navigator: Firm sample-firm -->\n";
+        std::fs::write(bound.join("AGENTS.override.md"), binding).unwrap();
+        let draft = bound.join("draft.md");
+        std::fs::write(&draft, "---\nkind: letter\n---\n{{> example}}\n").unwrap();
+        lint_project_template(
+            &draft,
+            &[],
+            false,
+            &mut declared,
+            &mut errors,
+            &mut warnings,
+        );
+        assert!(errors[1].message.starts_with("N132: "), "{errors:?}");
+
         assert!(
             errors[0].message.starts_with("read template:"),
             "{errors:?}"

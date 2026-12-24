@@ -99,6 +99,40 @@ async fn staging_is_idempotent_per_message_and_a_decision_lands_once() {
     pg.0.close().await;
 }
 
+/// A take in progress holds its case against every other assignment and
+/// against a decline, until it is released.
+#[tokio::test]
+async fn a_released_take_frees_its_case_and_can_be_declined() {
+    let pg = database().await;
+    let firm = Uuid::now_v7();
+    let taken = postgres::stage(&pg, &staged_row(firm)).await.unwrap();
+    let waiting = postgres::stage(&pg, &staged_row(firm)).await.unwrap();
+    let plan = Uuid::now_v7();
+    let reserve = async |row: &StagedAssignment| {
+        postgres::reserve_case(&pg, row, plan, "case-1", Utc::now()).await
+    };
+    reserve(&taken).await.unwrap();
+    let mut declined = taken.clone();
+    declined.status = Status::Declined.as_str().into();
+    assert!(matches!(
+        reserve(&waiting).await,
+        Err(PlanIntakeError::DuplicateCase)
+    ));
+    assert!(matches!(
+        postgres::decide(&pg, &declined).await,
+        Err(PlanIntakeError::NotStaged)
+    ));
+
+    postgres::release_case(&pg, taken.id).await.unwrap();
+    let decided = postgres::decide(&pg, &declined).await.unwrap();
+    assert_eq!(decided.status, "declined");
+    reserve(&waiting).await.unwrap();
+
+    pg.0.close().await;
+    let unreleased = postgres::release_case(&pg, waiting.id).await;
+    assert!(matches!(unreleased, Err(PlanIntakeError::Sql(_))));
+}
+
 #[tokio::test]
 async fn a_firms_queue_is_newest_first_and_its_own() {
     let pg = database().await;

@@ -73,3 +73,20 @@ pub(crate) fn stored_login(base: &str) -> (Override, tempfile::TempDir) {
     crate::credentials::save(&path, &creds).unwrap();
     (Override::new(&CREDENTIALS, path), dir)
 }
+
+/// A loopback origin that answers one request and hangs up before the body
+/// its headers promise is complete.
+pub(crate) async fn hangs_up_mid_body() -> String {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 4096];
+        let asked = socket.read(&mut request).await.unwrap();
+        assert!(asked > 0);
+        let partial = b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n%PDF";
+        socket.write_all(partial).await.unwrap();
+    });
+    base
+}

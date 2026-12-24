@@ -2670,4 +2670,76 @@ By: {{client.signature}}
         let error = super::published_draft(root.path(), &relative).unwrap_err();
         assert!(error.to_string().ends_with("is not UTF-8"), "{error:#}");
     }
+
+    /// `--answers-from` fills the notation that is already open, and a cancel
+    /// needs one the site will retire.
+    #[tokio::test]
+    async fn an_open_onboarding_takes_new_answers_and_a_cancel_needs_a_notation() {
+        use crate::projects::test_login::{answer, site};
+        use wiremock::matchers::{method, path};
+        let project = uuid::Uuid::from_u128(1);
+        let notation = uuid::Uuid::from_u128(2);
+        let (server, _login) = site(serde_json::json!([{"id": project, "code": "acme"}])).await;
+        let host = server.uri();
+        let host = Some(host.as_str());
+        let board = |rows: serde_json::Value| {
+            wiremock::Mock::given(method("GET"))
+                .and(path(format!(
+                    "/app/api/projects/{project}/notation-inventory"
+                )))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(rows))
+                .mount_as_scoped(&server)
+        };
+        let row = |kind: &str| {
+            serde_json::json!([{
+                "template_code": template_code(kind), "notation_id": notation,
+                "current_state": "BEGIN", "workflow_states": ["BEGIN"], "state_entered_at": {},
+                "respondent_email": "client@example.com", "signature_request_id": null,
+                "last_transition_at": null,
+            }])
+        };
+        let root = tempfile::tempdir().unwrap();
+        init_project_repository(root.path(), ONBOARDING);
+        let answers = root.path().join(".git/answers.yaml");
+        std::fs::write(&answers, "client_name: Sample Contact\n").unwrap();
+        {
+            let _open = board(row(ONBOARDING)).await;
+            // The site has no answer route yet, so nothing is reported filled.
+            assert_eq!(
+                super::onboard(host, root.path(), Some(&answers), None).await,
+                ExitCode::FAILURE
+            );
+            let requests = server.received_requests().await.unwrap();
+            let asked = notation.to_string();
+            assert!(requests
+                .iter()
+                .any(|request| request.url.path().contains(&asked)));
+            assert!(!requests
+                .iter()
+                .any(|request| request.url.path().ends_with("/notations/new")));
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        init_project_repository(root.path(), OFFBOARDING);
+        let none = super::Disengagement::default();
+        let cancel = super::OffboardOptions {
+            filed: false,
+            cancel: true,
+        };
+        let offboard = || super::offboard(host, root.path(), None, &none, &cancel);
+        {
+            let _empty = board(serde_json::json!([])).await;
+            assert_eq!(offboard().await, ExitCode::FAILURE);
+            super::retire_begin_notation(host, "acme", template_code(OFFBOARDING))
+                .await
+                .unwrap();
+        }
+        let retirement = format!("/app/api/notations/{notation}/retirement");
+        answer(&server, "POST", &retirement, 409, serde_json::json!({})).await;
+        let _begin = board(row(OFFBOARDING)).await;
+        assert_eq!(offboard().await, ExitCode::FAILURE);
+        let requests = server.received_requests().await.unwrap();
+        let retired = |request: &&wiremock::Request| request.url.path() == retirement;
+        assert_eq!(requests.iter().filter(retired).count(), 1);
+    }
 }

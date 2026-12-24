@@ -796,6 +796,19 @@ mod tests {
     };
     use crate::{BreakKind, FieldKind, StoryKind};
 
+    #[test]
+    fn only_navigator_comments_are_read_and_an_empty_marker_strips_nothing() {
+        let read = super::comments("<!-- note --><!-- navigator-block kind=\"list\" --><!-- open");
+        assert_eq!(
+            read,
+            [(
+                "navigator-block".to_string(),
+                vec![("kind".to_string(), "list".to_string())]
+            )]
+        );
+        assert_eq!(super::strip_marker("I. Term", ""), "I. Term");
+    }
+
     /// Everything ENG-577 requires the projection to preserve: story kind
     /// and part, block order and nesting, anchors, typed kind, prose, manual
     /// labels, the full outline and list identity, and the ordered typed

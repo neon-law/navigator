@@ -201,6 +201,29 @@ mod tests {
         );
     }
 
+    /// An outer layer's principal is final: a session behind it does not replace it.
+    #[tokio::test]
+    async fn an_already_resolved_principal_is_kept() {
+        let mut request = Request::builder()
+            .uri("/probe")
+            .body(Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(mcp::Principal::new("resolved@example.com"));
+        request
+            .extensions_mut()
+            .insert(cli_session("later@example.com"));
+        let answered = app(GoogleOauthConfig::passthrough())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(answered.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&bytes[..], b"resolved@example.com");
+    }
+
     #[tokio::test]
     async fn the_session_email_wins_over_jwt_claims() {
         // Both present: read the typed field, not whatever `sub` holds.

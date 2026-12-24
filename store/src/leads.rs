@@ -929,4 +929,51 @@ mod tests {
         assert_eq!(mask_phone(None), "—");
         assert_eq!(mask_phone(Some("12")), "…12");
     }
+    #[tokio::test]
+    async fn a_converted_lead_joins_its_person_and_shares_the_phone_it_left() {
+        crate::test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let known = NewPerson::new("Sample Contact", "known@example.test");
+            let known = persons::create(&db, &known).await.unwrap();
+            let mut input = lead("known@example.test", "synthetic-brand");
+            input.phone = Some("+17025550123".into());
+            let first = record(&db, &input).await.unwrap();
+            let linked = link_person(&db, first.id).await.unwrap();
+            assert_eq!(linked.person_id, Some(known.id));
+            let phone = persons::find_by_id(&db, known.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .phone;
+            assert_eq!(phone.as_deref(), Some("+17025550123"));
+            // A second pass finds the phone already on file.
+            let again = link_person(&db, first.id).await.unwrap();
+            assert_eq!(again.person_id, Some(known.id));
+            assert_eq!(
+                convert(&db, first.id).await.unwrap().person_id,
+                Some(known.id)
+            );
+
+            // A lead who gave no name is known by the address they left.
+            let named_intake = crate::firms::CLOSED_BRAND_KEYS
+                .iter()
+                .find(|key| key.ends_with("shook"))
+                .unwrap();
+            for (email, brand) in [
+                ("unnamed@example.test", "synthetic-brand"),
+                ("quiet@example.test", named_intake),
+            ] {
+                let unnamed = record(&db, &lead(email, brand)).await.unwrap();
+                let reviewer = Some((known.id, Role::Owner));
+                let person = super::convert_lead(&db, unnamed.id, reviewer)
+                    .await
+                    .unwrap();
+                let person = persons::find_by_id(&db, person.person_id.unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(person.unwrap().name, email);
+            }
+        })
+        .await;
+    }
 }

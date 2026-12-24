@@ -837,4 +837,71 @@ mod tests {
         })
         .await;
     }
+    /// A pass that cannot read or write the store says so: no failed statement
+    /// is reported as a clean pass.
+    #[tokio::test]
+    async fn a_pass_reports_every_statement_the_database_refuses() {
+        use cloud::calendar::{CalendarService as _, EventStart, FakeCalendar};
+        crate::test_support::with_postgres(async {
+            let (project_id, _) = crate::test_support::seed_calendar_project().await;
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let lawyer = crate::persons::NewPerson::with_role(
+                "Sample Lawyer",
+                "task-pass@example.test",
+                crate::persons::Role::Lawyer,
+            );
+            let lawyer = crate::persons::create(&db, &lawyer).await.unwrap().id;
+            crate::projects::add_participation(&db, project_id, lawyer, "lawyer")
+                .await
+                .unwrap();
+            let due = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+            let task = crate::tasks::NewProjectTask {
+                title: "Draft the reply outline".into(),
+                body: None,
+                assignee_id: None,
+                due_on: Some(due),
+                filing: None,
+            };
+            crate::tasks::create(&pg, project_id, lawyer, &task)
+                .await
+                .unwrap();
+            let calendar = std::sync::Arc::new(FakeCalendar::default());
+            let created = calendar.create_calendar("calendar-test", "America/Los_Angeles");
+            let calendar_id = created.await.unwrap().id;
+            let pass = |pg: crate::postgres::PostgresDb| {
+                let (calendar, calendar_id) = (calendar.clone(), calendar_id.clone());
+                async move {
+                    let target = TaskTarget {
+                        calendar_id: &calendar_id,
+                        guests: None,
+                        zone: chrono_tz::America::Los_Angeles,
+                    };
+                    let mut failures = Vec::new();
+                    let done = reconcile(
+                        &pg,
+                        calendar.as_ref(),
+                        target,
+                        project_id,
+                        "calendar-test",
+                        false,
+                        &mut failures,
+                    )
+                    .await;
+                    done.is_err() || !failures.is_empty()
+                }
+            };
+            assert!(!pass(pg.clone()).await);
+            let mut moved = due;
+            let unreported = crate::faulty_postgres::unreported_failures(&pg, &mut |_, pg| {
+                moved = moved.succ_opt().unwrap();
+                let event = calendar.events(&calendar_id).remove(0);
+                calendar.edit_event(&calendar_id, &event.id, EventStart::Date(moved), None);
+                Box::pin(pass(pg))
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+        })
+        .await;
+    }
 }

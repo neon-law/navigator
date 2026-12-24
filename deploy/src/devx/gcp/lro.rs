@@ -59,6 +59,25 @@ pub async fn wait_with_interval(
     status_path_template: &str,
     interval: Duration,
 ) -> SetupResult<Value> {
+    wait_within(
+        client,
+        service,
+        op,
+        status_path_template,
+        interval,
+        DEFAULT_TIMEOUT,
+    )
+    .await
+}
+
+async fn wait_within(
+    client: &GcpClient,
+    service: GcpService,
+    op: &Value,
+    status_path_template: &str,
+    interval: Duration,
+    timeout: Duration,
+) -> SetupResult<Value> {
     // Dry-run short-circuits: the synthetic `{}` returned by
     // `record_and_synthesize` is "done" by definition.
     if client.mode() == Mode::DryRun {
@@ -77,11 +96,8 @@ pub async fn wait_with_interval(
 
     let started = std::time::Instant::now();
     loop {
-        if started.elapsed() > DEFAULT_TIMEOUT {
-            return Err(SetupError::OperationTimeout {
-                name,
-                timeout: DEFAULT_TIMEOUT,
-            });
+        if started.elapsed() > timeout {
+            return Err(SetupError::OperationTimeout { name, timeout });
         }
         let resp = client.get(service, &path).await?;
         let status = resp.status_u16();
@@ -421,5 +437,44 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// An operation that never finishes is given up on by name instead of
+    /// polled forever, whether it reports progress or a propagating API.
+    #[tokio::test]
+    async fn an_operation_that_never_finishes_times_out_by_name() {
+        let pending = ResponseTemplate::new(200).set_body_json(json!({"status": "RUNNING"}));
+        let propagating = ResponseTemplate::new(403).set_body_json(json!({"error": {
+            "code": 403, "status": "PERMISSION_DENIED",
+            "message": "Compute Engine API has not been used in project p before or it is disabled.",
+            "details": [{"reason": "SERVICE_DISABLED",
+                         "metadata": {"service": "compute.googleapis.com"}}]
+        }}));
+        for response in [pending, propagating] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(response)
+                .mount(&server)
+                .await;
+            let client = GcpClient::new(Arc::new(StaticToken("t".into())))
+                .with_base_url(GcpService::Compute, server.uri());
+            let limit = std::time::Duration::from_millis(200);
+            let error = super::wait_within(
+                &client,
+                GcpService::Compute,
+                &json!({"name": "operation-123"}),
+                "/compute/v1/projects/p/global/operations/{name}",
+                std::time::Duration::from_millis(5),
+                limit,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(
+                error,
+                super::SetupError::OperationTimeout { name, timeout }
+                    if name == "operation-123" && timeout == limit
+            ));
+            assert!(server.received_requests().await.unwrap().len() > 1);
+        }
     }
 }

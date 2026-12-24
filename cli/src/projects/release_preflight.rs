@@ -147,6 +147,11 @@ pub(crate) async fn inspect(sha: &str, repair: bool) -> Result<ExitCode> {
 }
 
 pub(super) fn report(repo: &Path, revision: &str) -> Result<Value> {
+    report_with(&std::env::current_exe()?, repo, revision)
+}
+
+/// `executable` is the Navigator binary whose child process inspects the commit.
+fn report_with(executable: &Path, repo: &Path, revision: &str) -> Result<Value> {
     let selected = scoped_command("git", repo)
         .args([
             "rev-parse",
@@ -160,9 +165,8 @@ pub(super) fn report(repo: &Path, revision: &str) -> Result<Value> {
         "could not resolve the selected Project revision"
     );
     let sha = std::str::from_utf8(&selected.stdout)?.trim();
-    let executable = std::env::current_exe()?;
     let inspect = |repair: bool| -> Result<_> {
-        let mut command = scoped_command(&executable, repo);
+        let mut command = scoped_command(executable, repo);
         command.args(["release", "inspect-tree", "--revision", sha]);
         if repair {
             command.arg("--repair");
@@ -199,7 +203,11 @@ pub(super) fn report(repo: &Path, revision: &str) -> Result<Value> {
 }
 
 pub(crate) fn run(repo: &Path, revision: &str) -> ExitCode {
-    match report(repo, revision) {
+    print_report(report(repo, revision))
+}
+
+fn print_report(report: Result<Value>) -> ExitCode {
+    match report {
         Ok(report) => {
             println!("{report}");
             if report["passed"] == true {
@@ -273,5 +281,47 @@ mod tests {
             super::run(scratch.path(), "no-such-revision"),
             std::process::ExitCode::FAILURE
         );
+    }
+
+    /// The report passes only when both child inspections do, and a child that
+    /// cannot run leaves the live documents unavailable.
+    #[test]
+    fn a_report_combines_the_gate_and_the_repair_inspections() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let run = |args: &[&str]| super::git_text(&repo, args).unwrap();
+        run(&["init", "--quiet", "-b", "main"]);
+        let identity = [
+            "-c",
+            "user.name=Synthetic",
+            "-c",
+            "user.email=agent@example.com",
+        ];
+        let commit = ["-c", "commit.gpgsign=false", "commit", "--quiet"];
+        let message = ["--allow-empty", "-m", "Base"];
+        run(&[&identity[..], &commit[..], &message[..]].concat());
+        let inspector = temp.path().join("inspector");
+        let passed = r#"echo note; case "$*" in *--repair*) echo '{"passed":true}';; esac"#;
+        for (script, status, passes) in [
+            (passed, "passed", true),
+            ("echo '{\"passed\":true}'; exit 1", "failed", false),
+            ("echo broken >&2; exit 9", "unavailable", false),
+        ] {
+            std::fs::write(&inspector, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&inspector, mode).unwrap();
+            let report = super::report_with(&inspector, &repo, "HEAD").unwrap();
+            assert_eq!(report["repository"]["status"], status);
+            assert_eq!(report["passed"], passes);
+            let code = super::print_report(Ok(report));
+            assert_eq!(code == std::process::ExitCode::SUCCESS, passes);
+        }
+        let report = super::report_with(&inspector, &repo, "HEAD").unwrap();
+        assert_eq!(report["live_documents"]["status"], "unavailable");
+        assert_eq!(report["error"], "broken");
+        std::fs::write(&inspector, "#!/bin/sh\necho not-json\n").unwrap();
+        assert!(super::report_with(&inspector, &repo, "HEAD").is_err());
     }
 }

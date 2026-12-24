@@ -2118,6 +2118,7 @@ docs/mail-cli.md.\n",
 }
 
 fn setup_command(
+    store: &dyn SecretStore,
     account: Option<String>,
     client_id: Option<String>,
     project: Option<&str>,
@@ -2141,11 +2142,13 @@ fn setup_command(
     let account = settings.account.filter(|value| !value.trim().is_empty());
     let client_id = settings.client_id.filter(|value| !value.trim().is_empty());
     let client_secret_stored = client_id.as_deref().is_some_and(|client_id| {
-        keychain_read(CLIENT_SECRET_SERVICE, client_id).is_ok_and(|secret| secret.is_some())
+        store
+            .read(CLIENT_SECRET_SERVICE, client_id)
+            .is_ok_and(|secret| secret.is_some())
     });
     let keychain = match &account {
         None => KeychainState::AccountUnknown,
-        Some(account) if keychain_refresh_token(account).is_ok() => KeychainState::Present,
+        Some(account) if keychain_refresh_token(store, account).is_ok() => KeychainState::Present,
         Some(_) => KeychainState::Missing,
     };
     let report = setup_report(
@@ -2194,33 +2197,59 @@ fn refresh_form<'a>(
 type Connect<'a> = &'a (dyn Fn() -> BoxFuture<'static, Result<GmailClient>> + Sync);
 
 async fn client() -> Result<GmailClient> {
+    client_from(&Keychain, GOOGLE_TOKEN_API).await
+}
+
+async fn client_from(store: &dyn SecretStore, token_api: &str) -> Result<GmailClient> {
     let (account, client_id) = configured_setup()?;
-    let (refresh_token, client_secret) = gmail_keychain_material(&account, &client_id)?;
+    let (refresh_token, client_secret) = gmail_keychain_material(store, &account, &client_id)?;
     let form = refresh_form(&client_id, client_secret.as_deref(), &refresh_token);
-    GmailClient::new(access_token(GOOGLE_TOKEN_API, &account, &form).await?)
+    GmailClient::new(access_token(store, token_api, &account, &form).await?)
+}
+
+/// Refuse a Gmail account other than the one the selected Project requires.
+async fn expecting_mailbox(gmail: GmailClient, expected: Option<String>) -> Result<GmailClient> {
+    if let Some(expected) = expected {
+        let profile = gmail.profile().await?;
+        anyhow::ensure!(
+            profile.email_address.eq_ignore_ascii_case(&expected),
+            "the selected Project requires Gmail mailbox {expected}"
+        );
+    }
+    Ok(gmail)
 }
 
 /// Read stored credentials without waiting on a Keychain dialog when
 /// the command runs with piped or closed input.
-fn gmail_keychain_material(account: &str, client_id: &str) -> Result<(String, Option<String>)> {
+fn gmail_keychain_material(
+    store: &dyn SecretStore,
+    account: &str,
+    client_id: &str,
+) -> Result<(String, Option<String>)> {
     #[cfg(target_os = "macos")]
     let _interaction_disabled = (!std::io::IsTerminal::is_terminal(&std::io::stdin()))
         .then(security_framework::os::macos::keychain::SecKeychain::disable_user_interaction)
         .transpose()
         .context("Gmail Keychain access unavailable; run navigator mail login interactively")?;
-    let refresh_token = keychain_refresh_token(account).with_context(|| {
+    let refresh_token = keychain_refresh_token(store, account).with_context(|| {
         format!(
             "Gmail refresh token unavailable; run navigator mail login (see {PROVISIONING_DOC})"
         )
     })?;
-    let client_secret = keychain_read(CLIENT_SECRET_SERVICE, client_id)
+    let client_secret = store
+        .read(CLIENT_SECRET_SERVICE, client_id)
         .context("Gmail client secret unavailable; run navigator mail login interactively")?;
     Ok((refresh_token, client_secret))
 }
 
 /// Redeems the refresh token at `token_api` for an access token carrying
 /// exactly the two scopes; a broader grant deletes the stored refresh token.
-async fn access_token(token_api: &str, account: &str, form: &[(&str, &str)]) -> Result<String> {
+async fn access_token(
+    store: &dyn SecretStore,
+    token_api: &str,
+    account: &str,
+    form: &[(&str, &str)],
+) -> Result<String> {
     let response = reqwest::Client::new()
         .post(token_api)
         .form(form)
@@ -2230,13 +2259,14 @@ async fn access_token(token_api: &str, account: &str, form: &[(&str, &str)]) -> 
         .context("refresh Gmail access token")?;
     let token = login::token_response(response).await?;
     if let Err(error) = login::check_granted_scopes(token.scope.as_deref()) {
-        return Err(login::refuse_stored_token(account, error));
+        return Err(login::refuse_stored_token(store, account, error));
     }
     Ok(token.access_token)
 }
 
-fn keychain_refresh_token(account: &str) -> Result<String> {
-    let token = keychain_read(REFRESH_TOKEN_SERVICE, account)
+fn keychain_refresh_token(store: &dyn SecretStore, account: &str) -> Result<String> {
+    let token = store
+        .read(REFRESH_TOKEN_SERVICE, account)
         .context("read Gmail refresh token from macOS Keychain")?
         .ok_or_else(|| anyhow!("no Gmail refresh token in the Keychain"))?;
     if token.trim().is_empty() {
@@ -2247,10 +2277,42 @@ fn keychain_refresh_token(account: &str) -> Result<String> {
 
 /// Provision the existing local OAuth client secret store; used by the operator CLI.
 pub fn provision_oauth_client_secret(client_id: &str, secret: &str) -> Result<()> {
+    provision_client_secret_in(&Keychain, client_id, secret)
+}
+
+fn provision_client_secret_in(
+    store: &dyn SecretStore,
+    client_id: &str,
+    secret: &str,
+) -> Result<()> {
     if client_id.trim().is_empty() || secret.trim().is_empty() {
         return Err(anyhow!("OAuth client and secret must be nonempty"));
     }
-    keychain_write(CLIENT_SECRET_SERVICE, client_id, secret.trim())
+    store.write(CLIENT_SECRET_SERVICE, client_id, secret.trim())
+}
+
+/// Where the mail credentials rest: the macOS Keychain in use, memory in tests.
+trait SecretStore: Sync {
+    /// `None` when the item does not exist; any other failure is an error.
+    fn read(&self, service: &str, account: &str) -> Result<Option<String>>;
+    fn write(&self, service: &str, account: &str, value: &str) -> Result<()>;
+    fn delete(&self, service: &str, account: &str) -> Result<()>;
+}
+
+struct Keychain;
+
+impl SecretStore for Keychain {
+    fn read(&self, service: &str, account: &str) -> Result<Option<String>> {
+        keychain_read(service, account)
+    }
+
+    fn write(&self, service: &str, account: &str, value: &str) -> Result<()> {
+        keychain_write(service, account, value)
+    }
+
+    fn delete(&self, service: &str, account: &str) -> Result<()> {
+        keychain_delete(service, account)
+    }
 }
 
 /// Reads one generic-password item. `None` when the item does not exist;
@@ -2391,18 +2453,7 @@ async fn run_selected(mut action: MailAction) -> Result<()> {
     let expected_mailbox = settings.and_then(|setting| setting.mailbox);
     run_inner(action, &move || {
         let expected_mailbox = expected_mailbox.clone();
-        async move {
-            let gmail = client().await?;
-            if let Some(expected) = expected_mailbox {
-                let profile = gmail.profile().await?;
-                anyhow::ensure!(
-                    profile.email_address.eq_ignore_ascii_case(&expected),
-                    "the selected Project requires Gmail mailbox {expected}"
-                );
-            }
-            Ok(gmail)
-        }
-        .boxed()
+        async move { expecting_mailbox(client().await?, expected_mailbox).await }.boxed()
     })
     .await
 }
@@ -2784,7 +2835,13 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                 )?;
                 return outlook.setup();
             }
-            setup_command(account, client_id, project.as_deref(), secret.as_deref())
+            setup_command(
+                &Keychain,
+                account,
+                client_id,
+                project.as_deref(),
+                secret.as_deref(),
+            )
         }
         MailAction::Login {
             host,
@@ -2834,7 +2891,8 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             watch,
         } => {
             let target = (project.as_deref(), host.as_deref());
-            sync_mail(target, label.as_deref(), &kind, watch, connect).await
+            let every = watch.then_some(std::time::Duration::from_secs(30));
+            sync_mail(target, label.as_deref(), &kind, every, connect).await
         }
         MailAction::File {
             thread,
@@ -3057,6 +3115,15 @@ async fn resolve_draft_signature(
     host: Option<&str>,
 ) -> ResolvedSignature {
     let budget = std::time::Duration::from_secs(3);
+    signature_within(budget, env_signature, sending_account, host).await
+}
+
+async fn signature_within(
+    budget: std::time::Duration,
+    env_signature: Option<&str>,
+    sending_account: Option<&str>,
+    host: Option<&str>,
+) -> ResolvedSignature {
     match tokio::time::timeout(budget, runtime_signature(sending_account, host)).await {
         Ok(Ok(signature)) => ResolvedSignature::Stored(DraftSignature {
             body: signature.body,
@@ -3628,7 +3695,7 @@ async fn sync_mail(
     (project, host): ProjectFlags<'_>,
     label: Option<&str>,
     kind: &str,
-    watch: bool,
+    every: Option<std::time::Duration>,
     connect: Connect<'_>,
 ) -> Result<()> {
     let local = crate::projects::manifest::read(Path::new("."));
@@ -3652,12 +3719,12 @@ async fn sync_mail(
             )
             .await?;
         }
-        if !watch {
+        let Some(every) = every else {
             return Ok(());
-        }
+        };
         tokio::select! {
             result = tokio::signal::ctrl_c() => { result?; return Ok(()); }
-            () = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+            () = tokio::time::sleep(every) => {}
         }
     }
 }
@@ -10067,6 +10134,91 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 .unwrap();
         }
 
+        /// In a checkout the manifest names the Project and its host, and a
+        /// message the client can already see keeps that visibility.
+        #[tokio::test]
+        async fn backfill_in_a_checkout_reads_the_manifest_and_keeps_visibility() {
+            if crate::test_paths::run_in_subprocess(concat!(
+                module_path!(),
+                "::backfill_in_a_checkout_reads_the_manifest_and_keeps_visibility"
+            )) {
+                return;
+            }
+            let desk = Desk::open().await;
+            std::env::set_current_dir(desk.dir.path()).unwrap();
+            let mail = desk.dir.path().join("mail");
+            std::fs::create_dir(&mail).unwrap();
+            write_file(&mail, "2025.10.09_signing-question.eml", SIGNING_QUESTION);
+            let unnamed = backfill::run(&mail, (None, None), None, true).await;
+            assert!(unnamed.unwrap_err().to_string().contains("--project"));
+
+            let host = desk.server.uri();
+            std::fs::write(
+                desk.dir.path().join(crate::projects::manifest::FILE),
+                format!("project:\n  name: {PROJECT}\n  host: {host}\n"),
+            )
+            .unwrap();
+            let documents = desk.door("documents");
+            let saved = json!([{
+                "id": Uuid::from_u128(1), "byte_size": SIGNING_QUESTION.len(),
+                "sha256_hex": store::documents::sha256_hex(SIGNING_QUESTION),
+                "filename": "question.eml", "kind": "letter", "visibility": "client",
+                "slug": "mail/question.eml", "inserted_at": "2026-01-01T00:00:00Z"
+            }]);
+            Mock::given(method("GET"))
+                .and(path(documents.as_str()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(saved))
+                .with_priority(1)
+                .mount(&desk.server)
+                .await;
+            let mut version = json!({
+                "asset_id": Uuid::from_u128(1), "version": 1,
+                "created_at": "2026-01-01T00:00:00Z",
+                "sha256": store::documents::sha256_hex(SIGNING_QUESTION),
+                "size_bytes": SIGNING_QUESTION.len()
+            });
+            Mock::given(method("POST"))
+                .and(path(documents.as_str()))
+                .and(wiremock::matchers::body_partial_json(
+                    json!({ "visibility": "client" }),
+                ))
+                .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                    "kind": "letter", "visibility": "client", "current_version": version.clone()
+                })))
+                .mount(&desk.server)
+                .await;
+            version["filename"] = json!("message.eml");
+            version["operative"] = json!(true);
+            Mock::given(method("GET"))
+                .and(path(format!("{documents}/revisions")))
+                .and(|request: &wiremock::Request| {
+                    !request.url.query().unwrap_or_default().contains("docx")
+                })
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "kind": "letter", "revisions": [version] })),
+                )
+                .mount(&desk.server)
+                .await;
+            mock_signing_documents(&desk.server, &documents, SIGNING_QUESTION).await;
+            let filed = json!({ "source_ref": "eml:signing-1@example.test", "deduped": false });
+            desk.answer("POST", &desk.door("mail/eml"), filed).await;
+            desk.run(&["backfill", "--dry-run"]).await.unwrap();
+            assert!(desk.sent("POST", &documents).await.is_empty());
+            desk.run(&["backfill"]).await.unwrap();
+            let uploads = desk.bodies(&documents).await;
+            let visibility = |attachment: bool| {
+                uploads
+                    .iter()
+                    .filter(|upload| upload["evidence"]["attachment"].is_string() == attachment)
+                    .all(|upload| {
+                        upload["visibility"] == if attachment { "internal" } else { "client" }
+                    })
+            };
+            assert_eq!(uploads.len(), 2);
+            assert!(visibility(true) && visibility(false));
+        }
+
         /// `--no-attachments` files the message alone, and `--body-as receipt`
         /// files its body as a printed Receipt Document beside it.
         #[tokio::test]
@@ -10564,26 +10716,286 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             }
             let form = refresh_form("client-id", Some("shh"), "refresh");
             let api = |route: &str| format!("{}{route}", server.uri());
+            let store = MemoryStore::holding(&[(REFRESH_TOKEN_SERVICE, LAWYER, "refresh")]);
 
-            let token = access_token(&api("/token"), LAWYER, &form).await;
+            let token = access_token(&store, &api("/token"), LAWYER, &form).await;
             assert_eq!(token.unwrap(), "access");
             let sent = &server.received_requests().await.unwrap()[0];
             let body = String::from_utf8_lossy(&sent.body);
             assert!(body.contains("grant_type=refresh_token"), "{body}");
             assert!(body.contains("client_secret=shh"), "{body}");
 
-            let denied = access_token(&api("/denied"), LAWYER, &form).await;
+            let denied = access_token(&store, &api("/denied"), LAWYER, &form).await;
             let denied = format!("{:#}", denied.unwrap_err());
             assert!(denied.contains("invalid_grant"), "{denied}");
             assert!(denied.contains("navigator mail login"), "{denied}");
 
-            // A broader grant deletes the stored refresh token, which on
-            // macOS is the real Keychain; elsewhere the stub refuses.
-            if cfg!(not(target_os = "macos")) {
-                let broad = access_token(&api("/broad"), LAWYER, &form).await;
-                let broad = format!("{:#}", broad.unwrap_err());
-                assert!(broad.contains("scopes beyond"), "{broad}");
+            // A broader grant deletes the stored refresh token.
+            let broad = access_token(&store, &api("/broad"), LAWYER, &form).await;
+            let broad = format!("{:#}", broad.unwrap_err());
+            assert!(broad.contains("scopes beyond"));
+            assert!(broad.contains("was deleted from the Keychain"));
+            assert!(store.stored(REFRESH_TOKEN_SERVICE, LAWYER).is_none());
+        }
+
+        /// Watching files each round until one cannot reach Gmail.
+        #[tokio::test]
+        async fn a_watched_label_is_read_again_until_a_round_fails() {
+            let desk = Desk::open().await;
+            let threads = "/users/me/threads";
+            Mock::given(method("GET"))
+                .and(path(threads))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+                .up_to_n_times(2)
+                .mount(&desk.server)
+                .await;
+            refuse(&desk, threads, 400).await;
+            let base = Url::parse(&desk.server.uri()).unwrap();
+            let connect = move || {
+                let gmail = GmailClient::with_base_url("gmail-token".into(), base.clone());
+                async move { Ok(gmail) }.boxed()
+            };
+            let every = Some(std::time::Duration::from_millis(1));
+            let target = (Some(PROJECT), None);
+            let ended = sync_mail(target, None, "exhibit", every, &connect).await;
+            assert!(ended.is_err());
+            assert_eq!(desk.sent("GET", threads).await.len(), 3);
+        }
+
+        /// An Outlook Firm signs in with its own public client.
+        #[tokio::test]
+        async fn an_outlook_firm_refuses_google_credentials_before_the_keychain() {
+            let desk = Desk::open().await;
+            let provider = json!({
+                "firm_id": Uuid::now_v7(),
+                "mail": {
+                    "provider": "outlook",
+                    "tenant_id": Uuid::now_v7(),
+                    "client_id": Uuid::now_v7()
+                },
+                "mailbox": LAWYER,
+            });
+            desk.answer("GET", "/app/api/mail-provider", provider).await;
+            let login = ["login", "--client-secret-file", "client.json"];
+            let error = desk.run(&login).await.unwrap_err();
+            assert!(error.to_string().contains("public client configuration"));
+            let setup = ["setup", "--account", LAWYER, "--client-id", "client-id"];
+            assert!(desk.run(&setup).await.is_err());
+        }
+
+        /// The verbs that stay on this machine run before any mailbox is
+        /// chosen; the others stop at the missing Gmail setup.
+        #[tokio::test]
+        async fn a_verb_reaches_gmail_setup_only_when_it_needs_a_mailbox() {
+            if crate::test_paths::run_in_subprocess(concat!(
+                module_path!(),
+                "::a_verb_reaches_gmail_setup_only_when_it_needs_a_mailbox"
+            )) {
+                return;
             }
+            let desk = Desk::open().await;
+            let run_verb = |arguments: &[&str]| {
+                let line = std::iter::once("mail").chain(arguments.iter().copied());
+                run_selected(Cli::try_parse_from(line).unwrap().action)
+            };
+            let broken = write_file(desk.dir.path(), "broken.eml", b"");
+            let parse = ["parse", broken.to_str().unwrap(), "--project", PROJECT];
+            assert!(run_verb(&parse).await.is_err());
+            assert!(desk.sent("GET", "/app/api/mail-provider").await.is_empty());
+            assert!(run_verb(&["id", "not a reference"]).await.is_err());
+
+            let provider = json!({
+                "firm_id": Uuid::now_v7(),
+                "mail": { "provider": "gmail" },
+                "mailbox": LAWYER,
+            });
+            desk.answer("GET", "/app/api/mail-provider", provider).await;
+            let drafts = run_verb(&["drafts", "--project", PROJECT]).await;
+            assert!(drafts.is_err());
+            assert_eq!(desk.sent("GET", "/app/api/mail-provider").await.len(), 1);
+            assert!(desk.sent("GET", "/users/me/drafts").await.is_empty());
+
+            // A Draft written in a checkout belongs to that checkout's host.
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(
+                root.path().join(crate::projects::manifest::FILE),
+                format!("project:\n  name: {PROJECT}\n  host: navigator.example.test\n"),
+            )
+            .unwrap();
+            std::env::set_current_dir(root.path()).unwrap();
+            let host = desk.server.uri();
+            let draft = [
+                "draft",
+                "--subject",
+                "Update",
+                "--to",
+                "other@example.test",
+                "--body-file",
+                "body.txt",
+                "--project",
+                PROJECT,
+                "--host",
+                host.as_str(),
+            ];
+            let error = run_verb(&draft).await.unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("differs from the Project checkout"));
+        }
+
+        #[tokio::test]
+        async fn a_signature_store_that_does_not_answer_falls_back_in_time() {
+            let desk = Desk::open().await;
+            let host = desk.server.uri();
+            Mock::given(method("GET"))
+                .and(path("/app/api/mail-signature"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)),
+                )
+                .mount(&desk.server)
+                .await;
+            let budget = std::time::Duration::from_millis(20);
+            let resolved =
+                signature_within(budget, Some("Example Lawyer"), None, Some(&host)).await;
+            let ResolvedSignature::Env { signature, .. } = resolved else {
+                panic!("the configured signature is used");
+            };
+            assert_eq!(signature.body, "Example Lawyer");
+        }
+
+        /// A filed message whose attachment the Project already holds under
+        /// another name links that document and uploads only the message.
+        #[tokio::test]
+        async fn a_parsed_message_links_an_attachment_the_project_already_holds() {
+            let desk = Desk::open().await;
+            let documents = desk.door("documents");
+            let parsed = parse_eml_for_filing(SIGNING_QUESTION).unwrap();
+            let held = json!([{
+                "id": Uuid::now_v7(), "slug": "Exhibits/notebook.docx",
+                "filename": "notebook.docx", "kind": "exhibit", "visibility": "internal",
+                "byte_size": parsed.attachments[0].bytes.len(),
+                "sha256_hex": model::documents::sha256_hex(&parsed.attachments[0].bytes),
+                "inserted_at": "2026-12-01T00:00:00Z"
+            }]);
+            desk.answer("GET", &documents, held).await;
+            mock_signing_documents(&desk.server, &documents, SIGNING_QUESTION).await;
+            let filed = json!({ "source_ref": "eml:signing-1@example.test", "deduped": false });
+            desk.answer("POST", &desk.door("mail/eml"), filed).await;
+            let saved = write_file(
+                desk.dir.path(),
+                "2025.10.09_signing-question.eml",
+                SIGNING_QUESTION,
+            );
+            desk.run(&["parse", saved.to_str().unwrap(), "--project", PROJECT])
+                .await
+                .unwrap();
+            let uploads = desk.bodies(&documents).await;
+            assert_eq!(uploads.len(), 1);
+            assert!(!uploads[0]["slug"].as_str().unwrap().contains("notebook"));
+        }
+
+        /// A thread import names the message that could not be read or copied.
+        #[tokio::test]
+        async fn a_thread_import_names_the_message_it_stopped_at() {
+            let desk = Desk::open().await;
+            let thread = json!({ "messages": [
+                { "id": "message-01", "labelIds": ["INBOX"], "internalDate": "1760000001000" }
+            ]});
+            desk.answer("GET", "/users/me/threads/thread-01", thread)
+                .await;
+            let import = [
+                "import-inbox",
+                "thread-01",
+                "--thread",
+                "--mailbox",
+                LAWYER,
+                "--apply",
+            ];
+            let error = desk.run(&import).await.unwrap_err();
+            assert_eq!(error.to_string(), "read Gmail thread Message 1");
+            desk.message("message-01", "raw", json!({ "raw": encoded(FOLLOW_UP) }))
+                .await;
+            let error = desk.run(&import).await.unwrap_err();
+            assert_eq!(error.to_string(), "import Gmail thread Message 1");
+        }
+
+        /// A draft that carries a rendered Notation reports its source, and a
+        /// provenance record that cannot be written is named with the draft.
+        #[tokio::test]
+        async fn a_draft_with_a_notation_reports_its_source_and_a_lost_record() {
+            if crate::test_paths::run_in_subprocess(concat!(
+                module_path!(),
+                "::a_draft_with_a_notation_reports_its_source_and_a_lost_record"
+            )) {
+                return;
+            }
+            let desk = Desk::open().await;
+            let _root = enter_checkout(&desk);
+            std::fs::write(".gitignore", "/mail/\n").unwrap();
+            std::fs::write("body.txt", "Please review.").unwrap();
+            std::fs::write(
+                "letter.md",
+                "---\ntitle: Letter\n---\n\nSynthetic letter.\n",
+            )
+            .unwrap();
+            for arguments in [
+                &["add", "--all"][..],
+                &[
+                    "-c",
+                    "user.name=Synthetic",
+                    "-c",
+                    "user.email=lawyer@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "letter",
+                ],
+            ] {
+                let git = std::process::Command::new("git").args(arguments).status();
+                assert!(git.unwrap().success());
+            }
+            desk.answer("POST", "/users/me/drafts", json!({ "id": "draft-0002" }))
+                .await;
+            let draft = [
+                "draft",
+                "--to",
+                "other@example.test",
+                "--body-file",
+                "body.txt",
+                "--no-signature",
+                "--attach-notation",
+                "letter.md",
+            ];
+            let titled = [&draft[..], &["--subject", "Update"]].concat();
+            desk.run(&titled).await.unwrap();
+            let receipt = drafts::receipt_path(LAWYER, "draft-0002");
+            let kept: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+            assert_eq!(kept["notations"][0]["source"], "letter.md");
+
+            let records = receipt.parent().unwrap();
+            std::fs::remove_dir_all(records).unwrap();
+            std::os::unix::fs::symlink(desk.dir.path().join("absent"), records).unwrap();
+            let error = desk.run(&titled).await.unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("local provenance could not be recorded"));
+
+            let unsent = [
+                "draft",
+                "--to",
+                "other@example.test",
+                "--body-file",
+                "body.txt",
+                "--no-signature",
+                "--eml",
+                "unsent.eml",
+            ];
+            let error = desk.run(&unsent).await.unwrap_err();
+            assert_eq!(error.to_string(), "pass --subject");
+            assert!(!Path::new("unsent.eml").exists());
         }
 
         /// Admit the signed-in Firm on every platform. Where there is no
@@ -10745,6 +11157,12 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             let full = text_message("message0003", &["INBOX"]);
             desk.message("message0003", "full", full).await;
             desk.run(&["parse", "message0003"]).await.unwrap();
+            let posted = desk.bodies(&desk.door("documents")).await.len();
+            desk.run(&["parse", "message0003", "--no-attachments"])
+                .await
+                .unwrap();
+            let alone = desk.bodies(&desk.door("documents")).await.len() - posted;
+            assert_eq!(alone, 1, "the message without its attachment");
             assert!(desk.run(&["parse", "message0003", "--land"]).await.is_err());
             let gmail_ids: Vec<_> = desk
                 .bodies(&desk.door("mail/eml"))
@@ -11689,9 +12107,164 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
     }
 }
 
+/// Credentials held in memory: what the Keychain would hold, or a refusal.
+#[cfg(test)]
+#[derive(Default)]
+struct MemoryStore {
+    items: std::sync::Mutex<std::collections::BTreeMap<(String, String), String>>,
+    locked: bool,
+}
+
+#[cfg(test)]
+impl MemoryStore {
+    fn holding(items: &[(&str, &str, &str)]) -> Self {
+        let store = Self::default();
+        for (service, account, value) in items {
+            store.write(service, account, value).unwrap();
+        }
+        store
+    }
+
+    fn locked() -> Self {
+        Self {
+            locked: true,
+            ..Self::default()
+        }
+    }
+
+    fn stored(&self, service: &str, account: &str) -> Option<String> {
+        let items = self.items.lock().unwrap();
+        items.get(&(service.into(), account.into())).cloned()
+    }
+
+    fn open(&self) -> Result<()> {
+        anyhow::ensure!(!self.locked, "the synthetic store is locked");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl SecretStore for MemoryStore {
+    fn read(&self, service: &str, account: &str) -> Result<Option<String>> {
+        self.open().map(|()| self.stored(service, account))
+    }
+
+    fn write(&self, service: &str, account: &str, value: &str) -> Result<()> {
+        self.open()?;
+        let mut items = self.items.lock().unwrap();
+        items.insert((service.into(), account.into()), value.into());
+        Ok(())
+    }
+
+    fn delete(&self, service: &str, account: &str) -> Result<()> {
+        self.open()?;
+        let mut items = self.items.lock().unwrap();
+        items.remove(&(service.into(), account.into()));
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod setup_and_quoting_tests {
     use super::*;
+
+    const OWNER: &str = "owner@example.test";
+    const CLIENT: &str = "synthetic-client.apps.example.test";
+
+    fn settings_file(dir: &Path) -> crate::test_paths::Override {
+        crate::test_paths::Override::new(
+            &crate::test_paths::CREDENTIALS,
+            dir.join("credentials.json"),
+        )
+    }
+
+    #[test]
+    fn setup_is_ready_only_once_the_store_holds_the_refresh_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let _settings = settings_file(dir.path());
+        let store = MemoryStore::holding(&[(CLIENT_SECRET_SERVICE, CLIENT, "synthetic")]);
+        // No account yet: nothing can be looked up.
+        assert!(setup_command(&store, None, None, None, None).is_err());
+        let configure = |store: &MemoryStore| {
+            setup_command(store, Some(OWNER.into()), Some(CLIENT.into()), None, None)
+        };
+        assert!(configure(&store).is_err());
+        store
+            .write(REFRESH_TOKEN_SERVICE, OWNER, "synthetic")
+            .unwrap();
+        configure(&store).unwrap();
+        setup_command(&store, None, None, None, None).unwrap();
+        store.write(REFRESH_TOKEN_SERVICE, OWNER, "  ").unwrap();
+        assert!(configure(&store).is_err());
+        assert!(configure(&MemoryStore::locked()).is_err());
+    }
+
+    #[test]
+    fn the_operator_provisions_a_trimmed_nonempty_client_secret() {
+        let store = MemoryStore::default();
+        for (client, secret) in [(" ", "synthetic"), (CLIENT, " ")] {
+            assert!(provision_client_secret_in(&store, client, secret).is_err());
+        }
+        assert!(provision_oauth_client_secret(" ", " ").is_err());
+        assert!(store.items.lock().unwrap().is_empty());
+        provision_client_secret_in(&store, CLIENT, " synthetic\n").unwrap();
+        let stored = store.stored(CLIENT_SECRET_SERVICE, CLIENT);
+        assert_eq!(stored.as_deref(), Some("synthetic"));
+        assert!(provision_client_secret_in(&MemoryStore::locked(), CLIENT, "synthetic").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_client_redeems_the_stored_token_and_names_the_missing_credential() {
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("refresh_token=synthetic-refresh"))
+            .and(body_string_contains("client_secret=synthetic-client-value"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({ "access_token": "access", "scope": login::GMAIL_SCOPES.join(" ") }),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let _settings = settings_file(dir.path());
+        let store = MemoryStore::holding(&[
+            (REFRESH_TOKEN_SERVICE, OWNER, "synthetic-refresh"),
+            (CLIENT_SECRET_SERVICE, CLIENT, "synthetic-client-value"),
+        ]);
+        assert!(client_from(&store, &server.uri()).await.is_err());
+        store_setup(&setup_path(), OWNER, CLIENT).unwrap();
+        client_from(&store, &server.uri()).await.unwrap();
+
+        let empty = client_from(&MemoryStore::default(), &server.uri()).await;
+        let empty = format!("{:#}", empty.err().unwrap());
+        assert!(empty.contains("run navigator mail login"));
+        assert!(empty.contains("no Gmail refresh token"));
+        let blank = MemoryStore::holding(&[(REFRESH_TOKEN_SERVICE, OWNER, " ")]);
+        let blank = client_from(&blank, &server.uri()).await;
+        assert!(format!("{:#}", blank.err().unwrap()).contains("token is empty"));
+    }
+
+    #[tokio::test]
+    async fn a_project_mailbox_refuses_another_signed_in_gmail_account() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(path("/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "emailAddress": OWNER })),
+            )
+            .mount(&server)
+            .await;
+        let gmail =
+            || GmailClient::with_base_url("access".into(), Url::parse(&server.uri()).unwrap());
+        assert!(expecting_mailbox(gmail(), None).await.is_ok());
+        let same = expecting_mailbox(gmail(), Some("Owner@Example.test".into()));
+        assert!(same.await.is_ok());
+        let other = expecting_mailbox(gmail(), Some("other@example.test".into()));
+        let other = other.await.err().unwrap().to_string();
+        assert!(other.contains("requires Gmail mailbox other@example.test"));
+    }
 
     #[test]
     fn malformed_addresses_are_dropped_and_a_long_subject_is_cut_to_a_filename() {
@@ -11709,7 +12282,7 @@ mod setup_and_quoting_tests {
             &crate::test_paths::CREDENTIALS,
             fixture.path().join("credentials.json"),
         );
-        let error = setup_command(None, None, Some("-bad"), None).unwrap_err();
+        let error = setup_command(&Keychain, None, None, Some("-bad"), None).unwrap_err();
         assert!(
             error.to_string().contains("resource identifiers"),
             "{error}"
@@ -11717,6 +12290,7 @@ mod setup_and_quoting_tests {
         assert!(!setup_path().exists());
 
         let error = setup_command(
+            &Keychain,
             Some("owner@example.test".into()),
             Some("synthetic-client.apps.example.test".into()),
             Some("example-mail"),

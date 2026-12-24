@@ -308,8 +308,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_row_or_mark_cut_short_is_refused() {
+        let base = crate::test_paths::hangs_up_mid_body().await;
+        assert!(super::fetch_png(&base, Some("brands/vesta/mark.png"))
+            .await
+            .is_err());
+        let base = crate::test_paths::hangs_up_mid_body().await;
+        assert!(super::fetch_row(&base, None, "vesta", false).await.is_err());
+    }
+
+    #[tokio::test]
     async fn the_mark_fetch_refuses_an_unset_object() {
         assert!(super::fetch_png("http://127.0.0.1:1", None).await.is_err());
+        let unreachable = super::fetch_png("http://127.0.0.1:1", Some("brands/vesta/mark.png"));
+        assert!(unreachable.await.is_err());
     }
 
     /// A row in the exact shape the door answers — the admin-set fields

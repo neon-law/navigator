@@ -554,3 +554,10 @@ async fn an_analyzer_that_cannot_answer_in_json_fails_closed() {
         assert_eq!(reply.unwrap_err().to_string(), expected);
     }
 }
+
+#[tokio::test]
+async fn an_analyzer_answer_cut_short_is_a_failure() {
+    let base = crate::test_paths::hangs_up_mid_body().await;
+    let answer = super::response::<serde_json::Value>(reqwest::Client::new().get(base)).await;
+    assert!(answer.unwrap_err().to_string().contains("response failed"));
+}

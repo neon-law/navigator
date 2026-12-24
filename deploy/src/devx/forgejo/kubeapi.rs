@@ -6,6 +6,7 @@
 //! grants Jobs, Secrets, `ServiceAccounts`, `NetworkPolicies` and pod logs in the
 //! runner namespace only; nothing here can reach another namespace.
 
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -27,13 +28,22 @@ pub(in crate::devx) struct InCluster {
 impl InCluster {
     /// Read the pod's service-account token and cluster CA.
     pub(in crate::devx) fn from_pod(namespace: &str) -> Result<Self> {
-        let host = std::env::var("KUBERNETES_SERVICE_HOST")
+        Self::from_mount(namespace, Path::new(SERVICE_ACCOUNT), &|key| {
+            std::env::var(key).ok()
+        })
+    }
+
+    fn from_mount(
+        namespace: &str,
+        mount: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self> {
+        let host = env("KUBERNETES_SERVICE_HOST")
             .context("KUBERNETES_SERVICE_HOST is unset; run in-cluster or pass --context")?;
-        let port = std::env::var("KUBERNETES_SERVICE_PORT").unwrap_or_else(|_| "443".into());
-        let token = std::fs::read_to_string(format!("{SERVICE_ACCOUNT}/token"))
+        let port = env("KUBERNETES_SERVICE_PORT").unwrap_or_else(|| "443".into());
+        let token = std::fs::read_to_string(mount.join("token"))
             .context("read the service-account token")?;
-        let ca =
-            std::fs::read(format!("{SERVICE_ACCOUNT}/ca.crt")).context("read the cluster CA")?;
+        let ca = std::fs::read(mount.join("ca.crt")).context("read the cluster CA")?;
         let host = if host.contains(':') {
             format!("[{host}]")
         } else {
@@ -214,6 +224,22 @@ mod tests {
     use wiremock::matchers::{body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    /// A throwaway self-signed certificate for `example.test`; its key was discarded.
+    const SAMPLE_CA: &str = "-----BEGIN CERTIFICATE-----\n\
+        MIICEzCCAboCCQCYyheMrbhCwjAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAxleGFt\n\
+        cGxlLnRlc3QwIBcNMjYxMjIzMTUzNTI5WhgPMjEyNjExMjkxNTM1MjlaMBcxFTAT\n\
+        BgNVBAMMDGV4YW1wbGUudGVzdDCCAUswggEDBgcqhkjOPQIBMIH3AgEBMCwGByqG\n\
+        SM49AQECIQD/////AAAAAQAAAAAAAAAAAAAAAP///////////////zBbBCD/////\n\
+        AAAAAQAAAAAAAAAAAAAAAP///////////////AQgWsY12Ko6k+ez671VdpiGvGUd\n\
+        BrDMU7D2O848PifSYEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+kARBBGsX0fLhLEJH\n\
+        +Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7O\n\
+        y7ZAaDe/UfUCIQD/////AAAAAP//////////vOb6racXnoTzucrC/GMlUQIBAQNC\n\
+        AASNrP+/cVS9CiwH+rALoQf7te1R2wGDbxLWWAcX9RsiU2VcCq1PIGpTDNIXKoEW\n\
+        L2f46gnQMdpHnJfo4tmM0m5gMAoGCCqGSM49BAMCA0cAMEQCIH8YLND5GziB5z4+\n\
+        twMIj8YrQxGzeDA+AxFvAJy2L9ciAiAuxnATii4YBDAKK1H2IWjVaa2hbanrniWK\n\
+        /PwZ48ELTA==\n\
+        -----END CERTIFICATE-----\n";
+
     fn cluster(server: &MockServer) -> InCluster {
         InCluster::new(&server.uri(), "sa-token".into(), "runners", None).unwrap()
     }
@@ -371,6 +397,38 @@ mod tests {
             api.delete_job("forgejo-job-x"),
         ] {
             assert_eq!(outcome.unwrap_err().to_string(), "reach the Kubernetes API");
+        }
+    }
+
+    /// The mounted identity is trimmed, the cluster CA is required and must
+    /// parse, and an IPv6 API address is bracketed.
+    #[test]
+    fn a_mounted_pod_identity_needs_a_readable_cluster_ca() {
+        let mount = tempfile::tempdir().unwrap();
+        let build = |host: &'static str| {
+            InCluster::from_mount("runners", mount.path(), &move |key| {
+                (key == "KUBERNETES_SERVICE_HOST").then(|| host.to_owned())
+            })
+        };
+        std::fs::write(mount.path().join("token"), "sa-token\n").unwrap();
+        let missing = build("127.0.0.1").err().map(|e| e.to_string());
+        assert_eq!(missing.as_deref(), Some("read the cluster CA"));
+        std::fs::write(
+            mount.path().join("ca.crt"),
+            "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        assert!(build("127.0.0.1").is_err());
+
+        std::fs::write(mount.path().join("ca.crt"), SAMPLE_CA).unwrap();
+        for (host, base) in [
+            ("127.0.0.1", "https://127.0.0.1:443"),
+            ("::1", "https://[::1]:443"),
+        ] {
+            let api = build(host).unwrap();
+            assert_eq!(api.base, base);
+            assert_eq!(api.token, "sa-token");
+            assert_eq!(api.namespace(), "runners");
         }
     }
 }

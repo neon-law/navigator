@@ -121,6 +121,8 @@ mod tests {
         assert_eq!(subject_docket("Ch-11 Current Synthetic filing"), None);
         assert!(registered_court("ecf-cand", "cand.uscourts.gov.example.test").is_none());
         assert!(registered_court("reporter", "cand.uscourts.gov").is_none());
+        // A genuine court notice from a court with no rule stays unrouted.
+        assert!(registered_court("ecf-example", "example.uscourts.gov").is_none());
     }
 
     /// Without a readable notice body, the subject names the case.

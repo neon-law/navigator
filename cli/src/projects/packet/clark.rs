@@ -969,6 +969,31 @@ new_case:
         let original = std::fs::read(&first).unwrap();
         assert_ne!(run_service().await, ExitCode::SUCCESS);
         assert_eq!(std::fs::read(first).unwrap(), original);
+
+        // The packet page reads the same approved returns.
+        let page = super::super::view::render(&folder).unwrap();
+        assert!(page.contains("Synthetic Recipient"));
+
+        // One recipient at two addresses is assembled only once resolved.
+        let mut elsewhere = manifest.recipients[0].clone();
+        elsewhere.address = "Synthetic Second Address".into();
+        elsewhere.papers = vec!["petition".into()];
+        manifest.recipients.push(elsewhere);
+        let contents = serde_yaml::to_string(&manifest).unwrap();
+        std::fs::write(folder.join(super::super::MANIFEST), contents).unwrap();
+        let second = folder.join(EVIDENCE).join("second-assembly");
+        let request = |out| super::super::serve::Request {
+            folder: &folder,
+            dry_run: true,
+            served_on: None,
+            out,
+            host: None,
+        };
+        let conflicted = super::super::serve::run(request(Some(second.as_path()))).await;
+        assert_ne!(conflicted, ExitCode::SUCCESS);
+        assert!(!second.exists());
+        let reported = super::super::serve::run(request(None)).await;
+        assert_eq!(reported, ExitCode::SUCCESS);
     }
 
     #[test]

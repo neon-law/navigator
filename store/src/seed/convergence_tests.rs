@@ -2,6 +2,8 @@
 //! writes: each step names what is missing, writes nothing it cannot finish,
 //! and restores the fixture on the next pass.
 
+use std::fmt::Write as _;
+
 use super::*;
 use crate::application_store::ApplicationStore;
 use crate::persons::{NewPerson, Role};
@@ -52,8 +54,16 @@ async fn canonical_steps_name_the_prerequisite_they_are_missing() {
         assert!(error.contains("firm Entity anchor missing"));
         let error = refusal(seed_neon_law_firm(&db, &mut report, None).await);
         assert!(error.contains(SIMULATED_ENTITY_TYPE));
-        let error =
-            refusal(seed_role_matrix_sample(&db, &memory_storage(), &mut report, None).await);
+        let error = refusal(
+            seed_role_matrix_sample(
+                &db,
+                &memory_storage(),
+                &mut report,
+                None,
+                DEFAULT_BOOTSTRAP_OWNER_EMAIL,
+            )
+            .await,
+        );
         assert!(error.contains("`Nevada` must be seeded first"));
         for error in [
             refusal(ensure_practice_firm(&db).await),
@@ -72,8 +82,16 @@ async fn canonical_steps_name_the_prerequisite_they_are_missing() {
         assert_eq!(count(&pg, "SELECT count(*) FROM entity").await, 0);
 
         seed_jurisdictions(&db, &mut report).await.unwrap();
-        let error =
-            refusal(seed_role_matrix_sample(&db, &memory_storage(), &mut report, None).await);
+        let error = refusal(
+            seed_role_matrix_sample(
+                &db,
+                &memory_storage(),
+                &mut report,
+                None,
+                DEFAULT_BOOTSTRAP_OWNER_EMAIL,
+            )
+            .await,
+        );
         assert!(error.contains("sample Brand has no Firm"));
         assert_eq!(count(&pg, "SELECT count(*) FROM project").await, 0);
 
@@ -101,8 +119,16 @@ async fn a_sample_matter_needs_its_client_entity_type() {
         let pg = PostgresDb::application().await.unwrap();
         let mut report = SeedReport::default();
         seed_jurisdictions(&db, &mut report).await.unwrap();
-        let error =
-            refusal(seed_role_matrix_sample(&db, &memory_storage(), &mut report, None).await);
+        let error = refusal(
+            seed_role_matrix_sample(
+                &db,
+                &memory_storage(),
+                &mut report,
+                None,
+                DEFAULT_BOOTSTRAP_OWNER_EMAIL,
+            )
+            .await,
+        );
         assert!(error.contains("entity_type `Human` must be seeded first"));
         assert_eq!(count(&pg, "SELECT count(*) FROM project").await, 0);
     })
@@ -118,7 +144,9 @@ async fn records_whose_subject_is_absent_are_left_for_a_later_boot() {
         let pg = PostgresDb::application().await.unwrap();
         let mut report = SeedReport::default();
 
-        seed_user_roles(&db, &mut report).await.unwrap();
+        seed_user_roles(&db, canonical::USER, &mut report)
+            .await
+            .unwrap();
         seed_credentials(&db, &mut report).await.unwrap();
         seed_addresses(&db, BrandSeed::Neon, &mut report)
             .await
@@ -133,7 +161,9 @@ async fn records_whose_subject_is_absent_are_left_for_a_later_boot() {
         assert_eq!(report.persons_updated, 0);
 
         // With people but no Jurisdiction, and Questions but no people.
-        seed_questions(&db, &mut report).await.unwrap();
+        seed_questions(&db, canonical::QUESTION, &mut report)
+            .await
+            .unwrap();
         seed_answers(&db, &mut report).await.unwrap();
         seed_persons(&db, &mut report).await.unwrap();
         seed_credentials(&db, &mut report).await.unwrap();
@@ -235,7 +265,9 @@ async fn a_refused_write_fails_the_canonical_step_that_needed_it() {
             .unwrap();
 
         seed_persons(&db, &mut report).await.unwrap();
-        seed_user_roles(&db, &mut report).await.unwrap();
+        seed_user_roles(&db, canonical::USER, &mut report)
+            .await
+            .unwrap();
         refuse_writes(&pg, "firm").await;
         assert!(ensure_practice_firm(&db).await.is_err());
         assert_eq!(count(&pg, "SELECT count(*) FROM firm").await, 0);
@@ -272,7 +304,7 @@ async fn an_unstorable_template_body_names_the_template_and_writes_no_row() {
             .store(1, std::sync::atomic::Ordering::SeqCst);
         let storage: std::sync::Arc<dyn cloud::StorageService> = std::sync::Arc::new(storage);
         let mut report = SeedReport::default();
-        let error = refusal(seed_templates(&db, &storage, &mut report).await);
+        let error = refusal(seed_templates(&db, &storage, SEEDED_TEMPLATES, &mut report).await);
         assert!(error.starts_with(SEEDED_TEMPLATES[0].label));
         assert!(error.contains("ingest body asset"));
         assert_eq!(count(&pg, "SELECT count(*) FROM template").await, 0);
@@ -762,6 +794,312 @@ async fn a_person_document_keeps_roles_phones_and_photos_behind_their_own_checks
         assert_eq!(count(&pg, photos).await, 0);
         seed(&photo, true, &owner).await.unwrap();
         assert_eq!(count(&pg, photos).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_people_and_role_seed_skips_what_is_absent_and_writes_each_tie_once() {
+    with_native_application_fixture(|db, pg| async move {
+        let project = crate::test_support::seed_project_id(&db, "sample-matter").await;
+        let entity = crate::test_support::seed_entity(&db).await;
+        let entity = crate::entities::find_by_id(&db, entity).await.unwrap().unwrap().name;
+        let client = NewPerson::with_role("Sample Client", "sample@example.com", Role::Client);
+        crate::persons::create(&db, &client).await.unwrap();
+        let clerk = NewPerson::with_role("Sample Clerk", "clerk@neonlaw.com", Role::Client);
+        crate::persons::create(&db, &clerk).await.unwrap();
+        let mut report = SeedReport::default();
+
+        let ties = [
+            ("sample@example.com", "sample-matter", entity.as_str()),
+            ("absent@example.com", "sample-matter", entity.as_str()),
+            ("sample@example.com", "absent-matter", "Absent Holdings"),
+        ];
+        let mut testimonials = String::from("records:\n");
+        let mut entity_roles = testimonials.clone();
+        let mut project_roles = testimonials.clone();
+        for (email, matter, entity) in ties {
+            let person = format!("  - person:\n      email: {email}\n");
+            write!(testimonials, "{person}    project:\n      codename: {matter}\n    quote: Clear advice.\n").unwrap();
+            write!(entity_roles, "{person}    entity:\n      name: {entity}\n    role: member\n").unwrap();
+            write!(project_roles, "{person}    project:\n      codename: {matter}\n    role: client\n").unwrap();
+        }
+        for _ in 0..2 {
+            seed_testimonials(&db, &testimonials, &mut report).await.unwrap();
+            seed_person_entity_roles(&db, &entity_roles, &mut report).await.unwrap();
+            seed_person_project_roles(&db, &project_roles, &mut report).await.unwrap();
+        }
+        assert_eq!(report.person_entity_roles_inserted, 1);
+        assert_eq!(report.person_project_roles_inserted, 1);
+        for table in [
+            "SELECT count(*) FROM testimonial WHERE quote='Clear advice.'",
+            "SELECT count(*) FROM entity_role WHERE role='member'",
+            "SELECT count(*) FROM person_project_role WHERE participation='client'",
+        ] {
+            assert_eq!(count(&pg, table).await, 1);
+        }
+        assert!(crate::projects::find_by_id(&db, project).await.unwrap().is_some());
+
+        // An unknown tier grants nothing beyond a client.
+        let users = "records:\n  - person:\n      email: clerk@neonlaw.com\n    role: clerk\n  - person:\n      email: sample@example.com\n    role: visitor\n";
+        seed_user_roles(&db, users, &mut report).await.unwrap();
+        let clerks: Vec<String> = sqlx::query_scalar("SELECT email FROM person WHERE role='clerk'")
+            .fetch_all(pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(clerks, ["clerk@neonlaw.com"]);
+
+        let question = "records:\n  - code: sample_question\n    prompt: What happened?\n";
+        seed_questions(&db, question, &mut report).await.unwrap();
+        let stored = crate::questions::find_by_code(&db, "sample_question").await.unwrap().unwrap();
+        assert_eq!(stored.answer_type, "string");
+        assert_eq!(stored.audience, crate::questions::AUDIENCE_BOTH);
+    })
+    .await;
+}
+
+/// A deployment whose Owner is not the fixture Owner names its own as the
+/// accountable Lawyer on every sample matter.
+#[tokio::test]
+async fn the_configured_owner_is_accountable_for_every_sample_matter() {
+    let configured = |value: &str| bootstrap_owner_email_from(Some(value.to_owned()));
+    assert_eq!(configured(" owner@example.com "), "owner@example.com");
+    assert_eq!(configured("  "), DEFAULT_BOOTSTRAP_OWNER_EMAIL);
+    with_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        let pg = PostgresDb::application().await.unwrap();
+        let mut report = SeedReport::default();
+        seed_canonical(&db, &memory_storage()).await.unwrap();
+        Box::pin(seed_role_matrix_sample(
+            &db,
+            &memory_storage(),
+            &mut report,
+            None,
+            "owner@example.com",
+        ))
+        .await
+        .unwrap();
+        let accountable =
+            "SELECT count(*) FROM person_project_role r JOIN person p ON p.id=r.person_id \
+             WHERE p.email='owner@example.com' AND p.role='owner' AND r.participation='owner'";
+        assert_eq!(count(&pg, accountable).await, 4);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_malformed_bundled_template_is_named_and_a_mislabeled_one_keeps_its_filename_code() {
+    let bare = SeededTemplate {
+        label: "sample/bare.md",
+        markdown: "No frontmatter",
+    };
+    let broken = SeededTemplate {
+        label: "sample/broken.md",
+        markdown: "---\ncode: broken\n---\nBody\n",
+    };
+    let mislabeled = SeededTemplate {
+        label: "sample/sample_letter.md",
+        markdown:
+            "---\ntitle: Sample Letter\ncode: another_code\nrespondent_type: person\n---\nBody\n",
+    };
+    assert!(refusal(public_templates(&[bare])).contains("missing frontmatter"));
+    assert!(refusal(template_code("..")).contains("no filename stem"));
+    with_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        let mut report = SeedReport::default();
+        for (template, reason) in [
+            (bare, "missing YAML frontmatter"),
+            (broken, "parse frontmatter"),
+        ] {
+            let step = seed_templates(&db, &memory_storage(), &[template], &mut report).await;
+            let error = refusal(step);
+            assert!(error.starts_with(template.label));
+            assert!(error.contains(reason));
+        }
+        seed_templates(&db, &memory_storage(), &[mislabeled], &mut report)
+            .await
+            .unwrap();
+        let stored = crate::templates::list_current(&db).await.unwrap();
+        let codes: Vec<&str> = stored
+            .iter()
+            .map(|template| template.code.as_str())
+            .collect();
+        assert_eq!(codes, ["sample_letter"]);
+    })
+    .await;
+}
+
+/// Another boot wins the row between this seed's read and its write.
+#[tokio::test]
+async fn a_seed_that_loses_a_race_keeps_the_winning_row() {
+    use crate::faulty_postgres::refused_after_interleaving;
+    with_native_application_fixture(|db, pg| async move {
+        let project = crate::test_support::seed_project_id(&db, "sample-matter").await;
+        let person = NewPerson::with_role("Sample Clerk", "sample@example.com", Role::Clerk);
+        let person = crate::persons::create(&db, &person).await.unwrap().id;
+        let refused = refused_after_interleaving(
+            &pg,
+            "SELECT id FROM project WHERE id=$1 FOR UPDATE",
+            &format!("INSERT INTO person_project_role (person_id,project_id,participation) VALUES ('{person}','{project}','clerk')"),
+            &mut |db, _| {
+                Box::pin(async move {
+                    ensure_project_participation(&db, project, person, "clerk").await.is_err()
+                })
+            },
+        )
+        .await;
+        assert!(!refused);
+        assert_eq!(count(&pg, "SELECT count(*) FROM person_project_role").await, 1);
+
+        let refused = refused_after_interleaving(
+            &pg,
+            "INSERT INTO jurisdiction",
+            "INSERT INTO jurisdiction (name,code,jurisdiction_type) VALUES ('Nevada','NV','state') \
+             ON CONFLICT DO NOTHING; INSERT INTO jurisdiction (name) VALUES ('California') ON CONFLICT DO NOTHING; \
+             INSERT INTO jurisdiction (name) VALUES ('Global') ON CONFLICT DO NOTHING",
+            &mut |db, _| {
+                Box::pin(async move {
+                    seed_jurisdictions(&db, &mut SeedReport::default()).await.is_err()
+                })
+            },
+        )
+        .await;
+        assert!(!refused);
+        let doubled = "SELECT count(*) FROM (SELECT name FROM jurisdiction GROUP BY name HAVING count(*)>1) d";
+        assert_eq!(count(&pg, doubled).await, 0);
+    })
+    .await;
+}
+
+/// A claimant publishes its Entity while another boot waits for it.
+#[tokio::test]
+async fn a_waiting_seed_continues_once_the_claimed_entity_is_visible() {
+    with_native_application_fixture(|db, pg| async move {
+        crate::test_support::seed_entity(&db).await;
+        let (waited, ()) = tokio::join!(
+            wait_for_seed_entity(&db, "Sample Holdings"),
+            execute(&pg, "UPDATE entity SET name='Sample Holdings'")
+        );
+        waited.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_contact_that_cannot_be_stored_is_named_and_a_repeated_number_is_added_once() {
+    with_native_application_fixture(|db, pg| async move {
+        let person = NewPerson::new("Sample Contact", "sample@example.com");
+        let person = crate::persons::create(&db, &person).await.unwrap().id;
+        let phone = |e164: &str| SeedPhone {
+            e164: e164.to_owned(),
+            label: crate::person_phones::PhoneLabel::Mobile,
+            primary: true,
+        };
+        let other = NewPerson::new("Sample Client", "taken@example.com");
+        crate::persons::create(&db, &other).await.unwrap();
+        let error = refusal(record_aliases(&db, person, &["taken@example.com".to_owned()]).await);
+        assert!(error.starts_with("alias `taken@example.com`"));
+        let error = refusal(record_phones(&db, person, &[phone("not a number")]).await);
+        assert!(error.starts_with("phone not a number"));
+        assert_eq!(count(&pg, "SELECT count(*) FROM person_phone").await, 0);
+
+        let wanted = [phone("+17025550123"), phone("+17025550123")];
+        let additions = additional_phones(&db, person, &wanted).await.unwrap();
+        assert_eq!(additions.len(), 1);
+    })
+    .await;
+}
+
+/// Every statement an import depends on is reported when it fails, whatever
+/// the record's model.
+#[tokio::test]
+async fn an_operator_import_reports_every_failed_statement() {
+    with_native_application_fixture(|db, pg| async move {
+        let mut report = SeedReport::default();
+        seed_jurisdictions(&db, &mut report).await.unwrap();
+        seed_entity_types(&db, &mut report).await.unwrap();
+        let project = crate::test_support::seed_project_id(&db, "sample-matter").await;
+        let mut people = Vec::new();
+        for (name, email, role) in [
+            ("Sample Lawyer", "lawyer@example.com", Role::Lawyer),
+            ("Sample Client", "sample@example.com", Role::Client),
+        ] {
+            let person = crate::persons::create(&db, &NewPerson::with_role(name, email, role))
+                .await
+                .unwrap();
+            let side = crate::projects::participation_for_role(role);
+            crate::projects::add_participation(&db, project, person.id, side).await.unwrap();
+            people.push(person.id);
+        }
+        let lawyer = people[0];
+        let holdings = "lookup_fields:\n  - name\n  - entity_type_id\nrecords:\n  - name: Sample Holdings\n    entity_type:\n      name: C-Corp\n      jurisdiction:\n        name: Nevada\n";
+        let owned = format!("{holdings}    phone: \"+17025550123\"\n");
+        for (model, yaml, overwrite) in [
+            (
+                SeedModel::Person,
+                "lookup_fields:\n  - email\nrecords:\n  - email: sample@example.com\n    name: Sample Contact\n    profile_image_url: https://example.com/portrait.png\n".to_owned(),
+                true,
+            ),
+            (SeedModel::Entity, holdings.to_owned(), false),
+            (SeedModel::Entity, owned, true),
+            (
+                SeedModel::Address,
+                "lookup_fields:\n  - person_id\n  - line1\n  - postal_code\nrecords:\n  - person:\n      email: sample@example.com\n    line1: 1 Sample Way\n    city: Reno\n    region: NV\n    postal_code: \"89501\"\n    country: US\n".to_owned(),
+                false,
+            ),
+        ] {
+            let role = if model == SeedModel::Address { Role::Lawyer } else { Role::Owner };
+            let unreported = crate::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let yaml = yaml.clone();
+                Box::pin(async move {
+                    let actor = ReconcileActor {
+                        actor_person_id: Some(lawyer),
+                        ..actor(role)
+                    };
+                    reconcile_yaml(&db, model, &yaml, "Sample Firm", overwrite, &actor)
+.await
+.is_err()
+                })
+            })
+            .await;
+            assert_eq!((model.term(), unreported), (model.term(), Vec::new()));
+        }
+        for held in [
+            "SELECT count(*) FROM person WHERE profile_image_url='https://example.com/portrait.png'",
+            "SELECT count(*) FROM entity WHERE name='Sample Holdings' AND phone IS NOT NULL",
+            "SELECT count(*) FROM address WHERE line1='1 Sample Way'",
+        ] {
+            assert_eq!(count(&pg, held).await, 1);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_import_with_the_wrong_lookup_fields_is_refused_for_every_model() {
+    with_native_application_fixture(|db, pg| async move {
+        for model in [
+            SeedModel::Person,
+            SeedModel::Entity,
+            SeedModel::Address,
+            SeedModel::PersonProjectRole,
+            SeedModel::PersonEntityRole,
+            SeedModel::RelationshipLog,
+            SeedModel::ProjectReference,
+        ] {
+            let yaml = "lookup_fields:\n  - nothing\nrecords: []\n";
+            let owner = actor(Role::Owner);
+            let step = reconcile_yaml(&db, model, yaml, "Sample Firm", false, &owner);
+            assert!(refusal(step.await).contains("lookup_fields"));
+        }
+        let person = OperatorReferencedPersonRef {
+            name: "Sample Contact".into(),
+            email: "sample@example.com".into(),
+        };
+        let planned = resolve_reference_party(&db, "Sample Firm", true, Some(person), None).await;
+        assert!(planned.unwrap().is_none());
+        let created = "SELECT count(*) FROM person WHERE email='sample@example.com'";
+        assert_eq!(count(&pg, created).await, 0);
     })
     .await;
 }

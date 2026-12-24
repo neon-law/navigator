@@ -22,12 +22,6 @@ pub fn lawyers(branding: &views::brand::Branding) -> PageContent {
     locales::lawyers(branding)
 }
 
-/// `/delete-your-debt` — Neon's own gateway to the DeleteYourDebt.com
-/// practice. See `locales/en/neon/gateway-delete-your-debt.yaml`.
-pub fn delete_your_debt_gateway(branding: &views::brand::Branding) -> PageContent {
-    locales::delete_your_debt_gateway(branding)
-}
-
 /// `/delete-your-data` — Neon's own gateway to the DeleteYourData.com
 /// practice. See `locales/en/neon/gateway-delete-your-data.yaml`.
 pub fn delete_your_data_gateway(branding: &views::brand::Branding) -> PageContent {
@@ -420,71 +414,6 @@ mod firm_copy_tests {
         bands.iter().map(band_text).collect::<Vec<_>>().join(" ")
     }
 
-    /// The `/delete-your-debt` gateway names the destination and the firm
-    /// behind it, and its CTA is a destination-named handoff — never a claim
-    /// that Neon itself provides `PandA` Law's services.
-    #[test]
-    fn the_delete_your_debt_gateway_names_the_destination_and_the_firm() {
-        let content = super::delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING);
-        let text = format!(
-            "{} {} {} {} {}",
-            content.title,
-            content.tagline,
-            content.hero_lead,
-            content.meta_description,
-            page_text(&content.bands)
-        );
-        assert!(
-            text.contains("DeleteYourDebt.com"),
-            "the gateway names the destination by its proper name: {text}"
-        );
-        assert!(
-            text.contains("Guieb & Shook P.C."),
-            "the gateway names Guieb & Shook P.C. as the firm behind the destination: {text}"
-        );
-        let cta = content
-            .hero_cta
-            .as_ref()
-            .expect("the gateway has a hero CTA");
-        assert_eq!(cta.label, "Visit DeleteYourDebt.com");
-    }
-
-    /// The gateway introduces the service without promising a debt outcome.
-    #[test]
-    fn the_delete_your_debt_gateway_makes_no_outcome_promise() {
-        let content = super::delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING);
-        let text = format!(
-            "{} {} {} {} {}",
-            content.title,
-            content.tagline,
-            content.hero_lead,
-            content.meta_description,
-            page_text(&content.bands)
-        )
-        .to_lowercase();
-        for promise in [
-            "we guarantee",
-            "guaranteed result",
-            "erase your debt",
-            "erase debt",
-            "delete your debt",
-            "eliminate your debt",
-            "reduce what you owe",
-            "settle your debt",
-            "negotiate your balance",
-            "pennies on the dollar",
-        ] {
-            assert!(
-                !text.contains(promise),
-                "the gateway promises {promise:?}: {text}"
-            );
-        }
-        assert!(
-            text.contains("no result is promised"),
-            "the outcome disclaimer survives: {text}"
-        );
-    }
-
     /// The connected-Project diagram names the Project's work surfaces.
     #[test]
     fn the_lawyers_page_maps_connected_project_surfaces() {
@@ -620,10 +549,6 @@ mod firm_copy_tests {
         let neon = &views::brand::DEFAULT_BRANDING;
         assert_catalog(super::legal_aid(neon), "Legal Aid");
         assert_catalog(super::lawyers(neon), "Navigator for lawyers");
-        assert_catalog(
-            super::delete_your_debt_gateway(neon),
-            "Debt relief with PandA Law",
-        );
         assert_catalog(
             super::delete_your_data_gateway(neon),
             "Privacy and data removal",

@@ -579,4 +579,88 @@ mod tests {
         let code = super::super::run_firm(super::super::SiteFirmCmd::Secret(command)).await;
         assert_eq!(code, ExitCode::FAILURE);
     }
+
+    /// A token arrives only on standard input and travels in the request body.
+    #[tokio::test]
+    async fn a_piped_token_is_stored_through_its_own_route() {
+        const SELECTED: &str = "NAVIGATOR_ISOLATED_TEST";
+        let name = concat!(
+            module_path!(),
+            "::a_piped_token_is_stored_through_its_own_route"
+        );
+        let (_, name) = name.split_once("::").unwrap();
+        if std::env::var(SELECTED).is_err() {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("input");
+            std::fs::write(&input, "synthetic\n").unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(SELECTED, name)
+                .stdin(std::fs::File::open(&input).unwrap())
+                .output()
+                .unwrap();
+            assert!(child.status.success());
+            return;
+        }
+        let server = firm_directory().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let notion = format!("/app/api/firms/{FIRM}/secrets/notion");
+        Mock::given(method("GET"))
+            .and(path(notion.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "runtime_kms_configured": true, "active": null
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(notion.as_str()))
+            .and(wiremock::matchers::body_string("synthetic"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let set = command(&base, &["set", "--provider", "notion"]);
+        set.execute().await.unwrap();
+    }
+
+    #[test]
+    fn a_credential_that_is_not_text_is_refused() {
+        let error = read_secret(&[0xff_u8, 0xfe][..], "Slack token").unwrap_err();
+        assert_eq!(error.to_string(), "read Slack token from standard input");
+    }
+
+    #[tokio::test]
+    async fn each_stripe_account_has_its_own_route_and_unreadable_metadata_is_named() {
+        let server = firm_directory().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let secrets = format!("/app/api/firms/{FIRM}/secrets");
+        Mock::given(method("GET"))
+            .and(path(secrets.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "mode": "sandbox", "keys": []
+            })))
+            .mount(&server)
+            .await;
+        for account in ["california", "washington"] {
+            Mock::given(method("DELETE"))
+                .and(path(format!("{secrets}/stripe/{account}/secret/sandbox")))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let delete = ["delete", "--provider", "stripe", "--account", account];
+            let delete = [&delete[..], &["--kind", "secret", "--mode", "sandbox"]].concat();
+            command(&base, &delete).execute().await.unwrap();
+        }
+        Mock::given(method("GET"))
+            .and(path(format!("{secrets}/slack")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not metadata"))
+            .mount(&server)
+            .await;
+        let list = command(&base, &["list", "--provider", "slack"]);
+        let error = list.execute().await.unwrap_err();
+        assert_eq!(error.to_string(), "read Slack status");
+    }
 }

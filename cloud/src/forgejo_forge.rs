@@ -675,7 +675,9 @@ impl ForgejoForge {
         let action = "reading Forgejo backup inventory";
         let mut inventory = std::collections::BTreeMap::new();
         let mut ids = std::collections::BTreeSet::new();
-        for page in 1.. {
+        let mut page = 0;
+        loop {
+            page += 1;
             let response = self
                 .request(self.http.get(format!(
                     "{}/orgs/{}/repos?page={page}&limit={PAGE_SIZE}",
@@ -713,9 +715,6 @@ impl ForgejoForge {
                 return Ok(inventory);
             }
         }
-        Err(ForgeError::Unsupported(
-            "Forgejo backup inventory did not terminate",
-        ))
     }
 
     /// Recheck a capture's exact repository before and after reading Git refs.

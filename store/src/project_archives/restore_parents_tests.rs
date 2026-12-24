@@ -159,10 +159,65 @@ async fn verified_history_restores_orphans_without_widening_normal_writes() {
             .await
             .is_err()
     );
+    let mut unverified = document.clone();
+    unverified.id = Uuid::new_v4();
+    assert!(
+        crate::postgres::notation_documents::restore_document_history(&parents, &unverified)
+            .await
+            .is_err()
+    );
+    let mut unverified = version.clone();
+    unverified.id = Uuid::new_v4();
+    assert!(
+        crate::postgres::notation_documents::restore_version_history(&parents, &unverified)
+            .await
+            .is_err()
+    );
     parents.finish().await.unwrap();
+
+    // A later version of a document that already stands is restored only
+    // under a lease that covers the document's Notation.
+    let mut later = snapshot.clone();
+    later.notation_document_versions[0].id = Uuid::now_v7();
+    later.notation_document_versions[0].document_id = document.id;
+    let row = &later.notation_document_versions[0];
+    let no_parents = BTreeSet::new();
+    let uncovered = acquire_set(&pg, &later, &no_parents, &no_parents, no_parents.clone())
+        .await
+        .unwrap();
+    assert!(
+        crate::postgres::notation_documents::restore_version_history(&uncovered, row)
+            .await
+            .is_err()
+    );
+    assert!(
+        crate::postgres::notation_documents::restore_document_history(&uncovered, &document)
+            .await
+            .is_err()
+    );
+    uncovered.finish().await.unwrap();
+    let covered = acquire(&pg, &later).await.unwrap();
+    assert_eq!(
+        crate::postgres::notation_documents::restore_version_history(&covered, row)
+            .await
+            .unwrap(),
+        assets::RowRestore::Created
+    );
+    covered.finish().await.unwrap();
+
     let mut conflict = snapshot.clone();
     conflict.assets[0].visibility = crate::documents::visibility::CLIENT.into();
+    conflict.notation_documents[0].original_asset_id = Uuid::now_v7();
     let parents = acquire(&pg, &conflict).await.unwrap();
+    assert_eq!(
+        crate::postgres::notation_documents::restore_document_history(
+            &parents,
+            &conflict.notation_documents[0]
+        )
+        .await
+        .unwrap(),
+        assets::RowRestore::Conflict
+    );
     assert_eq!(
         crate::postgres::assets::restore_history(&parents, &conflict.assets[0])
             .await

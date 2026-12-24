@@ -749,4 +749,29 @@ mod refusal_tests {
         assert!(holding("shares: 5").contains("neither a person nor an entity"));
         assert!(holding("shares: -5, entity: {name: Sample LLC}").contains("zero or more"));
     }
+
+    #[test]
+    fn a_role_seed_refuses_the_same_role_named_twice() {
+        let twice = |record: &str| format!("records:\n  - {{{record}}}\n  - {{{record}}}\n");
+        let project_role = format!(
+            "lookup_fields: [person_id, project_id]\n{}",
+            twice("person: {email: sample@example.com}, project: {code: sample}")
+        );
+        assert!(refusal(SeedModel::PersonProjectRole, &project_role)
+            .contains("duplicate person.email and project.code"));
+        let entity_role = format!(
+            "lookup_fields: [person_id, entity_id]\n{}",
+            twice("person: {email: sample@example.com}, entity: {name: sample}, role: member")
+        );
+        assert!(refusal(SeedModel::PersonEntityRole, &entity_role)
+            .contains("duplicate person.email, entity.name, and role"));
+    }
+
+    #[test]
+    fn an_attorney_rate_names_a_person_and_no_seed_names_two_parties() {
+        let rate = "lookup_fields: [person.email, effective_on]\nrecords:\n  - {person: {email: ' '}, effective_on: 2030-01-02, hourly_rate_cents: 100}\n";
+        assert!(refusal(SeedModel::AttorneyRate, rate).contains("Person email"));
+        let both = "lookup_fields: [project_id, holder_id, share_class]\nrecords:\n  - {share_class: common, shares: 5, person: {email: sample@example.com}, entity: {name: sample}}\n";
+        assert!(refusal(SeedModel::CapTableHolding, both).contains("both a person and an entity"));
+    }
 }

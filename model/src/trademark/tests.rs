@@ -137,6 +137,8 @@ fn the_seller_comparison_ignores_case_and_surrounding_space() {
     let mut application = application();
     application.classes[0].specimens[0].platform_seller = Some("  example  HOLDINGS llc ".into());
     assert!(codes(&application).is_empty());
+    application.classes[0].specimens[0].platform_seller = None;
+    assert!(codes(&application).is_empty());
 }
 
 #[test]
@@ -250,6 +252,8 @@ fn long_identification_blocks_count_each_started_thousand_after_the_first() {
 fn dollar_amounts_parse_and_format_in_cents() {
     assert_eq!(parse_dollars("500"), Ok(50_000));
     assert_eq!(parse_dollars("$1,250.5"), Ok(125_050));
+    assert!(parse_dollars("99999999999999999999").is_err());
+    assert!(parse_dollars("999999999999999999.99").is_err());
     assert_eq!(parse_dollars(".25"), Ok(25));
     for bad in ["", "abc", "1.234", "-5", "1.2.3"] {
         assert!(parse_dollars(bad).is_err(), "{bad}");

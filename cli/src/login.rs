@@ -923,4 +923,53 @@ mod tests {
             assert!(error.to_string().contains(refusal), "{error}");
         }
     }
+
+    /// A terminal that closed: it takes `lines` lines and refuses the next.
+    struct ClosesAfter {
+        lines: usize,
+    }
+
+    impl Write for ClosesAfter {
+        fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+            let written = text.split(|byte| *byte == b'\n').count() - 1;
+            if self.lines == 0 {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.lines -= written.min(self.lines);
+            Ok(text.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The sign-in address and the account in question reach the operator, or
+    /// the sign-in ends there.
+    #[tokio::test]
+    async fn a_sign_in_the_operator_cannot_read_ends_before_the_redirect() {
+        use wiremock::matchers::{method, path};
+        let firm = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("GET"))
+            .and(path("/auth/cli/whoami"))
+            .respond_with(wiremock::ResponseTemplate::new(401))
+            .mount(&firm)
+            .await;
+        let _credentials = crate::test_paths::stored_login(&firm.uri());
+        for lines in 0..=4 {
+            let mut progress = ClosesAfter { lines };
+            let ended = login(&firm.uri(), true, &mut progress, false).await;
+            assert!(ended.unwrap_err().is::<io::Error>());
+        }
+        let previous = HostCredential {
+            token: String::new(),
+            person_email: Some("pat@example.test".into()),
+            role: Some("lawyer".into()),
+            expires_at: i64::MAX,
+        };
+        let mut progress = ClosesAfter { lines: 0 };
+        let base = "https://navigator.example.com";
+        let ended = confirm_replacement(base, &previous, &mut progress, true).await;
+        assert!(ended.unwrap_err().is::<io::Error>());
+    }
 }

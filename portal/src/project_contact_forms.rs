@@ -442,6 +442,21 @@ mod tests {
             let refused = change().await;
             store::test_support::restore_table(&pg, "person_contact_preference").await;
             assert!(location(&refused).contains("error="));
+            for adding in [true, false] {
+                let answers = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                    Box::pin(async {
+                        let answer = if adding {
+                            create().await
+                        } else {
+                            change().await
+                        };
+                        let to = answer.headers().get("location");
+                        to.is_some_and(|to| to.to_str().unwrap().contains("error="))
+                    })
+                })
+                .await;
+                assert!(answers.contains(&true));
+            }
             assert!(location(&change().await).contains("flash="));
         })
         .await;

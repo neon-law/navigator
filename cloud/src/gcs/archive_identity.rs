@@ -71,6 +71,7 @@ mod tests {
             if mode == "success" {
                 let config = super::configuration().await.unwrap();
                 let provider = config.token_source_provider.unwrap();
+                assert_eq!(format!("{provider:?}"), "ArchiveMetadataIdentity");
                 assert_eq!(
                     provider.token_source().token().await.unwrap(),
                     "Bearer synthetic-metadata-access-token"
@@ -91,6 +92,11 @@ mod tests {
                 serde_json::json!({"access_token":"synthetic-metadata-access-token","token_type":"Bearer","expires_in":3600}),
             ),
             (
+                "expired",
+                200,
+                serde_json::json!({"access_token":"synthetic-metadata-access-token","token_type":"Bearer","expires_in":0}),
+            ),
+            (
                 "denied",
                 403,
                 serde_json::json!({"error":"synthetic metadata denial"}),
@@ -103,7 +109,7 @@ mod tests {
                 ))
                 .and(wiremock::matchers::header("Metadata-Flavor", "Google"))
                 .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(response))
-                .expect(if mode == "success" { 2 } else { 1 })
+                .expect(if mode == "denied" { 1 } else { 2 })
                 .mount(&server)
                 .await;
             let result = tokio::process::Command::new(std::env::current_exe().unwrap())

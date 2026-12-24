@@ -283,4 +283,21 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_review_pdf_carrying_every_confirmed_answer_is_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = "wa__fl_all_family_185";
+        let answers = reviewed_answers(dir.path(), code);
+        let supplied = crate::answers_file::pdf_fields(
+            crate::answers_file::load_answers_file(&answers).unwrap(),
+        )
+        .unwrap();
+        let fields = forms::fill_values(code, &supplied).unwrap().unwrap();
+        let blank = pdf::blank_acroform(&forms::manifest(code).unwrap());
+        let pdf_path = dir.path().join("review.pdf");
+        std::fs::write(&pdf_path, pdf::fill_acroform(&blank, &fields).unwrap()).unwrap();
+        let verified = check(code, &answers, &pdf_path, true).unwrap();
+        assert!(verified.starts_with("Verified 1 Washington review page(s)"));
+    }
 }

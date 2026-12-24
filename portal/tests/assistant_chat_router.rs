@@ -389,6 +389,7 @@ async fn workspace_credit_stays_on_the_portal_before_and_during_checkout() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn the_inbox_drafts_a_reply_only_for_a_lawyer_who_may_send_it_and_meters_the_allowance() {
     store::test_support::with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
@@ -489,8 +490,32 @@ async fn the_inbox_drafts_a_reply_only_for_a_lawyer_who_may_send_it_and_meters_t
         assert!(html(broke)
             .await
             .contains("It resets at midnight Pacific time."));
+
+        // Another lawyer's untouched allowance meets no model, then a failed one.
+        let peer = session(person(&pg, Role::Owner).await, Role::Owner);
+        for (model, status) in [
+            (
+                Arc::new(NullRouter) as Arc<dyn AgentRouter>,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (Arc::new(Outage), StatusCode::BAD_GATEWAY),
+        ] {
+            let (router, sessions) = self::router(model).await;
+            let refused = post_json(&router, &sessions, &peer, &path, &ask, true).await;
+            assert_eq!(refused.status(), status);
+        }
     })
     .await;
+}
+
+/// Fails to write any reply.
+struct Outage;
+
+#[async_trait::async_trait]
+impl AgentRouter for Outage {
+    async fn next_step(&self, _: &[Turn], _: &[Value]) -> Result<Step, RouterError> {
+        Err(RouterError::Transport("synthetic outage".into()))
+    }
 }
 
 struct ReplyDraft;

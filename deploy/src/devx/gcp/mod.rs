@@ -2035,4 +2035,36 @@ mod tests {
             assert_eq!(touched, named);
         }
     }
+
+    /// The offsite archive's bucket belongs to its own project while the
+    /// writer stays the deployment's identity, granted on that bucket only.
+    #[tokio::test]
+    async fn the_offsite_archive_binds_the_deployment_writer_to_the_foreign_bucket() {
+        let client = offline_dry_run_client();
+        let config = super::SetupConfig {
+            google_service_account_id: "example-writer".into(),
+            ..super::SetupConfig::default()
+        };
+        super::provision_locked_archive(
+            &client,
+            "example-deploy",
+            &config,
+            "example-archive",
+            "example-offsite",
+            super::LockedLane::OffsiteArchives,
+        )
+        .await
+        .unwrap();
+        let calls = client.recorded_calls();
+        let bindings: Vec<_> = calls
+            .iter()
+            .map(|call| format!("{} {}", call.url, call.body.as_deref().unwrap_or_default()))
+            .filter(|call| call.contains("add-iam-policy-binding"))
+            .collect();
+        assert!(!bindings.is_empty());
+        for binding in &bindings {
+            assert!(binding.contains("gs://example-offsite"));
+            assert!(binding.contains("example-writer@example-deploy.iam.gserviceaccount.com"));
+        }
+    }
 }

@@ -26,10 +26,10 @@ const GMAIL_ROOT: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 
 pub(super) struct Config {
     pub(super) client_id: String,
-    client_secret: String,
+    pub(super) client_secret: String,
     pub(super) redirect_uri: url::Url,
-    token_endpoint: String,
-    gmail_root: String,
+    pub(super) token_endpoint: String,
+    pub(super) gmail_root: String,
 }
 
 impl Config {

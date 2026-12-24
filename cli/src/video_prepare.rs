@@ -710,4 +710,26 @@ printf 'prepared video bytes' > "$last""#
             assert_eq!(value(command, "-f"), "mov");
         }
     }
+
+    #[tokio::test]
+    async fn run_prepare_publishes_with_the_tools_on_the_path() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::run_prepare_publishes_with_the_tools_on_the_path"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("original.mp4");
+        mp4_header_only(&input);
+        let tools = fake_ffmpeg(dir.path(), SOURCE, PREPARED, 0);
+        let system = std::env::var_os("PATH").unwrap();
+        let path = std::iter::once(tools).chain(std::env::split_paths(&system));
+        std::env::set_var("PATH", std::env::join_paths(path).unwrap());
+        // A bare output name lands in the current directory.
+        std::env::set_current_dir(dir.path()).unwrap();
+        let code = run_prepare(&input, Path::new("ready.mp4")).await;
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(dir.path().join("ready.mp4").is_file());
+    }
 }

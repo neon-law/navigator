@@ -28,17 +28,37 @@ pub(crate) struct StartRequest {
     preview: CallPreviewRequest,
 }
 
+/// Where a call is submitted. Production names only Twilio over HTTPS.
+struct Exchange {
+    accounts_url: String,
+    https_only: bool,
+}
+
 pub(crate) async fn start(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
     Path(id): Path<Uuid>,
     Json(request): Json<StartRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    let twilio = Exchange {
+        accounts_url: VOICE_ACCOUNTS_URL.into(),
+        https_only: true,
+    };
+    start_through(&twilio, &state, &session, id, &request).await
+}
+
+async fn start_through(
+    exchange: &Exchange,
+    state: &ApiState,
+    session: &crate::session::SessionData,
+    id: Uuid,
+    request: &StartRequest,
+) -> Result<Json<Value>, ApiError> {
     let (lawyer_phone, destination) =
-        crate::communications_api::resolve_call_preview(&state, &session, id, &request.preview)
+        crate::communications_api::resolve_call_preview(state, session, id, &request.preview)
             .await?;
     let actor = session.person_id.ok_or(ApiError::NotFound)?;
-    let project = eligible_project(&state, actor, id).await?;
+    let project = eligible_project(state, actor, id).await?;
     let firm = project.firm_id.ok_or(ApiError::NotFound)?;
     let subject = request
         .subject
@@ -91,7 +111,7 @@ pub(crate) async fn start(
             json!({"communication_id":attempt.id,"call_sid":attempt.call_sid,"state":state}),
         ));
     }
-    let sid = dial(&provider, &host, attempt.id, &bridge).await?;
+    let sid = dial(exchange, &provider, &host, attempt.id, &bridge).await?;
     if !outbound_call::record_sid(&pg, attempt.id, &sid)
         .await
         .map_err(database)?
@@ -141,14 +161,15 @@ struct CreatedCall {
 }
 
 async fn dial(
+    exchange: &Exchange,
     provider: &crate::integrations::VoiceNumber,
     host: &str,
     attempt: Uuid,
     bridge: &Bridge,
 ) -> Result<String, ApiError> {
     let account = &provider.number.twilio_account_sid;
-    let url =
-        call_endpoint(account).ok_or_else(|| invalid("the registered Voice account is invalid"))?;
+    let url = call_endpoint(&exchange.accounts_url, account)
+        .ok_or_else(|| invalid("the registered Voice account is invalid"))?;
     let credential = provider
         .credential
         .validated_twilio_token()
@@ -157,7 +178,7 @@ async fn dial(
     let status_callback = format!("https://{host}{}", callback_path(attempt, Phase::Parent));
     let dial_xml = bridge_xml(bridge, &dial_callback);
     let response = reqwest::Client::builder()
-        .https_only(true)
+        .https_only(exchange.https_only)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| submission_unverified())?
@@ -185,11 +206,11 @@ async fn dial(
     Ok(created.sid)
 }
 
-fn call_endpoint(account: &str) -> Option<reqwest::Url> {
+fn call_endpoint(accounts_url: &str, account: &str) -> Option<reqwest::Url> {
     if !valid_twilio_sid(account, "AC") {
         return None;
     }
-    let mut url = reqwest::Url::parse(VOICE_ACCOUNTS_URL).ok()?;
+    let mut url = reqwest::Url::parse(accounts_url).ok()?;
     url.path_segments_mut()
         .ok()?
         .push(account)
@@ -604,6 +625,20 @@ mod tests {
     }
 
     async fn start_fixture(db: &ApplicationStore) -> (axum::Router, Uuid, Uuid, Uuid) {
+        // This registered synthetic legacy value fails before the provider transport is built.
+        let (kms, firm, project, actor) =
+            registered_matter(db, "synthetic-malformed-account").await;
+        let mut state = crate::test_support::app_state(db.clone()).await;
+        state.canonical_host = crate::CanonicalHost::new(Some(HOST.to_owned()));
+        state.integration_providers = Arc::new(crate::integrations::FirmIntegrations::new(kms));
+        state.policy = crate::policy::PolicyClient::embedded().unwrap();
+        (crate::router(state), firm, project, actor)
+    }
+
+    async fn registered_matter(
+        db: &ApplicationStore,
+        account_sid: &str,
+    ) -> (Arc<cloud::FakeKms>, Uuid, Uuid, Uuid) {
         use store::brand_phone_numbers::{ChannelKinds, NewBrandPhoneNumber};
         use store::firm_secrets::{
             self, IntegrationProvider, IntegrationSecretKind, SecretPutRequest,
@@ -646,13 +681,12 @@ mod tests {
         )
         .await
         .unwrap();
-        // This registered synthetic legacy value fails before the provider transport is built.
         store::brand_phone_numbers::put(
             &pg,
             &NewBrandPhoneNumber {
                 number_e164: "+12025550178".into(),
                 brand_key: brand.into(),
-                twilio_account_sid: "synthetic-malformed-account".into(),
+                twilio_account_sid: account_sid.into(),
                 auth_token_secret_ref: secret,
                 channel_kinds: ChannelKinds::Voice,
             },
@@ -660,11 +694,7 @@ mod tests {
         .await
         .unwrap();
 
-        let mut state = crate::test_support::app_state(db.clone()).await;
-        state.canonical_host = crate::CanonicalHost::new(Some(HOST.to_owned()));
-        state.integration_providers = Arc::new(crate::integrations::FirmIntegrations::new(kms));
-        state.policy = crate::policy::PolicyClient::embedded().unwrap();
-        (crate::router(state), firm, project.id, actor.id)
+        (kms, firm, project.id, actor.id)
     }
 
     #[tokio::test]
@@ -754,17 +784,17 @@ mod tests {
     #[test]
     fn the_voice_account_selects_only_a_path_on_the_https_provider_origin() {
         let account = format!("AC{}", Uuid::new_v4().simple());
-        let url = call_endpoint(&account).unwrap();
+        let url = call_endpoint(VOICE_ACCOUNTS_URL, &account).unwrap();
         assert_eq!(url.scheme(), "https");
         assert_eq!(url.host_str(), Some("api.twilio.com"));
         assert_eq!(
             url.path_segments().unwrap().collect::<Vec<_>>(),
             ["2010-04-01", "Accounts", account.as_str(), "Calls.json"]
         );
-        assert!(call_endpoint("AC//outside.example.test/Calls.json").is_none());
-        assert!(call_endpoint(CALL_SID).is_none());
+        assert!(call_endpoint(VOICE_ACCOUNTS_URL, "AC//outside.example.test/Calls.json").is_none());
+        assert!(call_endpoint(VOICE_ACCOUNTS_URL, CALL_SID).is_none());
         let malformed = format!("AC{}/", "0".repeat(31));
-        assert!(call_endpoint(&malformed).is_none());
+        assert!(call_endpoint(VOICE_ACCOUNTS_URL, &malformed).is_none());
     }
 
     #[test]
@@ -1005,6 +1035,126 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(attempts, 0);
+        })
+        .await;
+    }
+    /// A provider answer that does not prove the call leaves the saved attempt
+    /// unverified; only an accepted call records its SID.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_call_is_requested_only_once_the_provider_names_it() {
+        use wiremock::matchers::{header_exists, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        store::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let pg = db.postgres().await.unwrap();
+            let account = format!("AC{}", Uuid::new_v4().simple());
+            let (kms, firm, project, actor) = registered_matter(&db, &account).await;
+            firms::add_membership(
+                &db,
+                &NewPersonFirmRole {
+                    person_id: actor,
+                    firm_id: firm,
+                    membership: FirmMembership::Lawyer,
+                    is_dri: false,
+                },
+            )
+            .await
+            .unwrap();
+            let mut state = crate::expense_forms::tests::api_state(db.clone()).await;
+            state.integration_providers = Arc::new(crate::integrations::FirmIntegrations::new(kms));
+            state.canonical_base_url = Some(HOST.into());
+            let mut session = crate::session::SessionData::fresh("synthetic", Role::Lawyer);
+            session.person_id = Some(actor);
+            let request = |id: Uuid| -> StartRequest {
+                serde_json::from_value(json!({"request_id": id, "preview": {"to": CONTACT}})).unwrap()
+            };
+            let read_back = |id: Uuid| {
+                let (state, session) = (state.clone(), session.clone());
+                async move {
+                    start(State(state), LawyerSession(session), Path(project), Json(request(id)))
+                        .await
+                        .unwrap()
+                        .0
+                }
+            };
+
+            for (status, body) in [
+                (500, json!({"sid": CALL_SID})),
+                (201, json!({})),
+                (201, json!({"sid": "not a call"})),
+            ] {
+                let server = MockServer::start().await;
+                Mock::given(method("POST"))
+                    .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                    .mount(&server)
+                    .await;
+                let exchange = Exchange { accounts_url: server.uri(), https_only: false };
+                let id = Uuid::new_v4();
+                let refused =
+                    start_through(&exchange, &state, &session, project, &request(id)).await;
+                assert!(matches!(refused, Err(ApiError::CommunicationInvalid(_))));
+                assert_eq!(read_back(id).await["state"], "submission_unverified");
+            }
+
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(header_exists("authorization"))
+                .respond_with(ResponseTemplate::new(201).set_body_json(json!({"sid": CALL_SID})))
+                .mount(&server)
+                .await;
+            let exchange = Exchange { accounts_url: server.uri(), https_only: false };
+            let id = Uuid::new_v4();
+            let placed = start_through(&exchange, &state, &session, project, &request(id))
+                .await
+                .unwrap();
+            assert_eq!(placed.0["state"], "requested");
+            assert_eq!(read_back(id).await["call_sid"], CALL_SID);
+            let sent = server.received_requests().await.unwrap();
+            assert!(sent[0].url.path().ends_with("/Calls.json"));
+
+            // A plaintext exchange is unreachable through the production transport.
+            let secure = Exchange { accounts_url: server.uri(), https_only: true };
+            let blocked =
+                start_through(&secure, &state, &session, project, &request(Uuid::new_v4())).await;
+            assert!(blocked.is_err());
+
+            // A receipt for another call than the one on record is named, not lost.
+            sqlx::raw_sql(
+                "CREATE FUNCTION other_call() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN NEW.call := jsonb_set(NEW.call, '{provider_call_sid}', \
+                 to_jsonb('CA' || repeat('9', 32))); RETURN NEW; END $$; \
+                 CREATE TRIGGER other_call BEFORE INSERT ON communication \
+                 FOR EACH ROW EXECUTE FUNCTION other_call();",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let unmatched =
+                start_through(&exchange, &state, &session, project, &request(Uuid::new_v4())).await;
+            assert!(matches!(
+                unmatched,
+                Err(ApiError::CommunicationInvalid(message)) if message.contains("could not be matched")
+            ));
+            sqlx::raw_sql("DROP TRIGGER other_call ON communication")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+
+            let accounts_url = server.uri();
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let mut state = state.clone();
+                state.application_store = db;
+                let session = session.clone();
+                let request = request(Uuid::new_v4());
+                let exchange = Exchange { accounts_url: accounts_url.clone(), https_only: false };
+                Box::pin(async move {
+                    start_through(&exchange, &state, &session, project, &request).await.is_err()
+                })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
         })
         .await;
     }

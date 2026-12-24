@@ -256,85 +256,109 @@ pub async fn cloud(
             .get(destination)
             .context("unknown destination")?;
         let storage = cloud::GcsStorage::archive_from_adc(target.bucket.clone()).await?;
-        policy(&storage.archive_policy_for_verifier().await?, target)?;
-        let generation = match generation {
-            Some(generation) => generation,
-            None => {
-                storage
-                    .archive_generation_for_verifier(inventory_key)
-                    .await?
-            }
+        let expected = Expected {
+            inventory_key,
+            generation,
+            inventory_sha256,
+            source_inventory_sha256,
         };
-        let descriptor = storage.get_generation(inventory_key, generation).await?;
-        ensure!(
-            crate::postgres::sha256_hex(&descriptor.object.bytes) == inventory_sha256,
-            "destination inventory differs from sealed local intent"
-        );
-        let inventory: Inventory = serde_json::from_slice(&descriptor.object.bytes)?;
-        super::validate_sources(&inventory, config)?;
-        ensure!(
-            inventory.local_generation_sha256.as_deref() == Some(source_inventory_sha256),
-            "remote attempt belongs to a different local generation"
-        );
-        ensure!(
-            inventory.format_version == 1 && !inventory.metadata.is_empty(),
-            "unsupported or empty archive inventory"
-        );
-        let attempt = inventory_key
-            .strip_suffix("/inventory.json")
-            .context("invalid inventory key")?;
-        let mut seen = BTreeSet::new();
-        let mut files = Vec::new();
-        let root = format!("gs://{}", target.bucket);
-        for entry in &inventory.objects {
-            ensure!(
-                super::safe_key(&entry.key)
-                    && entry.key.starts_with(&format!("{attempt}/"))
-                    && seen.insert(&entry.key),
-                "foreign or duplicate archive object"
-            );
-            let object = storage.get(&entry.key).await?;
-            ensure!(
-                object.bytes.len() == entry.bytes
-                    && crate::postgres::sha256_hex(&object.bytes) == entry.sha256,
-                "destination archive object integrity mismatch"
-            );
-            files.push((entry.key.clone(), object.bytes, "application/octet-stream"));
-        }
-        for metadata in &inventory.metadata {
-            let key = metadata
-                .strip_prefix(&format!("{root}/"))
-                .context("foreign metadata location")?;
-            ensure!(
-                seen.contains(&key.to_owned()),
-                "metadata is outside the verified closure"
-            );
-        }
-        // Pure metadata + Avro + Parquet validation precedes ANY StaticTable scan.
-        super::super::closure::validate(&inventory, &root, inventory_key, &files)?;
-        let io = iceberg::io::FileIO::new_with_memory();
-        for (key, bytes, _) in files {
-            io.new_output(format!("{root}/{key}"))?
-                .write(bytes.into())
-                .await?;
-        }
-        let query_counts = queries(io, &inventory).await?;
-        // Recheck the control-plane state after reading the complete closure.
-        policy(&storage.archive_policy_for_verifier().await?, target)?;
-        Ok(Verification {
-            inventory_uri: format!("{root}/{inventory_key}"),
-            inventory_sha256: inventory_sha256.to_owned(),
-            objects: inventory.objects.len(),
-            query_counts,
-            bucket_policy_checked: true,
-            writer_authorization_review_required: true,
-            catalog_promoted: false,
-            payloads: (&inventory.dependencies).into(),
-            restore_scope: restore_scope(&inventory)?,
-        })
+        read_destination(&storage, config, target, &expected).await
     }
     .await;
     result.map_err(|_| crate::write_only::Error::Verification)
+}
+
+/// The exact acknowledged attempt the caller recorded for a destination.
+struct Expected<'a> {
+    inventory_key: &'a str,
+    generation: Option<u64>,
+    inventory_sha256: &'a str,
+    source_inventory_sha256: &'a str,
+}
+
+async fn read_destination(
+    storage: &cloud::GcsStorage,
+    config: &Config,
+    target: &super::Destination,
+    expected: &Expected<'_>,
+) -> Result<Verification> {
+    let inventory_key = expected.inventory_key;
+    policy(&storage.archive_policy_for_verifier().await?, target)?;
+    let generation = match expected.generation {
+        Some(generation) => generation,
+        None => {
+            storage
+                .archive_generation_for_verifier(inventory_key)
+                .await?
+        }
+    };
+    let descriptor = storage.get_generation(inventory_key, generation).await?;
+    ensure!(
+        crate::postgres::sha256_hex(&descriptor.object.bytes) == expected.inventory_sha256,
+        "destination inventory differs from sealed local intent"
+    );
+    let inventory: Inventory = serde_json::from_slice(&descriptor.object.bytes)?;
+    super::validate_sources(&inventory, config)?;
+    ensure!(
+        inventory.local_generation_sha256.as_deref() == Some(expected.source_inventory_sha256),
+        "remote attempt belongs to a different local generation"
+    );
+    ensure!(
+        inventory.format_version == 1 && !inventory.metadata.is_empty(),
+        "unsupported or empty archive inventory"
+    );
+    let attempt = inventory_key
+        .strip_suffix("/inventory.json")
+        .context("invalid inventory key")?;
+    let mut seen = BTreeSet::new();
+    let mut files = Vec::new();
+    let root = format!("gs://{}", target.bucket);
+    for entry in &inventory.objects {
+        ensure!(
+            super::safe_key(&entry.key)
+                && entry.key.starts_with(&format!("{attempt}/"))
+                && seen.insert(&entry.key),
+            "foreign or duplicate archive object"
+        );
+        let object = storage.get(&entry.key).await?;
+        ensure!(
+            object.bytes.len() == entry.bytes
+                && crate::postgres::sha256_hex(&object.bytes) == entry.sha256,
+            "destination archive object integrity mismatch"
+        );
+        files.push((entry.key.clone(), object.bytes, "application/octet-stream"));
+    }
+    for metadata in &inventory.metadata {
+        let key = metadata
+            .strip_prefix(&format!("{root}/"))
+            .context("foreign metadata location")?;
+        ensure!(
+            seen.contains(&key.to_owned()),
+            "metadata is outside the verified closure"
+        );
+    }
+    // Pure metadata + Avro + Parquet validation precedes ANY StaticTable scan.
+    super::super::closure::validate(&inventory, &root, inventory_key, &files)?;
+    let io = iceberg::io::FileIO::new_with_memory();
+    for (key, bytes, _) in files {
+        io.new_output(format!("{root}/{key}"))?
+            .write(bytes.into())
+            .await?;
+    }
+    let query_counts = queries(io, &inventory).await?;
+    // Recheck the control-plane state after reading the complete closure.
+    policy(&storage.archive_policy_for_verifier().await?, target)?;
+    Ok(Verification {
+        inventory_uri: format!("{root}/{inventory_key}"),
+        inventory_sha256: expected.inventory_sha256.to_owned(),
+        objects: inventory.objects.len(),
+        query_counts,
+        bucket_policy_checked: true,
+        writer_authorization_review_required: true,
+        catalog_promoted: false,
+        payloads: (&inventory.dependencies).into(),
+        restore_scope: restore_scope(&inventory)?,
+    })
 }
 
 #[cfg(test)]
@@ -609,6 +633,150 @@ mod tests {
                 .await,
                 Err(crate::write_only::Error::Verification)
             ));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One uploaded attempt is verified, then altered in each way.
+    async fn a_destination_verifies_only_the_exact_uploaded_attempt() {
+        use super::super::tests::{FakeBucket, FAKE_GENERATION};
+        use std::sync::{Arc, Mutex};
+        type Alter = fn(&mut serde_json::Value);
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let local_storage = tempfile::tempdir().unwrap();
+            let root = local_storage.path().canonicalize().unwrap();
+            let config = super::super::Config {
+                format_version: 1,
+                object_store: None,
+                local_root: root.clone(),
+                source_project_number: None,
+                source_identity_sha256: super::super::source_identity(pg.pool()).await.unwrap(),
+                capture: super::super::CaptureScope::RegisteredNavigator,
+                destinations: vec![destination()],
+            };
+            let source = super::super::prepare(Some(&pg), &config, None)
+                .await
+                .unwrap();
+            let prepared = super::super::prepare_destination(&source, &config, 0)
+                .await
+                .unwrap();
+            let bundle = super::super::open_local(&prepared, &root).await.unwrap();
+            let mut locked = locked_policy();
+            for (field, value) in [
+                ("id", "example-backup-one"),
+                ("name", "example-backup-one"),
+                ("metageneration", "1"),
+                ("locationType", "region"),
+                ("storageClass", "STANDARD"),
+                ("etag", "CAE="),
+            ] {
+                locked[field] = value.into();
+            }
+            // The JSON API sends 64-bit integers as strings.
+            locked["projectNumber"] = "11".into();
+            locked["retentionPolicy"]["retentionPeriod"] =
+                cloud::archives_project::OFFSITE_ARCHIVES_RETENTION_SECONDS
+                    .to_string()
+                    .into();
+            let mut objects: std::collections::BTreeMap<String, Vec<u8>> = bundle
+                .files
+                .iter()
+                .map(|(key, bytes, _)| (key.clone(), bytes.clone()))
+                .collect();
+            let key = prepared.inventory_key.clone();
+            let descriptor = serde_json::to_vec(&bundle.inventory).unwrap();
+            objects.insert(key.clone(), descriptor.clone());
+            let bucket = Arc::new(Mutex::new(FakeBucket {
+                objects: objects.clone(),
+                policies: vec![locked.clone()],
+            }));
+            let origin = FakeBucket::serve(bucket.clone()).await;
+            let storage = FakeBucket::storage(&origin, "example-backup-one").await;
+            let target = destination();
+            let check = |key: String, sha: String, source: String, generation| {
+                let (storage, config, target) = (&storage, &config, &target);
+                async move {
+                    let expected = Expected {
+                        inventory_key: &key,
+                        generation,
+                        inventory_sha256: &sha,
+                        source_inventory_sha256: &source,
+                    };
+                    read_destination(storage, config, target, &expected).await
+                }
+            };
+            let sha = prepared.inventory_sha256.clone();
+            let from = source.inventory_sha256.clone();
+            for generation in [None, Some(FAKE_GENERATION)] {
+                let verified = check(key.clone(), sha.clone(), from.clone(), generation)
+                    .await
+                    .unwrap();
+                assert!(verified.bucket_policy_checked);
+                assert!(!verified.catalog_promoted);
+                assert_eq!(verified.objects, bundle.files.len());
+                assert_eq!(verified.query_counts.len(), source.tables);
+                assert!(verified
+                    .inventory_uri
+                    .starts_with("gs://example-backup-one/"));
+            }
+            let refusal = |outcome: Result<Verification>| outcome.unwrap_err().to_string();
+            let other = "cd".repeat(32);
+            let wrong = check(key.clone(), other.clone(), from.clone(), None).await;
+            assert!(refusal(wrong).contains("differs from sealed local intent"));
+            let wrong = check(key.clone(), sha.clone(), other, None).await;
+            assert!(refusal(wrong).contains("different local generation"));
+
+            // A retention lock lost while the objects were read is refused too.
+            let mut unlocked = locked.clone();
+            unlocked["retentionPolicy"]["isLocked"] = false.into();
+            bucket.lock().unwrap().policies = vec![locked.clone(), unlocked];
+            let wrong = check(key.clone(), sha.clone(), from.clone(), None).await;
+            assert!(refusal(wrong).contains("not locked"));
+            bucket.lock().unwrap().policies = vec![locked];
+
+            let changed = bundle.files[0].0.clone();
+            bucket
+                .lock()
+                .unwrap()
+                .objects
+                .insert(changed, b"synthetic corruption".to_vec());
+            let wrong = check(key.clone(), sha.clone(), from.clone(), None).await;
+            assert!(refusal(wrong).contains("integrity mismatch"));
+            bucket.lock().unwrap().objects = objects;
+
+            let alter: [(&str, Alter); 4] = [
+                ("unsupported or empty", |value| {
+                    value["metadata"] = serde_json::json!([]);
+                }),
+                ("foreign or duplicate", |value| {
+                    value["objects"][0]["key"] = "attempts/other/data".into();
+                }),
+                ("foreign metadata location", |value| {
+                    value["metadata"][0] = "gs://example-other/v1.metadata.json".into();
+                }),
+                ("outside the verified closure", |value| {
+                    value["metadata"][0] = "gs://example-backup-one/v1.metadata.json".into();
+                }),
+            ];
+            for (reason, edit) in alter {
+                let mut value: serde_json::Value = serde_json::from_slice(&descriptor).unwrap();
+                edit(&mut value);
+                let bytes = serde_json::to_vec(&value).unwrap();
+                let sha = crate::postgres::sha256_hex(&bytes);
+                bucket.lock().unwrap().objects.insert(key.clone(), bytes);
+                let wrong = check(key.clone(), sha, from.clone(), None).await;
+                assert!(refusal(wrong).contains(reason));
+            }
+            let renamed = "attempts/sample/listing.json".to_string();
+            bucket
+                .lock()
+                .unwrap()
+                .objects
+                .insert(renamed.clone(), descriptor.clone());
+            let wrong = check(renamed, sha, from, None).await;
+            assert!(refusal(wrong).contains("invalid inventory key"));
         })
         .await;
     }

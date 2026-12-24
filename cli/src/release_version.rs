@@ -621,4 +621,35 @@ rust-version = \"1.95\"
             .unwrap()
             .contains("@26.12.2"));
     }
+
+    /// Without git or cargo to run, the bump stops and names the tool.
+    #[test]
+    fn a_missing_git_or_cargo_refuses_the_bump() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_missing_git_or_cargo_refuses_the_bump"
+        )) {
+            return;
+        }
+        let dir = checkout("release/next");
+        let manifest = dir.path().join("Cargo.toml");
+        let nowhere = dir.path().join("nowhere");
+        std::env::set_var("CARGO", nowhere.join("cargo"));
+        let error = super::refresh_lockfile(&manifest).unwrap_err();
+        assert!(error.contains("could not run `cargo update`"));
+        std::env::set_var("PATH", &nowhere);
+        std::env::remove_var("CARGO");
+        assert!(super::cargo_update(&manifest, true)
+            .unwrap_err()
+            .contains("could not run `cargo update`"));
+        assert!(super::check_commit_checkout(dir.path())
+            .unwrap_err()
+            .contains("could not read the release branch"));
+        let before = std::fs::read_to_string(&manifest).unwrap();
+        assert_eq!(
+            super::run(&manifest, "26.12.2", false),
+            std::process::ExitCode::from(2)
+        );
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+    }
 }

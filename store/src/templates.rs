@@ -653,4 +653,57 @@ mod tests {
         assert!(!super::run_is_stale(Some("aaa"), None));
         assert!(!super::run_is_stale(None, None));
     }
+
+    /// A Firm's own Template answers before the shared one, and it is stored
+    /// only with a body and the commit it was read from.
+    #[tokio::test]
+    async fn a_firm_template_is_fully_pinned_and_answers_before_the_shared_one() {
+        use super::*;
+        crate::test_support::with_native_application_fixture(|db, _pg| async move {
+            let (firm, _) =
+                crate::test_support::seed_firm_with_new_brand(&db, "synthetic-library").await;
+            let version = |title: &str, commit: Option<&str>, asset_id| Version {
+                title: title.into(),
+                respondent_type: "person".into(),
+                asset_id,
+                form_code: None,
+                kind: Some("letter".into()),
+                source_commit_sha: commit.map(str::to_owned),
+            };
+            let shared = version("Shared Letter", None, None);
+            save_version(&db, None, "sample_letter", shared)
+                .await
+                .unwrap();
+            let shared = resolve_for_firm(&db, firm, "sample_letter")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(shared.title, "Shared Letter");
+
+            let save = async |commit, asset_id| {
+                let own = version("Firm Letter", commit, asset_id);
+                save_version_in(&db, Scope::Firm(firm), "sample_letter", own).await
+            };
+            let commit = Some("sample-commit");
+            assert!(matches!(
+                save(None, None).await,
+                Err(TemplateError::MissingSourceCommit)
+            ));
+            assert!(matches!(
+                save(commit, None).await,
+                Err(TemplateError::MissingBody)
+            ));
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(crate::test_support::MemoryStorage::default());
+            let body = crate::assets::ingest_content(&db, &storage, b"Body", "text/markdown");
+            save(commit, Some(body.await.unwrap())).await.unwrap();
+            let firm = resolve_for_firm(&db, firm, "sample_letter")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(firm.title, "Firm Letter");
+            assert!(!firm.is_counsel_preview());
+        })
+        .await;
+    }
 }

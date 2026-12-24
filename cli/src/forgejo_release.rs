@@ -256,4 +256,9 @@ mod tests {
         std::env::set_var("GIT_CONFIG_GLOBAL", &config);
         run_mirror(&forge.uri(), VERSION, None).await.unwrap();
     }
+
+    #[test]
+    fn the_blocking_entry_point_refuses_a_forge_without_tls() {
+        assert!(super::run("http://forge.example.test", VERSION).is_err());
+    }
 }

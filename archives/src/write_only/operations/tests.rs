@@ -98,9 +98,15 @@ async fn closed_source_reuses_only_sealed_local_rows_and_never_recaptures_missin
             .join(format!("{}.started", prepared.inventory_key));
         tokio::fs::write(marker, []).await.unwrap();
         assert!(matches!(
-            upload(&prepared, &config, 0, &receipt.inventory_sha256)
-                .await
-                .unwrap(),
+            upload(
+                &prepared,
+                &config,
+                0,
+                &receipt.inventory_sha256,
+                &adc_target
+            )
+            .await
+            .unwrap(),
             DestinationOutcome::Unconfirmed {
                 acknowledged: 0,
                 ..
@@ -406,23 +412,35 @@ async fn sealed_local_generation_refuses_bad_manifests_checksums_symlinks_and_re
 
         let mut receipt = prepare(Some(&pg), &config, None).await.unwrap();
         let prepared = prepare_destination(&receipt, &config, 0).await.unwrap();
-        assert!(upload(&prepared, &config, 0, &"ab".repeat(32))
+        assert!(upload(&prepared, &config, 0, &"ab".repeat(32), &adc_target)
             .await
             .unwrap_err()
             .to_string()
             .contains("different sealed local generation"));
-        assert!(upload(&prepared, &config, 5, &receipt.inventory_sha256)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("unknown backup destination"));
+        assert!(upload(
+            &prepared,
+            &config,
+            5,
+            &receipt.inventory_sha256,
+            &adc_target
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("unknown backup destination"));
         let mut retargeted = config.clone();
         retargeted.destinations[0].bucket = "example-backup-two".into();
-        assert!(upload(&prepared, &retargeted, 0, &receipt.inventory_sha256)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("prepared destination changed"));
+        assert!(upload(
+            &prepared,
+            &retargeted,
+            0,
+            &receipt.inventory_sha256,
+            &adc_target
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("prepared destination changed"));
         assert!(prepare_destination(&receipt, &config, 4)
             .await
             .unwrap_err()
@@ -781,4 +799,165 @@ async fn a_paired_capture_reads_only_the_two_databases_the_request_names() {
         assert!(bounded.unwrap().1.is_some());
     })
     .await;
+}
+
+#[tokio::test]
+async fn execute_reports_each_destination_as_acknowledged_unconfirmed_or_unprepared() {
+    store::test_support::with_postgres(async {
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let storage = tempfile::tempdir().unwrap();
+        let root = storage.path().canonicalize().unwrap();
+        let mut config = config(&root);
+        config.source_identity_sha256 = source_identity(pg.pool()).await.unwrap();
+        let mut request = Request {
+            capture_id: None,
+            delivery_attempt: 0,
+            config_sha256: config.digest().unwrap(),
+            config,
+            reuse_local: None,
+        };
+        let memory = Arc::new(crate::write_only::tests::CreateOnly::default());
+        let target = Arc::clone(&memory);
+        let accept = move |bucket: String| -> futures::future::BoxFuture<'static, _> {
+            assert_eq!(bucket, "example-backup-one");
+            let target: Arc<dyn cloud::StorageService> = target.clone();
+            Box::pin(async move { Ok(target) })
+        };
+        let report = execute_to(&request, &accept).await.unwrap();
+        assert!(report.all_destinations_acknowledged);
+        let sent = memory.objects.lock().unwrap().len();
+        assert!(sent > 0);
+
+        request.reuse_local = Some(report.local.clone());
+        let unavailable = |_: String| -> futures::future::BoxFuture<'static, _> {
+            Box::pin(async { anyhow::bail!("synthetic destination outage") })
+        };
+        let report = execute_to(&request, &unavailable).await.unwrap();
+        assert!(!report.all_destinations_acknowledged);
+        assert!(matches!(
+            report.destinations[0].outcome,
+            Some(DestinationOutcome::Unconfirmed {
+                acknowledged: 0,
+                ..
+            })
+        ));
+
+        // The first upload loses the sealed copy, so the second destination cannot be prepared.
+        request.config.destinations.push(Destination {
+            bucket: "example-backup-two".into(),
+            project_number: request.config.destinations[0].project_number + 1,
+            ..request.config.destinations[0].clone()
+        });
+        request.config_sha256 = request.config.digest().unwrap();
+        let inventory = root.join(&report.local.inventory_key);
+        let damaged = move |_: String| -> futures::future::BoxFuture<'static, _> {
+            std::fs::write(&inventory, b"synthetic tampering").unwrap();
+            Box::pin(async { anyhow::bail!("synthetic destination outage") })
+        };
+        let report = execute_to(&request, &damaged).await.unwrap();
+        assert!(!report.destinations[0].preparation_failed);
+        assert!(report.destinations[1].preparation_failed);
+        assert!(report.destinations[1].outcome.is_none());
+        assert!(!report.all_destinations_acknowledged);
+        assert_eq!(memory.objects.lock().unwrap().len(), sent);
+    })
+    .await;
+}
+
+/// The bucket half of the GCS JSON API: a policy, exact object reads, and refused creates.
+/// Every token exchange succeeds, so a credential file can name it as its issuer.
+#[derive(Default)]
+pub(crate) struct FakeBucket {
+    pub(crate) objects: std::collections::BTreeMap<String, Vec<u8>>,
+    /// One answer per policy read; the last one repeats.
+    pub(crate) policies: Vec<serde_json::Value>,
+}
+
+pub(crate) const FAKE_GENERATION: u64 = 7;
+
+impl FakeBucket {
+    fn answer(&mut self, request: &str) -> (u16, Vec<u8>) {
+        let mut line = request.split(' ');
+        let (method, target) = (line.next().unwrap(), line.next().unwrap());
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        if path == "/exchange" {
+            let token = serde_json::json!({
+                "access_token": "synthetic", "token_type": "Bearer", "expires_in": 3600
+            });
+            return (200, token.to_string().into_bytes());
+        }
+        if method != "GET" {
+            return (412, b"{}".to_vec());
+        }
+        let Some((_, key)) = path.split_once("/o/") else {
+            let policy = match self.policies.len() {
+                1 => self.policies[0].clone(),
+                _ => self.policies.remove(0),
+            };
+            return (200, policy.to_string().into_bytes());
+        };
+        let key = key.replace("%2F", "/");
+        let Some(bytes) = self.objects.get(&key) else {
+            return (404, b"{}".to_vec());
+        };
+        if query.contains("alt=media") {
+            return (200, bytes.clone());
+        }
+        let metadata = serde_json::json!({
+            "selfLink": "http://127.0.0.1/object", "mediaLink": "http://127.0.0.1/media",
+            "name": key, "id": key, "bucket": "example", "metageneration": "1",
+            "generation": FAKE_GENERATION.to_string(), "size": bytes.len().to_string(),
+        });
+        (200, metadata.to_string().into_bytes())
+    }
+
+    /// Serve on loopback for the rest of the test and return the origin.
+    pub(crate) async fn serve(state: Arc<std::sync::Mutex<Self>>) -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                let mut chunk = [0; 4096];
+                let head = loop {
+                    let read = socket.read(&mut chunk).await.unwrap_or(0);
+                    request.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end]
+                            .split("content-length: ")
+                            .nth(1)
+                            .and_then(|rest| rest.lines().next()?.parse::<usize>().ok());
+                        if request.len() >= end + 4 + length.unwrap_or(0) {
+                            break String::from_utf8_lossy(&request[..end]).into_owned();
+                        }
+                    }
+                    if read == 0 {
+                        break String::new();
+                    }
+                };
+                if head.is_empty() {
+                    continue;
+                }
+                let (status, body) = state.lock().unwrap().answer(&head);
+                let header = format!(
+                    "HTTP/1.1 {status} Synthetic\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            }
+        });
+        origin
+    }
+
+    pub(crate) async fn storage(origin: &str, bucket: &str) -> cloud::GcsStorage {
+        cloud::GcsStorage::new_from_config(cloud::GcsStorageConfig {
+            bucket: bucket.into(),
+            endpoint: Some(origin.into()),
+        })
+        .await
+        .unwrap()
+    }
 }

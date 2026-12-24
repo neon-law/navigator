@@ -115,25 +115,30 @@ pub(crate) fn validate_zip(bytes: &[u8]) -> Result<(), WordError> {
             .by_index(index)
             .map_err(|_| WordError::CorruptPackage)?;
         let maximum = entry.size().min(MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES);
-        let mut inflated_bytes = 0_u64;
-        let mut buffer = [0_u8; 8192];
-        loop {
-            let read = entry
-                .read(&mut buffer)
-                .map_err(|_| WordError::CorruptPackage)?;
-            if read == 0 {
-                break;
-            }
-            inflated_bytes = inflated_bytes.saturating_add(read as u64);
-            if inflated_bytes > maximum {
-                return Err(WordError::ZipEntryInflatedSizeExceeded {
-                    actual: inflated_bytes,
-                    maximum,
-                });
-            }
-        }
+        inflate_within(&mut entry, maximum)?;
     }
     Ok(())
+}
+
+/// Read `entry` to its end, refusing one that inflates past `maximum` bytes.
+fn inflate_within(entry: &mut dyn Read, maximum: u64) -> Result<(), WordError> {
+    let mut inflated_bytes = 0_u64;
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let read = entry
+            .read(&mut buffer)
+            .map_err(|_| WordError::CorruptPackage)?;
+        if read == 0 {
+            return Ok(());
+        }
+        inflated_bytes = inflated_bytes.saturating_add(read as u64);
+        if inflated_bytes > maximum {
+            return Err(WordError::ZipEntryInflatedSizeExceeded {
+                actual: inflated_bytes,
+                maximum,
+            });
+        }
+    }
 }
 
 #[must_use]
@@ -246,6 +251,19 @@ mod tests {
             validate_zip(&bytes),
             Err(WordError::CorruptPackage
                 | WordError::ZipEntryInflatedSizeExceeded { maximum: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn the_measured_size_is_refused_when_a_reader_runs_past_the_declared_one() {
+        let measure = |maximum| super::inflate_within(&mut Cursor::new([0_u8; 9_000]), maximum);
+        assert!(measure(9_000).is_ok());
+        assert!(matches!(
+            measure(8_999),
+            Err(WordError::ZipEntryInflatedSizeExceeded {
+                actual: 9_000,
+                maximum: 8_999,
+            })
         ));
     }
 

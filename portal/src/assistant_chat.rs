@@ -571,6 +571,14 @@ mod tests {
                 let text = refused["content"][0]["text"].as_str().unwrap();
                 assert!(text.starts_with(expected));
             }
+            store::test_support::hide_table(&pg, "project").await;
+            let lost = dispatch_tool(&mcp, &principal, "list_projects".into(), json!({}), true);
+            let lost = lost.await;
+            store::test_support::restore_table(&pg, "project").await;
+            assert_eq!(
+                lost["content"][0]["text"],
+                "The tool could not complete this request."
+            );
         })
         .await;
     }

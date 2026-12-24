@@ -220,12 +220,20 @@ pub async fn callback(
         return StatusCode::NOT_FOUND.into_response();
     };
     cookies.remove(cookie(String::new()));
+    let config = Config::for_action("NAVIGATOR_GMAIL_DRAFT", CALLBACK);
+    conclude(&state, &consent, config, query.code).await
+}
+
+/// Save the draft when consent returned a code; otherwise erase the reply.
+async fn conclude(
+    state: &AdminState,
+    consent: &Consent,
+    config: Option<Config>,
+    code: Option<String>,
+) -> Response {
     let back = inbox(consent.conversation);
-    let result = match (
-        Config::for_action("NAVIGATOR_GMAIL_DRAFT", CALLBACK),
-        query.code,
-    ) {
-        (Some(config), Some(code)) => create(&state, &consent, &config, &code).await,
+    let result = match (config, code) {
+        (Some(config), Some(code)) => create(state, consent, &config, &code).await,
         _ => Err(DraftError::Denied),
     };
     match result {

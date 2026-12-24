@@ -731,6 +731,8 @@ async fn social_oauth_enforces_firm_authority_and_consumes_once_without_retainin
         let attempt = oauth::begin(&unavailable, Role::Admin, person, "synthetic-social", "facebook", now).await.unwrap();
         oauth::bind_account(&unavailable, &attempt, "synthetic-account").await.unwrap();
         oauth::bind_instagram(&unavailable, &attempt, "synthetic-instagram").await.unwrap();
+        let elsewhere = oauth::SocialOAuthAttempt { provider: "linkedin".into(), ..attempt.clone() };
+        assert!(matches!(oauth::bind_instagram(&unavailable, &elsewhere, "synthetic-other").await, Err(oauth::SocialOAuthAttemptError::UnsupportedProvider)));
         let (left, right) = tokio::join!(oauth::consume(&unavailable, &attempt.state, now), oauth::consume(&unavailable, &attempt.state, now));
         assert_eq!(usize::from(left.is_ok()) + usize::from(right.is_ok()), 1);
         let consumed = left.or(right).unwrap();

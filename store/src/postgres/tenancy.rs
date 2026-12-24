@@ -1479,4 +1479,51 @@ mod tests {
         })
         .await;
     }
+
+    /// Another writer can take a Brand's seat between the check and the insert.
+    /// The loser learns the Brand is taken, and any other refusal stays an error.
+    #[tokio::test]
+    async fn a_brand_seat_taken_during_the_write_is_reported_as_taken() {
+        crate::test_support::with_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (_, notation, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;
+            let (firm, _) = crate::postgres::fixtures::firm_for_notation(&pg, notation).await;
+            let key = format!("raced-{}", Uuid::new_v4().simple());
+            let id = unseated_brand(&pg, &key).await;
+            let input = brands::NewBrand {
+                name: format!("Synthetic {key}"),
+                key: key.clone(),
+                firm_id: Some(firm),
+                primary_color: None,
+                accent_color: None,
+                typeface: None,
+            };
+            for (code, constraint, taken) in [
+                ("unique_violation", "firm_brand_brand_key_key", true),
+                ("check_violation", "synthetic", false),
+            ] {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "CREATE OR REPLACE FUNCTION raced_seat() RETURNS trigger LANGUAGE plpgsql AS \
+                     $$ BEGIN RAISE EXCEPTION USING ERRCODE='{code}', CONSTRAINT='{constraint}'; \
+                     END $$; CREATE OR REPLACE TRIGGER raced_seat BEFORE INSERT ON firm_brand \
+                     FOR EACH ROW EXECUTE FUNCTION raced_seat()"
+                )))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                let moved = move_brand(&key, firm).await.unwrap_err();
+                assert_eq!(matches!(moved, firms::FirmError::DuplicateBrand), taken);
+                let seeded = seed_brand(&input, None).await.unwrap_err();
+                assert_eq!(matches!(seeded, brands::BrandError::DuplicateKey), taken);
+                let owner: Option<Uuid> =
+                    sqlx::query_scalar("SELECT firm_id FROM brand WHERE id=$1")
+                        .bind(id)
+                        .fetch_one(pg.pool())
+                        .await
+                        .unwrap();
+                assert_eq!((owner, seat(&pg, &key).await), (None, None));
+            }
+        })
+        .await;
+    }
 }

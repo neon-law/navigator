@@ -154,6 +154,22 @@ mod tests {
             "a rerun is idempotent"
         );
 
+        // This release's own migrations and Clause library fill an empty
+        // database, and a second run finds nothing left to apply.
+        for statement in [
+            format!("DROP DATABASE {name} WITH (FORCE)"),
+            format!("CREATE DATABASE {name}"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        let applied = run(Options::default()).await.unwrap();
+        assert!(applied.len() > 1);
+        assert_eq!(execute(args(&[])).await, ExitCode::SUCCESS);
+        assert_eq!(run(Options::default()).await.unwrap(), applied);
+
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE {name} WITH (FORCE)"
         )))

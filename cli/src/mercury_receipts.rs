@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, NaiveDate};
+use futures::{future::BoxFuture, FutureExt as _};
 use model::{document_pointers::MatterFolder, documents::ReceiptMetadata};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -331,7 +332,26 @@ async fn missing(cli: &Path, since: Option<NaiveDate>) -> Result<()> {
     bail!("Mercury returned too many pages; choose a more recent --since date")
 }
 
-async fn download_matches(asset: &MercuryAttachment, expected: &[u8]) -> Result<bool> {
+/// How a receipt at a verified Mercury host is downloaded: over HTTPS in use,
+/// from a loopback server in tests.
+type Fetch<'a> = &'a (dyn Fn(Url) -> BoxFuture<'static, Result<reqwest::Response>> + Sync);
+
+async fn fetch_receipt(url: Url) -> Result<reqwest::Response> {
+    let client = remote::authenticated_client_builder("https://api.mercury.com")?
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Mercury receipt download failed"))
+}
+
+async fn download_matches(
+    fetch: Fetch<'_>,
+    asset: &MercuryAttachment,
+    expected: &[u8],
+) -> Result<bool> {
     let unavailable = |_| anyhow::anyhow!("Mercury receipt download failed");
     let url = Url::parse(&asset.url)
         .map_err(|_| anyhow::anyhow!("Mercury returned an invalid receipt download URL"))?;
@@ -346,16 +366,7 @@ async fn download_matches(asset: &MercuryAttachment, expected: &[u8]) -> Result<
                 || host.ends_with(".amazonaws.com")),
         "Mercury returned an unverified receipt download host"
     );
-    let client = remote::authenticated_client_builder("https://api.mercury.com")?
-        .timeout(Duration::from_secs(30))
-        .build()?;
-    let mut download = client
-        .get(url)
-        .send()
-        .await
-        .map_err(unavailable)?
-        .error_for_status()
-        .map_err(unavailable)?;
+    let mut download = fetch(url).await?.error_for_status().map_err(unavailable)?;
     let mut read = 0usize;
     while let Some(chunk) = download.chunk().await.map_err(unavailable)? {
         let end = read.saturating_add(chunk.len());
@@ -368,6 +379,7 @@ async fn download_matches(asset: &MercuryAttachment, expected: &[u8]) -> Result<
 }
 
 async fn verified_attachment(
+    fetch: Fetch<'_>,
     transaction: &Transaction,
     filename: &str,
     expected: &[u8],
@@ -389,7 +401,7 @@ async fn verified_attachment(
         "too many candidate Mercury attachments to verify"
     );
     for asset in receipts {
-        if download_matches(asset, expected).await? {
+        if download_matches(fetch, asset, expected).await? {
             ensure!(
                 !matched,
                 "Mercury returned multiple copies of the exact receipt"
@@ -433,6 +445,10 @@ fn read_pdf(path: &std::path::Path) -> Result<Vec<u8>> {
 }
 
 async fn attach(cli: &Path, input: AttachmentRequest<'_>) -> Result<()> {
+    attach_with(&|url| fetch_receipt(url).boxed(), cli, input).await
+}
+
+async fn attach_with(fetch: Fetch<'_>, cli: &Path, input: AttachmentRequest<'_>) -> Result<()> {
     let bytes = read_pdf(input.file)?;
     input.receipt.validate("receipt")?;
     ensure!(
@@ -502,8 +518,8 @@ async fn attach(cli: &Path, input: AttachmentRequest<'_>) -> Result<()> {
     // can establish success after a lost response.
     let latest = get(cli, tx.id).await?;
     validate_match(&latest, &input.receipt, input.date)?;
-    if !verified_attachment(&latest, &name, &bytes).await? {
-        upload_receipt(cli, tx.id, &name, &bytes).await?;
+    if !verified_attachment(fetch, &latest, &name, &bytes).await? {
+        upload_receipt(fetch, cli, tx.id, &name, &bytes).await?;
     }
     println!(
         "Verified Mercury receipt on {} and Project Receipt Document {receipt}.",
@@ -512,7 +528,13 @@ async fn attach(cli: &Path, input: AttachmentRequest<'_>) -> Result<()> {
     Ok(())
 }
 
-async fn upload_receipt(cli: &Path, transaction: Uuid, name: &str, bytes: &[u8]) -> Result<()> {
+async fn upload_receipt(
+    fetch: Fetch<'_>,
+    cli: &Path,
+    transaction: Uuid,
+    name: &str,
+    bytes: &[u8],
+) -> Result<()> {
     let scratch = tempfile::tempdir().context("prepare private receipt upload")?;
     let path = scratch.path().join(name);
     let mut file = std::fs::OpenOptions::new()
@@ -541,7 +563,7 @@ async fn upload_receipt(cli: &Path, transaction: Uuid, name: &str, bytes: &[u8])
     let latest = get(cli, transaction)
         .await
         .context("Mercury attachment outcome is unknown; read it back before retry")?;
-    let found = verified_attachment(&latest, name, bytes).await?;
+    let found = verified_attachment(fetch, &latest, name, bytes).await?;
     if !found {
         upload.context("Mercury did not confirm the receipt attachment")?;
         bail!(
@@ -707,6 +729,91 @@ esac"#
             .contains("decode Mercury transaction page"));
     }
 
+    /// A download no refused receipt may reach.
+    fn unreached(_: Url) -> BoxFuture<'static, Result<reqwest::Response>> {
+        async { Err(anyhow::anyhow!("a refused receipt was downloaded")) }.boxed()
+    }
+
+    const STORED: &str = "https://storage.googleapis.com";
+
+    /// Mercury's storage on a loopback server: the path of each verified URL
+    /// answers with the bytes filed there; `/short` hangs up mid-body.
+    async fn storage(files: &[(&str, &[u8])]) -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        for (at, bytes) in files {
+            wiremock::Mock::given(wiremock::matchers::path(*at))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(*bytes))
+                .mount(&server)
+                .await;
+        }
+        server
+    }
+
+    fn from_storage(
+        base: String,
+    ) -> impl Fn(Url) -> BoxFuture<'static, Result<reqwest::Response>> + Sync {
+        move |url| {
+            let at = format!("{base}{}", url.path());
+            async move { Ok(reqwest::get(at).await?) }.boxed()
+        }
+    }
+
+    fn receipts(id: Uuid, files: &[(&str, &str)]) -> serde_json::Value {
+        let listed: Vec<_> = files
+            .iter()
+            .map(|(name, at)| {
+                json!({"attachmentType":"receipt","fileName":name,"url":format!("{STORED}{at}")})
+            })
+            .collect();
+        record(id, "-80", &listed.into())
+    }
+
+    #[tokio::test]
+    async fn a_receipt_is_verified_only_by_one_exact_download() {
+        const PDF: &[u8] = b"%PDF-1.7 receipt";
+        let server = storage(&[
+            ("/exact", PDF),
+            ("/copy", PDF),
+            ("/changed", b"%PDF-1.7 other!!"),
+            ("/longer", b"%PDF-1.7 receipt and more"),
+            ("/shorter", b"%PDF-1.7"),
+        ])
+        .await;
+        let fetch = from_storage(server.uri());
+        let verify = |files: &[(&str, &str)]| {
+            let listed = receipts(Uuid::nil(), files).to_string();
+            let transaction: Transaction = serde_json::from_str(&listed).unwrap();
+            let fetch = &fetch;
+            async move { verified_attachment(fetch, &transaction, "r.pdf", PDF).await }
+        };
+        assert!(verify(&[("r.pdf", "/exact")]).await.unwrap());
+        assert!(!verify(&[("other.pdf", "/exact")]).await.unwrap());
+        for at in ["/changed", "/longer", "/shorter"] {
+            let error = verify(&[("r.pdf", at)]).await.unwrap_err().to_string();
+            assert!(error.contains("differs from the selected PDF"));
+        }
+        let twice = verify(&[("r.pdf", "/exact"), ("r.pdf", "/copy")]).await;
+        assert!(twice.unwrap_err().to_string().contains("multiple copies"));
+        let absent = verify(&[("r.pdf", "/absent")]).await.unwrap_err();
+        assert!(absent.to_string().contains("download failed"));
+        let many = vec![("r.pdf", "/exact"); 17];
+        let many = verify(&many).await.unwrap_err();
+        assert!(many.to_string().contains("too many candidate"));
+        // The production download is HTTPS only.
+        let plain = Url::parse(&server.uri()).unwrap();
+        assert!(fetch_receipt(plain).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_receipt_download_cut_short_is_a_failure_and_not_a_difference() {
+        let base = crate::test_paths::hangs_up_mid_body().await;
+        let listed = receipts(Uuid::nil(), &[("r.pdf", "/short")]).to_string();
+        let transaction: Transaction = serde_json::from_str(&listed).unwrap();
+        let fetch = from_storage(base);
+        let error = verified_attachment(&fetch, &transaction, "r.pdf", b"%PDF-1.7 receipt").await;
+        assert!(error.unwrap_err().to_string().contains("download failed"));
+    }
+
     #[tokio::test]
     async fn an_unconfirmed_upload_is_never_reported_as_attached() {
         let dir = tempfile::tempdir().unwrap();
@@ -716,7 +823,7 @@ esac"#
             let cli = fake_mercury(dir.path(), &record(id, "-80", &other), status);
             let error = format!(
                 "{:#}",
-                upload_receipt(&cli, id, "receipt.pdf", b"%PDF-1.7 receipt")
+                upload_receipt(&unreached, &cli, id, "receipt.pdf", b"%PDF-1.7 receipt")
                     .await
                     .err()
                     .unwrap()
@@ -753,7 +860,7 @@ esac"#
             concat!("https://user", "@storage.googleapis.com/receipt"),
             "https://example.test/receipt",
         ] {
-            let error = verified_attachment(&named(url, None), "r.pdf", b"%PDF")
+            let error = verified_attachment(&unreached, &named(url, None), "r.pdf", b"%PDF")
                 .await
                 .err()
                 .unwrap()
@@ -763,14 +870,17 @@ esac"#
                 "{error}"
             );
         }
-        let error = verified_attachment(&named("not a url", Some("r.pdf")), "r.pdf", b"%PDF")
+        let malformed = named("not a url", Some("r.pdf"));
+        let error = verified_attachment(&unreached, &malformed, "r.pdf", b"%PDF")
             .await
             .err()
             .unwrap()
             .to_string();
         assert!(error.contains("invalid receipt download URL"), "{error}");
         let other = named("http://example.test", Some("other.pdf"));
-        assert!(!verified_attachment(&other, "r.pdf", b"%PDF").await.unwrap());
+        assert!(!verified_attachment(&unreached, &other, "r.pdf", b"%PDF")
+            .await
+            .unwrap());
         assert!(!missing_receipt(&named("http://example.test", None)));
     }
 
@@ -898,18 +1008,16 @@ esac"#
         };
         let candidate = json!([{ "id": Uuid::nil(), "occurred_on": "2026-01-15", "status": "sent", "payee": "Fixture Merchant" }]);
         let base = server.uri();
-        let run = |confirm: bool| {
-            let input = AttachmentRequest {
-                host: Some(&base),
-                project: Some("matter"),
-                transaction: Uuid::nil(),
-                file: &pdf,
-                receipt: fixture_receipt(),
-                date: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
-                confirm,
-            };
-            attach(&cli, input)
+        let input = |confirm: bool| AttachmentRequest {
+            host: Some(&base),
+            project: Some("matter"),
+            transaction: Uuid::nil(),
+            file: &pdf,
+            receipt: fixture_receipt(),
+            date: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+            confirm,
         };
+        let run = |confirm: bool| attach(&cli, input(confirm));
 
         receipt_site(&server, project, row(&digest), candidate.clone()).await;
         run(false).await.unwrap();
@@ -929,6 +1037,24 @@ esac"#
             log.iter().any(|call| call.contains(" attach ")),
             "the PDF was offered to Mercury: {log:?}"
         );
+
+        // Once Mercury serves the exact PDF back, a rerun confirms it without
+        // offering it again, and a lost upload response still settles.
+        let files = storage(&[("/filed", bytes)]).await;
+        let fetch = from_storage(files.uri());
+        let name = format!("2026.01.15_receipt-{digest}.pdf");
+        let shown = receipts(Uuid::nil(), &[(name.as_str(), "/filed")]);
+        fake_mercury(dir.path(), &shown, 1);
+        let attaches = || {
+            let log = calls(dir.path());
+            log.iter().filter(|call| call.contains(" attach ")).count()
+        };
+        let offered = attaches();
+        attach_with(&fetch, &cli, input(true)).await.unwrap();
+        assert_eq!(attaches(), offered);
+        upload_receipt(&fetch, &cli, Uuid::nil(), &name, bytes)
+            .await
+            .unwrap();
 
         receipt_site(&server, project, row("0"), candidate).await;
         let error = format!("{:#}", run(true).await.unwrap_err());

@@ -711,7 +711,15 @@ fn attempt_runtime_letterhead(
     firm_host: Option<&str>,
     ci: bool,
 ) -> Result<ProjectLetterhead, String> {
-    let budget = std::time::Duration::from_secs(3);
+    letterhead_within(std::time::Duration::from_secs(3), key, firm_host, ci)
+}
+
+fn letterhead_within(
+    budget: std::time::Duration,
+    key: views::brand::BrandKey,
+    firm_host: Option<&str>,
+    ci: bool,
+) -> Result<ProjectLetterhead, String> {
     // The read runs on its own thread and runtime: a render reached from an
     // async command (`project envelope packet`) is already on a runtime
     // thread, where a nested `block_on` panics (LAW-658). The timeout's
@@ -1897,5 +1905,74 @@ mod tests {
         let draft = Some("---\nkind: will\n---\n{{> clauses/none}}\n");
         let refused = read_render_source(&absent, true, draft);
         assert_eq!(refused.unwrap_err(), ExitCode::from(2));
+    }
+
+    /// A deployment that never answers costs one budget: `--ci` refuses and
+    /// any other render keeps the compiled frame.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_letterhead_door_ends_within_its_budget() {
+        use views::brand::BrandKey;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_silent_letterhead_door_ends_within_its_budget"
+        )) {
+            return;
+        }
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)),
+            )
+            .mount(&server)
+            .await;
+        std::env::set_var(super::LETTERHEAD_API_BASE_ENV, server.uri());
+        let cache = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CACHE_HOME", cache.path());
+        let budget = std::time::Duration::from_millis(20);
+        let read = |ci| super::letterhead_within(budget, BrandKey::Neon, None, ci);
+        assert!(read(false).is_ok());
+        let refused = read(true).err().unwrap();
+        assert!(refused.contains("--ci refuses a letter"));
+    }
+
+    #[test]
+    fn a_letterhead_needs_a_readable_current_session() {
+        use views::brand::BrandKey;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("navigator.json");
+        let _credentials =
+            crate::test_paths::Override::new(&crate::test_paths::CREDENTIALS, file.clone());
+        let host = "https://navigator.example.test";
+        let read = || super::letterhead_endpoint(BrandKey::Neon, Some(host)).unwrap_err();
+        let mut stored = crate::credentials::Credentials::default();
+        stored.set(
+            host,
+            crate::credentials::HostCredential {
+                token: "synthetic".into(),
+                person_email: None,
+                role: None,
+                expires_at: 0,
+            },
+        );
+        crate::credentials::save(&file, &stored).unwrap();
+        assert!(read().contains("has expired"));
+        std::fs::write(&file, "not json").unwrap();
+        assert!(read().contains("session could not be read"));
+    }
+
+    #[test]
+    fn office_placeholders_stay_open_when_the_project_names_no_known_brand() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  name: sample\n  host: navigator.example.test\n  brand: no-such-brand\n",
+        )
+        .unwrap();
+        let mut answers = std::collections::BTreeMap::new();
+        let contents = "---\njurisdiction: NV\n---\n\n{{firm.office.address}}\n";
+        let letter = dir.path().join("letter.md");
+        std::fs::write(&letter, contents).unwrap();
+        super::fill_firm_office(&letter, contents, &mut answers);
+        assert!(answers.is_empty());
     }
 }

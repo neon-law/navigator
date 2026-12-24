@@ -81,7 +81,7 @@ pub const TYPEFACES: &[Typeface] = &[
         stack: "ui-sans-serif, system-ui, sans-serif",
         operator_licence_required: false,
     },
-    // The seven practice-brand faces. All OFL-1.1, so none sets
+    // Catalog faces. All OFL-1.1, so none sets
     // `operator_licence_required`: a fork may redistribute them, unlike GORP.
     // Their bytes ride the same bucket lane as every other web font here, so
     // a fresh clone carries none of them and no request ever leaves for a
@@ -238,7 +238,7 @@ pub const PALETTE: &[Palette] = &[
             border: Some("#52657d"),
         },
     },
-    // --- The seven practice brands -----------------------------------
+    // --- Practice palettes -----------------------------------
     // Every primary below is a light-mode colour that clears WCAG AA on
     // white; each also carries a dark-mode primary raised to clear 7:1 on
     // the dark canvas, because the specified colours fail AA outright
@@ -311,44 +311,6 @@ pub const PALETTE: &[Palette] = &[
             link: "#68a3d8",
             link_hover: "#80b2de",
             surface_subtle: "#102232",
-            bg: None,
-            surface: None,
-            surface_raised: None,
-            text: None,
-            text_muted: None,
-            border: None,
-        },
-    },
-    // Green for relief. Collection defence, not settlement: the palette
-    // carries no urgency or money-back signalling.
-    Palette {
-        id: "delete-your-debt",
-        label: "DeleteYourDebt green",
-        light: PaletteScheme {
-            primary: "#1F6F4A",
-            primary_hover: "#195b3d",
-            primary_active: "#14472f",
-            on_primary: "#ffffff",
-            on_brand: "#ffffff",
-            link: "#1F6F4A",
-            link_hover: "#14472f",
-            surface_subtle: "#eef9f4",
-            bg: None,
-            surface: None,
-            surface_raised: None,
-            text: None,
-            text_muted: None,
-            border: None,
-        },
-        dark: PaletteScheme {
-            primary: "#32b377",
-            primary_hover: "#3bc887",
-            primary_active: "#53cf95",
-            on_primary: "#0d1117",
-            on_brand: "#0d1117",
-            link: "#32b377",
-            link_hover: "#3bc887",
-            surface_subtle: "#113122",
             bg: None,
             surface: None,
             surface_raised: None,
@@ -460,9 +422,6 @@ impl BrandKey {
                 typeface_by_id("eb-garamond").expect("eb-garamond is catalogued")
             }
             Self::Abhaya => typeface_by_id("mukta").expect("mukta is catalogued"),
-            Self::DeleteYourDebt => {
-                typeface_by_id("public-sans").expect("public-sans is catalogued")
-            }
             Self::Daybridge => {
                 typeface_by_id("source-serif-4").expect("source-serif-4 is catalogued")
             }
@@ -488,7 +447,6 @@ impl BrandKey {
             | Self::GuiebShook
             | Self::Vesta
             | Self::Abhaya
-            | Self::DeleteYourDebt
             | Self::Daybridge => None,
         }
     }
@@ -504,9 +462,6 @@ impl BrandKey {
             Self::GuiebShook => palette_by_id("guieb-shook").expect("guieb-shook is catalogued"),
             Self::Vesta => palette_by_id("vesta").expect("vesta is catalogued"),
             Self::Abhaya => palette_by_id("abhaya").expect("abhaya is catalogued"),
-            Self::DeleteYourDebt => {
-                palette_by_id("delete-your-debt").expect("delete-your-debt is catalogued")
-            }
             Self::Daybridge => palette_by_id("daybridge").expect("daybridge is catalogued"),
         }
     }
@@ -893,24 +848,12 @@ mod tests {
     #[test]
     fn every_compiled_key_resolves_its_catalogued_face_and_palette() {
         use crate::brand::BrandKey;
-        for key in [
-            BrandKey::Neon,
-            BrandKey::DeleteYourData,
-            BrandKey::GuiebShook,
-            BrandKey::Vesta,
-            BrandKey::Abhaya,
-            BrandKey::DeleteYourDebt,
-            BrandKey::Daybridge,
-        ] {
+        for key in BrandKey::ALL {
             assert!(!key.default_typeface().stack.is_empty(), "{key:?}");
             assert!(!key.default_palette().id.is_empty(), "{key:?}");
             assert!(key.display_typeface().is_none(), "{key:?}");
         }
         assert_eq!(BrandKey::Abhaya.default_typeface().id, "mukta");
-        assert_eq!(
-            BrandKey::DeleteYourDebt.default_palette().id,
-            "delete-your-debt"
-        );
     }
 
     #[test]
@@ -1265,7 +1208,7 @@ mod tests {
     /// is drawn against, which single-scheme checking misses entirely.
     #[test]
     fn practice_brand_primaries_clear_aa_against_their_own_canvas() {
-        for id in ["vesta", "abhaya", "delete-your-debt", "oath"] {
+        for id in ["vesta", "abhaya", "oath"] {
             let palette = palette_by_id(id).expect("practice brand is catalogued");
 
             let light = contrast(palette.light.primary, "#ffffff");
@@ -1344,7 +1287,7 @@ mod tests {
     #[test]
     fn a_one_face_brand_emits_that_face_once() {
         let face = typeface_by_id("public-sans").expect("catalogued");
-        let palette = palette_by_id("delete-your-debt").expect("catalogued");
+        let palette = palette_by_id("oath").expect("catalogued");
         let css = tokens_stylesheet(face, Some(face), palette);
 
         assert_eq!(css.matches("font-family:'Public Sans'").count(), 2, "{css}");
@@ -1355,9 +1298,8 @@ mod tests {
     }
 
     /// No brand stylesheet may reach a font CDN. This is a privacy property
-    /// for the immigration and collection-defence audiences, not a
-    /// performance one: a Google Fonts link discloses the visitor's IP and
-    /// the page they are reading to a third party on every pageview.
+    /// for visitors. A Google Fonts link discloses the visitor’s IP and
+    /// browser metadata to a third party on every pageview.
     #[test]
     fn no_catalogued_face_is_served_from_a_font_cdn() {
         for face in TYPEFACES {

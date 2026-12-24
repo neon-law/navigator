@@ -922,3 +922,99 @@ async fn sealed_probe_refuses_bad_manifests_foreign_receipts_and_incomplete_repl
     missing.credentials_file = PathBuf::from("relative.json");
     assert!(connect(&missing).await.is_err());
 }
+
+#[tokio::test]
+async fn a_request_captures_once_and_delivers_each_destination() {
+    store::test_support::with_postgres(async {
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let mut config = configured();
+        config.source_identity_sha256 = super::super::source_identity(pg.pool()).await.unwrap();
+        let mut request = crate::write_only::operations::Request {
+            capture_id: None,
+            delivery_attempt: 0,
+            config_sha256: config.digest().unwrap(),
+            config,
+            reuse_local: None,
+        };
+        let source = Memory::default();
+        let memory = Arc::new(crate::write_only::tests::CreateOnly::default());
+        let target = Arc::clone(&memory);
+        let accept = move |bucket: String| -> futures::future::BoxFuture<'static, _> {
+            assert_eq!(bucket, "example-independent-one");
+            let target: Arc<dyn StorageService> = target.clone();
+            Box::pin(async move { Ok(target) })
+        };
+        let unnamed = deliver(&request, &source, &accept).await.unwrap_err();
+        assert!(unnamed.to_string().contains("explicit capture identity"));
+        assert!(source.objects.lock().unwrap().is_empty());
+
+        request.capture_id = Some("sample-request".into());
+        let report = deliver(&request, &source, &accept).await.unwrap();
+        assert!(report.all_destinations_acknowledged);
+        assert!(!report.catalog_promoted);
+        assert_eq!(report.config_sha256, request.config_sha256);
+        let (stored, sent) = (
+            source.objects.lock().unwrap().len(),
+            memory.objects.lock().unwrap().len(),
+        );
+        // A retry of the same request reads its own receipts and sends nothing again.
+        let again = deliver(&request, &source, &accept).await.unwrap();
+        assert!(again.all_destinations_acknowledged);
+        assert_eq!(again.local.inventory_sha256, report.local.inventory_sha256);
+        assert_eq!(source.objects.lock().unwrap().len(), stored);
+        assert_eq!(memory.objects.lock().unwrap().len(), sent);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_source_bucket_answers_absence_and_refuses_an_unreadable_or_repeated_object() {
+    use crate::write_only::operations::tests::{FakeBucket, FAKE_GENERATION};
+    let state = FakeBucket {
+        objects: std::collections::BTreeMap::from([(
+            "sealed/sample".to_string(),
+            b"data".to_vec(),
+        )]),
+        ..FakeBucket::default()
+    };
+    let origin = FakeBucket::serve(Arc::new(std::sync::Mutex::new(state))).await;
+    let source = Gcs(FakeBucket::storage(&origin, "example-sealed-source").await);
+    let found = source
+        .read("sealed/sample", None, 4)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.object.bytes, b"data");
+    assert_eq!(found.generation, FAKE_GENERATION);
+    assert!(source
+        .read("sealed/absent", None, 4)
+        .await
+        .unwrap()
+        .is_none());
+    let oversized = source.read("sealed/sample", None, 3).await.unwrap_err();
+    assert!(oversized.to_string().contains("read unavailable"));
+    let refused = source.create("sealed/sample", b"data", "text/plain").await;
+    assert!(refused.unwrap_err().to_string().contains("unconfirmed"));
+
+    // A credential file reaches the source bucket; the pod's metadata identity is refused
+    // when no metadata server answers.
+    let private = tempfile::tempdir().unwrap();
+    let subject = private.path().join("subject");
+    std::fs::write(&subject, "synthetic").unwrap();
+    let mut config = object_config();
+    config.credentials_file = private.path().join("source.json");
+    let external = serde_json::json!({
+        "type": "external_account", "audience": "synthetic",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "token_url": format!("{origin}/exchange"),
+        "credential_source": {"file": subject, "format": {"type": "text"}},
+    });
+    std::fs::write(&config.credentials_file, external.to_string()).unwrap();
+    assert!(connect(&config).await.is_ok());
+    config.authentication = Authentication::GkeMetadata;
+    config.credentials_file = PathBuf::new();
+    std::env::set_var("GCE_METADATA_HOST", "127.0.0.1:1");
+    let refused = connect(&config).await;
+    std::env::remove_var("GCE_METADATA_HOST");
+    assert!(refused.is_err());
+}

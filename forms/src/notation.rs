@@ -406,6 +406,28 @@ mod tests {
     use super::{fill, fill_signer_boxes, with_signer_boxes, SIGNER_BOX};
 
     #[test]
+    fn the_closing_delimiter_is_found_in_either_line_ending() {
+        for (text, closer) in [
+            ("a: b\n---\nBody", Some((4, 5))),
+            ("a: b\r\n---\r\nBody", Some((4, 7))),
+            ("a: b", None),
+        ] {
+            assert_eq!(super::find_closer(text), closer);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_loop_answer_renders_like_a_missing_one() {
+        let body = "{{#for row in schedule__items}}{{row.name}};{{/for}}";
+        let filled = |rows: &[(&str, &str)]| fill(body, &ctx(rows));
+        assert_eq!(
+            filled(&[("schedule__items", r#"[{"name":"One"}]"#)]),
+            "One;"
+        );
+        assert_eq!(filled(&[("schedule__items", "not json")]), filled(&[]));
+    }
+
+    #[test]
     fn a_usd_answer_prints_once_as_currency() {
         let body = "Fee {{custom_usd__fee}}; retainer ${{custom_usd__retainer}}; \
                     deposit {{custom_usd__deposit}}; note {{custom_text__note}}.";

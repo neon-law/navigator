@@ -126,6 +126,24 @@ pub async fn firm_matter() -> FirmMatter {
     }
 }
 
+/// Move the matter to the Brand this process publishes, owned by its Firm.
+pub async fn wear_published_brand(matter: &FirmMatter) {
+    let brand = views::brand::brand_key().as_str();
+    for statement in [
+        "INSERT INTO firm_brand (firm_id, brand_key) \
+         SELECT firm_id, $2 FROM project WHERE id=$1 \
+         ON CONFLICT (brand_key) DO UPDATE SET firm_id=EXCLUDED.firm_id",
+        "UPDATE project SET brand=$2 WHERE id=$1",
+    ] {
+        sqlx::query(statement)
+            .bind(matter.project)
+            .bind(brand)
+            .execute(matter.pg.pool())
+            .await
+            .unwrap();
+    }
+}
+
 /// Make `person_id` a firm-side participant on `project_id`.
 pub async fn participate(
     db: &store::application_store::ApplicationStore,

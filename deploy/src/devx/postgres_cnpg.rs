@@ -2151,8 +2151,17 @@ esac
             .any(|c| c.contains("pg_last_wal_replay_lsn")));
     }
 
-    fn kind_rehearsal_config() -> Result<ShipConfig> {
-        let context = std::env::var("CNPG_SPIKE_CONTEXT")?;
+    #[test]
+    fn the_rehearsal_runs_only_against_a_kind_context() {
+        assert!(kind_rehearsal_config(None).is_err());
+        assert!(kind_rehearsal_config(Some("gke_example".into())).is_err());
+        let config = kind_rehearsal_config(Some("kind-spike".into())).unwrap();
+        assert_eq!(config.context, "kind-spike");
+        assert_eq!(config.namespace, NAMESPACE);
+    }
+
+    fn kind_rehearsal_config(context: Option<String>) -> Result<ShipConfig> {
+        let context = context.context("CNPG_SPIKE_CONTEXT names no context")?;
         ensure!(
             context.starts_with("kind-"),
             "a disposable KIND context is required"
@@ -2192,7 +2201,7 @@ esac
     #[test]
     #[ignore = "uses a disposable KIND replica and synthetic writer from spike.sh"]
     fn kind_admission_fence_rehearsal() -> Result<()> {
-        let cfg = kind_rehearsal_config()?;
+        let cfg = kind_rehearsal_config(std::env::var("CNPG_SPIKE_CONTEXT").ok())?;
         let mut cluster = KubectlCluster { cfg: &cfg };
         require_not_moved(&mut cluster)?;
         let source = source_config(&mut cluster)?;

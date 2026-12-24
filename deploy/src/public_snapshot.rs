@@ -10,7 +10,7 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{bail, Context, Result};
@@ -124,8 +124,12 @@ impl From<anyhow::Error> for Failure {
 
 /// Entry point for `ops public-snapshot`. Exits 2 on a refusal or failure.
 pub fn run(request: &Request<'_>) -> ExitCode {
+    run_with(request, std::env::current_exe())
+}
+
+fn run_with(request: &Request<'_>, exe: std::io::Result<PathBuf>) -> ExitCode {
     let validate = |root: &Path| -> Result<()> {
-        let exe = std::env::current_exe().context("locate the navigator binary")?;
+        let exe = exe.context("locate the navigator binary")?;
         let status = Command::new(exe)
             .arg("validate")
             .arg(root)

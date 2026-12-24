@@ -576,4 +576,62 @@ pub async fn stamp_expired(
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+    use crate::postgres::PostgresDb;
+
+    #[test]
+    fn a_provider_and_a_state_read_back_from_their_stored_words() {
+        for provider in [SignatureProvider::DocuSign, SignatureProvider::DropboxSign] {
+            assert_eq!(
+                SignatureProvider::from_stored(provider.as_str()),
+                Some(provider)
+            );
+        }
+        assert_eq!(SignatureProvider::DocuSign.label(), "DocuSign");
+        assert_eq!(SignatureProvider::DropboxSign.label(), "Dropbox Sign");
+        assert!(SignatureProvider::DocuSign
+            .deep_link("sample")
+            .ends_with("/sample"));
+        // Dropbox Sign's list takes no request id.
+        assert!(!SignatureProvider::DropboxSign
+            .deep_link("sample")
+            .contains("sample"));
+        for state in [
+            SignatureState::Requested,
+            SignatureState::Completed,
+            SignatureState::Declined,
+            SignatureState::Voided,
+            SignatureState::Expired,
+        ] {
+            assert_eq!(SignatureState::from_stored(state.as_str()), Some(state));
+        }
+        assert_eq!(SignatureState::from_stored("pending"), None);
+    }
+
+    /// A request the database drops without an error is not reported as filed.
+    #[tokio::test]
+    async fn a_request_the_database_drops_is_an_error() {
+        crate::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let pg = PostgresDb::application().await.unwrap();
+            let (_, notation, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;
+            for table in ["signature", "notarization"] {
+                crate::faulty_postgres::discard_inserts(&pg, table).await;
+            }
+            let provider = SignatureProvider::DocuSign;
+            let signature = record_request(&db, notation, provider, "sample").await;
+            assert!(matches!(
+                signature,
+                Err(SignatureError::WriteReturnedNothing)
+            ));
+            let notarization =
+                crate::notarizations::record_request(&db, notation, provider, "sample").await;
+            assert!(matches!(
+                notarization,
+                Err(crate::notarizations::NotarizationError::WriteReturnedNothing)
+            ));
+        })
+        .await;
+    }
+}

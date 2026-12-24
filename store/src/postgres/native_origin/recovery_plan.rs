@@ -1262,4 +1262,143 @@ mod tests {
         })
         .await;
     }
+
+    /// A plan that describes `pg` exactly as it stands.
+    async fn plan_of(pg: &PostgresDb) -> RecoveryPlan {
+        let mut tx = pg.pool().begin().await.unwrap();
+        sqlx::raw_sql(
+            "SET LOCAL TimeZone='UTC'; SET LOCAL IntervalStyle='iso_8601'; \
+             SET LOCAL search_path=pg_catalog",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let relations = observed(&mut tx, Observation::RecoveryTarget).await;
+        let constraints = constraints(&mut tx).await;
+        RecoveryPlan {
+            relations: relations.unwrap(),
+            constraints: constraints.unwrap(),
+            ..synthetic_plan()
+        }
+    }
+
+    /// Bind `plan` to the pending recovery as if it had arrived with the archive.
+    async fn bind(pg: &PostgresDb, plan: &RecoveryPlan, evidence: &[u8]) {
+        let manifest = serde_json::to_vec(&envelope(plan)).unwrap();
+        let mut tx = pg.pool().begin().await.unwrap();
+        sqlx::raw_sql("ALTER TABLE database_recovery DISABLE TRIGGER database_recovery_immutable")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE database_recovery SET manifest_bytes=$1,manifest_sha256=$2,source_identity_bytes=$3",
+        )
+        .bind(&manifest)
+        .bind(hex::encode(Sha256::digest(&manifest)))
+        .bind(evidence)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::raw_sql("ALTER TABLE database_recovery ENABLE TRIGGER database_recovery_immutable")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// A restored database that matches its plan opens once its completion is
+    /// kept. A lost commit or a failed reopen is named, and a refusal stays sealed.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_restored_database_opens_only_when_its_completion_is_recorded() {
+        use super::super::{recovery, tests as origin};
+        let hook = |timing: &str, body: &str| {
+            format!(
+                "CREATE FUNCTION synthetic_hook() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN {body} RETURN NULL; END $$; CREATE {timing} FOR EACH ROW \
+                 WHEN (NEW.completed_at IS NOT NULL) EXECUTE FUNCTION synthetic_hook()"
+            )
+        };
+        let at_commit = "CONSTRAINT TRIGGER synthetic_hook AFTER UPDATE ON database_recovery \
+                         DEFERRABLE INITIALLY DEFERRED";
+        let before = "TRIGGER synthetic_hook BEFORE UPDATE ON database_recovery";
+        // PostgreSQL marks a half-dropped database this way and refuses to alter it.
+        let invalid = "UPDATE pg_database SET datconnlimit=-2 WHERE datname=current_database();";
+        let cases = [
+            ("opened", String::new()),
+            ("commit", hook(at_commit, "RAISE EXCEPTION 'refused';")),
+            ("reopen", hook(at_commit, invalid)),
+            ("unsaved", hook(before, "")),
+            ("evidence", String::new()),
+            (
+                "mixed",
+                "INSERT INTO mirror_backfill_run (id,batch_size,status) \
+                 VALUES (gen_random_uuid(),1,'running')"
+                    .into(),
+            ),
+            (
+                "origin",
+                "ALTER TABLE database_origin DISABLE TRIGGER database_origin_immutable; \
+                 UPDATE database_origin SET cluster_name='synthetic-elsewhere'; \
+                 ALTER TABLE database_origin ENABLE TRIGGER database_origin_immutable"
+                    .into(),
+            ),
+        ];
+        let options = origin::options();
+        let admin = PostgresDb::connect(options.clone()).await.unwrap();
+        let mut outcomes = Vec::new();
+        for (case, setup) in cases {
+            let operation = Uuid::new_v4();
+            let input = recovery::RecoveryInput::new(Uuid::new_v4(), vec![1], vec![1]).unwrap();
+            let created = super::super::create(options.clone(), operation, origin::tier()).await;
+            let pending = created.unwrap().initialize_recovery(input).await.unwrap();
+            let mut pg = pending.postgres().clone();
+            let name = pending.database();
+            sqlx::raw_sql(AssertSqlSafe(setup))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let plan = plan_of(&pg).await;
+            let mut evidence = serde_json::to_vec(&plan).unwrap();
+            if case == "evidence" {
+                evidence.push(b' ');
+            }
+            bind(&pg, &plan, &evidence).await;
+            let (ended, named) = match pending.verify_and_complete().await {
+                Ok(recovery::CompletedRecovery::Open(native)) => {
+                    pg = native.postgres().clone();
+                    ("open", native.database())
+                }
+                Ok(recovery::CompletedRecovery::CommitUnconfirmed { database, .. }) => {
+                    ("commit unconfirmed", database)
+                }
+                Ok(recovery::CompletedRecovery::ReopenUnconfirmed { database, .. }) => {
+                    ("reopen unconfirmed", database)
+                }
+                Err(_) => ("refused", name.clone()),
+            };
+            assert_eq!(named, name);
+            let connects: bool =
+                sqlx::query_scalar("SELECT datallowconn FROM pg_database WHERE datname=$1")
+                    .bind(&name)
+                    .fetch_one(admin.pool())
+                    .await
+                    .unwrap();
+            origin::cleanup(options.clone(), pg, operation).await;
+            outcomes.push((case, ended, connects));
+        }
+        admin.pool().close().await;
+        assert_eq!(
+            outcomes,
+            [
+                ("opened", "open", true),
+                ("commit", "commit unconfirmed", false),
+                ("reopen", "reopen unconfirmed", false),
+                ("unsaved", "refused", false),
+                ("evidence", "refused", false),
+                ("mixed", "refused", false),
+                ("origin", "refused", false),
+            ]
+        );
+    }
 }

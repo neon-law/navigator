@@ -226,5 +226,9 @@ mod tests {
         assert!(proof.validate().is_err());
         proof.check_on = None;
         assert!(proof.validate().is_ok());
+        for misread in ["0".repeat(19), "0".repeat(23), "O".repeat(20)] {
+            proof.article_number = misread;
+            assert!(proof.validate().is_err());
+        }
     }
 }
