@@ -210,7 +210,7 @@ enum Command {
         /// Approve an exact, locally signed, pointer-only advance of a saved release review.
         #[arg(long, requires = "bump", conflicts_with_all = ["dry_run", "draft"])]
         approve_review_head: Option<String>,
-        /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
+        /// Preview readiness, including Forgejo release archive availability.
         #[arg(long)]
         dry_run: bool,
         /// Show individual workspace skill and link changes.

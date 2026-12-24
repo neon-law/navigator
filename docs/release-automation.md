@@ -143,10 +143,11 @@ gh workflow disable release-deploy.yml --repo <owner>/<repository>
 
 ## Forgejo registries in the fleet bump
 
-`navigator sync --bump <tag> --dry-run` checks the archive and checksum in each Forgejo registry in the selected fleet.
-A missing release is the one write the preview can make. It asks the matching Navigator site to publish using the stored
-Owner session. The preview opens no reviews. A registry hold lists the exact mirror command and the site's reason when
-publication cannot proceed. See [Forgejo deployment][forgejo-publisher] for the publisher projection.
+`navigator sync --bump <tag> --dry-run` reads archive and checksum availability in each Forgejo registry in the selected
+fleet. A missing release holds the preview and shows the exact mirror command. The approved bump and the explicit mirror
+command can publish missing archives through the matching Navigator site's stored Owner session.
+
+See [Forgejo deployment][forgejo-publisher] for the publisher projection.
 
 [forgejo-publisher]: forgejo-deployment.md#releases-come-from-forgejos-own-package-registry
 
