@@ -362,10 +362,9 @@ pub(crate) async fn run(action: SkillCommand) -> ExitCode {
 
 fn workspace(dir: Option<&Path>) -> Result<PathBuf> {
     let cwd = std::env::current_dir()?;
-    let configured = std::env::var_os(super::workspace_root::WORKSPACE_ROOT_ENV)
-        .is_some_and(|value| !value.is_empty());
-    let detected = (!configured && cwd.join(SKILLS).is_dir()).then_some(cwd.as_path());
-    super::workspace_root::selected(dir.or(detected))
+    let detected = (!super::workspace_root::is_named(None) && cwd.join(SKILLS).is_dir())
+        .then_some(cwd.as_path());
+    super::workspace_root::selected(dir.or(detected), None)
 }
 
 fn list(dir: Option<&Path>, json: bool, filters: &[(String, String)]) -> Result<()> {

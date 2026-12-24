@@ -210,7 +210,7 @@ enum Command {
         /// Approve an exact, locally signed, pointer-only advance of a saved release review.
         #[arg(long, requires = "bump", conflicts_with_all = ["dry_run", "draft"])]
         approve_review_head: Option<String>,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder on a Mac, then `~/Navigator`).
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder, then the shared drive named after your sign-in email).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
@@ -1897,6 +1897,11 @@ pub enum ProjectsCmd {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Print the directory that holds your Project checkouts.
+    Root {
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Reconcile Project repositories against the live Project rows, and
     /// report where the two disagree.
     ///
@@ -2095,7 +2100,7 @@ pub enum ProjectsCmd {
         query: String,
         #[command(flatten)]
         host: HostOpt,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder on a Mac, then `~/Navigator`).
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder, then the shared drive named after your sign-in email).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Emit matches as JSON.
@@ -5505,13 +5510,14 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
         ProjectsCmd::Doctor { host, project } => {
             projects::doctor::run(host.host.as_deref(), project.as_deref()).await
         }
+        ProjectsCmd::Root { host } => projects::workspace_root::print(host.host.as_deref()),
         ProjectsCmd::Drift {
             host,
             dir,
             all,
             json,
         } => {
-            let dir = match projects::workspace_root::selected(dir.as_deref()) {
+            let dir = match projects::workspace_root::selected(dir.as_deref(), host.host.as_deref()) {
                 Ok(dir) => dir,
                 Err(error) => {
                     eprintln!("navigator project drift: {error:#}");
@@ -10115,6 +10121,7 @@ mod signed_out_dispatch_tests {
             ),
             with(&["project", "calendar"], &p),
             with(&["project", "doctor"], &p),
+            with(&["project", "root"], &h),
             with(&["project", "drift", "--dir", "/nonexistent/workspace"], &h),
             with(
                 &[

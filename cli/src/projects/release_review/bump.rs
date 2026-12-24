@@ -461,7 +461,7 @@ async fn bump_approved(
         model::archive_receipts::valid_rollout_id(rollout_id),
         "rollout IDs are 3 to 96 lowercase letters, digits, '.', '_' or '-'"
     );
-    let root = workspace_root::selected(dir)?;
+    let root = workspace_root::selected(dir, None)?;
     crate::serving_host::learn(crate::projects::repoint::checkout_hosts(&root)).await;
     let mut fleet = Fleet::read_with(&root, excluded, staging_project, upstream.is_staging)?;
     if let Some(head) = approved_head {

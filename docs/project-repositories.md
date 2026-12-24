@@ -1399,16 +1399,18 @@ lawyer lens, read from the same skeletons the gate checks.
 ## Local checkouts
 
 `navigator sync --host <host>` keeps the signed-in person's participating open and pitch Projects under the selected
-workspace root. Run Navigator from that directory for workspace operations. On a Mac, sync and watch keep each Project
-in its Firm's [Firm Shared Folder](glossary/firm-shared-folder.md) when that Firm names one. Otherwise the default is
-`~/Navigator` . Set `NAVIGATOR_WORKSPACE_ROOT` to an absolute path or a path relative to your home directory to select
-another root. An explicit `--dir` takes precedence and resolves relative to the current directory. `navigator project
-create` and `navigator project scaffold --resume` sync new checkouts through this resolver; scaffold's `--dir` still
-selects its repository destination. `navigator sync` , `project create` , and `project watch` accept `--dir` for the
-root, and watch defaults to it. Each clone includes the Project's committed Agent Skills under `.agents/skills/` . `sync
---dry-run` reports checkout presence separately from whether a source repository is configured, and the workspace drift
-below. It does not contact a forge, create the root, or change files. It reports retained closed checkouts that match
-the selected host. A failed checkout leaves the opened Project available for a sync retry.
+workspace root. Run Navigator from that directory for workspace operations. Sync and watch keep each Project in its
+Firm's [Firm Shared Folder](glossary/firm-shared-folder.md) when that Firm names one. Otherwise the default is the
+person's own shared drive, named after the email that `navigator site whoami` reports:
+`~/Library/CloudStorage/GoogleDrive-<sign-in email>/Shared drives/<sign-in email>` . Run `navigator project root` to
+print the selected root. Set `NAVIGATOR_WORKSPACE_ROOT` to an absolute path or a path relative to your home directory to
+select another root. An explicit `--dir` takes precedence and resolves relative to the current directory. `navigator
+project create` and `navigator project scaffold --resume` sync new checkouts through this resolver; scaffold's `--dir`
+still selects its repository destination. `navigator sync` , `project create` , and `project watch` accept `--dir` for
+the root, and watch defaults to it. Each clone includes the Project's committed Agent Skills under `.agents/skills/` .
+`sync --dry-run` reports checkout presence separately from whether a source repository is configured, and the workspace
+drift below. It does not contact a forge, create the root, or change files. It reports retained closed checkouts that
+match the selected host. A failed checkout leaves the opened Project available for a sync retry.
 
 Before changing files, sync checks the stored Navigator session for `--host` and each distinct `project.host` in the
 immediate Project checkouts. In a terminal, sync and fleet release review open browser sign-ins one at a time for
@@ -1433,18 +1435,18 @@ Open the installed Mac app with `navigator desktop` or its Navigator icon in the
 Project watch in its **Sync** view and needs `jj` and `git` for sync. `scripts/bundle-mac-app.sh` builds `Navigator.app`
 with the CLI and app icon inside it.
 
-The **Files** view opens only `~/Navigator` or the single folder selected by `NAVIGATOR_WORKSPACE_ROOT`. To browse the
-local Google Drive backup, quit the app and run `NAVIGATOR_WORKSPACE_ROOT="/path/to/backup" navigator desktop`. Each
-checkout shows its `documents/` folder, `README.md`, and `drafts/` folder. The **Mail** view shows the checkout's saved
-mail separately, including copies still under `documents/mail/`. Both views skip symbolic links and offer read-only
-previews for UTF-8 text up to 256 KiB. Use the green window button to enter macOS full screen.
+The **Files** view opens only the folder that `navigator project root` prints. To browse the local Google Drive backup,
+quit the app and run `NAVIGATOR_WORKSPACE_ROOT="/path/to/backup" navigator desktop`. Each checkout shows its
+`documents/` folder, `README.md`, and `drafts/` folder. The **Mail** view shows the checkout's saved mail separately,
+including copies still under `documents/mail/`. Both views skip symbolic links and offer read-only previews for UTF-8
+text up to 256 KiB. Use the green window button to enter macOS full screen.
 
 Switch to **Chats** and back without losing the selected file, the expanded folders, or the conversation. Chats use
 local demo replies and last until the app quits. The chat reads the messages you type and has no access to your files.
 
 Run `navigator sync --source` to clone or refresh the Navigator source repository at `<root>/Navigator`. Use `--dry-run`
 to preview the destination without fetching. The source checkout uses its verified upstream and preserves local work.
-This command uses Git access to the source repository and requires no Navigator site session.
+This command uses Git access to the source repository. An expired Navigator sign-in still selects the root.
 
 For a shared workspace across deployments, run Project sync once per host. Each Project occupies `<root>/<code>` and
 keeps its manifest host. Use separate roots for distinct Projects with the same code. When deployment aliases expose the

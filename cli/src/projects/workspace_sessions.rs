@@ -16,11 +16,16 @@ pub(super) async fn check(root: &Path, extra_host: Option<&str>, dry_run: bool) 
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let hosts: BTreeSet<_> = super::workspace_skills::checkouts(root)
+    let hosts = super::workspace_skills::checkouts(root)
         .into_iter()
         .filter_map(|checkout| checkout.host)
         .chain(extra_host.map(credentials::base_url))
         .collect();
+    check_hosts(hosts, dry_run).await
+}
+
+/// Check the session for each of `hosts`, signing in again where a terminal allows.
+pub(super) async fn check_hosts(hosts: BTreeSet<String>, dry_run: bool) -> Result<()> {
     for host in &hosts {
         let authority = host
             .strip_prefix("https://")

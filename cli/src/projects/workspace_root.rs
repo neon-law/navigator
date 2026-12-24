@@ -2,60 +2,85 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use anyhow::{bail, ensure, Context, Result};
 use uuid::Uuid;
 
+use crate::credentials;
+
 pub const WORKSPACE_ROOT_ENV: &str = "NAVIGATOR_WORKSPACE_ROOT";
 
-/// Select an explicit root or the configured root, defaulting to `~/Navigator`.
-pub fn resolve(home: &Path, explicit: Option<&Path>, configured: Option<&Path>) -> Result<PathBuf> {
+const CLOUD_STORAGE: &str = "Library/CloudStorage";
+
+/// The explicit root, or the configured root, when either is set.
+fn named(
+    home: &Path,
+    explicit: Option<&Path>,
+    configured: Option<&Path>,
+) -> Result<Option<PathBuf>> {
     ensure!(
         home.is_absolute(),
         "home directory must be an absolute path"
     );
     if let Some(path) = explicit {
-        return Ok(if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()?.join(path)
-        });
+        return Ok(Some(std::env::current_dir()?.join(path)));
     }
-
-    let selected = configured
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("Navigator"));
-    let root = if selected.is_absolute() {
-        selected.to_path_buf()
-    } else {
-        home.join(selected)
+    let Some(selected) = configured.filter(|path| !path.as_os_str().is_empty()) else {
+        return Ok(None);
     };
+    let root = home.join(selected);
     match std::fs::symlink_metadata(&root) {
         Ok(metadata) => ensure!(metadata.is_dir(), "{} is not a directory", root.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).with_context(|| format!("inspect {}", root.display())),
     }
-    Ok(root)
+    Ok(Some(root))
+}
+
+/// Whether the person chose one root for every Project.
+#[must_use]
+pub fn is_named(explicit: Option<&Path>) -> bool {
+    explicit.is_some() || configured().is_some()
 }
 
 /// The one root for a command that names no Project: an explicit or configured
-/// root, the only remembered Firm folder, or `~/Navigator`.
-pub fn selected(explicit: Option<&Path>) -> Result<PathBuf> {
-    let configured = configured().or_else(|| match remembered(&record_path()).as_slice() {
-        [only] => Some(only.clone()),
-        _ => None,
-    });
-    resolve(&home()?, explicit, configured.as_deref())
+/// root, the only remembered Firm folder, or the shared drive named after the
+/// email that `navigator site whoami` reports for `host`.
+pub fn selected(explicit: Option<&Path>, host: Option<&str>) -> Result<PathBuf> {
+    let home = home()?;
+    if let Some(root) = named(&home, explicit, configured().as_deref())? {
+        return Ok(root);
+    }
+    match remembered(&record_path()).as_slice() {
+        [only] => Ok(only.clone()),
+        _ => locate(&home.join(CLOUD_STORAGE), &emails(host)?, None),
+    }
 }
 
-/// Every root that may hold a checkout, for commands that look one up.
+/// `navigator project root`: print the selected root.
+#[must_use]
+pub fn print(host: Option<&str>) -> ExitCode {
+    match selected(None, host) {
+        Ok(root) => {
+            println!("{}", root.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("navigator project root: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Every root that may hold a checkout, for commands that look one up. A Mac
+/// without the person's own shared drive still searches the remembered folders.
 pub fn searched(explicit: Option<&Path>) -> Result<Vec<PathBuf>> {
-    let root = selected(explicit)?;
-    if explicit.is_some() || configured().is_some() {
-        return Ok(vec![root]);
+    if is_named(explicit) {
+        return Ok(vec![selected(explicit, None)?]);
     }
     let mut roots = remembered(&record_path());
-    roots.push(home()?.join("Navigator"));
+    roots.extend(selected(None, None));
     roots.sort();
     roots.dedup();
     Ok(roots)
@@ -69,22 +94,24 @@ pub fn checkout(code: &str) -> Result<PathBuf> {
         .find(|path| path.is_dir());
     match found {
         Some(path) => Ok(path),
-        None => Ok(selected(None)?.join(code)),
+        None => Ok(selected(None, None)?.join(code)),
     }
 }
 
+/// A folder, or the reason this Mac cannot find it.
+type Folder = std::result::Result<PathBuf, String>;
+
 /// The root for each Firm's Projects.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Roots {
-    default: PathBuf,
-    /// A Firm that names a folder this Mac cannot find holds the reason.
-    firms: BTreeMap<Uuid, std::result::Result<PathBuf, String>>,
+    default: Folder,
+    firms: BTreeMap<Uuid, Folder>,
 }
 
 impl From<&Path> for Roots {
     fn from(root: &Path) -> Self {
         Self {
-            default: root.to_path_buf(),
+            default: Ok(root.to_path_buf()),
             firms: BTreeMap::new(),
         }
     }
@@ -92,16 +119,16 @@ impl From<&Path> for Roots {
 
 impl Roots {
     pub fn for_firm(&self, firm: Option<Uuid>) -> Result<&Path> {
-        match firm.and_then(|firm| self.firms.get(&firm)) {
-            Some(Ok(folder)) => Ok(folder),
-            Some(Err(reason)) => bail!("{reason}"),
-            None => Ok(&self.default),
+        let folder = firm.and_then(|firm| self.firms.get(&firm));
+        match folder.unwrap_or(&self.default) {
+            Ok(folder) => Ok(folder),
+            Err(reason) => bail!("{reason}"),
         }
     }
 
     #[cfg(test)]
     #[must_use]
-    pub fn with_firm(mut self, firm: Uuid, folder: std::result::Result<PathBuf, String>) -> Self {
+    pub fn with_firm(mut self, firm: Uuid, folder: Folder) -> Self {
         self.firms.insert(firm, folder);
         self
     }
@@ -110,52 +137,62 @@ impl Roots {
         self.firms.values().flatten().cloned().collect()
     }
 
-    /// Each root once. The default counts beside Firm folders when it exists.
+    /// Each root this Mac has, once.
     #[must_use]
     pub fn all(&self) -> Vec<PathBuf> {
         let mut roots = self.folders();
-        if self.firms.is_empty() || self.default.is_dir() {
-            roots.insert(self.default.clone());
-        }
+        roots.extend(self.default.iter().cloned());
         roots.into_iter().collect()
     }
 }
 
 /// Select the roots for `host`: an explicit or configured root for every
-/// Project, or on a Mac each Firm's
+/// Project, or each Firm's
 /// [Firm Shared Folder](../../../docs/glossary/firm-shared-folder.md), with
-/// `~/Navigator` for the Projects of a Firm that names none. `remember` keeps
-/// the folders for commands that name no host.
+/// the person's own shared drive for the Projects of a Firm that names none. Both
+/// are read in the Google account of the person signed in to `host`, so a
+/// signed-out person gets no roots. `remember` keeps the Firm folders for
+/// commands that name no host.
 pub async fn for_host(
     explicit: Option<&Path>,
     host: Option<&str>,
     remember: bool,
 ) -> Result<Roots> {
-    if explicit.is_some() || configured().is_some() || !cfg!(target_os = "macos") {
-        return Ok(selected(explicit)?.as_path().into());
+    if is_named(explicit) {
+        return Ok(selected(explicit, host)?.as_path().into());
     }
-    let home = home()?;
-    let mut roots = Roots::from(resolve(&home, None, None)?.as_path());
-    let Ok((base, token)) = crate::remote::resolve(host) else {
-        // The command reports the missing sign-in itself.
-        return Ok(roots);
-    };
+    let (base, token) = crate::remote::resolve(host)?;
     let firms: Vec<FirmFolder> = super::workspace_skills::list_firm_libraries(&base, &token)
         .await
         .context("read each Firm's shared folder")?;
-    let cloud = home.join("Library/CloudStorage");
-    roots.firms = firms
-        .into_iter()
-        .filter_map(|firm| Some((firm.firm_id?, firm.shared_folder?)))
-        .map(|(firm, name)| {
-            let folder = locate(&cloud, &name).map_err(|error| format!("{error:#}"));
-            (firm, folder)
-        })
-        .collect();
+    let cloud = home()?.join(CLOUD_STORAGE);
+    let emails = emails(Some(&base))?;
+    let find =
+        |name: Option<&str>| locate(&cloud, &emails, name).map_err(|error| format!("{error:#}"));
+    let roots = Roots {
+        default: find(None),
+        firms: firms
+            .into_iter()
+            .filter_map(|firm| Some((firm.firm_id?, find(Some(&firm.shared_folder?)))))
+            .collect(),
+    };
     if remember {
         record(&record_path(), &roots.folders()).context("remember each Firm's shared folder")?;
     }
     Ok(roots)
+}
+
+/// The sign-in email `navigator site whoami` reports for `host`, or for every
+/// stored login when no host is named.
+fn emails(host: Option<&str>) -> Result<BTreeSet<String>> {
+    let logins = credentials::load(&credentials::default_credentials_path())?;
+    let host = host.map(credentials::base_url);
+    Ok(logins
+        .hosts
+        .into_iter()
+        .filter(|(base, _)| host.as_ref().is_none_or(|host| host == base))
+        .filter_map(|(_, login)| login.person_email)
+        .collect())
 }
 
 #[derive(serde::Deserialize)]
@@ -177,7 +214,7 @@ fn configured() -> Option<PathBuf> {
 
 /// Beside the stored sessions, so both follow the same overrides.
 fn record_path() -> PathBuf {
-    crate::credentials::default_credentials_path().with_file_name(".navigator-workspace")
+    credentials::default_credentials_path().with_file_name(".navigator-workspace")
 }
 
 /// One folder per line. No folders leaves no record.
@@ -202,29 +239,42 @@ fn remembered(record: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Find the shared drive `name` in Google Drive for desktop. Drive adds a dated
-/// suffix to the folder of an account it has disconnected; those are skipped.
-fn locate(cloud_storage: &Path, name: &str) -> Result<PathBuf> {
+/// Find the shared drive `name`, or the one named after the account's own email,
+/// in Google Drive for desktop, in the account of one of `emails`. The own drive
+/// has one writer, which the Jujutsu and Git metadata in each checkout needs.
+/// Drive adds a dated suffix to the folder of an account it has disconnected,
+/// so only a connected account matches.
+fn locate(cloud_storage: &Path, emails: &BTreeSet<String>, name: Option<&str>) -> Result<PathBuf> {
     ensure!(
-        model::workspace::is_valid_shared_folder(name),
+        name.is_none_or(model::workspace::is_valid_shared_folder),
         "the Firm's shared folder name is not a folder name"
     );
-    let mut accounts: Vec<PathBuf> = std::fs::read_dir(cloud_storage)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let account = entry.file_name();
-            let account = account.to_string_lossy();
-            account.starts_with("GoogleDrive-") && !account.contains(" (")
+    ensure!(
+        !emails.is_empty(),
+        "sign in with `navigator site login --host <host>`, or select a folder with --dir or {WORKSPACE_ROOT_ENV}"
+    );
+    let found: Vec<PathBuf> = emails
+        .iter()
+        .filter(|email| model::workspace::is_valid_shared_folder(email))
+        .map(|email| {
+            cloud_storage
+                .join(format!("GoogleDrive-{email}"))
+                .join("Shared drives")
+                .join(name.unwrap_or(email))
         })
-        .map(|entry| entry.path().join("Shared drives").join(name))
         .filter(|path| path.is_dir())
         .collect();
-    accounts.sort();
-    accounts.into_iter().next().with_context(|| {
-        format!("Google Drive has no shared drive named {name:?} on this Mac; open Google Drive and sign in with an account that can see it")
-    })
+    let accounts = emails.iter().map(String::as_str).collect::<Vec<_>>();
+    let accounts = accounts.join(", ");
+    let drive = name.map_or_else(
+        || "named after the sign-in email".to_owned(),
+        |name| format!("named {name:?}"),
+    );
+    match found.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => bail!("Google Drive has no shared drive {drive} for {accounts} on this computer; open Google Drive and sign in with that account, or select a folder with --dir or {WORKSPACE_ROOT_ENV}"),
+        _ => bail!("more than one signed-in account has a shared drive {drive} ({accounts}); select a folder with --dir or {WORKSPACE_ROOT_ENV}"),
+    }
 }
 
 #[cfg(test)]
@@ -238,18 +288,32 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_drive_is_found_in_a_connected_account() {
+    fn a_shared_drive_is_found_in_the_signed_in_account() {
         let cloud = tempfile::tempdir().unwrap();
+        let [a, b] = ["a@example.com", "b@example.com"].map(String::from);
+        let locate = |emails: &[&String], name: &str| {
+            let emails = emails.iter().map(ToString::to_string).collect();
+            locate(cloud.path(), &emails, Some(name)).map_err(|error| error.to_string())
+        };
         let stale = "GoogleDrive-a@example.com (11-23-26 18:26)";
         shared_drive(cloud.path(), stale, "Example Team");
-        shared_drive(cloud.path(), "OneDrive-Example", "Example Team");
-        let error = locate(cloud.path(), "Example Team").unwrap_err();
-        assert!(error.to_string().contains("\"Example Team\""), "{error}");
-
         let expected = shared_drive(cloud.path(), "GoogleDrive-b@example.com", "Example Team");
-        assert_eq!(locate(cloud.path(), "Example Team").unwrap(), expected);
-        assert!(locate(cloud.path(), "../Example Team").is_err());
-        assert!(locate(&cloud.path().join("absent"), "Example Team").is_err());
+        let error = locate(&[&a], "Example Team").unwrap_err();
+        assert!(
+            error.contains("\"Example Team\" for a@example.com"),
+            "{error}"
+        );
+        assert_eq!(locate(&[&b], "Example Team").unwrap(), expected);
+        assert_eq!(locate(&[&a, &b], "Example Team").unwrap(), expected);
+        assert!(locate(&[&b], "../Example Team").is_err());
+        assert!(locate(&[&"../b@example.com".into()], "Example Team").is_err());
+        assert!(locate(&[], "Example Team")
+            .unwrap_err()
+            .contains("site login"));
+
+        shared_drive(cloud.path(), "GoogleDrive-a@example.com", "Example Team");
+        let error = locate(&[&a, &b], "Example Team").unwrap_err();
+        assert!(error.contains("more than one"), "{error}");
     }
 
     #[test]
@@ -269,7 +333,6 @@ mod tests {
         assert!(record(home.path(), &BTreeSet::new()).is_err());
     }
 
-    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn each_firm_uses_its_own_folder_until_a_root_is_configured() {
         use crate::projects::test_login::{answer, signed_in};
@@ -289,9 +352,25 @@ mod tests {
         ]);
         let route = "/app/api/firm-libraries";
         answer(&server, "GET", route, 200, firms).await;
-        let fallback = home.path().join("Navigator");
-        let cloud = home.path().join("Library/CloudStorage");
-        let drive = shared_drive(&cloud, "GoogleDrive-a@example.com", "Example Team");
+        let cloud = home.path().join(CLOUD_STORAGE);
+        let account = "GoogleDrive-lawyer@example.test";
+        shared_drive(&cloud, "GoogleDrive-a@example.com", "lawyer@example.test");
+        let drive = shared_drive(&cloud, account, "Example Team");
+
+        let roots = for_host(None, host, false).await.unwrap();
+        assert_eq!(roots.all(), std::slice::from_ref(&drive));
+        let missing = roots.for_firm(None).unwrap_err().to_string();
+        assert!(
+            missing.contains("sign-in email for lawyer@example.test"),
+            "{missing}"
+        );
+        assert!(selected(None, None).is_err());
+        assert!(searched(None).unwrap().is_empty());
+        assert_eq!(print(host), ExitCode::FAILURE);
+        assert!(for_host(None, Some("signed-out.example.test"), true)
+            .await
+            .is_err());
+        let fallback = shared_drive(&cloud, account, "lawyer@example.test");
 
         let roots = for_host(None, host, false).await.unwrap();
         assert_eq!(roots.for_firm(Some(first)).unwrap(), drive);
@@ -299,23 +378,23 @@ mod tests {
         assert_eq!(roots.for_firm(None).unwrap(), fallback);
         let missing = roots.for_firm(Some(second)).unwrap_err().to_string();
         assert!(missing.contains("\"Other Team\""), "{missing}");
-        assert_eq!(roots.all(), std::slice::from_ref(&drive));
+        assert_eq!(roots.all().len(), 2);
         assert_eq!(
-            selected(None).unwrap(),
+            selected(None, None).unwrap(),
             fallback,
             "a preview records nothing"
         );
+        assert_eq!(print(host), ExitCode::SUCCESS);
 
         for_host(None, host, true).await.unwrap();
-        assert_eq!(selected(None).unwrap(), drive);
+        assert_eq!(selected(None, None).unwrap(), drive);
 
-        let other = shared_drive(&cloud, "GoogleDrive-a@example.com", "Other Team");
+        let other = shared_drive(&cloud, account, "Other Team");
         std::fs::create_dir_all(other.join("sample-matter")).unwrap();
-        std::fs::create_dir_all(&fallback).unwrap();
         let roots = for_host(None, host, true).await.unwrap();
         assert_eq!(roots.for_firm(Some(second)).unwrap(), other);
         assert_eq!(roots.all().len(), 3);
-        assert_eq!(selected(None).unwrap(), fallback);
+        assert_eq!(selected(None, None).unwrap(), fallback);
         assert_eq!(searched(None).unwrap().len(), 3);
         assert_eq!(
             checkout("sample-matter").unwrap(),
@@ -345,69 +424,37 @@ mod tests {
     }
 
     #[test]
-    fn new_home_uses_navigator_without_creating_it() {
+    fn a_named_root_is_resolved_without_creating_it() {
         let home = tempfile::tempdir().unwrap();
-        let root = resolve(home.path(), None, None).unwrap();
-        assert_eq!(root, home.path().join("Navigator"));
-        assert!(!root.exists());
+        let home = home.path();
+        let absolute = home.join("custom");
+        for (explicit, configured, expected) in [
+            (None, None, None),
+            (None, Some(Path::new("")), None),
+            (None, Some(Path::new("Work")), Some(home.join("Work"))),
+            (None, Some(&*absolute), Some(absolute.clone())),
+            (
+                Some(Path::new(".")),
+                Some(&*absolute),
+                Some(std::env::current_dir().unwrap().join(".")),
+            ),
+        ] {
+            assert_eq!(named(home, explicit, configured).unwrap(), expected);
+        }
+        assert_eq!(std::fs::read_dir(home).unwrap().count(), 0);
     }
 
     #[test]
-    fn configured_relative_root_is_resolved_from_home() {
-        let home = tempfile::tempdir().unwrap();
-        assert_eq!(
-            resolve(home.path(), None, Some(Path::new("Work"))).unwrap(),
-            home.path().join("Work")
-        );
-    }
-
-    #[test]
-    fn configured_absolute_root_is_used_directly() {
-        let home = tempfile::tempdir().unwrap();
-        let configured = home.path().join("custom");
-        assert_eq!(
-            resolve(home.path(), None, Some(&configured)).unwrap(),
-            configured
-        );
-    }
-
-    #[test]
-    fn explicit_relative_root_overrides_configuration() {
-        let home = tempfile::tempdir().unwrap();
-        assert_eq!(
-            resolve(home.path(), Some(Path::new(".")), Some(Path::new("custom"))).unwrap(),
-            std::env::current_dir().unwrap().join(".")
-        );
-    }
-
-    #[test]
-    fn configured_root_rejects_a_link_to_another_directory() {
+    fn a_configured_root_must_be_a_real_directory() {
         let home = tempfile::tempdir().unwrap();
         let link = home.path().join("linked");
         std::os::unix::fs::symlink(home.path(), &link).unwrap();
-        let error = resolve(home.path(), None, Some(&link)).unwrap_err();
+        let error = named(home.path(), None, Some(&link)).unwrap_err();
         assert!(error.to_string().contains("is not a directory"));
-    }
 
-    #[test]
-    fn default_does_not_depend_on_existing_directories() {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir(home.path().join("Work")).unwrap();
-        std::fs::create_dir(home.path().join("Projects")).unwrap();
-        assert_eq!(
-            resolve(home.path(), None, None).unwrap(),
-            home.path().join("Navigator")
-        );
-    }
-
-    #[test]
-    fn a_root_below_a_file_is_refused_by_name() {
-        let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("file"), b"a file").unwrap();
         let below = home.path().join("file/projects");
-        let error = resolve(home.path(), None, Some(&below))
-            .unwrap_err()
-            .to_string();
-        assert_eq!(error, format!("inspect {}", below.display()));
+        let error = named(home.path(), None, Some(&below)).unwrap_err();
+        assert_eq!(error.to_string(), format!("inspect {}", below.display()));
     }
 }

@@ -1171,8 +1171,8 @@ Only then cut the Project over and prove its gate, merge, `cd` run and notice.
 From the workspace root, use the hostname you signed into:
 
 ```bash
-cd ~/Navigator
 NAVIGATOR_HOST=www.your-domain.example
+cd "$(navigator project root --host "$NAVIGATOR_HOST")"
 navigator sync --host "$NAVIGATOR_HOST" --dry-run --verbose
 navigator sync --host "$NAVIGATOR_HOST" --verbose
 ```

@@ -10,21 +10,11 @@ use std::sync::Arc;
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, Dir, FileType, Mode, OFlags};
 
-pub const ROOT_ENV: &str = "NAVIGATOR_WORKSPACE_ROOT";
 const PREVIEW_LIMIT: u64 = 256 * 1024;
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
-
-#[must_use]
-pub fn root_path(home: &Path, configured: Option<&Path>) -> PathBuf {
-    home.join(
-        configured
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("Navigator")),
-    )
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileView {
@@ -229,21 +219,6 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::symlink;
-
-    #[test]
-    fn the_override_selects_one_root() {
-        let home = Path::new("/example");
-        assert_eq!(root_path(home, None), home.join("Navigator"));
-        assert_eq!(root_path(home, Some(Path::new(""))), home.join("Navigator"));
-        assert_eq!(
-            root_path(home, Some(Path::new("Drive Backup"))),
-            home.join("Drive Backup")
-        );
-        assert_eq!(
-            root_path(home, Some(Path::new("/backup"))),
-            Path::new("/backup")
-        );
-    }
 
     #[test]
     fn files_and_mail_only_list_and_preview_their_own_checkout_content() {

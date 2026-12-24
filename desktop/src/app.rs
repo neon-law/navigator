@@ -97,6 +97,25 @@ fn save_site(host: &str) -> Result<()> {
     Ok(std::fs::write(file, host)?)
 }
 
+/// The folder of Project checkouts, as Navigator's command selects it.
+async fn workspace_root(host: Option<String>) -> Result<PathBuf, String> {
+    let mut command = navigator();
+    command.args(["project", "root"]);
+    if let Some(host) = host {
+        command.args(["--host", &host]);
+    }
+    let output = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("Navigator's command could not start: {error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end_matches('\n')
+        .into())
+}
+
 /// Run `navigator site login`, which opens the browser and waits for it.
 async fn sign_in(host: String) -> Result<()> {
     let mut command = navigator();

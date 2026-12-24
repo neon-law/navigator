@@ -138,7 +138,7 @@ fn retained_checkout(root: &Path, host: &str, code: &str) -> bool {
 
 pub(crate) async fn run_source_sync(dir: Option<&Path>, dry_run: bool) -> ExitCode {
     let result = async {
-        let dir = super::workspace_root::selected(dir)?;
+        let dir = super::workspace_root::selected(dir, None)?;
         if dry_run {
             println!(
                 "Navigator source checkout: {}",
@@ -216,10 +216,18 @@ async fn verified_navigator_source(root: &Path, source: &str) -> Result<String> 
 
 /// Synchronize participating active Projects once, keeping document hydration separate.
 pub async fn run_sync(host: &str, dir: Option<&Path>, dry_run: bool, verbose: bool) -> ExitCode {
-    let roots = match super::workspace_root::for_host(dir, Some(host), !dry_run).await {
+    let roots = async {
+        // The signed-in person's email selects the roots.
+        if !super::workspace_root::is_named(dir) {
+            let hosts = [crate::credentials::base_url(host)].into();
+            super::workspace_sessions::check_hosts(hosts, dry_run).await?;
+        }
+        super::workspace_root::for_host(dir, Some(host), !dry_run).await
+    };
+    let roots = match roots.await {
         Ok(roots) => roots,
         Err(error) => {
-            eprintln!("navigator: {error:#}");
+            eprintln!("navigator sync: {error:#}");
             return ExitCode::from(2);
         }
     };

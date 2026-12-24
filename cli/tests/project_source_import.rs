@@ -103,7 +103,14 @@ async fn mount_handles(
         .await;
 }
 
-/// No Firm names a shared folder, so a Mac keeps the default workspace too.
+/// The signed-in lawyer's own shared drive under `home`.
+fn own_drive(home: &TempDir) -> std::path::PathBuf {
+    home.path().join(
+        "Library/CloudStorage/GoogleDrive-lawyer@example.com/Shared drives/lawyer@example.com",
+    )
+}
+
+/// No Firm names a shared folder, so every Project uses the lawyer's own drive.
 async fn mount_no_shared_folders(server: &MockServer) {
     Mock::given(method("GET"))
         .and(path("/app/api/firm-libraries"))
@@ -152,7 +159,7 @@ fn import(credentials: &Path, host: &str, dir: &Path, extra: &[&str]) -> Run {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sync_uses_the_navigator_folder_under_home_from_any_directory() {
+async fn sync_uses_the_signed_in_lawyers_own_drive_from_any_directory() {
     let server = MockServer::start().await;
     let host = server.uri();
     let home = TempDir::new().unwrap();
@@ -174,25 +181,36 @@ async fn sync_uses_the_navigator_folder_under_home_from_any_directory() {
             .args(["sync", "--host", &host]);
         cmd
     };
+    let drive = own_drive(&home);
+    fs::create_dir_all(&drive).unwrap();
     sync().arg("--dry-run").assert().success();
-    assert!(!home.path().join("Navigator").exists());
+    assert_eq!(fs::read_dir(&drive).unwrap().count(), 0);
     sync().assert().success();
-    assert!(home.path().join("Navigator").is_dir());
+    assert!(fs::read_dir(&drive).unwrap().count() > 0);
+    assert!(!home.path().join("Navigator").exists());
     assert_eq!(fs::read_dir(cwd.path()).unwrap().count(), 0);
 }
 
 #[test]
-fn source_sync_dry_run_selects_the_same_workspace_without_authentication() {
+fn source_sync_dry_run_selects_the_same_workspace_and_a_signed_out_one_asks_for_sign_in() {
     let home = TempDir::new().unwrap();
-    let expected = home.path().join("Navigator");
-    let result = run(command(&home.path().join("signed-out.json"))
-        .env("HOME", home.path())
-        .args(["sync", "--source", "--dry-run"]));
+    let expected = own_drive(&home);
+    fs::create_dir_all(&expected).unwrap();
+    let source = |login: &Path| {
+        run(command(login)
+            .env("HOME", home.path())
+            .args(["sync", "--source", "--dry-run"]))
+    };
+    let signed_out = source(&home.path().join("signed-out.json"));
+    assert!(!signed_out.success);
+    assert!(signed_out.stderr.contains("site login"));
+    let login = credentials(&home, "https://example.test", Some("lawyer@example.com"));
+    let result = source(&login);
     assert!(result.success, "{}", result.stderr);
     assert!(result
         .stdout
         .contains(expected.join("Navigator").to_str().unwrap()));
-    assert!(!expected.exists());
+    assert!(!expected.join("Navigator").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -554,9 +572,8 @@ exit 7
     .unwrap();
     fs::set_permissions(&jj, fs::Permissions::from_mode(0o700)).unwrap();
     let attempted = login.path().join("checkout-attempt.txt");
-    // The selected checkout root already exists, as it would on a new home
-    // after the first sync has created ~/Navigator.
-    fs::create_dir(login.path().join("Navigator")).unwrap();
+    let drive = own_drive(&login);
+    fs::create_dir_all(&drive).unwrap();
     let provisioned = run(command(&credentials)
         .args(["project", "scaffold", "--host", &host, "--dir"])
         .arg(&dir)
@@ -589,13 +606,13 @@ exit 7
         attempted.contains("git\nclone\n--colocate\n--branch\nmain\n--\n"),
         "{attempted}"
     );
-    let root = login.path().join("Navigator").canonicalize().unwrap();
+    let root = drive.canonicalize().unwrap();
     assert!(
         attempted.starts_with(root.to_str().unwrap()),
         "expected {}, got {attempted}",
         root.display()
     );
-    assert!(!login.path().join("Navigator").join(CODE).exists());
+    assert!(!drive.join(CODE).exists());
     for expected in [
         "repository: Created (https://forge.example.test/firm/sample-import)",
         "repository detail: created on the firm forge",

@@ -190,7 +190,7 @@ async fn run_with(
     upstream: Upstream,
 ) -> Result<bool> {
     crate::release::parse(tag)?;
-    let root = workspace_root::selected(dir)?;
+    let root = workspace_root::selected(dir, None)?;
     ensure!(root.is_dir(), "workspace is not a directory");
     let staging_project = staging_project
         .canonicalize()
