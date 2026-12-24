@@ -185,39 +185,44 @@ mod tests {
             SignalsHomeProps { copy: copy.clone() },
         ));
 
-        page.click(0);
+        // Each new step appends its listeners. Reset is mounted after Continue
+        // on the first transition and stays in place until the demo is reset.
+        let click_new = |page: &mut crate::test_events::Mounted, from_end| {
+            page.click(page.count("click") - from_end);
+        };
+        click_new(&mut page, 1);
         assert!(page.html().contains(&copy.account));
-        page.click(0);
+        click_new(&mut page, 2);
         assert!(page.html().contains("disabled"));
-        page.click(0);
+        click_new(&mut page, 1);
         assert!(page.html().contains(&copy.authorization));
         page.form("change", 0, "true");
         assert!(!page.html().contains("disabled"));
-        page.click(0);
+        click_new(&mut page, 1);
         assert!(page.html().contains(&copy.provider));
-        page.click(1);
+        click_new(&mut page, 1);
         assert!(page.html().contains(&copy.failure));
-        page.click(0);
-        page.click(0);
+        click_new(&mut page, 1);
+        click_new(&mut page, 2);
         assert!(page.html().contains(&copy.verified));
-        page.click(0);
+        click_new(&mut page, 1);
         assert!(page.html().contains(&copy.alert));
 
-        page.click(0);
+        click_new(&mut page, 3);
         assert!(page.html().contains(&copy.guidance));
-        page.click(0);
+        click_new(&mut page, 1);
         assert!(page.html().contains(&copy.confirm));
-        page.click(1);
+        click_new(&mut page, 1);
         assert!(page.html().contains(&copy.guidance));
-        page.click(0);
-        page.click(0);
+        click_new(&mut page, 1);
+        click_new(&mut page, 2);
         assert!(page.html().contains(&copy.stopped));
         assert!(!page.html().contains(&copy.alert));
 
         page.click(0);
         assert!(page.html().contains(&copy.sample));
-        page.click(0);
-        page.click(0);
+        click_new(&mut page, 1);
+        click_new(&mut page, 2);
         assert!(page.html().contains("disabled"));
     }
 
