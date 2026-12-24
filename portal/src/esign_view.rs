@@ -437,14 +437,13 @@ async fn sender_return_origin(
         if brand::admitted_brand_key(host) == Some(key) {
             return Ok(format!("https://{authority}"));
         }
-        if brand::admitted_brand_key(host).is_some()
-            || brand::admitted_brand_key_for_apex(host).is_some()
-        {
-            return Ok(key.public_home_href_for(Some(host)));
-        }
         if matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
             let local = format!("http://{authority}");
             return Ok(brand::project_origin(&project.brand, &local).unwrap_or(local));
+        }
+        if let Some(origin) = brand::project_origin(&project.brand, &format!("https://{authority}"))
+        {
+            return Ok(origin);
         }
     }
     let base =

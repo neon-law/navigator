@@ -1,8 +1,8 @@
 //! Database connection configuration.
 //!
-//! The `store` crate owns this so non-`web` consumers (`cli`, `mcp`)
+//! The `store` crate owns this so non-`portal` consumers (`cli`, `mcp`)
 //! can read the deployment profile without pulling in the rest of the
-//! HTTP server. `AppConfig` lives in `web`.
+//! HTTP server. `AppConfig` lives in `portal`.
 //!
 //! [`crate::postgres`] owns the PostgreSQL connection settings.
 
@@ -14,11 +14,8 @@ pub const NAVIGATOR_ENVIRONMENT: &str = "NAVIGATOR_ENVIRONMENT";
 /// Infrastructure profile for a running Navigator binary.
 ///
 /// This is deliberately narrower than an application runtime mode: it
-/// selects only development versus production deployment wiring. The
-/// one `Dev` profile backs both local KIND and the cloud staging lane;
-/// "staging" survives only as a Kubernetes deployment-lane name, never
-/// as an application environment value. `test` is not a variant — it is
-/// the `Dev` profile with `NAVIGATOR_CI_HARNESS=1` layered on top.
+/// selects development versus production deployment wiring. Local Kind
+/// uses `Dev`. Hosted staging and production both use `Production`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DeploymentEnvironment {
     Dev,
@@ -26,15 +23,11 @@ pub enum DeploymentEnvironment {
     Production,
 }
 
-/// Whether this deployment announces that its matters are simulated.
-///
-/// This selector displays the simulated-matter banner. Together with the
-/// explicit staging flag, it also activates the Neon Law Firm and moves the
-/// `neon` Brand onto it with every Project that wears it. The application
-/// profile still governs creation of sample Project records.
+/// Whether this deployment carries simulated matters.
+/// The runtime profile governs creation of sample Projects.
 pub const NAVIGATOR_SIMULATED_MATTERS: &str = "NAVIGATOR_SIMULATED_MATTERS";
 
-/// Explicit staging identity, independent of the simulated-matter disclosure.
+/// Staging identity for unregistered hosts or confirmation of a registered host's tier.
 pub const NAVIGATOR_STAGING: &str = "NAVIGATOR_STAGING";
 
 /// Why a `NAVIGATOR_SIMULATED_MATTERS` value could not be read.
@@ -44,6 +37,8 @@ pub enum SampleMattersError {
         "NAVIGATOR_SIMULATED_MATTERS must be unset, empty, or exactly `true` or `false`; got `{0}`"
     )]
     Invalid(String),
+    #[error("NAVIGATOR_SIMULATED_MATTERS must match the registered Brand host's release tier")]
+    HostTier,
 }
 
 /// Whether this deployment carries sample matters, from the environment.
@@ -59,32 +54,24 @@ pub fn sample_matters(environment: DeploymentEnvironment) -> Result<bool, Sample
 /// [`sample_matters`] with the environment read through `get`, so the
 /// decision is testable without mutating process state.
 ///
-/// Unset or empty follows the deployment profile: a `dev` boot announces
-/// simulated matters because that is the only thing a `dev` boot has, and a
-/// `production` boot does not because production is where the real files are.
-///
-/// An explicit value overrides that in **both** directions, and the direction
-/// that matters is `true` under a `production` profile. That combination is not
-/// a mistake to guard against here — it is exactly what the persistent staging
-/// deployment is. Staging runs the production runtime profile deliberately, so
-/// that the application it proves is the application production runs; its data
-/// plane is the only thing about it that is synthetic. Nothing in this process
-/// can tell that apart from a real production deployment, so the value is
-/// trusted and the guard is the deployment's own `config.toml`.
-///
-/// The parser is exact for the same reason [`DeploymentEnvironment::from_lookup`]
-/// is: a typo that silently resolved to `false` would drop the disclosure from a
-/// deployment whose matters are invented, and a reader would have nothing
-/// telling them so.
+/// For a registered public host, staging is simulated and production is real.
+/// Unregistered deployments can override the profile default explicitly.
 pub fn sample_matters_from<F: Fn(&str) -> Option<String>>(
     environment: DeploymentEnvironment,
     get: F,
 ) -> Result<bool, SampleMattersError> {
-    match get(NAVIGATOR_SIMULATED_MATTERS).as_deref() {
-        None | Some("") => Ok(environment != DeploymentEnvironment::Production),
-        Some("true") => Ok(true),
-        Some("false") => Ok(false),
-        Some(other) => Err(SampleMattersError::Invalid(other.to_owned())),
+    let configured = match get(NAVIGATOR_SIMULATED_MATTERS).as_deref() {
+        None | Some("") => None,
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(other) => return Err(SampleMattersError::Invalid(other.to_owned())),
+    };
+    match hosted_brand_staging(&get).map_err(|_| SampleMattersError::HostTier)? {
+        Some(staging) if configured.is_some_and(|value| value != staging) => {
+            Err(SampleMattersError::HostTier)
+        }
+        Some(staging) => Ok(staging),
+        None => Ok(configured.unwrap_or(environment == DeploymentEnvironment::Dev)),
     }
 }
 
@@ -104,10 +91,8 @@ pub enum SocialEgressDenied {
 /// Whether this process may send a Social Publication or social reply.
 ///
 /// Only an explicit `production` profile over real matters may write to a
-/// provider. The persistent staging deployment runs the production profile with
-/// `NAVIGATOR_SIMULATED_MATTERS=true`, so the profile alone never authorizes a
-/// send. `NAVIGATOR_STAGING=true` independently denies sending, even over real
-/// matters. Invalid configuration denies; an absent staging flag preserves compatibility.
+/// provider. The registered staging host and an explicit staging flag on a
+/// custom deployment independently deny sending. Invalid configuration denies.
 ///
 /// # Errors
 ///
@@ -128,17 +113,41 @@ pub fn social_egress_from<F: Fn(&str) -> Option<String>>(get: F) -> Result<(), S
     }
 }
 
-/// Read the explicit staging flag. Absence preserves existing deployment behavior.
+/// Resolve staging from the configured public or canonical Brand host.
+/// Custom deployments use the explicit flag.
 ///
 /// # Errors
-/// Returns [`SocialEgressDenied::InvalidConfiguration`] for values other than
-/// exactly `true` or `false`, including an explicitly empty value.
+/// [`SocialEgressDenied::InvalidConfiguration`] for a malformed flag or a
+/// flag that conflicts with a registered host.
 pub fn staging_from<F: Fn(&str) -> Option<String>>(get: F) -> Result<bool, SocialEgressDenied> {
-    match get(NAVIGATOR_STAGING).as_deref() {
-        None | Some("false") => Ok(false),
-        Some("true") => Ok(true),
-        Some(_) => Err(SocialEgressDenied::InvalidConfiguration),
+    let configured = match get(NAVIGATOR_STAGING).as_deref() {
+        None => None,
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(_) => return Err(SocialEgressDenied::InvalidConfiguration),
+    };
+    match hosted_brand_staging(&get)? {
+        Some(staging) if configured.is_some_and(|value| value != staging) => {
+            Err(SocialEgressDenied::InvalidConfiguration)
+        }
+        Some(staging) => Ok(staging),
+        None => Ok(configured.unwrap_or(false)),
     }
+}
+
+fn hosted_brand_staging(
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<bool>, SocialEgressDenied> {
+    let host_tier = |key| get(key).as_deref().and_then(model::brand_hosts::staging);
+    let public = host_tier("NAVIGATOR_PUBLIC_HOST");
+    let canonical = host_tier("CANONICAL_HOST");
+    if public
+        .zip(canonical)
+        .is_some_and(|(public, canonical)| public != canonical)
+    {
+        return Err(SocialEgressDenied::InvalidConfiguration);
+    }
+    Ok(public.or(canonical))
 }
 
 /// Whether this deployment's matters are simulated, read the strict way: only an explicit `false` (or no value) means
@@ -290,6 +299,53 @@ mod tests {
     }
 
     #[test]
+    fn registered_brand_hosts_enforce_data_tier_and_provider_egress() {
+        use super::{social_egress_from, staging_from, SocialEgressDenied};
+        use model::brand_hosts::{GUIEB_SHOOK, NEON, VESTA};
+
+        for (public, canonical, staging) in [
+            (Some(NEON.0), Some(NEON.1), true),
+            (None, Some(NEON.1), true),
+            (Some(GUIEB_SHOOK.1), Some(VESTA.1), false),
+            (Some(VESTA.1), None, false),
+        ] {
+            let get = |key: &str| match key {
+                "NAVIGATOR_PUBLIC_HOST" => public.map(str::to_owned),
+                "CANONICAL_HOST" => canonical.map(str::to_owned),
+                NAVIGATOR_ENVIRONMENT => Some("production".into()),
+                _ => None,
+            };
+            assert_eq!(staging_from(get), Ok(staging));
+            assert_eq!(
+                sample_matters_from(DeploymentEnvironment::Production, get),
+                Ok(staging)
+            );
+            assert_eq!(
+                social_egress_from(get),
+                if staging {
+                    Err(SocialEgressDenied::Staging)
+                } else {
+                    Ok(())
+                }
+            );
+        }
+
+        let conflicting_hosts = |key: &str| match key {
+            "NAVIGATOR_PUBLIC_HOST" => Some(NEON.1.into()),
+            "CANONICAL_HOST" => Some(GUIEB_SHOOK.1.into()),
+            _ => None,
+        };
+        assert_eq!(
+            staging_from(conflicting_hosts),
+            Err(SocialEgressDenied::InvalidConfiguration)
+        );
+        assert_eq!(
+            sample_matters_from(DeploymentEnvironment::Production, conflicting_hosts),
+            Err(SampleMattersError::HostTier),
+        );
+    }
+
+    #[test]
     fn resumed_social_gate_rechecks_explicit_staging() {
         use super::{social_egress_from, SocialEgressDenied, SocialEgressGate, NAVIGATOR_STAGING};
         use std::sync::{
@@ -311,14 +367,7 @@ mod tests {
         assert_eq!(gate.check(), Err(SocialEgressDenied::Staging));
     }
 
-    /// Unset follows the profile, an explicit value overrides it in both
-    /// directions, and anything else is refused.
-    ///
-    /// The two rows that carry the design are `(Production, None) -> false`
-    /// and `(Production, "true") -> true`: the first is why an unconfigured
-    /// production deployment cannot grow invented clients, and the second is
-    /// the persistent staging deployment, which runs the production profile
-    /// over a synthetic data plane and has to say so.
+    /// Unregistered hosts follow the profile default and allow an explicit override.
     #[test]
     fn sample_matters_defaults_to_the_profile_and_is_overridable() {
         use DeploymentEnvironment::{Dev, Production};
@@ -330,7 +379,7 @@ mod tests {
             ((Dev, Some("")), Ok(true)),
             ((Production, None), Ok(false)),
             ((Production, Some("")), Ok(false)),
-            // Explicit, both directions. `(Production, "true")` is staging.
+            // Explicit overrides on unregistered hosts.
             ((Production, Some("true")), Ok(true)),
             ((Dev, Some("false")), Ok(false)),
             ((Dev, Some("true")), Ok(true)),
@@ -339,8 +388,9 @@ mod tests {
         for ((environment, value), expected) in cases {
             assert_eq!(
                 sample_matters_from(environment, |key| {
-                    assert_eq!(key, NAVIGATOR_SIMULATED_MATTERS);
-                    value.map(str::to_owned)
+                    (key == NAVIGATOR_SIMULATED_MATTERS)
+                        .then(|| value.map(str::to_owned))
+                        .flatten()
                 }),
                 expected,
                 "{environment:?} with {value:?}"
@@ -375,8 +425,7 @@ mod tests {
             (None, Ok(DeploymentEnvironment::Production)),
             (Some(""), Ok(DeploymentEnvironment::Production)),
             (Some("production"), Ok(DeploymentEnvironment::Production)),
-            // Exact `dev` is the single development profile shared by
-            // local KIND and the cloud staging lane.
+            // Local Kind uses the exact `dev` profile.
             (Some("dev"), Ok(DeploymentEnvironment::Dev)),
             // `staging` is a deployment-lane name, never an application
             // environment value, so it is now rejected.

@@ -80,6 +80,15 @@ pub fn enforce_deployment_invariants<F: Fn(&str) -> Option<String>>(
     get: F,
 ) -> Result<(), DeploymentInvariantError> {
     let mut violations: Vec<String> = Vec::new();
+    if store::config::staging_from(&get).is_err() {
+        violations.push(
+            "NAVIGATOR_STAGING must be true or false and agree with the registered public host"
+                .into(),
+        );
+    }
+    if let Err(error) = store::config::sample_matters_from(environment, &get) {
+        violations.push(error.to_string());
+    }
     let requirements = match applicable_web_requirements(environment, &get) {
         Ok(requirements) => requirements,
         Err(error) => {
@@ -832,7 +841,7 @@ mod tests {
         let mut pairs = full_with_jwks();
         pairs.retain(|(key, _)| !matches!(*key, "DOCUSIGN_BASE_URL" | "DOCUSIGN_OAUTH_BASE"));
         pairs.extend([
-            (store::config::NAVIGATOR_SIMULATED_MATTERS, "true"),
+            ("CANONICAL_HOST", views::brand::STAGING_HOST),
             ("DOCUSIGN_BASE_URL", base),
             ("DOCUSIGN_OAUTH_BASE", oauth),
         ]);
@@ -846,6 +855,22 @@ mod tests {
             "https://account-d.docusign.com",
         );
         assert!(production_invariants(lookup(&demo)).is_ok());
+
+        let mut contradictory = demo;
+        contradictory.extend([
+            (store::config::NAVIGATOR_STAGING, "false"),
+            (store::config::NAVIGATOR_SIMULATED_MATTERS, "false"),
+        ]);
+        let error = production_invariants(lookup(&contradictory)).unwrap_err();
+        for flag in [
+            store::config::NAVIGATOR_STAGING,
+            store::config::NAVIGATOR_SIMULATED_MATTERS,
+        ] {
+            assert!(error
+                .violations
+                .iter()
+                .any(|violation| violation.starts_with(flag)));
+        }
 
         let live = staging_with_docusign(
             "https://na4.docusign.net/restapi",

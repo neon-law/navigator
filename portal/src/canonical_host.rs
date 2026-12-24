@@ -3,7 +3,7 @@
 //! Every request's `Host:` header resolves to a [`views::brand::BrandKey`]
 //! through the compiled registry's *launch gate*
 //! ([`views::brand::admitted_brand_key`]). A host the gate admits passes
-//! through carrying its own resolved brand, whatever `CANONICAL_HOST` says.
+//! through with its resolved Brand when it is on the configured release tier.
 //!
 //! Registered is not admitted. A brand is compiled here — copy, mailbox,
 //! hosts and all — long before its launch is approved, and
@@ -141,7 +141,16 @@ impl CanonicalHost {
         if self.resolve_local_port(host).is_some() {
             return crate::host_handoff::is_loopback(host);
         }
-        !host.contains(':') && admitted_brand_key(host).is_some()
+        !host.contains(':')
+            && !self.is_other_hosted_tier(host)
+            && admitted_brand_key(host).is_some()
+    }
+
+    fn is_other_hosted_tier(&self, host: &str) -> bool {
+        self.canonical()
+            .and_then(model::brand_hosts::staging)
+            .zip(model::brand_hosts::staging(host))
+            .is_some_and(|(deployment, requested)| deployment != requested)
     }
 
     #[must_use]
@@ -240,6 +249,22 @@ fn sign_in_detour(cfg: &CanonicalHost, host: &str, uri: &axum::http::Uri) -> Opt
     None
 }
 
+fn domain_sale_response(cfg: &CanonicalHost, req: &Request) -> Response {
+    if cfg.is_other_hosted_tier(views::brand::DOMAIN_SALE_HOST)
+        || req.uri().path() != "/"
+        || !matches!(*req.method(), Method::GET | Method::HEAD)
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let page = include_str!("../../neon/locales/en/domain-sale.html");
+    axum::response::Html(if req.method() == Method::HEAD {
+        ""
+    } else {
+        page
+    })
+    .into_response()
+}
+
 /// Axum middleware. Resolves the request's brand from its `Host:` header and
 /// stashes it as a [`BrandKey`] request extension for `scope_branding` to
 /// read; redirects an unregistered, non-canonical host when enforcement is
@@ -256,19 +281,10 @@ pub async fn resolve_brand_and_enforce_host(
     // The sale host has no application routes, sessions or site chrome.
     if raw_host.is_some_and(|host| {
         let host = strip_port(host).trim_end_matches('.');
-        let www = views::brand::DOMAIN_SALE_HOST;
-        host.eq_ignore_ascii_case(www) || host.eq_ignore_ascii_case(www.trim_start_matches("www."))
+        let (apex, www) = model::brand_hosts::DELETE_YOUR_DEBT;
+        host.eq_ignore_ascii_case(www) || host.eq_ignore_ascii_case(apex)
     }) {
-        if req.uri().path() != "/" || !matches!(*req.method(), Method::GET | Method::HEAD) {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        let page = include_str!("../../neon/locales/en/domain-sale.html");
-        return axum::response::Html(if req.method() == Method::HEAD {
-            ""
-        } else {
-            page
-        })
-        .into_response();
+        return domain_sale_response(&cfg, &req);
     }
     if let Some(callback_host) = cfg.slack_callback_host.as_deref() {
         let on_callback_host =
@@ -307,7 +323,9 @@ pub async fn resolve_brand_and_enforce_host(
     // it is the one door that is not public host admission. An operator who
     // sets that variable in a deployment has published the brand on purpose.
     if raw_host.is_some_and(|host| {
-        cfg.resolve_local_port(host).is_none() && held_out_host(strip_port(host))
+        let host_name = strip_port(host);
+        cfg.resolve_local_port(host).is_none()
+            && (held_out_host(host_name) || cfg.is_other_hosted_tier(host_name))
     }) {
         return (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response();
     }
@@ -652,8 +670,7 @@ mod tests {
     }
 
     /// Production: the workspace and CLI sign-in answer on the canonical
-    /// host alone, and every admitted Brand `www` host keeps its `/portal`
-    /// pages.
+    /// host alone, and each production Brand keeps its portal pages.
     #[tokio::test]
     async fn production_serves_the_workspace_on_the_firm_host_and_portals_on_every_brand() {
         use axum::body::Body;
@@ -691,11 +708,12 @@ mod tests {
             if host == firm {
                 continue;
             }
-            assert_eq!(
-                call(host, "/portal/projects").await,
-                StatusCode::NO_CONTENT,
-                "{host}"
-            );
+            let portal = if views::brand::is_staging_host(host) {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::NO_CONTENT
+            };
+            assert_eq!(call(host, "/portal/projects").await, portal, "{host}");
             for path in ["/app/lawyer", "/auth/cli/start", "/auth/cli/whoami"] {
                 assert_eq!(
                     call(host, path).await,
@@ -935,6 +953,24 @@ mod tests {
         app.oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn staging_refuses_production_brand_hosts_and_apexes() {
+        use axum::http::StatusCode;
+
+        for host in [
+            "guiebshook.com",
+            "www.guiebshook.com",
+            "www.vestaestateplanning.com",
+            "www.cinchcompliance.com",
+            "deleteyourdebt.com",
+            "www.deleteyourdebt.com",
+        ] {
+            let config = CanonicalHost::new(Some(views::brand::STAGING_HOST.into()));
+            let response = route(config, Some(host), "/").await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{host}");
+        }
     }
 
     #[tokio::test]

@@ -1187,13 +1187,13 @@ impl BrandKey {
     #[must_use]
     pub const fn apex(self) -> Option<&'static str> {
         Some(match self {
-            Self::Neon => "neonlaw.com",
-            Self::DeleteYourData => "deleteyourdata.com",
-            Self::Vesta => "vestaestateplanning.com",
-            Self::Abhaya => "abhayaimmigration.com",
-            Self::Daybridge => "daybridgedivorce.com",
-            Self::Cinch => "cinchcompliance.com",
-            Self::GuiebShook => "guiebshook.com",
+            Self::Neon => model::brand_hosts::NEON.0,
+            Self::DeleteYourData => model::brand_hosts::DELETE_YOUR_DATA.0,
+            Self::Vesta => model::brand_hosts::VESTA.0,
+            Self::Abhaya => model::brand_hosts::ABHAYA.0,
+            Self::Daybridge => model::brand_hosts::DAYBRIDGE.0,
+            Self::Cinch => model::brand_hosts::CINCH.0,
+            Self::GuiebShook => model::brand_hosts::GUIEB_SHOOK.0,
         })
     }
 
@@ -1237,13 +1237,13 @@ impl BrandKey {
     #[must_use]
     pub const fn hosts(self) -> &'static [&'static str] {
         match self {
-            Self::Neon => &["www.neonlaw.com"],
-            Self::DeleteYourData => &["www.deleteyourdata.com"],
-            Self::Vesta => &["www.vestaestateplanning.com"],
-            Self::Abhaya => &["www.abhayaimmigration.com"],
-            Self::Daybridge => &["www.daybridgedivorce.com"],
-            Self::Cinch => &["www.cinchcompliance.com"],
-            Self::GuiebShook => &["www.guiebshook.com"],
+            Self::Neon => &[model::brand_hosts::NEON.1],
+            Self::DeleteYourData => &[model::brand_hosts::DELETE_YOUR_DATA.1],
+            Self::Vesta => &[model::brand_hosts::VESTA.1],
+            Self::Abhaya => &[model::brand_hosts::ABHAYA.1],
+            Self::Daybridge => &[model::brand_hosts::DAYBRIDGE.1],
+            Self::Cinch => &[model::brand_hosts::CINCH.1],
+            Self::GuiebShook => &[model::brand_hosts::GUIEB_SHOOK.1],
         }
     }
 
@@ -1310,9 +1310,13 @@ pub fn project_origin(brand: &str, base: &str) -> Option<String> {
         return Some(url.origin().ascii_serialization());
     }
     let registered = admitted_brand_key(host).or_else(|| admitted_brand_key_for_apex(host));
-    registered
-        .filter(|_| key.is_live())
-        .map(|_| key.public_home_href_for(Some(host)))
+    registered.filter(|_| key.is_live()).map(|_| {
+        if key == BrandKey::Neon && !is_staging_host(host) {
+            BrandKey::GuiebShook.public_home_href()
+        } else {
+            key.public_home_href_for(Some(host))
+        }
+    })
 }
 
 /// The base URL a request on `authority` (its `Host` header) is answered
@@ -1379,12 +1383,12 @@ pub fn brand_key_for_apex(host: &str) -> Option<BrandKey> {
 /// The one staging host. The staging deployment, which holds only sample
 /// matters, serves `www.neonlaw.com`; production serves every other Brand's
 /// `www` host. No Brand has a `staging.` host.
-pub const STAGING_HOST: &str = "www.neonlaw.com";
+pub const STAGING_HOST: &str = model::brand_hosts::NEON.1;
 
-/// Whether `host` (already port-stripped) is [`STAGING_HOST`].
+/// Whether `host` (already port-stripped) is [`STAGING_HOST`] or its apex.
 #[must_use]
 pub fn is_staging_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case(STAGING_HOST)
+    model::brand_hosts::staging(host) == Some(true)
 }
 
 /// Look up which key, if any, is registered to serve `host` (already
@@ -1452,7 +1456,7 @@ pub fn live_brand_apexes() -> Vec<(BrandKey, &'static str)> {
 }
 
 /// Production serves this standalone page outside the House Brand registry.
-pub const DOMAIN_SALE_HOST: &str = "www.deleteyourdebt.com";
+pub const DOMAIN_SALE_HOST: &str = model::brand_hosts::DELETE_YOUR_DEBT.1;
 
 /// Every production and staging brand host managed by a Navigator release. This
 /// inventory drives certificates, ingress rules, and readiness checks.
@@ -3267,6 +3271,35 @@ mod tests {
                 key.apex().unwrap()
             )));
         }
+    }
+
+    #[test]
+    fn compiled_brand_hosts_have_a_release_tier() {
+        for key in super::BrandKey::ALL {
+            let staging = Some(*key == super::BrandKey::Neon);
+            assert_eq!(model::brand_hosts::staging(key.apex().unwrap()), staging);
+            for host in key.hosts() {
+                assert_eq!(model::brand_hosts::staging(host), staging, "{host}");
+            }
+        }
+    }
+
+    #[test]
+    fn project_origins_stay_on_the_serving_deployment() {
+        use super::project_origin;
+
+        assert_eq!(
+            project_origin("neon", "https://www.guiebshook.com").as_deref(),
+            Some("https://www.guiebshook.com"),
+        );
+        assert_eq!(
+            project_origin("vesta", "https://www.neonlaw.com").as_deref(),
+            Some("https://www.neonlaw.com"),
+        );
+        assert_eq!(
+            project_origin("vesta", "https://www.guiebshook.com").as_deref(),
+            Some("https://www.vestaestateplanning.com"),
+        );
     }
 
     /// The separately approved launch set is drawn from the same registry and

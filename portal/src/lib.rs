@@ -4500,8 +4500,8 @@ fn version_body(get: impl Fn(&str) -> Option<String>) -> serde_json::Value {
         commit_full.chars().take(7).collect()
     };
     let built = get("NAVIGATOR_BUILD_TIME").unwrap_or_else(|| "unknown".into());
-    // `NAVIGATOR_STAGING` decides staging, never the host; `null` when the
-    // flag is malformed. The fleet bump refuses a canary that is not `true`.
+    // Invalid or conflicting hosted coordinates report no release tier.
+    // The fleet bump requires a staging canary.
     let staging = store::config::staging_from(&get).ok();
     // The one host that serves this deployment's workspace (`/app`), the API
     // and CLI sign-in. The CLI reads it to send a Brand host's API calls
