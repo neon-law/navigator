@@ -23,14 +23,7 @@ Navigator is application code. The public Rust guides come first; advice for pub
 
 ## Local edit loop
 
-Use `cargo build -p cli` for interactive edits on macOS. On one 64 GB Apple Silicon Mac, two warm builds after one-line
-edits to `cli/src/main.rs` took 2.4–3.2 seconds with Cargo 1.98, 30.8–37.2 seconds with Bazel 9.3.3 (`bazel build
-//cli:navigator`), and 41.0–61.1 seconds from save to build completion with iBazel 0.33. The measurements exclude the
-initial builds and watcher setup. Each build used the workspace defaults and four jobs.
-
-The current Bazel CLI library source glob includes the binary entry point, so editing it invalidates both Rust compile
-actions. iBazel starts that same build after each save. Use the [Bazel lane](gitops.md) for sandboxed builds and cache
-verification.
+Use `cargo build -p cli` for the Navigator CLI and `cargo build -p desktop` for the macOS desktop app.
 
 ## Error handling
 

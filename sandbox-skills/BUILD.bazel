@@ -1,8 +1,0 @@
-load("//bazel:crate.bzl", "navigator_lib")
-
-navigator_lib(
-    crate_name = "sandbox_skills",
-    compile_data = ["//:cross_package_data"],
-)
-
-exports_files(["Cargo.toml"])

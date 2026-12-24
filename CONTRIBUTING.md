@@ -14,18 +14,9 @@ AI-assisted work. A merge makes no representation that a contribution was review
 Start with [self-hosting](docs/self-hosting.md#fresh-clone-to-a-running-web). It lists the prerequisites and takes a
 fresh clone to a running local `web` with no private credentials, cloud account, or registry login.
 
-### Editor navigation with Bazel
+### Editor navigation
 
-After the pinned [Bazel setup](docs/gitops.md), run this command from the checkout root to generate rust-analyzer's
-project file.
-
-```bash
-bazel run @rules_rust//tools/rust_analyzer:gen_rust_project -- //cli:navigator
-```
-
-Open the checkout in your editor. If it requires an explicit project, set `rust-analyzer.linkedProjects` to
-`["./rust-project.json"]` in the workspace settings. The CLI target includes the library crates it depends on. Add other
-Bazel target labels to index their crates. Regenerate the file when the target list or Bazel build definitions change.
+Open the checkout root with rust-analyzer enabled to index the Cargo workspace, including the macOS desktop app.
 
 ## Source and review
 

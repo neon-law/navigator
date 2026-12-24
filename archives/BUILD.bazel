@@ -1,8 +1,0 @@
-load("//bazel:crate.bzl", "navigator_lib")
-
-navigator_lib(
-    crate_name = "archives",
-    deps = ["//billing", "//cloud", "//store", "//telemetry", "//workflows"],
-)
-
-exports_files(["Cargo.toml"])

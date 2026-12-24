@@ -31,34 +31,11 @@ KIND quickstart, the content gate, lint, the CLI release archives, and the relea
 database-free CLI glossary check and native KIND integration use `ubuntu-24.04`. The Rust coverage suite and buildx
 image builds retain Blacksmith for their disk and memory requirements. The Marketplace is available.
 
-The Bazel cache workflow builds the `navigator` CLI and PostgreSQL-backed libraries and tests `geotime` on Blacksmith.
-One job populates the repository cache. A second job starts on a fresh runner with uploads disabled and checks for
-remote hits. Blacksmith configures the cache on the runner. Cargo builds the full workspace and the releases. Bazel
-reads the workspace's `Cargo.lock` through `crate_universe` and the release version from `Cargo.toml`.
+Cargo builds and tests the Rust workspace and produces the release archives. CI runs workspace Clippy and rustfmt.
 
-A crate under Bazel declares its `BUILD.bazel` with `navigator_lib` from `bazel/crate.bzl`. Bazel compiles in a sandbox,
-so a file that `include_str!`, `include_bytes!`, or `include_dir!` embeds lives in the crate's own directory or in a
-path that the root `cross_package_data` filegroup lists.
-
-Install `bazelisk` (`brew install bazelisk`), which reads `.bazelversion`. `.bazelrc` shares one disk cache across every
-worktree on the machine, so a new worktree reuses outputs that another one built.
-
-```bash
-bazel build //cli:navigator
-bazel test //geotime:all
-```
-
-The Bazel lint workflow runs Clippy on Bazel's Rust targets with the workspace lint levels and checks formatting for the
-CLI and geotime pilot targets. Cargo continues to check the full workspace.
-
-```bash
-bazel build --config=lint //...
-bazel test //cli:rustfmt //geotime:rustfmt
-```
-
-After `aspect auth login`, `--config=aspect-cloud` also reads from and writes to the Aspect Cloud cache.
-
-[Blacksmith Bazel cache settings and metrics](https://docs.blacksmith.sh/blacksmith-caching/bazel-build-caching).
+The [Rust compiler cache workflow](../.github/workflows/rust-compiler-cache.yml) runs the same `geotime` tests on two
+Blacksmith runners. The first saves a bounded sccache directory. The second restores it, builds into an empty Cargo
+target directory, and requires Rust compiler cache hits.
 
 **Confirm an App id against a live check run before trusting it.** A required status check registered under the wrong id
 still *reads* as present in the API while matching an App that never posts a check, so the gate silently enforces
