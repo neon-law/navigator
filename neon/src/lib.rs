@@ -150,12 +150,14 @@ pub fn sitemap_for(
     match key {
         // These brands publish their offer on the homepage and keep office
         // details and testimonials on their own pages.
-        BrandKey::DeleteYourData | BrandKey::Daybridge | BrandKey::Abhaya | BrandKey::Cinch => {
-            ["/", "/contact", "/testimonials"]
-                .iter()
-                .map(|path| (*path).to_string())
-                .collect()
-        }
+        BrandKey::DeleteYourData
+        | BrandKey::Daybridge
+        | BrandKey::Abhaya
+        | BrandKey::Cinch
+        | BrandKey::Signals => ["/", "/contact", "/testimonials"]
+            .iter()
+            .map(|path| (*path).to_string())
+            .collect(),
         BrandKey::Vesta => [
             "/",
             "/contact",
@@ -260,9 +262,11 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
         // Each practice brand indexes the two pages it serves, from its own
         // compiled `Branding` — the descriptions are the brand's own words,
         // never another brand's.
-        key @ (BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge | BrandKey::Cinch) => {
-            practice_brand_llms_txt(key)
-        }
+        key @ (BrandKey::Vesta
+        | BrandKey::Abhaya
+        | BrandKey::Daybridge
+        | BrandKey::Cinch
+        | BrandKey::Signals) => practice_brand_llms_txt(key),
         BrandKey::GuiebShook => {
             let mut index = practice_brand_llms_txt(BrandKey::GuiebShook);
             index.pages.push(indexed_page(

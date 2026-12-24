@@ -95,6 +95,7 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Abhaya, views::locales::services::SERVICES_CATALOG_STEM) => {
             Some(ABHAYA_SERVICES_CATALOG_YAML)
         }
+        (BrandKey::Signals, "home") => Some(include_str!("../locales/en/signals/home.yaml")),
         (BrandKey::GuiebShook, "home") => Some(GUIEB_SHOOK_HOME_YAML),
         (BrandKey::GuiebShook, "team") => Some(include_str!("../locales/en/guieb-shook/team.yaml")),
         (BrandKey::Cinch, "home") => Some(CINCH_HOME_YAML),
@@ -1111,9 +1112,10 @@ pub fn home_for_host(branding: &views::brand::Branding) -> webapp::home::HomeCon
         contact_label: copy.contact_label,
         // Filled from the request's chrome at render.
         phone: String::new(),
+        signals: (branding.brand_key == BrandKey::Signals).then(|| load_page(branding, "home")),
         signup: (!matches!(
             branding.brand_key,
-            BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch
+            BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch | BrandKey::Signals
         ))
         .then(|| signup_prompt(branding)),
         lead_heading: copy.lead_heading,
@@ -1406,7 +1408,10 @@ mod tests {
             let content = home(key.resolve_branding(&views::brand::DEFAULT_BRANDING));
             assert_eq!(
                 content.signup.is_none(),
-                matches!(key, BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch),
+                matches!(
+                    key,
+                    BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch | BrandKey::Signals
+                ),
                 "{key:?}"
             );
         }

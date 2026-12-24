@@ -3322,6 +3322,13 @@ const COMPILED_BRANDS: &[CompiledBrand] = &[
         primary_hex: "#b91c1c",
     },
     CompiledBrand {
+        key: "signals",
+        website_url: "https://www.signals.law",
+        name: "Signals",
+        typeface: "public-sans",
+        primary_hex: "#2F4550",
+    },
+    CompiledBrand {
         key: "vesta",
         website_url: "https://www.vestaestateplanning.com",
         name: "Vesta Estate Planning",

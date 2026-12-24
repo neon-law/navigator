@@ -467,6 +467,7 @@ impl BrandKey {
                 typeface_by_id("eb-garamond").expect("eb-garamond is catalogued")
             }
             Self::Abhaya => typeface_by_id("mukta").expect("mukta is catalogued"),
+            Self::Signals => typeface_by_id("public-sans").expect("public-sans is catalogued"),
             Self::Daybridge => {
                 typeface_by_id("source-serif-4").expect("source-serif-4 is catalogued")
             }
@@ -494,7 +495,8 @@ impl BrandKey {
             | Self::Vesta
             | Self::Abhaya
             | Self::Daybridge
-            | Self::Cinch => None,
+            | Self::Cinch
+            | Self::Signals => None,
         }
     }
 
@@ -509,6 +511,7 @@ impl BrandKey {
             Self::GuiebShook => palette_by_id("guieb-shook").expect("guieb-shook is catalogued"),
             Self::Vesta => palette_by_id("vesta").expect("vesta is catalogued"),
             Self::Abhaya => palette_by_id("abhaya").expect("abhaya is catalogued"),
+            Self::Signals => palette_by_id("oath").expect("oath is catalogued"),
             Self::Daybridge => palette_by_id("daybridge").expect("daybridge is catalogued"),
             Self::Cinch => palette_by_id("cinch").expect("cinch is catalogued"),
         }

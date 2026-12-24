@@ -1,0 +1,48 @@
+head_title: "{site_name} | Credit and privacy"
+meta_description: Preview credit monitoring and alerts with sample data. Learn about planned privacy services and find help after a death.
+heading: Credit monitoring and alerts
+tagline: by Guieb & Shook P.C.
+lead: See what changed on your credit report, decide whether you recognize it and find your next step.
+contact_label: Try the demo
+notice: Enrollment is closed. This demo uses sample data only.
+services_heading: What we’re planning
+services:
+  - [Credit, "View a credit report and score from one bureau. Track your score, explore how borrowing might affect it and review alerts when the bureau reports a change."]
+  - [Identity, "Get a heads-up if your information appears in a breach or a new address is linked to your identity. Review possible signs of phone number spoofing or exposure on linked social accounts."]
+  - [Privacy, "Check data broker sites for your personal details. See where you can request removal and which sites need you to take the next step."]
+family_heading: Has someone died?
+family_body: Ask the firm about getting certified copies of a death certificate and handling estate paperwork. Please leave sensitive documents out of your first message.
+family_action: Contact the firm
+demo: Interactive demo
+sample: Sample alert
+inquiry: New credit inquiry
+question: Did you apply for credit with Example Bank?
+start: Start sample enrollment
+account: Sample account
+person: Sample client · client@example.test
+next: Continue
+consent: Review your consent
+authorization: I authorize the simulated identity check and credit monitoring for this demo. No credit report will be requested and no payment will be taken.
+verify: Check identity
+provider: Simulated identity check
+prompt: Which street did the sample client live on? Choose Maple Street to continue or Oak Street to try a failed check.
+correct: Maple Street
+incorrect: Oak Street
+failure: We couldn’t verify this sample identity.
+retry: Try again
+support: Contact demo support
+verified: Identity verified
+activate: Activate sample monitoring
+status: Monitoring active
+alert: Example Bank requested a credit report today. An inquiry alone doesn’t tell you whether someone opened an account.
+yes: Yes, I applied
+no: I don’t recognize this
+recognized: Reviewed · You recognized this inquiry.
+guidance: Contact the lender using its official website to ask about the inquiry. Review your credit report for other unfamiliar activity.
+manage: Manage monitoring
+cancel: Cancel monitoring
+confirm: End monitoring and stop new alerts for this sample account?
+keep: Keep monitoring
+stopped: Monitoring canceled. No new alerts will appear.
+reset: Reset demo
+terms: Demo only · No charge · One bureau · Alerts depend on bureau updates.

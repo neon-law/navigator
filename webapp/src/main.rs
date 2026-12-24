@@ -95,7 +95,14 @@ fn main() {
             webapp::inbox::ProjectInboxThread
         } else {
             let path = web_sys::window().and_then(|window| window.location().pathname().ok());
-            let Some(root) = path.as_deref().and_then(fallback_root) else {
+            let signals = web_sys::window()
+                .and_then(|window| window.document())
+                .and_then(|document| document.get_element_by_id("signals-home"))
+                .is_some();
+            let Some(root) = path
+                .as_deref()
+                .and_then(|path| fallback_root(path, signals))
+            else {
                 return;
             };
             root
@@ -115,7 +122,10 @@ fn main() {
 
 /// Authenticated routes without a client entry keep their server-rendered document.
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
-fn fallback_root(path: &str) -> Option<fn() -> dioxus::prelude::Element> {
+fn fallback_root(path: &str, signals: bool) -> Option<fn() -> dioxus::prelude::Element> {
+    if path == "/" && signals {
+        return Some(webapp::home::HomePageEntry);
+    }
     (!matches!(path, "/app" | "/portal")
         && !path.starts_with("/app/")
         && !path.starts_with("/portal/"))
@@ -237,11 +247,25 @@ mod tests {
             "/app/projects/synthetic/unknown",
             "/portal",
         ] {
-            assert!(super::fallback_root(path).is_none());
+            assert!(super::fallback_root(path, false).is_none());
         }
         for path in ["/dioxus-demo", "/world", "/notations/sample"] {
-            assert!(super::fallback_root(path).is_some());
+            assert!(super::fallback_root(path, false).is_some());
         }
+    }
+
+    #[test]
+    fn only_the_signals_home_hydrates_the_interactive_home_component() {
+        let root = super::fallback_root("/", true).unwrap();
+        assert!(std::ptr::fn_addr_eq(
+            root,
+            webapp::home::HomePageEntry as fn() -> dioxus::prelude::Element,
+        ));
+        assert!(std::ptr::fn_addr_eq(
+            super::fallback_root("/", false).unwrap(),
+            webapp::App as fn() -> dioxus::prelude::Element,
+        ));
+        assert!(super::fallback_root("/portal/profile", true).is_none());
     }
 
     #[test]

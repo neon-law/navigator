@@ -1,0 +1,103 @@
+.signals {
+  --sg-ink: #23363a;
+  --sg-evergreen: #174c40;
+  --sg-ivory: #faf6eb;
+  --sg-paper: #fffdf7;
+  color: var(--sg-ink);
+  background: var(--sg-ivory);
+  padding: clamp(1rem, 4vw, 3.5rem);
+  border-radius: 1rem;
+}
+
+.signals :is(h1, h2, h3) {
+  color: var(--sg-evergreen);
+  line-height: 1.15;
+}
+
+.signals h1 {
+  font-size: clamp(2rem, 4.5vw, 3.75rem);
+}
+
+.sg-hero {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  gap: clamp(1.5rem, 5vw, 4rem);
+  align-items: center;
+}
+
+.sg-firm {
+  font-weight: 700;
+}
+
+.signals :is(button, .sg-primary) {
+  display: inline-block;
+  min-height: 2.75rem;
+  padding: .625rem 1rem;
+  margin: .25rem .5rem .25rem 0;
+  border: 1px solid var(--sg-evergreen);
+  border-radius: .375rem;
+  color: white;
+  background: var(--sg-evergreen);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.signals :is(a, button, input):focus-visible,
+.signals #demo:focus-visible {
+  outline: 3px solid #99520e;
+  outline-offset: 3px;
+}
+
+.signals button:disabled {
+  opacity: .65;
+  cursor: default;
+}
+
+.signals :is(.sg-alt, .sg-reset) {
+  color: var(--sg-evergreen);
+  background: var(--sg-paper);
+}
+
+.signals a:not(.sg-primary) {
+  color: var(--sg-evergreen);
+  text-decoration: underline;
+}
+
+.sg-message small,
+.sg-panel label {
+  display: block;
+  margin-block: .5rem;
+}
+
+.sg-panel input {
+  margin-inline-end: .5rem;
+}
+
+.sg-panel {
+  padding: clamp(1rem, 3vw, 2rem);
+  border: 1px solid #b7c1b6;
+  border-radius: .75rem;
+  background: var(--sg-paper);
+}
+
+.sg-label {
+  display: inline-block;
+  padding: .25rem .5rem;
+  border-radius: .25rem;
+  color: #633708;
+  background: #ffe2b1;
+}
+
+.signals :is(#services, .sg-family) {
+  margin-block-start: 2.5rem;
+  padding-block-start: 1.5rem;
+  border-block-start: 1px solid #b7c1b6;
+}
+
+.sg-services {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 1rem 2rem;
+}
