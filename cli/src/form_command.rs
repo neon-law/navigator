@@ -135,9 +135,13 @@ fn project_context(current: &Path, project: &str) -> Result<(String, FormMatter)
             })
         })
         .map_or_else(
-            || Ok(crate::projects::workspace_root::checkout(project)?.join("navigator.yaml")),
-            anyhow::Ok,
-        )?;
+            || {
+                crate::projects::workspace_root::checkout(project)
+                    .map(|checkout| checkout.join("navigator.yaml"))
+            },
+            Ok,
+        )
+        .context("read the Project's navigator.yaml")?;
     let contents =
         std::fs::read_to_string(&manifest).context("read the Project's navigator.yaml")?;
     let declaration =
