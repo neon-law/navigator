@@ -1,0 +1,139 @@
+head_title: "{site_name} | L-1 company transfer visas for $6,950"
+meta_description: >-
+  L-1 petitions to move executives, managers, and specialized employees to a U.S. office. One flat
+  attorney fee of $6,950. Government fees are separate. Attorney advertisement.
+title: L-1 company transfer visas
+skin: practice
+tagline: One flat fee of $6,950
+hero_lines:
+  - text: Your company is growing here.
+    accent_words: 0
+  - text: Bring the people who know it.
+    accent_words: 0
+hero_lead: >-
+  We prepare the petition to move an executive, manager, or specialized employee to your U.S.
+  office for one flat attorney fee of $6,950. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one company's petition for one employee. We confirm the scope and fee in
+      writing before work begins.
+    pricing_style: true
+    items:
+      - title: L-1 petition
+        chips:
+          - "$6,950"
+        cadence: flat attorney fee
+        features:
+          - Review of the two companies, the job abroad, and the U.S. job
+          - A document plan for ownership, operations, and staffing
+          - Form I-129, the company letter, and the evidence index
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                USCIS filing fees depend on the size and makeup of the employer. We
+                list the current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: Premium processing
+        body:
+          - - text: >-
+                For an added government fee, USCIS agrees to act within 15 business
+                days. That action can be an approval, a denial, or a request for
+                more evidence.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+      - title: Family
+        body:
+          - - text: >-
+                L-2 applications for your spouse and children are quoted separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us how the companies are related and what the employee does now
+                and will do here.
+      - title: Document the companies
+        body:
+          - - text: >-
+                We collect records that show ownership, active business, and who
+                reports to whom. A new U.S. office also needs space and a plan to
+                grow.
+      - title: Prepare and file the petition
+        body:
+          - - text: >-
+                We draft the petition and the company letter and review them with
+                you before filing with USCIS.
+      - title: Follow the decision
+        body:
+          - - text: >-
+                We send you each notice and explain what comes next. If the employee
+                is abroad, the visa is generally issued by a U.S. consulate. We
+                cannot promise approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common L-1 questions
+    description: ""
+    items:
+      - title: Who qualifies?
+        body:
+          - - text: >-
+                The employee generally needs one continuous year of work abroad for
+                a related company within the last three years, and a U.S. role as an
+                executive, a manager, or a person with specialized knowledge.
+          - - text: USCIS L-1A guidance
+              href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/l-1a-intracompany-transferee-executive-or-manager
+      - title: What is the difference between L-1A and L-1B?
+        body:
+          - - text: >-
+                L-1A is for executives and managers. L-1B is for employees with
+                specialized knowledge of the company.
+      - title: Can we open a new U.S. office?
+        body:
+          - - text: >-
+                Yes. The first approval for a new office lasts up to one year, and
+                the extension must show that the office is running.
+      - title: How long can the employee stay?
+        body:
+          - - text: >-
+                Up to three years at first in an existing office. The usual limit is
+                seven years for L-1A and five years for L-1B.
+      - title: Can a spouse work?
+        body:
+          - - text: >-
+                A spouse in L-2 status may work. Unmarried children under 21 may
+                come too.
+  - kind: cta
+    heading: Start with the two companies
+    body: >-
+      Tell us how they are related, who is moving, and when. A conversation does not create an
+      attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

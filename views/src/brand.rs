@@ -163,6 +163,32 @@ pub const GUIEB_SHOOK_CONTACT_URL: &str = "https://guiebshook.com/contact";
 /// Trust administration and probate guidance on Vesta.
 pub const VESTA_PROBATE_PATH: &str = "/probate";
 
+/// Abhaya's service pages: the public path and the catalog stem behind it.
+pub const ABHAYA_PETITION_PAGES: &[(&str, &str)] = &[
+    ("/h-1b-visa", "h1b"),
+    ("/o-1-visa", "o1"),
+    ("/tn-visa", "tn"),
+    ("/e-1-visa", "e1"),
+    ("/eb-1-green-card", "eb1"),
+    ("/e-2-visa", "e2"),
+    ("/e-3-visa", "e3"),
+    ("/j-1-visa", "j1"),
+    ("/l-1-visa", "l1"),
+    ("/p-1-visa", "p1"),
+    ("/r-1-visa", "r1"),
+    ("/eb-2-niw", "niw"),
+    ("/eb-2-perm", "perm"),
+    ("/eb-3-green-card", "eb3"),
+    ("/eb-5-green-card", "eb5"),
+    ("/gold-card", "goldcard"),
+    ("/marriage-green-card", "marriage"),
+    ("/family-green-card", "family"),
+    ("/k-1-visa", "k1"),
+    ("/consular-processing", "consular"),
+    ("/rfe-response", "rfe"),
+    ("/noid-response", "noid"),
+];
+
 /// Guieb & Shook’s public client testimonials.
 pub const GUIEB_SHOOK_TESTIMONIALS_URL: &str = "https://guiebshook.com/testimonials";
 
@@ -1131,7 +1157,12 @@ impl BrandKey {
             Self::Vesta => &["home", "services", "free-resources", "probate"],
             Self::GuiebShook => &["home", "team"],
             Self::Cinch | Self::Signals => &["home"],
-            Self::Daybridge | Self::DeleteYourData | Self::Abhaya => &["home", "services"],
+            Self::Abhaya => &[
+                "home", "services", "h1b", "o1", "tn", "e1", "eb1", "e2", "e3", "j1", "l1", "p1",
+                "r1", "niw", "perm", "eb3", "eb5", "goldcard", "marriage", "family", "k1",
+                "consular", "rfe", "noid",
+            ],
+            Self::Daybridge | Self::DeleteYourData => &["home", "services"],
         }
     }
 
@@ -1144,6 +1175,9 @@ impl BrandKey {
     pub fn publishes_firm_path(self, path: &str) -> bool {
         if path == VESTA_PROBATE_PATH || is_vesta_plan_path(path) {
             return self == Self::Vesta;
+        }
+        if ABHAYA_PETITION_PAGES.iter().any(|(page, _)| *page == path) {
+            return self == Self::Abhaya;
         }
         // The free court-form catalog publishes on the two house hosts that
         // serve the public self-help surface; every practice brand 404s it.
@@ -3871,6 +3905,8 @@ mod letterhead_and_path_tests {
     fn each_brand_publishes_only_its_own_firm_paths() {
         for (path, publishing) in [
             ("/probate", &[BrandKey::Vesta][..]),
+            ("/h-1b-visa", &[BrandKey::Abhaya]),
+            ("/eb-1-green-card", &[BrandKey::Abhaya]),
             (
                 "/free-legal-resources/nv",
                 &[BrandKey::Neon, BrandKey::Vesta],

@@ -1050,9 +1050,9 @@ fn title_segment(segment: &str) -> String {
 /// Components still declare a title for isolated SSR tests and client-side
 /// navigation, but the HTTP response's document head is the canonical browser
 /// title. Keeping the normalization here makes every server-rendered route
-/// follow the same policy. Neon's home is the exception: its catalog title
-/// carries the product keywords a share and a crawler should see, so the
-/// stamp keeps that title instead of `{firm} | Home`.
+/// follow the same policy. Neon's home and Abhaya's petition pages are the
+/// exceptions: their catalog titles carry the words a share and a crawler
+/// should see. A path cannot spell a visa name such as `H-1B`.
 fn stamp_document_title(html: &str, path: &str, firm_name: &str) -> String {
     let Some(start) = html.find("<title") else {
         return html.to_string();
@@ -1068,10 +1068,12 @@ fn stamp_document_title(html: &str, path: &str, firm_name: &str) -> String {
     };
 
     let catalog_title = html[open_end..close_start].trim();
-    let title = if path == "/"
-        && firm_name == views::brand::DEFAULT_BRANDING.firm.site_name
-        && !catalog_title.is_empty()
-    {
+    let keeps_catalog_title = (path == "/"
+        && firm_name == views::brand::DEFAULT_BRANDING.firm.site_name)
+        || views::brand::ABHAYA_PETITION_PAGES
+            .iter()
+            .any(|(page, _)| *page == path);
+    let title = if keeps_catalog_title && !catalog_title.is_empty() {
         catalog_title.to_string()
     } else {
         title_for_path_with_firm(path, firm_name)

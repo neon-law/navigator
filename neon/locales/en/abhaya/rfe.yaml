@@ -1,0 +1,111 @@
+head_title: "{site_name} | Request for Evidence (RFE)"
+meta_description: >-
+  Help answering a Request for Evidence (RFE). We read the notice first and quote a flat fee.
+  Government fees are separate. Attorney advertisement.
+title: Request for Evidence (RFE)
+skin: practice
+tagline: Quoted after we read the notice
+hero_lines:
+  - text: USCIS asked for more.
+    accent_words: 0
+  - text: Answer it once and answer it well.
+    accent_words: 0
+hero_lead: >-
+  A Request for Evidence means USCIS needs more before it decides. We help you understand the
+  request and prepare one complete response.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: A flat fee, quoted after review
+    description: >-
+      The work depends on what USCIS asks for. We read the whole notice, then quote one flat
+      amount in writing before we start.
+    items:
+      - title: What we do
+        body:
+          - - text: >-
+                We read the notice and the original filing, tell you what is
+                missing, plan the evidence, and draft the response and legal
+                argument. A licensed attorney reviews it before it goes to USCIS.
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What is separate
+    description: ""
+    items:
+      - title: Expert and document costs
+        body:
+          - - text: >-
+                Translations, expert opinions, and records are separate. We tell you
+                before you order them.
+      - title: Appeals and new filings
+        body:
+          - - text: >-
+                If USCIS denies the case, a motion, an appeal, or a new filing is
+                quoted separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the work goes
+    description: ""
+    items:
+      - title: Send us the notice
+        body:
+          - - text: >-
+                We check the deadline and whether we can take the work in time.
+      - title: Agree on the scope
+        body:
+          - - text: >-
+                We tell you what the request really asks for and quote the fee.
+      - title: Build the response
+        body:
+          - - text: >-
+                We gather the evidence with you and draft the legal argument.
+      - title: File once, before the deadline
+        body:
+          - - text: >-
+                USCIS must receive the response on time. It decides the case after
+                that. We cannot promise approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common RFE questions
+    description: ""
+    items:
+      - title: How long do I have?
+        body:
+          - - text: >-
+                Use the deadline printed on the notice. For most forms the limit is
+                84 days, and for some it is 30, with a few days added for mail.
+                USCIS does not extend it.
+          - - text: USCIS policy on requests and notices
+              href: https://www.uscis.gov/policy-manual/volume-1-part-e-chapter-6
+      - title: Does an RFE mean a denial is coming?
+        body:
+          - - text: >-
+                No. It means the officer could not approve the case on the record so
+                far. A strong response can answer the concern, but we cannot promise
+                approval.
+      - title: Can I send documents in parts?
+        body:
+          - - text: >-
+                No. Send everything together. USCIS treats a partial response as a
+                request to decide on what it has.
+      - title: Can you help if another lawyer filed my case?
+        body:
+          - - text: >-
+                Yes, if we have time to do the work well. Send us the notice and a
+                copy of what was filed.
+  - kind: cta
+    heading: Send the whole notice
+    body: >-
+      Tell us the deadline printed on it and the date you received it. A conversation does not
+      create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

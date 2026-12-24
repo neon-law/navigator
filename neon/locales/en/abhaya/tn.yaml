@@ -1,0 +1,146 @@
+head_title: "{site_name} | TN visas for $2,450"
+meta_description: >-
+  TN applications for Canadian and Mexican professionals with a U.S. job offer. One flat attorney
+  fee of $2,450. Government fees are separate. Attorney advertisement.
+title: TN visas for Canadian and Mexican professionals
+skin: practice
+tagline: One flat fee of $2,450
+hero_lines:
+  - text: A U.S. job offer
+    accent_words: 0
+  - text: and a clear way to start it.
+    accent_words: 0
+hero_lead: >-
+  If you are a Canadian or Mexican citizen with a U.S. job offer in a listed profession, we
+  prepare your TN application for one flat attorney fee of $2,450. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one professional's TN application for one employer. We confirm the scope
+      and fee in writing before work begins.
+    pricing_style: true
+    items:
+      - title: TN application
+        chips:
+          - "$2,450"
+        cadence: flat attorney fee
+        features:
+          - Review of the job and your qualifications against the profession list
+          - The employer's support letter
+          - The application package for the border, the consulate, or USCIS
+          - Preparation for the officer's questions
+          - A licensed attorney's review before you apply
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                Border, visa, and USCIS fees are separate and depend on how you
+                apply. We list the current amounts for your case before you apply.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: Premium processing
+        body:
+          - - text: >-
+                If your employer files with USCIS, it can pay an added government
+                fee for action within 15 business days. That action can be an
+                approval, a denial, or a request for more evidence.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+      - title: Family
+        body:
+          - - text: >-
+                TD applications for your spouse and children are quoted separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: >-
+      Your dates depend on your evidence and on the agencies. We set a document schedule with
+      you at the start.
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us about the job, your degree or license, and your citizenship.
+                We check whether the job fits a profession on the list.
+      - title: Prepare the employer's letter
+        body:
+          - - text: >-
+                The letter explains the job, the profession, the length of the work,
+                and your qualifications. We draft it with the employer.
+      - title: Choose how to apply
+        body:
+          - - text: >-
+                Canadian citizens can apply at a port of entry or preclearance
+                station without a visa. Mexican citizens apply for a TN visa at a
+                U.S. consulate first. An employer can also file with USCIS.
+      - title: Apply
+        body:
+          - - text: >-
+                We review the package with you and prepare you for the questions an
+                officer may ask. The officer or agency decides the application. We
+                cannot promise approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common TN questions
+    description: ""
+    items:
+      - title: Who qualifies?
+        body:
+          - - text: >-
+                You need Canadian or Mexican citizenship, a U.S. job arranged in
+                advance, a profession on the trade agreement's list, and the
+                credentials that profession requires.
+          - - text: USCIS TN guidance
+              href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/tn-usmca-professionals
+      - title: Is permanent residence in Canada or Mexico enough?
+        body:
+          - - text: >-
+                No. TN status is for citizens of Canada or Mexico.
+      - title: Is there a lottery?
+        body:
+          - - text: >-
+                No. You can apply when you have the job offer and your documents.
+      - title: How long can I stay?
+        body:
+          - - text: >-
+                Up to three years at a time. You can ask for more time if you still
+                qualify.
+      - title: Can my family come with me?
+        body:
+          - - text: >-
+                Your spouse and unmarried children under 21 can apply for TD status.
+                They may study but may not work.
+      - title: Can I apply for a green card later?
+        body:
+          - - text: >-
+                TN status is for a temporary stay, so timing matters. Speak with a
+                lawyer before you or your employer starts a green card case or
+                before you travel.
+  - kind: cta
+    heading: Start with the job offer
+    body: >-
+      Tell us the job title, your degree or license, and your start date. A conversation does
+      not create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

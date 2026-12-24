@@ -1,0 +1,156 @@
+head_title: "{site_name} | EB-2 sponsorship with PERM for $7,950"
+meta_description: >-
+  EB-2 green card sponsorship for U.S. employers, including labor certification. One flat attorney
+  fee of $7,950. Government fees are separate. Attorney advertisement.
+title: EB-2 sponsorship with PERM
+skin: practice
+tagline: One flat fee of $7,950
+hero_lines:
+  - text: Keep the expert
+    accent_words: 0
+  - text: your team depends on.
+    accent_words: 0
+hero_lead: >-
+  We guide a U.S. employer through labor certification and the EB-2 petition for one employee, for
+  one flat attorney fee of $7,950. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one employer's labor certification and Form I-140 petition for one
+      employee. The employer pays it. We confirm the scope and fee in writing before work
+      begins.
+    pricing_style: true
+    items:
+      - title: EB-2 labor certification and petition
+        chips:
+          - "$7,950"
+        cadence: flat attorney fee
+        features:
+          - Review of the job, its requirements, and the employee's record
+          - The wage request and a recruiting plan that follows the rules
+          - The labor certification application filed with the Department of Labor
+          - Form I-140 and the evidence index
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                Government filing fees are separate and can change. We list the
+                current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: Job advertising
+        body:
+          - - text: >-
+                The employer must recruit for the job and pays for the
+                advertisements directly.
+      - title: The green card application
+        body:
+          - - text: >-
+                The application for the green card itself, in the United States or
+                through a consulate, is quoted separately for you and each family
+                member.
+      - title: Premium processing
+        body:
+          - - text: >-
+                For an added government fee, USCIS agrees to act within 15 business
+                days. That action can be an approval, a denial, or a request for
+                more evidence.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                The employer tells us about the job. We confirm which category fits
+                the job and the employee.
+      - title: Set the wage and recruit
+        body:
+          - - text: >-
+                We ask the Department of Labor for the required wage. The employer
+                then recruits in good faith and reviews every U.S. applicant.
+      - title: File for labor certification
+        body:
+          - - text: >-
+                If no qualified, willing, and available U.S. worker is found, we
+                file the application. The Department of Labor may audit it.
+      - title: File the petition
+        body:
+          - - text: >-
+                The employer files Form I-140 within 180 days after certification
+                and shows that it can pay the wage.
+      - title: Apply for the green card
+        body:
+          - - text: >-
+                A visa number must be available before you can finish. The wait
+                depends on the category and usually on your country of birth. We
+                explain the timing at the start.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common EB-2 questions
+    description: ""
+    items:
+      - title: Who qualifies?
+        body:
+          - - text: >-
+                The job must need an advanced degree, or a bachelor's degree plus
+                five years of progressive experience, or exceptional ability. The
+                employee must meet that requirement.
+          - - text: USCIS EB-2 guidance
+              href: https://www.uscis.gov/working-in-the-united-states/permanent-workers/employment-based-immigration-second-preference-eb-2
+      - title: Who pays the legal fee?
+        body:
+          - - text: >-
+                The employer. Federal rules bar an employer from passing the legal
+                fees for labor certification on to the worker.
+          - - text: Read the Department of Labor rule
+              href: https://www.law.cornell.edu/cfr/text/20/656.12
+      - title: How long does it take?
+        body:
+          - - text: >-
+                Often years, from the wage request to the green card. The agencies
+                and visa availability set the pace. We cannot promise approval or a
+                government timeline.
+      - title: Can the employee work in the meantime?
+        body:
+          - - text: >-
+                Only with a status or permit that allows it, such as an H-1B. The
+                process does not give work permission by itself.
+      - title: What if the employee changes jobs?
+        body:
+          - - text: >-
+                The case generally belongs to the employer that filed it. In some
+                late-stage cases the employee can move to a similar job. Ask before
+                a change.
+  - kind: cta
+    heading: Start with the job
+    body: >-
+      Tell us the role, its requirements, and the employee's status. A conversation does not
+      create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

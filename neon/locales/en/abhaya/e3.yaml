@@ -1,0 +1,135 @@
+head_title: "{site_name} | E-3 visas for Australians, $3,450"
+meta_description: >-
+  E-3 applications for Australian professionals with a U.S. job offer. One flat attorney fee of
+  $3,450. Government fees are separate. Attorney advertisement.
+title: E-3 visas for Australians
+skin: practice
+tagline: One flat fee of $3,450
+hero_lines:
+  - text: An Australian professional
+    accent_words: 0
+  - text: and a U.S. job offer.
+    accent_words: 0
+hero_lead: >-
+  If you are an Australian citizen with an offer for a specialized U.S. job, we prepare your E-3
+  application for one flat attorney fee of $3,450. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one employee's E-3 application for one employer. We confirm the scope and
+      fee in writing before work begins.
+    pricing_style: true
+    items:
+      - title: E-3 application
+        chips:
+          - "$3,450"
+        cadence: flat attorney fee
+        features:
+          - Review of the job, the wage level, and your qualifications
+          - The labor condition application filed with the Department of Labor
+          - The application package for the consulate or USCIS
+          - Preparation for the visa interview if you have one
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                USCIS and visa fees are separate and depend on how you apply. We
+                list the current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: Premium processing
+        body:
+          - - text: >-
+                If your employer files with USCIS, it can pay an added government
+                fee for action within 15 business days. That action can be an
+                approval, a denial, or a request for more evidence.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+      - title: Family
+        body:
+          - - text: >-
+                Dependent applications for your spouse and children are quoted
+                separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us about the job, your degree, and your start date. We check
+                whether the job and your degree match.
+      - title: Certify the wage
+        body:
+          - - text: >-
+                We prepare the labor condition application. The employer posts
+                notice and keeps a public access file.
+      - title: Choose how to apply
+        body:
+          - - text: >-
+                If you are abroad, you generally apply for the visa at a U.S.
+                consulate. If you are in the United States, your employer can ask
+                USCIS to change or extend your status.
+      - title: Follow the decision
+        body:
+          - - text: >-
+                We send you each notice and explain what comes next. We cannot
+                promise approval or a government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common E-3 questions
+    description: ""
+    items:
+      - title: Who qualifies?
+        body:
+          - - text: >-
+                You must be a national of Australia with a job that needs a
+                bachelor's degree or higher in a specific field, and you must have
+                that degree or its equivalent.
+          - - text: USCIS E-3 guidance
+              href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/e-3-specialty-occupation-workers-from-australia
+      - title: How is it different from the H-1B?
+        body:
+          - - text: >-
+                The jobs are similar. The E-3 is only for Australians and does not
+                use the H-1B registration lottery.
+      - title: How long can I stay?
+        body:
+          - - text: >-
+                Up to two years at a time. You can generally ask for more time while
+                you still qualify.
+      - title: Can my spouse work?
+        body:
+          - - text: >-
+                A spouse in E-3 status may work. Children may study but may not
+                work.
+  - kind: cta
+    heading: Start with the job offer
+    body: >-
+      Tell us the job title, your degree, and your start date. A conversation does not create
+      an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

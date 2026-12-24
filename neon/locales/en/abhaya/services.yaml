@@ -39,73 +39,248 @@ bands:
                 start with a lawyer's review.
           - - text: Contact us about your situation
               href: /contact
-      - id: marriage
+      - id: work
         after: [start]
-        title: Married to a U.S. citizen?
+        title: A job or work in the U.S.
         body:
           - - text: >-
-                A spouse of a U.S. citizen can seek a marriage-based green card through
-                adjustment of status or consular processing. Where you are, how you entered,
-                your immigration history, and the current rules can affect the path.
-          - - text: USCIS guidance for spouses
-              href: https://www.uscis.gov/family/bring-spouse-to-live-in-US
+                These visas are for a job, a performance, a program, or a transfer. Most need a U.S. employer, agent, or sponsor.
+      - id: h1b
+        after: [work]
+        title: H-1B specialty jobs
+        price: "$3,450"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For a job that needs a degree in a specific field. The employer files, and most new jobs go through a yearly lottery.
+          - - text: See what the fee covers
+              href: /h-1b-visa
+      - id: o1
+        after: [work]
+        title: O-1 extraordinary ability
+        price: "From $6,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For people at the top of their field in science, business, education, athletics, or the arts.
+          - - text: See what the fee covers
+              href: /o-1-visa
+      - id: l1
+        after: [work]
+        title: L-1 company transfers
+        price: "$6,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For executives, managers, and specialized employees moving from a related company abroad.
+          - - text: See what the fee covers
+              href: /l-1-visa
+      - id: tn
+        after: [work]
+        title: TN professionals
+        price: "$2,450"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For Canadian and Mexican citizens with a U.S. job offer in a listed profession.
+          - - text: See what the fee covers
+              href: /tn-visa
+      - id: e3
+        after: [work]
+        title: E-3 Australian professionals
+        price: "$3,450"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For Australian citizens with a U.S. job that needs a degree in a specific field.
+          - - text: See what the fee covers
+              href: /e-3-visa
+      - id: p1
+        after: [work]
+        title: P-1 athletes and groups
+        price: "$4,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For athletes, teams, and entertainment groups recognized internationally.
+          - - text: See what the fee covers
+              href: /p-1-visa
+      - id: r1
+        after: [work]
+        title: R-1 religious workers
+        price: "$3,450"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For ministers and religious workers sponsored by a nonprofit religious organization.
+          - - text: See what the fee covers
+              href: /r-1-visa
+      - id: j1
+        after: [work]
+        title: J-1 exchange visitors
+        price: "$3,450"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For interns, trainees, researchers, and others in an approved exchange program.
+          - - text: See what the fee covers
+              href: /j-1-visa
+      - id: invest
+        after: [start]
+        title: A business or investment
+        body:
+          - - text: >-
+                These paths rest on trade, an investment, or a gift to the government. Speak with a lawyer before you move money.
+      - id: e1
+        after: [invest]
+        title: E-1 treaty traders
+        price: "$7,450"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For nationals of a treaty country whose business trades mainly with the United States.
+          - - text: See what the fee covers
+              href: /e-1-visa
+      - id: e2
+        after: [invest]
+        title: E-2 treaty investors
+        price: "$6,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For nationals of a treaty country who invest in a U.S. business and will run it.
+          - - text: See what the fee covers
+              href: /e-2-visa
+      - id: eb5
+        after: [invest]
+        title: EB-5 investors
+        price: "From $29,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                A green card path for people who invest in a U.S. business that creates at least 10 jobs.
+          - - text: See what the fee covers
+              href: /eb-5-green-card
+      - id: goldcard
+        after: [invest]
+        title: Gold Card review
+        body:
+          - - text: >-
+                A new federal program built on a large gift to the government. We review the current rules first and quote a fee.
+          - - text: See how we can help
+              href: /gold-card
+      - id: career
+        after: [start]
+        title: A green card through work
+        body:
+          - - text: >-
+                These paths lead to permanent residence. Some need an employer, and some let you file for yourself.
+      - id: eb1
+        after: [career]
+        title: EB-1 top of the field
+        price: "$8,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For extraordinary ability, outstanding researchers, and multinational managers. The fee covers the petition.
+          - - text: See what the fee covers
+              href: /eb-1-green-card
+      - id: niw
+        after: [career]
+        title: EB-2 national interest
+        price: "$8,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For people with an advanced degree or exceptional ability whose work benefits the country. No employer is needed.
+          - - text: See what the fee covers
+              href: /eb-2-niw
+      - id: perm
+        after: [career]
+        title: EB-2 with PERM
+        price: "$7,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                An employer sponsors a job that needs an advanced degree and first tests the U.S. labor market.
+          - - text: See what the fee covers
+              href: /eb-2-perm
+      - id: eb3
+        after: [career]
+        title: EB-3 employer sponsorship
+        price: "$7,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                An employer sponsors a skilled worker, a professional, or another permanent full-time worker.
+          - - text: See what the fee covers
+              href: /eb-3-green-card
+      - id: family
+        after: [start]
+        title: Family or marriage
+        body:
+          - - text: >-
+                Where your relative is, how they entered, and their immigration history can all change the path.
+      - id: adjustment
+        after: [family]
+        title: Spouse in the U.S.
+        price: "$4,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                If your spouse can apply without leaving, we file the marriage petition and the green card application together.
+          - - text: See what the fee covers
+              href: /marriage-green-card
+      - id: spouse
+        after: [family]
+        title: Spouse abroad
+        price: "$3,450"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                We file the marriage petition first. The consulate steps come after approval and have their own fee.
+          - - text: See what the fee covers
+              href: /marriage-green-card
+      - id: k1
+        after: [family]
+        title: K-1 fiancé visa
+        price: "$3,450"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For a U.S. citizen whose fiancé is abroad. You marry within 90 days after arrival.
+          - - text: See what the fee covers
+              href: /k-1-visa
+      - id: relative
+        after: [family]
+        title: Parents, children, siblings
+        price: "$2,950"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                A petition for one relative. Some relatives must wait for a visa number after approval.
+          - - text: See what the fee covers
+              href: /family-green-card
+      - id: consular
+        after: [family]
+        title: Consular processing
+        price: "$1,450"
+        cadence: flat attorney fee
+        body:
+          - - text: >-
+                For a person with an approved petition who will finish at a U.S. consulate abroad.
+          - - text: See what the fee covers
+              href: /consular-processing
       - id: resident
         after: [start]
-        title: Already a green card holder?
+        title: A green card or a notice
         body:
           - - text: >-
-                If your residence is conditional because of marriage, review removal of
-                conditions. If you want U.S. citizenship, review the naturalization requirements.
-      - id: h1b
-        after: [start]
-        title: H-1B employer sponsorship
-        price: "$3,000"
-        cadence: flat attorney fee
-        body:
-          - - text: >-
-                A U.S. employer offering a specialty-occupation job may file for a worker
-                with the required degree or equivalent qualifications. Before a cap-subject
-                petition, confirm whether USCIS requires registration and selection.
-          - - text: USCIS H-1B guidance
-              href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/h-1b-specialty-occupations
-        details:
-          - Covers most H-1B matters, including preparation of the labor condition application and petition.
-      # Green Chavez lists $3,800 per combined filing below, and $1,500 for a joint I-751.
-      # https://www.greenchavez.com/services/family-immigration/
-      - id: adjustment
-        after: [marriage]
-        title: Apply in the U.S.
-        price: "$3,040"
-        cadence: flat attorney fee
-        body:
-          - - text: >-
-                If you are inside the United States and may be eligible to adjust status,
-                a lawyer reviews your admission or parole, any filing bars, and the
-                current rules before recommending this path.
-          - - text: USCIS adjustment eligibility for immediate relatives
-              href: https://www.uscis.gov/green-card/green-card-eligibility/green-card-for-immediate-relatives-of-us-citizen
-        details:
-          - Covers one spouse's I-130 and I-485, supporting evidence, and interview preparation.
-          - Eligible work and travel applications may be included in the agreed scope.
-      - id: consular
-        after: [marriage]
-        title: Apply through a consulate
-        price: "$3,040"
-        cadence: flat attorney fee
-        body:
-          - - text: >-
-                If you are applying from abroad, your U.S. citizen spouse generally files
-                the petition first. After approval, immigrant visa processing continues
-                through the National Visa Center and a U.S. embassy or consulate.
-                Speak with a lawyer before leaving the U.S. for processing abroad.
-          - - text: State Department guidance for spouses
-              href: https://travel.state.gov/content/travel/en/us-visas/immigrate/family-immigration/immigrant-visa-for-spouse.html
-        details:
-          - Covers one spouse's I-130, DS-260, National Visa Center documents, and interview preparation.
+                Start here if you already have a green card, or if USCIS sent a notice about your case.
       - id: conditions
         after: [resident]
         title: Remove marriage conditions
-        price: "$1,200"
+        price: "$1,150"
         cadence: flat attorney fee
         body:
           - - text: >-
@@ -122,7 +297,7 @@ bands:
       - id: naturalization
         after: [resident]
         title: Apply for citizenship
-        price: "$1,200"
+        price: "$1,150"
         cadence: flat attorney fee
         body:
           - - text: >-
@@ -133,6 +308,22 @@ bands:
               href: https://www.uscis.gov/n-400
         details:
           - Covers a standard N-400 application, supporting evidence, and interview preparation.
+      - id: rfe
+        after: [resident]
+        title: Request for Evidence
+        body:
+          - - text: >-
+                USCIS needs more before it decides. The deadline is on the notice. We read it and quote a fee.
+          - - text: See how we can help
+              href: /rfe-response
+      - id: noid
+        after: [resident]
+        title: Notice of Intent to Deny
+        body:
+          - - text: >-
+                USCIS plans to deny the case and gives you a short time to answer. Send us the notice right away.
+          - - text: See how we can help
+              href: /noid-response
   - kind: cards
     anchor: ppp
     overline: ""

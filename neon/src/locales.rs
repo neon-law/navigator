@@ -91,6 +91,28 @@ pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
         (BrandKey::Vesta, "probate") => Some(include_str!("../locales/en/vesta/probate.yaml")),
         (BrandKey::Vesta, "services") => Some(VESTA_SERVICES_YAML),
         (BrandKey::Abhaya, "home") => Some(ABHAYA_HOME_YAML),
+        (BrandKey::Abhaya, "h1b") => Some(include_str!("../locales/en/abhaya/h1b.yaml")),
+        (BrandKey::Abhaya, "o1") => Some(include_str!("../locales/en/abhaya/o1.yaml")),
+        (BrandKey::Abhaya, "tn") => Some(include_str!("../locales/en/abhaya/tn.yaml")),
+        (BrandKey::Abhaya, "e1") => Some(include_str!("../locales/en/abhaya/e1.yaml")),
+        (BrandKey::Abhaya, "eb1") => Some(include_str!("../locales/en/abhaya/eb1.yaml")),
+        (BrandKey::Abhaya, "e2") => Some(include_str!("../locales/en/abhaya/e2.yaml")),
+        (BrandKey::Abhaya, "e3") => Some(include_str!("../locales/en/abhaya/e3.yaml")),
+        (BrandKey::Abhaya, "j1") => Some(include_str!("../locales/en/abhaya/j1.yaml")),
+        (BrandKey::Abhaya, "l1") => Some(include_str!("../locales/en/abhaya/l1.yaml")),
+        (BrandKey::Abhaya, "p1") => Some(include_str!("../locales/en/abhaya/p1.yaml")),
+        (BrandKey::Abhaya, "r1") => Some(include_str!("../locales/en/abhaya/r1.yaml")),
+        (BrandKey::Abhaya, "niw") => Some(include_str!("../locales/en/abhaya/niw.yaml")),
+        (BrandKey::Abhaya, "perm") => Some(include_str!("../locales/en/abhaya/perm.yaml")),
+        (BrandKey::Abhaya, "eb3") => Some(include_str!("../locales/en/abhaya/eb3.yaml")),
+        (BrandKey::Abhaya, "eb5") => Some(include_str!("../locales/en/abhaya/eb5.yaml")),
+        (BrandKey::Abhaya, "goldcard") => Some(include_str!("../locales/en/abhaya/goldcard.yaml")),
+        (BrandKey::Abhaya, "marriage") => Some(include_str!("../locales/en/abhaya/marriage.yaml")),
+        (BrandKey::Abhaya, "family") => Some(include_str!("../locales/en/abhaya/family.yaml")),
+        (BrandKey::Abhaya, "k1") => Some(include_str!("../locales/en/abhaya/k1.yaml")),
+        (BrandKey::Abhaya, "consular") => Some(include_str!("../locales/en/abhaya/consular.yaml")),
+        (BrandKey::Abhaya, "rfe") => Some(include_str!("../locales/en/abhaya/rfe.yaml")),
+        (BrandKey::Abhaya, "noid") => Some(include_str!("../locales/en/abhaya/noid.yaml")),
         (BrandKey::Abhaya, "services") => Some(ABHAYA_SERVICES_YAML),
         (BrandKey::Abhaya, views::locales::services::SERVICES_CATALOG_STEM) => {
             Some(ABHAYA_SERVICES_CATALOG_YAML)
@@ -1241,6 +1263,11 @@ pub fn legal_services(branding: &views::brand::Branding) -> PageContent {
 /// Vesta's guidance for trustees and personal representatives.
 pub(crate) fn probate(branding: &views::brand::Branding) -> PageContent {
     marketing_page(load_page(branding, "probate"), None, branding)
+}
+
+/// One Abhaya petition service and its flat fee.
+pub(crate) fn petition(branding: &views::brand::Branding, stem: &str) -> PageContent {
+    marketing_page(load_page(branding, stem), None, branding)
 }
 
 /// Resolve the private invitation's audience and price after parsing the catalog.
@@ -2397,6 +2424,11 @@ mod tests {
             text.push(practice.body.clone());
         }
         text.push(dyd_page_text(&legal_services(branding)));
+        if key == BrandKey::Abhaya {
+            for (_, stem) in views::brand::ABHAYA_PETITION_PAGES {
+                text.push(dyd_page_text(&super::petition(branding, stem)));
+            }
+        }
         text.push(branding.mission_description.to_string());
         text.push(branding.service_description.to_string());
         text.join(" ")

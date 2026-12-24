@@ -1,0 +1,158 @@
+head_title: "{site_name} | EB-5 investor petitions from $29,950"
+meta_description: >-
+  EB-5 immigrant investor petitions through a regional center or your own business. Flat attorney
+  fees from $29,950. Government fees are separate. Attorney advertisement.
+title: EB-5 investor petitions
+skin: practice
+tagline: Flat fees from $29,950
+hero_lines:
+  - text: Invest in a business here.
+    accent_words: 0
+  - text: Know what the law asks first.
+    accent_words: 0
+hero_lead: >-
+  The EB-5 is a path to a green card for people who invest in a U.S. business that creates jobs.
+  We prepare the immigration petition for a flat attorney fee from $29,950. Government fees are
+  separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One flat fee for each filing
+    description: >-
+      The fee depends on whether you invest through a regional center or in your own business.
+      We confirm the scope and fee in writing before work begins.
+    pricing_style: true
+    items:
+      - title: Regional center investment
+        chips:
+          - "$29,950"
+        cadence: flat attorney fee
+        features:
+          - Review of the investment and the category that fits
+          - A document plan for the lawful source and path of your money
+          - The investor petition and the evidence index
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+      - title: Your own business
+        chips:
+          - "$34,950"
+        cadence: flat attorney fee
+        features:
+          - Review of the investment and the category that fits
+          - A document plan for the lawful source and path of your money
+          - The investor petition and the evidence index
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                Government filing fees are separate and can change. We list the
+                current amounts for your case before you file.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: The investment
+        body:
+          - - text: >-
+                The money you invest goes to the project or business, never to us.
+                We do not recommend investments or act as your financial adviser.
+      - title: The green card application
+        body:
+          - - text: >-
+                The application for the green card itself, in the United States or
+                through a consulate, is quoted separately for you and each family
+                member.
+      - title: Removing conditions
+        body:
+          - - text: >-
+                The later petition to remove the conditions on your green card is
+                quoted separately.
+      - title: Requests for Evidence
+        body:
+          - - text: >-
+                If USCIS asks for more evidence, we review the request with you and
+                agree on the scope and any added fee in writing before we prepare
+                the response.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us about your plans, your funds, and your family. We compare
+                the EB-5 with other options.
+      - title: Document your funds
+        body:
+          - - text: >-
+                We help you show where the money came from and how it moved. Start
+                early, since this often takes the most time.
+      - title: Review the project
+        body:
+          - - text: >-
+                We explain the immigration questions in the project documents. Your
+                own financial adviser should review the investment.
+      - title: File the petition
+        body:
+          - - text: >-
+                We draft the petition and review it with you before filing with
+                USCIS.
+      - title: Apply for the green card
+        body:
+          - - text: >-
+                A visa number must be available before you can finish. The wait
+                depends on the category and usually on your country of birth. We
+                explain the timing at the start.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common EB-5 questions
+    description: ""
+    items:
+      - title: How much must I invest?
+        body:
+          - - text: >-
+                The law sets a standard minimum and a lower one for certain areas
+                and projects, and adjusts them for inflation starting January 1,
+                2027. We confirm the amount that applies before you commit money.
+          - - text: USCIS EB-5 guidance
+              href: https://www.uscis.gov/green-card/green-card-eligibility/green-card-for-immigrant-investors
+      - title: How many jobs must it create?
+        body:
+          - - text: >-
+                At least 10 full-time jobs for qualifying U.S. workers for each
+                investor.
+      - title: Is the green card permanent?
+        body:
+          - - text: >-
+                It starts as a two-year conditional green card. You then file to
+                remove the conditions by showing that you kept the investment and
+                the jobs were created.
+      - title: Can I lose my money?
+        body:
+          - - text: >-
+                Yes. The investment must be at risk, and neither we nor USCIS can
+                promise its return. We cannot promise approval or a government
+                timeline.
+  - kind: cta
+    heading: Start with your plan
+    body: >-
+      Tell us what you want to invest in, where your funds come from, and where you are now. A
+      conversation does not create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

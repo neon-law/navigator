@@ -1,0 +1,130 @@
+head_title: "{site_name} | Consular processing for $1,450"
+meta_description: >-
+  Help with the visa steps at the National Visa Center and U.S. consulates. One flat attorney fee
+  of $1,450. Government fees are separate. Attorney advertisement.
+title: Consular processing
+skin: practice
+tagline: One flat fee of $1,450
+hero_lines:
+  - text: Your petition is approved.
+    accent_words: 0
+  - text: Get ready for the consulate.
+    accent_words: 0
+hero_lead: >-
+  We help one person through the visa application and consulate interview for one flat attorney
+  fee of $1,450. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one person's visa application at one U.S. consulate. We confirm the scope
+      and fee in writing before work begins.
+    pricing_style: true
+    items:
+      - title: Consular processing
+        chips:
+          - "$1,450"
+        cadence: flat attorney fee
+        features:
+          - The visa application form
+          - A document list and review
+          - Help with scheduling where the consulate allows it
+          - A preparation session with a lawyer before the interview
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                Visa, medical exam, and document fees are separate. We list the
+                current amounts we know of before you apply.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: The petition
+        body:
+          - - text: >-
+                Most visas need an approved petition first. Its fee is separate.
+      - title: Refusals and waivers
+        body:
+          - - text: >-
+                If the consulate refuses the visa or you need a waiver, we review
+                the options and agree on any added fee in writing first.
+      - title: Family members
+        body:
+          - - text: >-
+                Each added applicant is quoted separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us which petition was approved, where you live, and your past
+                visits to the United States.
+      - title: Complete the forms and documents
+        body:
+          - - text: >-
+                We prepare the application with you. Immigrant visas go through the
+                National Visa Center first.
+      - title: Prepare for the interview
+        body:
+          - - text: >-
+                We review likely questions and what to bring.
+      - title: Attend the interview
+        body:
+          - - text: >-
+                You go to the consulate, which decides the visa. We cannot attend in
+                most places, and we cannot promise approval or a government
+                timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common consular processing questions
+    description: ""
+    items:
+      - title: Should I leave the United States for my interview?
+        body:
+          - - text: >-
+                Speak with a lawyer first. If you stayed without permission for more
+                than 180 days, leaving can bar you from returning for three or ten
+                years.
+          - - text: USCIS guidance on unlawful presence
+              href: https://www.uscis.gov/laws-and-policy/other-resources/unlawful-presence-and-inadmissibility
+      - title: How long does it take?
+        body:
+          - - text: >-
+                It varies by consulate and visa. Interview waits and security checks
+                can change without notice.
+      - title: What if I am refused?
+        body:
+          - - text: >-
+                Some refusals only ask for another document. Others need a waiver or
+                a new case. Send us the refusal notice.
+      - title: Do immigrant and work visas use the same steps?
+        body:
+          - - text: >-
+                No. Immigrant visas go through the National Visa Center. Most work
+                visas go straight to the consulate.
+  - kind: cta
+    heading: Start with your approval notice
+    body: >-
+      Tell us the visa type, the consulate, and any date you have. A conversation does not
+      create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation

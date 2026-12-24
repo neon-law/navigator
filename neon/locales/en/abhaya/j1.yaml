@@ -1,0 +1,133 @@
+head_title: "{site_name} | J-1 exchange visitor visas for $3,450"
+meta_description: >-
+  J-1 guidance for interns, trainees, researchers, and other exchange visitors. One flat attorney
+  fee of $3,450. Government fees are separate. Attorney advertisement.
+title: J-1 exchange visitor visas
+skin: practice
+tagline: One flat fee of $3,450
+hero_lines:
+  - text: Come to learn, teach, or train
+    accent_words: 0
+  - text: with a plan for what follows.
+    accent_words: 0
+hero_lead: >-
+  We help you work with a J-1 program sponsor, prepare for the visa, and understand the rules that
+  affect your next step, for one flat attorney fee of $3,450. Government fees are separate.
+hero_cta:
+  href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+  label: Book Consultation
+bands:
+  - kind: cards
+    anchor: price
+    overline: Pricing
+    heading: One price for the filing
+    description: >-
+      The fee covers one exchange visitor and one program. We confirm the scope and fee in
+      writing before work begins.
+    pricing_style: true
+    items:
+      - title: J-1 case
+        chips:
+          - "$3,450"
+        cadence: flat attorney fee
+        features:
+          - Review of the program category that fits
+          - Help with the documents your sponsor asks for
+          - The visa application and interview preparation
+          - Written advice on whether the two-year home rule may apply
+          - A licensed attorney's review before filing
+        href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+        href_label: Book Consultation
+  - kind: cards
+    anchor: costs
+    overline: Other costs
+    heading: What the price leaves out
+    description: ""
+    items:
+      - title: Government fees
+        body:
+          - - text: >-
+                Sponsor, visa, and exchange visitor fees are separate. We list the
+                current amounts for your case before you apply.
+          - - text: USCIS fee schedule
+              href: https://www.uscis.gov/g-1055
+      - title: Your program sponsor
+        body:
+          - - text: >-
+                A sponsor approved by the State Department decides whether to accept
+                you and issues Form DS-2019. We do not control that decision, and
+                sponsors set their own fees.
+      - title: Waivers
+        body:
+          - - text: >-
+                A request to waive the two-year home rule is quoted separately.
+      - title: Family
+        body:
+          - - text: >-
+                J-2 applications for your spouse and children are quoted separately.
+  - kind: steps
+    anchor: process
+    overline: Process
+    heading: How the filing works
+    description: ""
+    items:
+      - title: Talk with a lawyer
+        body:
+          - - text: >-
+                Tell us about the training, research, or work you plan and who will
+                host you.
+      - title: Work with a sponsor
+        body:
+          - - text: >-
+                We help you prepare what the sponsor needs. If it accepts you, it
+                issues Form DS-2019.
+      - title: Apply for the visa
+        body:
+          - - text: >-
+                We prepare the visa application with you and get you ready for the
+                interview.
+      - title: Plan the next step
+        body:
+          - - text: >-
+                We explain the end date, travel, and whether you may need to return
+                home before some other visas. We cannot promise approval or a
+                government timeline.
+  - kind: cards
+    anchor: questions
+    overline: Questions
+    heading: Common J-1 questions
+    description: ""
+    items:
+      - title: Who sponsors a J-1?
+        body:
+          - - text: >-
+                A program sponsor approved by the State Department. Your host or
+                employer may be a sponsor, or may work with one.
+          - - text: USCIS exchange visitor guidance
+              href: https://www.uscis.gov/working-in-the-united-states/students-and-exchange-visitors/exchange-visitors
+      - title: What is the two-year home rule?
+        body:
+          - - text: >-
+                Some exchange visitors must spend two years in their home country
+                before they can get certain visas or a green card. Funding, field,
+                and medical training can trigger it. Some people can get a waiver.
+      - title: Can my family come with me?
+        body:
+          - - text: >-
+                Your spouse and unmarried children under 21 may apply for J-2 status
+                if your program allows it. A J-2 spouse can apply for work
+                permission.
+      - title: Can I stay after the program?
+        body:
+          - - text: >-
+                It depends on your program, the home rule, and the next visa. Ask
+                before your end date.
+  - kind: cta
+    heading: Start with the program
+    body: >-
+      Tell us what you plan to do, who will host you, and your dates. A conversation does not
+      create an attorney-client relationship.
+    email: "{firm_email}"
+    action:
+      href: https://calendar.notion.so/meet/nick-shook/or15n4yy7
+      label: Book Consultation
