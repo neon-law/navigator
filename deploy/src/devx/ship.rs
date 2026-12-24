@@ -8515,6 +8515,37 @@ mod tests {
     }
 
     #[test]
+    fn the_dbos_network_policy_admits_every_submission_job() {
+        let manifests = rendered_manifests(env_getter(FULL_ENV));
+        let policy = manifest_doc(&manifests, "NetworkPolicy", DBOS_INTERNAL_SERVICE);
+        let service = manifest_doc(&manifests, "Service", DBOS_INTERNAL_SERVICE);
+        let port = &service["spec"]["ports"][0]["targetPort"];
+        let admitted = policy["spec"]["ingress"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|rule| &rule["ports"][0]["port"] == port)
+            .and_then(|rule| rule["from"].as_sequence())
+            .expect("the policy names the pods admitted to the DBOS port");
+        for name in COHOST_TRIGGERS {
+            let job = manifest_doc(&manifests, "CronJob", name);
+            let labels = &job["spec"]["jobTemplate"]["spec"]["template"]["metadata"]["labels"];
+            assert!(
+                admitted.iter().any(|peer| {
+                    peer["podSelector"]["matchLabels"]
+                        .as_mapping()
+                        .is_some_and(|wanted| {
+                            wanted
+                                .iter()
+                                .all(|(key, value)| labels.get(key) == Some(value))
+                        })
+                }),
+                "{name} pods carry no label the DBOS NetworkPolicy admits: {labels:?}"
+            );
+        }
+    }
+
+    #[test]
     fn disabled_billing_needs_no_provider_configuration_and_retires_triggers() {
         for value in [None, Some("false"), Some("true"), Some("stale")] {
             let lookup = |key: &str| {

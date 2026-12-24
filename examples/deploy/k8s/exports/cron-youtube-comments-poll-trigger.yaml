@@ -3,6 +3,8 @@ kind: CronJob
 metadata:
   name: youtube-comments-poll-trigger
   namespace: navigator
+  labels:
+    app: youtube-comments-poll-trigger
 spec:
   suspend: false
   schedule: "*/15 * * * *"
@@ -13,6 +15,10 @@ spec:
       backoffLimit: 2
       activeDeadlineSeconds: 120
       template:
+        metadata:
+          labels:
+            # The navigator-web-dbos NetworkPolicy admits this pod by label.
+            app: youtube-comments-poll-trigger
         spec:
           restartPolicy: OnFailure
           containers:
