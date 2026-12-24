@@ -1888,6 +1888,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "/app/api/projects/{id}/events/main-push",
             post(main_push_event_door),
         ),
+        (
+            "POST",
+            crate::drive_export_api::DRIVE_EXPORT_ENDPOINT,
+            post(crate::drive_export_api::start),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/drive-export",
+            get(crate::drive_export_api::latest),
+        ),
         // Each pull-request run reports to the same channel; one message per
         // pull request, edited in place.
         (
@@ -1998,6 +2008,7 @@ pub(crate) fn ci_routes() -> Router<ApiState> {
                 (
                     "POST",
                     SEED_ENDPOINT
+                        | crate::drive_export_api::DRIVE_EXPORT_ENDPOINT
                         | "/app/api/projects/{id}/events/main-push"
                         | "/app/api/projects/{id}/events/pull-request"
                 ) | (
@@ -5542,7 +5553,7 @@ fn seed_project_scope(
                 return Err(anyhow::Error::new(store::seed::ScopeViolation::DryRunOnly));
             }
         }
-        Some(SessionScope::Document(_)) => {
+        Some(SessionScope::Document(_) | SessionScope::DriveExport(_)) => {
             return Err(anyhow::Error::new(
                 store::seed::ScopeViolation::EndpointNotScoped,
             ));

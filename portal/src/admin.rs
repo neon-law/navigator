@@ -3180,6 +3180,8 @@ struct FirmUpdateInput {
     /// `on` or `off` from the Google Drive card.
     #[serde(default)]
     google_drive: Option<String>,
+    /// The shared drive receiving the Firm's Drive Export; blank clears it.
+    export_drive_id: Option<String>,
 }
 
 /// Redirect after a single Firm setting save: back to the form, with the refusal named.
@@ -3225,6 +3227,21 @@ async fn firms_update(
                 session_data.person_id,
                 id,
                 name,
+            )
+            .await,
+        );
+    }
+    if let Some(drive_id) = input.export_drive_id.as_deref() {
+        let ingest_drive = crate::project_documents::ingest_drive_id();
+        return firm_setting_saved(
+            id,
+            store::firms::set_export_drive(
+                &state.application_store,
+                session_data.role,
+                session_data.person_id,
+                id,
+                drive_id,
+                ingest_drive.as_deref(),
             )
             .await,
         );

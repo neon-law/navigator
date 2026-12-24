@@ -678,6 +678,31 @@ erDiagram
         datetime last_connect_notice_at
         datetime last_connect_received_at
     }
+    drive_export_item {
+        uuid asset_id
+        string drive_id
+        string drive_item_id
+        datetime exported_at
+        string item_key
+        string kind
+        string path
+        uuid project_id
+        datetime removal_requested_at
+    }
+    drive_export_purge {
+        uuid asset_id
+        uuid project_id
+        datetime requested_at
+    }
+    drive_export_run {
+        string commit_sha
+        datetime finished_at
+        uuid project_id
+        json report
+        string run_key
+        datetime started_at
+        string status
+    }
     durable_object_handover {
         uuid capture_id
         string capture_sha256
@@ -986,6 +1011,7 @@ erDiagram
         json hearing_policy
     }
     firm_drive_settings {
+        string export_drive_id
         string firm_id
         string google_drive
         string shared_folder
@@ -2999,6 +3025,9 @@ erDiagram
     firm }o--|| docusign_completion : references
     project }o--|| docusign_completion : references
     firm }o--|| docusign_completion_cursor : references
+    project }o--|| drive_export_item : references
+    project }o--|| drive_export_purge : references
+    project }o--|| drive_export_run : references
     durable_object_handover }o--|| durable_object_ownership : references
     asset }o--|| efiling_transactions : references
     person }o--|| efiling_transactions : references

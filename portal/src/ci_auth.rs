@@ -28,8 +28,8 @@ use views::brand::{admitted_brand_key, held_out_host, BrandKey};
 use crate::forgejo_oidc::{repository_matches_issuer, ForgejoOidc, ForgejoRun};
 use crate::github_oidc::{GitHubActionsClaims, GitHubOidc};
 use crate::session::{
-    now_unix_secs, random_token_32, DocumentScope, SeedScope, SessionData, SessionScope,
-    SessionSource, SessionStore, CI_SESSION_TTL_SECS,
+    now_unix_secs, random_token_32, DocumentScope, DriveExportScope, SeedScope, SessionData,
+    SessionScope, SessionSource, SessionStore, CI_SESSION_TTL_SECS,
 };
 use crate::CanonicalHost;
 
@@ -154,6 +154,10 @@ pub fn routes(state: CiAuthState) -> Router {
             post(mint_forgejo_document_token),
         )
         .route("/auth/ci/forgejo/seed-token", post(mint_forgejo_seed_token))
+        .route(
+            "/auth/ci/forgejo/drive-export-token",
+            post(mint_forgejo_drive_export_token),
+        )
         .route("/auth/ci/forgejo/audience", post(forgejo_audience))
         .with_state(state)
 }
@@ -363,6 +367,19 @@ async fn mint_forgejo_seed_token(
     }
 }
 
+/// `POST /auth/ci/forgejo/drive-export-token` — lets the CD run on `main`
+/// start its own Project's Drive Export. No other run mints it.
+async fn mint_forgejo_drive_export_token(
+    State(state): State<CiAuthState>,
+    headers: HeaderMap,
+    Json(input): Json<MintRequest>,
+) -> Response {
+    match mint_forgejo_inner(&state, &headers, &input.token, CiSessionKind::DriveExport).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
 enum MintError {
     Unavailable(&'static str),
     Unauthorized(String),
@@ -468,13 +485,20 @@ async fn mint_forgejo_inner(
     // Decided before the token is spent, so a refused run burns nothing.
     let seed_dry_run_only = match (kind, run) {
         (CiSessionKind::Seed, ForgejoRun::MainCd) => false,
+        (CiSessionKind::DriveExport, ForgejoRun::MainGate | ForgejoRun::PullRequest) => {
+            return Err(MintError::Forbidden(
+                "only the trusted Forgejo CD workflow on main may start a Drive Export".into(),
+            ));
+        }
         (CiSessionKind::Seed, ForgejoRun::MainGate) => {
             return Err(MintError::Forbidden(
                 "only the trusted Forgejo CD workflow on main may write seeds".into(),
             ));
         }
-        // A pull request's seed session is dry-run; a document session never writes.
-        (CiSessionKind::Seed, ForgejoRun::PullRequest) | (CiSessionKind::Document, _) => true,
+        // A pull request's seed session is dry-run; the other sessions never write seeds.
+        (CiSessionKind::Seed, ForgejoRun::PullRequest)
+        | (CiSessionKind::Document, _)
+        | (CiSessionKind::DriveExport, ForgejoRun::MainCd) => true,
     };
     state
         .forgejo_oidc
@@ -514,6 +538,12 @@ async fn mint_forgejo_inner(
                 project_id: project.id,
                 project_code: project.code.clone(),
             }),
+            CiSessionKind::DriveExport => SessionScope::DriveExport(DriveExportScope {
+                project_id: project.id,
+                project_code: project.code.clone(),
+                commit_sha: claims.sha.to_ascii_lowercase(),
+                run_key: format!("{}.{}", claims.run_id, claims.run_attempt),
+            }),
         }),
     };
     tracing::info!(
@@ -521,6 +551,7 @@ async fn mint_forgejo_inner(
         event = match kind {
             CiSessionKind::Seed => "ci.seed_token.minted",
             CiSessionKind::Document => "ci.document_token.minted",
+            CiSessionKind::DriveExport => "ci.drive_export_token.minted",
         },
         project_code = %project.code,
         person_id = %actor.id,
@@ -571,6 +602,7 @@ async fn resolve_forgejo_project(
 enum CiSessionKind {
     Seed,
     Document,
+    DriveExport,
 }
 
 async fn lawyer_dri_actor(
@@ -585,10 +617,10 @@ async fn lawyer_dri_actor(
         .into_iter()
         .find(|person| person.role.is_lawyer_tier())
     else {
-        let purpose = if matches!(kind, CiSessionKind::Seed) {
-            "attribute a CI seed write to"
-        } else {
-            "attribute CI document verification to"
+        let purpose = match kind {
+            CiSessionKind::Seed => "attribute a CI seed write to",
+            CiSessionKind::Document => "attribute CI document verification to",
+            CiSessionKind::DriveExport => "attribute a Drive Export to",
         };
         return Err(MintError::Forbidden(format!(
             "the live project has no lawyer-tier lawyer DRI to {purpose}"
@@ -1060,6 +1092,7 @@ mod tests {
 
     const SEED_PATH: &str = "/auth/ci/forgejo/seed-token";
     const DOCUMENT_PATH: &str = "/auth/ci/forgejo/document-token";
+    const DRIVE_EXPORT_PATH: &str = "/auth/ci/forgejo/drive-export-token";
 
     #[tokio::test]
     async fn forgejo_jobs_mint_their_own_scope_and_reject_replay() {
@@ -1116,6 +1149,40 @@ mod tests {
                 body["message"],
                 "only the trusted Forgejo CD workflow on main may write seeds"
             );
+        })
+        .await;
+    }
+
+    /// Only the CD run on `main` starts a Drive Export, and the session names
+    /// the commit and run Forgejo signed.
+    #[tokio::test]
+    async fn only_the_cd_run_on_main_mints_a_drive_export_session() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (_forgejo, issuer) = loopback_forgejo().await;
+            let code = "forgejo-export";
+            project_at(&db, code, &forgejo_repository_url(&issuer, code), "neon").await;
+            let state = forgejo_state(db, &issuer);
+            let audience = format!("https://{CANONICAL}");
+            for (run_id, run) in (500..).zip([Run::MainGate, Run::PullRequest]) {
+                let token = forgejo_token(&issuer, code, &audience, run, run_id);
+                let (status, body) =
+                    mint_at(state.clone(), DRIVE_EXPORT_PATH, CANONICAL, &token).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            }
+            let token = forgejo_token(&issuer, code, &audience, Run::MainCd, 600);
+            let (status, body) = mint_at(state.clone(), DRIVE_EXPORT_PATH, CANONICAL, &token).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let session = state
+                .sessions
+                .decode(body["token"].as_str().unwrap())
+                .unwrap();
+            let Some(crate::session::SessionScope::DriveExport(scope)) = session.scope else {
+                panic!("the door issued the wrong session scope");
+            };
+            assert_eq!(scope.project_code, code);
+            assert_eq!(scope.commit_sha, "9f3ba2c7114e0d5689c0b1a2f4e5d6c7b8a9f0e1");
+            assert!(scope.run_key.starts_with("600."), "{}", scope.run_key);
         })
         .await;
     }

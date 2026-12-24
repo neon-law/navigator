@@ -6,7 +6,7 @@ use model::forgejo_governance::{Forgejo, MergeRequestOutcome, REQUIRED_CHECK_CON
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::forgejo_release::git_credential_token;
@@ -24,6 +24,8 @@ pub struct ForgejoForge {
     /// Where `token` came from, named in the message when Forgejo refuses it.
     credential: String,
     governance: Forgejo,
+    /// The Project checkout this forge was read from, when there is one.
+    checkout: Option<PathBuf>,
 }
 
 impl ForgejoForge {
@@ -40,6 +42,7 @@ impl ForgejoForge {
             token,
             credential: "the supplied token".into(),
             governance,
+            checkout: None,
         })
     }
 
@@ -50,7 +53,10 @@ impl ForgejoForge {
 
     pub fn from_checkout(dir: &Path) -> Result<Self> {
         let remote = git_text(dir, &["remote", "get-url", "origin"])?;
-        Self::from_remote(&remote)
+        Ok(Self {
+            checkout: Some(dir.to_path_buf()),
+            ..Self::from_remote(&remote)?
+        })
     }
 
     pub(super) fn from_remote(remote: &str) -> Result<Self> {
@@ -898,6 +904,11 @@ impl Forge for ForgejoForge {
             .await
             .ok()?;
         String::from_utf8(detail).ok()
+    }
+
+    async fn drive_export(&self, merge_commit: &str) -> Option<String> {
+        let checkout = self.checkout.as_deref()?;
+        Some(super::drive_export::for_commit(checkout, merge_commit).await)
     }
 }
 

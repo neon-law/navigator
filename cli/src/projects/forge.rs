@@ -129,4 +129,10 @@ pub trait Forge: Send + Sync {
     async fn failure_detail(&self, _run: &DeploymentRun) -> Option<String> {
         None
     }
+
+    /// What the merge commit's Drive Export did, where the forge is bound to
+    /// a Project checkout. It names documents, so it goes to the terminal only.
+    async fn drive_export(&self, _merge_commit: &str) -> Option<String> {
+        None
+    }
 }

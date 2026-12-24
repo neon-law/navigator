@@ -257,6 +257,7 @@ fn ci_project(sessions: &crate::session::SessionStore, req: &Request) -> Option<
     Some(match data.scope? {
         crate::session::SessionScope::Seed(scope) => scope.project_code,
         crate::session::SessionScope::Document(scope) => scope.project_code,
+        crate::session::SessionScope::DriveExport(scope) => scope.project_code,
     })
 }
 

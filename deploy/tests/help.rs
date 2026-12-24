@@ -251,6 +251,7 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "doctor",
             "documents",
             "drift",
+            "drive-export",
             "drive-ingest",
             "efiling",
             "envelope",

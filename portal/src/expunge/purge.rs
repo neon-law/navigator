@@ -313,6 +313,14 @@ async fn purge_chain(
     let expunge_record_id = if let Some(existing) = recorded {
         existing
     } else {
+        // Bytes another document still needs stay in storage, but this
+        // document's own Drive copy leaves.
+        if let Err(error) =
+            store::drive_export::request_removal(application_store, project_id, &ids).await
+        {
+            report.failed.push(format!("{path}: {error}"));
+            return Ok(());
+        }
         let mut storage_keys = Vec::new();
         for row in &rows {
             for key in super::storage_keys_for_asset(row) {
@@ -505,6 +513,7 @@ impl workflows::dbos_engine::retention_purge::RetentionSource for ScheduledPurge
         &self,
         now: DateTime<Utc>,
     ) -> Result<Vec<(Uuid, String)>, workflows::dbos_engine::retention_purge::PurgeQueueError> {
+        super::remove_exported_copies(&self.application_store).await;
         due_chains(&self.application_store, now)
             .await
             .map(|chains| {

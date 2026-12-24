@@ -71,6 +71,7 @@ pub mod document_index;
 pub mod document_retention;
 pub mod documents;
 pub mod drafts;
+pub mod drive_export;
 pub mod drive_import;
 pub mod efiling_transactions;
 pub mod email_conversations;

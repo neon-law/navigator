@@ -156,3 +156,54 @@ async fn changing_office_suite_pauses_google_and_preserves_saved_settings() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_owner_sets_and_clears_the_export_drive() {
+    use crate::firms::{export_drive, google_drive, set_export_drive, set_google_drive};
+
+    const DRIVE: &str = "example-export-drive";
+    crate::test_support::with_required_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let (ours, theirs) = (firm(&pg).await, firm(&pg).await);
+        let store = crate::application_store::ApplicationStore::from(pg);
+
+        assert!(matches!(
+            set_export_drive(&store, Role::Admin, None, ours, DRIVE, None).await,
+            Err(FirmError::NotAuthorized)
+        ));
+        for refused in [
+            "short",
+            "https://drive.example.test/x",
+            "example-ingest-drive",
+        ] {
+            assert!(matches!(
+                set_export_drive(
+                    &store,
+                    Role::Owner,
+                    None,
+                    ours,
+                    refused,
+                    Some("example-ingest-drive")
+                )
+                .await,
+                Err(FirmError::InvalidExportDrive)
+            ));
+        }
+        set_export_drive(&store, Role::Owner, None, ours, &format!(" {DRIVE} "), None)
+            .await
+            .unwrap();
+        assert_eq!(export_drive(ours).await.unwrap().as_deref(), Some(DRIVE));
+        assert_eq!(export_drive(theirs).await.unwrap(), None);
+        assert!(!google_drive(ours).await.unwrap());
+
+        set_google_drive(&store, Role::Owner, None, ours, true)
+            .await
+            .unwrap();
+        set_export_drive(&store, Role::Owner, None, ours, "", None)
+            .await
+            .unwrap();
+        assert_eq!(export_drive(ours).await.unwrap(), None);
+        assert!(google_drive(ours).await.unwrap());
+    })
+    .await;
+}

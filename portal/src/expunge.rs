@@ -49,6 +49,9 @@ pub enum ExpungeError {
     /// Reading or deleting a document asset failed.
     #[error("asset: {0}")]
     Asset(#[from] store::assets::AssetError),
+    /// Asking the Drive Export's copy to leave failed.
+    #[error("Drive Export: {0}")]
+    DriveExport(#[from] store::drive_export::DriveExportError),
     /// Writing the audit row failed.
     #[error("audit trail: {0}")]
     Record(#[from] store::expunge_records::ExpungeRecordError),
@@ -151,6 +154,21 @@ pub async fn expunge(
         Err(error) => return Err(error.into()),
     };
 
+    // The Drive Export's copy is asked to leave first, so a crash after the
+    // bytes are gone cannot strand it there.
+    let copies: Vec<Uuid> =
+        store::assets::for_project_including_deleted(application_store, req.project_id)
+            .await?
+            .iter()
+            .filter(|asset| {
+                storage_keys_for_asset(asset)
+                    .iter()
+                    .any(|key| req.storage_keys.contains(key))
+            })
+            .map(|asset| asset.id)
+            .collect();
+    store::drive_export::request_removal(application_store, req.project_id, &copies).await?;
+
     // (3) Delete the bytes from object storage — every key holding them, so
     //     no copy of a dual-written document survives. A missing object is
     //     fine (already gone); anything else is a hard error.
@@ -202,6 +220,8 @@ pub async fn expunge(
     )
     .await?;
 
+    remove_exported_copies(application_store).await;
+
     tracing::warn!(
         project_id = %req.project_id,
         category = req.category,
@@ -209,6 +229,19 @@ pub async fn expunge(
         "governed expunge completed"
     );
     Ok(id)
+}
+
+/// Delete purged documents still in an export drive. The scheduled purge runs
+/// this too, so a failure here is retried.
+pub(crate) async fn remove_exported_copies(
+    application_store: &store::application_store::ApplicationStore,
+) {
+    if let Err(error) =
+        store::drive_export::remove_all_purged(application_store, &cloud::drive::GoogleExportDrives)
+            .await
+    {
+        tracing::warn!(%error, "Drive Export: pending removals could not be read");
+    }
 }
 
 #[cfg(test)]

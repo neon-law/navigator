@@ -22,7 +22,7 @@ pub use mail::{mail_provider, set_mail_provider};
 pub mod slack_notifications;
 pub(crate) use calendar::calendar_owners_query;
 pub use calendar::{calendar_owner, with_google_calendar};
-pub use drive::{google_drive, set_google_drive};
+pub use drive::{export_drive, google_drive, set_export_drive, set_google_drive};
 
 pub mod forgejo;
 pub mod forgejo_membership;
@@ -199,6 +199,8 @@ pub enum FirmError {
     InvalidDeadlineEffortDefaults,
     #[error("Gmail addresses are not supported. Choose a Google Workspace mailbox on the Firm's own domain.")]
     GmailCalendarOwner,
+    #[error("Enter the id of a shared drive that Navigator does not read documents from.")]
+    InvalidExportDrive,
     #[error("Choose DocuSign or Dropbox Sign.")]
     InvalidEsignProvider,
     #[error("Choose Google Workspace or Microsoft 365.")]
@@ -348,6 +350,7 @@ impl FirmError {
             Self::BrandHasProjects
             | Self::CalendarSettingsUnavailable
             | Self::DriveSettingsUnavailable
+            | Self::InvalidExportDrive
             | Self::InvalidDeadlineSchedulingPolicy
             | Self::InvalidDeadlineEffortDefaults
             | Self::InvalidApprovedEmailDomain

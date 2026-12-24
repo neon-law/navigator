@@ -330,11 +330,15 @@ jobs:
         id: seeds
         if: ${{{{ always() && steps.install.outcome == 'success' }}}}
         run: navigator site import --ci
+      - name: navigator project drive-export
+        id: drive
+        if: ${{{{ always() && steps.documents.outcome == 'success' }}}}
+        run: navigator project drive-export --ci
       - name: notify the Project channel of this push
         if: ${{{{ always() && steps.install.outcome == 'success' }}}}
         continue-on-error: true
         env:
-          GATE: ${{{{ (steps.documents.outcome == 'success' && steps.seeds.outcome == 'success') && 'pass' || 'fail' }}}}
+          GATE: ${{{{ (steps.documents.outcome == 'success' && steps.seeds.outcome == 'success' && steps.drive.outcome == 'success') && 'pass' || 'fail' }}}}
           NAVIGATOR_FORGEJO_ACTIONS_TOKEN: ${{{{ forgejo.token }}}}
         run: navigator project notify-main-push --ci --gate "${{GATE}}"
 "#,
@@ -664,10 +668,10 @@ mod tests {
     }
 
     /// One job, so a merge waits for one disposable runner: the seeds step
-    /// still runs after a failed document check, and the notice runs after
-    /// both and reports their combined outcome without turning `cd` red.
+    /// still runs after a failed document check, and the notice runs last
+    /// and reports their combined outcome without turning `cd` red.
     #[test]
-    fn the_cd_workflow_runs_on_main_in_one_job_and_reports_both_steps() {
+    fn the_cd_workflow_runs_on_main_in_one_job_and_reports_every_step() {
         let workflow = forgejo_cd_workflow();
         let parsed: serde_yaml::Value = serde_yaml::from_str(&workflow).unwrap();
         assert_eq!(parsed["name"].as_str(), Some("cd"));
@@ -693,6 +697,15 @@ mod tests {
             step("seeds")["run"].as_str(),
             Some("navigator site import --ci")
         );
+        assert_eq!(
+            step("drive")["run"].as_str(),
+            Some("navigator project drive-export --ci")
+        );
+        // A tree that failed its document check is not exported.
+        assert_eq!(
+            step("drive")["if"].as_str(),
+            Some("${{ always() && steps.documents.outcome == 'success' }}")
+        );
         let after_install = "${{ always() && steps.install.outcome == 'success' }}";
         assert_eq!(step("seeds")["if"].as_str(), Some(after_install));
         let notify = steps.last().unwrap();
@@ -708,6 +721,7 @@ mod tests {
             "{gate}"
         );
         assert!(gate.contains("steps.seeds.outcome == 'success'"), "{gate}");
+        assert!(gate.contains("steps.drive.outcome == 'success'"), "{gate}");
     }
 
     /// Every step after the install is one `navigator` line: shell logic a

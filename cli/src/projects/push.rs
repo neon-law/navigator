@@ -757,6 +757,9 @@ async fn finish_delivery(
     for run in [&report.ci, &report.deployment].into_iter().flatten() {
         explain_failure(forge, run).await;
     }
+    if let Some(result) = forge.drive_export(&report.merge_commit).await {
+        println!("Drive Export {result}");
+    }
     match report
         .deployment
         .as_ref()
