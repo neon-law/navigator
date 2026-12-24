@@ -17,11 +17,12 @@ assumptions:
 
 # New York Uncontested Divorce Playbook
 
-This Kit governs one uncontested divorce for one couple who agree under New York law — "a brighter way through divorce
-for couples who agree." The Firm represents the couple jointly only where joint representation is permitted, after
-conflict review and informed written consent; each spouse understands the choices and the documents before signing.
-Defined terms carry their glossary meanings: the client is a Person, the matter a Project, a work product a Notation, a
-docketed date a Deadline, and the Firm is the Firm.
+This Kit covers representation of one spouse in an agreed New York divorce. The lawyer checks for conflicts and confirms
+the client and scope in the written retainer before work begins. The other spouse may obtain independent legal advice.
+Mediation is a separate engagement with a neutral mediator.
+
+For an existing engagement, the lawyer reviews the signed retainer and any conflicts before applying this guidance. The
+lawyer confirms any change in the engagement with the client in writing.
 
 The Kit carries no Firm numbers. The fee lives in the Firm's plan fee schedule and the written retainer, never in the
 Kit. Where the playbook plans effort, it renders the Firm's own Assumption for the key declared above; the field stays
@@ -29,7 +30,9 @@ blank until the Firm sets a value in the Firm Assumptions catalog.
 
 ## Intake
 
-The Firm asks the couple seven questions and records the answers before it drafts anything.
+The Firm identifies the spouse it represents as the client and the other spouse as the counterparty. The lawyer screens
+both names for conflicts, checks whether the other spouse has counsel, and confirms the scope with the client. The Firm
+records the answers to these questions before drafting.
 
 1. Where are you, what have you agreed on, and has either of you started a case? (No case yet is the normal answer.)
 2. When and where were you married?
@@ -39,8 +42,8 @@ The Firm asks the couple seven questions and records the answers before it draft
 6. Will one spouse pay maintenance to the other?
 7. Does a legal plan cover this Project?
 
-If agreement changes — if a conflict prevents the Firm from continuing for both spouses, the Firm stops the joint work
-and explains the need for separate counsel; it never takes one spouse's side against the other in this engagement.
+If the spouses stop agreeing on a material term or a new conflict appears, pause work outside the agreed scope. The
+lawyer reviews the conflict and the client's options before continuing under any new written engagement.
 
 ## Deadlines
 
@@ -96,8 +99,8 @@ sources at drafting and records what it confirms.
 
 ## Scope limits
 
-- The Kit covers one couple who agree. A contested proceeding is outside the joint engagement — the Firm stops the
-  joint work and explains the need for separate counsel.
+- The Kit covers agreed terms for the represented spouse. Negotiation or a contested proceeding requires the lawyer
+  to review the engagement and confirm any change in scope with the client.
 - The Kit does not include a name change. A judgment that restores a former name is a separate drafting decision the
   lawyer makes outside this Kit.
 - The Kit does not set fees. The fee lives in the plan fee schedule; the Kit renders no Firm number.
@@ -105,8 +108,13 @@ sources at drafting and records what it confirms.
 
 ## References
 
+- [New York Rule of Professional Conduct 1.7][ny-rule]
+- [NYSBA Ethics Opinion 258][nysba-258]
 - [Kit](../../docs/glossary/kit.md) — what a Kit is and how a Project pins one.
 - [Notation](../../docs/glossary/notation.md) — what the Firm scaffolds and renders.
 - [Clause](../../docs/glossary/clause.md) — how the settlement agreement assembles its wording.
 - [Notation authoring](../../docs/notation-authoring.md) — the rules a bundled template must pass.
 - [Public contributor safety](../../docs/public-contributor-safety.md) — what never enters a template.
+
+[ny-rule]: https://www.nycourts.gov/ad3/agc/rules/07-01-2026-NYCRR-Part-1200.pdf
+[nysba-258]: https://nysba.org/ethics-opinion-258/

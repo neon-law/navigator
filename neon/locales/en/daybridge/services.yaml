@@ -30,7 +30,8 @@ bands:
         - label: "If divorce happens: the agreed path"
           href: "#prices-uncontested"
       safety: >-
-        If there is fear or control in your relationship, working it out together may not be safe. Mediation and joint representation both require that two people can negotiate freely; in that case, talk to a lawyer on your own side.
+        If there is fear or control in your relationship, working it out together may not be safe.
+        Talk privately with a lawyer about your options.
     items:
       - title: Uncontested
         id: uncontested
@@ -38,7 +39,7 @@ bands:
         cadence: flat fee
         details:
           - Covers preparing the agreement, the court papers, and the filing steps.
-          - Joint representation depends on conflict review and informed written consent.
+          - In New York, we represent one spouse after checking for conflicts.
         body:
           - - text: >-
                 You and your spouse agree on the terms of your divorce.
@@ -172,8 +173,8 @@ bands:
     overline: The work
     heading: Build on what you agree on
     description: >-
-      Your written retainer identifies the work we agree to do. A licensed
-      attorney prepares and reviews it with both of you.
+      Your written retainer identifies our client and the work we agree to do.
+      Your lawyer reviews the terms and papers with you before filing.
     items:
       - title: A plan for the divorce
         body:
@@ -184,8 +185,8 @@ bands:
         body:
           - - text: >-
                 Prepare the agreed terms about property, debts, support, and
-                parenting where relevant to your case. Both of you should
-                understand the choices and the documents before signing.
+                parenting where relevant to your case. Your spouse can have a
+                separate lawyer review the agreement before signing.
       - title: Papers and filing steps
         body:
           - - text: >-
@@ -194,27 +195,23 @@ bands:
                 own schedule and decides whether to grant the divorce.
   - kind: cards
     anchor: together
-    overline: Working with both of you
-    heading: Joint representation starts with clarity
+    overline: ""
+    heading: Who your lawyer represents
     description: >-
-      Agreement alone does not make joint representation appropriate in every
-      case. We check the applicable rules and your circumstances before
-      accepting the engagement.
+      In a New York uncontested divorce, we represent one spouse. We check for
+      conflicts and confirm who our client is before accepting the engagement.
     items:
-      - title: Informed written consent
+      - title: Independent advice
         body:
           - - text: >-
-                We explain the benefits and risks, how information is shared,
-                and the option of independent counsel. Each of you gives
-                informed written consent before joint representation begins.
+                Your spouse can choose a separate lawyer for advice. A neutral
+                mediator can help you both work toward an agreement.
       - title: If agreement changes
         body:
           - - text: >-
-                If a conflict prevents us from continuing for both of you, we
-                stop the joint work and explain the need for separate counsel.
-                We do not take one spouse's side against the other in a joint
-                engagement. A contested divorce is a separate engagement for one
-                of you.
+                Tell your lawyer if you disagree about a term or your
+                circumstances change. Your lawyer will review the scope and
+                discuss the next step with you.
   - kind: statement
     heading: What your engagement covers
     body:
