@@ -37,6 +37,15 @@ The [Rust compiler cache workflow](../.github/workflows/rust-compiler-cache.yml)
 Blacksmith runners. The first saves a bounded sccache directory. The second restores it, builds into an empty Cargo
 target directory, and requires Rust compiler cache hits.
 
+Run the workflow on demand with `workload=navigator`, `workload=scorpio`, or `workload=desktop` to measure a full binary
+build. The desktop job runs on Apple Silicon. Both jobs start with empty Cargo target directories. The seed job starts
+with an empty compiler cache for these benchmarks, and the verify job restores only that run's cache. Compare the two
+job summaries for Cargo build time, cache size, and compiler hit and miss counts.
+
+```bash
+gh workflow run rust-compiler-cache.yml -f workload=navigator
+```
+
 **Confirm an App id against a live check run before trusting it.** A required status check registered under the wrong id
 still *reads* as present in the API while matching an App that never posts a check, so the gate silently enforces
 nothing:

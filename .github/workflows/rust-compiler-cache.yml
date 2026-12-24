@@ -14,6 +14,12 @@ on:
     branches: [main]
     paths: *cache_inputs
   workflow_dispatch:
+    inputs:
+      workload:
+        description: Cargo workload to measure on fresh Blacksmith runners
+        type: choice
+        default: geotime
+        options: [geotime, navigator, scorpio, desktop]
 
 permissions:
   contents: read
@@ -21,42 +27,47 @@ permissions:
 env:
   CARGO_BUILD_JOBS: "4"
   CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_TARGET_DIR: /tmp/navigator-compiler-cache-target
   RUSTC_WRAPPER: sccache
-  SCCACHE_CACHE_SIZE: 512M
+  SCCACHE_CACHE_SIZE: ${{ inputs.workload && inputs.workload != 'geotime' && '2G' || '512M' }}
   SCCACHE_DIR: /tmp/navigator-compiler-cache
   SCCACHE_GHA_ENABLED: "false"
+  WORKLOAD: ${{ inputs.workload || 'geotime' }}
 
 jobs:
   seed:
     name: Seed Rust compiler cache
     if: github.repository == 'neon-law/navigator'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 15
+    runs-on: &cache_runner ${{ inputs.workload == 'desktop' && 'blacksmith-6vcpu-macos-latest' || 'blacksmith-8vcpu-ubuntu-2404' }}
+    timeout-minutes: &cache_timeout ${{ inputs.workload && inputs.workload != 'geotime' && 60 || 15 }}
     outputs:
       workspace: ${{ steps.configuration.outputs.workspace }}
       cache-key: ${{ steps.configuration.outputs.cache-key }}
-    steps: &cache_steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - &toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.98.0
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - &compiler_cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.23.0
           disable_annotations: true
-      - name: Check build paths and select cache key
+      - &configuration
+        name: Check build paths and select cache key
         id: configuration
         env:
           INPUT_HASH: ${{ hashFiles('.github/workflows/rust-compiler-cache.yml', '.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
-          SEED_WORKSPACE: ${{ needs.seed.outputs.workspace }}
         run: |
           set -euo pipefail
           workspace="$(pwd -P)"
-          if [[ -n "$SEED_WORKSPACE" && "$workspace" != "$SEED_WORKSPACE" ]]; then
+          if [[ -n "${SEED_WORKSPACE:-}" && "$workspace" != "$SEED_WORKSPACE" ]]; then
             echo "::error::Seed and verify jobs use different workspace paths."
             exit 1
           fi
@@ -64,38 +75,44 @@ jobs:
             echo "::error::The runner already has a Cargo target or compiler cache directory."
             exit 1
           fi
-          compiler="$(rustc --version --verbose | sha256sum | cut -d ' ' -f 1)"
-          prefix="navigator-rustc-$RUNNER_OS-$RUNNER_ARCH-$compiler-$INPUT_HASH"
+          compiler="$(rustc --version --verbose | shasum -a 256 | cut -d ' ' -f 1)"
+          prefix="navigator-rustc-$RUNNER_OS-$RUNNER_ARCH-$WORKLOAD-$compiler-$INPUT_HASH"
           printf 'workspace=%s\nprefix=%s\ncache-key=%s\n' \
             "$workspace" "$prefix" "$prefix-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Restore a compatible compiler cache
-        if: github.job == 'seed'
+        if: env.WORKLOAD == 'geotime'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCCACHE_DIR }}
           key: ${{ steps.configuration.outputs.cache-key }}
           restore-keys: ${{ steps.configuration.outputs.prefix }}-
-      - name: Restore this run's exact compiler cache
-        id: verify-restore
-        if: github.job == 'verify'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: ${{ needs.seed.outputs.cache-key }}
-          fail-on-cache-miss: true
-      - name: Test geotime and measure compiler reuse
+      - name: Build the workload and measure compiler reuse
         env:
-          REQUIRE_HITS: ${{ github.job == 'verify' }}
-          EXACT_CACHE_HIT: ${{ steps.verify-restore.outputs.cache-hit }}
-        run: |
+          REQUIRE_HITS: "false"
+        run: &measure |
           set -euo pipefail
-          if [[ "$REQUIRE_HITS" == true && "$EXACT_CACHE_HIT" != true ]]; then
+          if [[ "$REQUIRE_HITS" == true && "${EXACT_CACHE_HIT:-false}" != true ]]; then
             echo "::error::The fresh runner did not restore the seed job's exact cache."
             exit 1
           fi
-          time cargo test --locked -p geotime
-          sccache --show-stats
-          du -sh "$SCCACHE_DIR"
+          case "$WORKLOAD" in
+            geotime) cargo_args=(test --locked -p geotime) ;;
+            navigator) cargo_args=(build --locked -p cli --bin navigator) ;;
+            scorpio) cargo_args=(build --locked -p scorpio --bin scorpio) ;;
+            desktop) cargo_args=(build --locked -p desktop --bin navigator-desktop) ;;
+            *) echo "::error::Unknown Cargo workload"; exit 1 ;;
+          esac
+          SECONDS=0
+          cargo "${cargo_args[@]}"
+          elapsed="$SECONDS"
+          stats="$(sccache --show-stats)"
+          size="$(du -sh "$SCCACHE_DIR" | cut -f 1)"
+          printf 'Cargo elapsed %ss, compiler cache %s\n%s\n' "$elapsed" "$size" "$stats"
+          {
+            printf '### %s on %s %s (%s)\n\n' "$WORKLOAD" "$RUNNER_OS" "$RUNNER_ARCH" "$GITHUB_JOB"
+            printf 'Cargo elapsed %ss. Compiler cache size %s.\n\n' "$elapsed" "$size"
+            printf '```text\n%s\n```\n' "$stats"
+          } >> "$GITHUB_STEP_SUMMARY"
           if [[ "$REQUIRE_HITS" == true ]]; then
             rust_hits="$(sccache --show-stats --stats-format=json | jq -r '.stats.cache_hits.counts.Rust // 0')"
             if [[ "$rust_hits" -eq 0 ]]; then
@@ -105,7 +122,6 @@ jobs:
           fi
           sccache --stop-server > /dev/null
       - name: Save the compiler cache
-        if: github.job == 'seed'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCCACHE_DIR }}
@@ -114,6 +130,24 @@ jobs:
   verify:
     name: Verify Rust compiler cache on a fresh runner
     needs: seed
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 15
-    steps: *cache_steps
+    runs-on: *cache_runner
+    timeout-minutes: *cache_timeout
+    env:
+      SEED_WORKSPACE: ${{ needs.seed.outputs.workspace }}
+    steps:
+      - *checkout
+      - *toolchain
+      - *compiler_cache
+      - *configuration
+      - name: Restore this run's exact compiler cache
+        id: verify-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: ${{ needs.seed.outputs.cache-key }}
+          fail-on-cache-miss: true
+      - name: Build the workload and measure compiler reuse
+        env:
+          REQUIRE_HITS: "true"
+          EXACT_CACHE_HIT: ${{ steps.verify-restore.outputs.cache-hit }}
+        run: *measure
