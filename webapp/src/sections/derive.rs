@@ -556,11 +556,11 @@ fn entry_rows(inputs: &DocketInputs<'_>) -> Vec<Dated> {
             }
             let item = TimelineItem {
                 key: entry.id.to_string(),
-                number: if store::cases::is_on_court_docket(entry) {
-                    entry.entry_number.clone().unwrap_or_default()
-                } else {
-                    String::new()
-                },
+                number: entry
+                    .entry_number
+                    .clone()
+                    .filter(|_| store::cases::is_on_court_docket(entry))
+                    .unwrap_or_default(),
                 kind: label(&entry.kind),
                 title: entry.title.clone(),
                 filer: entry.party.clone().unwrap_or_default(),
@@ -1081,11 +1081,8 @@ mod tests {
                 labels,
                 ["Sample Opposing Counsel", "Sample Witness", "Sample Agent"]
             );
-            assert!(
-                served.rows[0].detail.starts_with("for Defendant"),
-                "{:?}",
-                served.rows[0]
-            );
+            let counsel = &served.rows[0].detail;
+            assert!(counsel.starts_with("for Defendant"), "{counsel}");
             assert!(served.addresses.contains_key(&0));
             assert!(served.rows[1].detail.contains("witness@example.com"));
             assert!(!served.rows[2].detail.contains("for "));

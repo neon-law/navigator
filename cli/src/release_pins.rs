@@ -176,10 +176,8 @@ pub fn pin_on_line(line: &str) -> Option<(&str, &str)> {
 /// Walk [`SCANNED_ROOTS`] under `root` and locate every literal pin.
 pub fn scan(root: &Path) -> Result<Report> {
     let manifest = root.join("Cargo.toml");
-    let workspace_version = crate::release::workspace_version(
-        &std::fs::read_to_string(&manifest)
-            .with_context(|| format!("read {}", manifest.display()))?,
-    )?;
+    let workspace_version =
+        crate::release::workspace_version(&crate::files::read_to_string(&manifest)?)?;
 
     let mut pins = Vec::new();
     for scanned in SCANNED_ROOTS {

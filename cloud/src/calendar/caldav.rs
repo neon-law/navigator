@@ -62,7 +62,7 @@ impl GoogleCalendar {
         let body = response
             .bytes()
             .await
-            .map_err(|source| CalendarError::Response { action, source })?;
+            .map_err(CalendarError::response(action))?;
         parse_report(std::str::from_utf8(&body).map_err(|_| CalendarError::InvalidEventBackup)?)
     }
 }

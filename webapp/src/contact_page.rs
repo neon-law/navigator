@@ -74,18 +74,15 @@ pub async fn contact_page_view() -> Result<ContactPageView, ServerFnError> {
 /// The page's route entry.
 #[component]
 pub fn ContactPageEntry() -> Element {
-    let resource = use_server_future(contact_page_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        ContactPage {
-            chrome: view.chrome,
-            content: view.content,
-            lead_capture: view.lead_capture,
+    crate::loaded_page(contact_page_view, |view| {
+        rsx! {
+            ContactPage {
+                chrome: view.chrome,
+                content: view.content,
+                lead_capture: view.lead_capture,
+            }
         }
-    }
+    })
 }
 
 /// The pure contact page: the firm's contact section inside the public shell.
@@ -171,18 +168,15 @@ pub async fn contact_sent_page_view() -> Result<ContactSentPageView, ServerFnErr
 /// The route entry for the neutral lead-submission destination.
 #[component]
 pub fn ContactSentPageEntry() -> Element {
-    let resource = use_server_future(contact_sent_page_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        ContactSentPage {
-            chrome: view.chrome,
-            firm_phone: view.firm_phone,
-            receipt: view.receipt,
+    crate::loaded_page(contact_sent_page_view, |view| {
+        rsx! {
+            ContactSentPage {
+                chrome: view.chrome,
+                firm_phone: view.firm_phone,
+                receipt: view.receipt,
+            }
         }
-    }
+    })
 }
 
 /// The page shown after a lead form submission, regardless of whether the

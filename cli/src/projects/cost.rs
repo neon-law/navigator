@@ -1740,6 +1740,12 @@ mod tests {
         std::os::unix::fs::symlink(root.join("gone/fee.pdf"), costs.join("fee.pdf")).unwrap();
         let error = file("fee.pdf").await.unwrap_err();
         assert!(error.to_string().contains("cannot be written"), "{error:#}");
+        std::fs::set_permissions(&scan, std::os::unix::fs::PermissionsExt::from_mode(0o000))
+            .unwrap();
+        let error = file("stub.pdf").await.unwrap_err();
+        assert!(error.to_string().starts_with("read "), "{error:#}");
+        std::fs::set_permissions(&scan, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
         assert_eq!(file("stub.pdf").await.unwrap(), "documents/Costs/stub.pdf");
         let error = receipt_pdf(
             ReceiptFile::Email,

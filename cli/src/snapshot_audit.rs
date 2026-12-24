@@ -580,12 +580,15 @@ fn credential_findings(sink: &mut Sink<'_>, text: &str) {
     }
 }
 
+/// The text a pattern matched, which every match captures as group zero.
+fn whole<'t>(captures: &regex::Captures<'t>) -> regex::Match<'t> {
+    captures.get(0).expect("a match captures itself")
+}
+
 fn contact_findings(sink: &mut Sink<'_>, text: &str) {
     for found in EMAIL.find_iter(text) {
         let address = found.as_str().trim_end_matches(['.', '-']);
-        let Some((local, domain)) = address.rsplit_once('@') else {
-            continue;
-        };
+        let (local, domain) = address.rsplit_once('@').unwrap_or((address, ""));
         let domain = domain.to_ascii_lowercase();
         if domain.ends_with(".gserviceaccount.com")
             || reserved_domain(&domain)
@@ -602,9 +605,7 @@ fn contact_findings(sink: &mut Sink<'_>, text: &str) {
         );
     }
     for captures in PHONE.captures_iter(text) {
-        let Some(found) = captures.get(0) else {
-            continue;
-        };
+        let found = whole(&captures);
         if let Some(digits) = dialable_number(text, &captures, found.start(), found.end()) {
             sink.push(
                 found.start(),
@@ -615,9 +616,7 @@ fn contact_findings(sink: &mut Sink<'_>, text: &str) {
         }
     }
     for captures in PHONE_E164.captures_iter(text) {
-        let Some(found) = captures.get(0) else {
-            continue;
-        };
+        let found = whole(&captures);
         let (area, exchange) = (&captures["a"], &captures["b"]);
         let continues = text[found.end()..]
             .chars()
@@ -641,10 +640,8 @@ fn fictional_number(area: &str, exchange: &str) -> bool {
 
 fn gcp_findings(sink: &mut Sink<'_>, text: &str) {
     for (name, pattern) in GCP.iter() {
-        for captures in pattern.captures_iter(text) {
-            let Some(id) = captures.name("id") else {
-                continue;
-            };
+        let named = pattern.captures_iter(text);
+        for (id, captures) in named.filter_map(|found| Some((found.name("id")?, found))) {
             let placeholder = captures.name("project").map_or_else(
                 || placeholder_cloud_name(id.as_str()),
                 |project| placeholder_cloud_name(project.as_str()),
@@ -659,10 +656,8 @@ fn gcp_findings(sink: &mut Sink<'_>, text: &str) {
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         if GCLOUD_LINE.is_match(line) {
-            for captures in GCLOUD_PROJECT_FLAG.captures_iter(line) {
-                let Some(id) = captures.name("id") else {
-                    continue;
-                };
+            let flags = GCLOUD_PROJECT_FLAG.captures_iter(line);
+            for id in flags.filter_map(|captures| captures.name("id")) {
                 if !placeholder_cloud_name(id.as_str()) {
                     sink.push(
                         offset + id.start(),
@@ -1281,6 +1276,15 @@ mod tests {
             audit.unused_entries,
             ["env (value pattern configured; paths gone/.env): left over"]
         );
+
+        // A tree the audit cannot read in full is an error, never a clean one.
+        let held = dir.path().join("held");
+        std::fs::create_dir(&held).unwrap();
+        for unread in [&held, &dir.path().join(".env")] {
+            let locked = crate::files::Locked::with_mode(unread, 0o000);
+            assert!(audit_tree(dir.path()).is_err(), "{}", unread.display());
+            drop(locked);
+        }
     }
 
     #[test]

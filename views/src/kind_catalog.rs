@@ -147,4 +147,9 @@ mod tests {
         assert_eq!(declared_kind("---\ntitle: T\nkind: bogus\n---\n"), None);
         assert_eq!(declared_kind("no frontmatter"), None);
     }
+
+    #[test]
+    fn a_doubled_separator_leaves_an_empty_word() {
+        assert_eq!(super::title_case("review__queue"), "Review  Queue");
+    }
 }

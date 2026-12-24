@@ -76,10 +76,7 @@ async fn run_open(
 ) -> Result<()> {
     let project = project_coordinates(root)?;
     let template = template_path(root, kind)?;
-    let code = template
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or_else(|| anyhow!("the selected {kind} Draft has no UTF-8 filename stem"))?;
+    let code = draft_code(&template)?;
     if !template.is_file() {
         write_template_stub(&template, kind)?;
         println!(
@@ -144,6 +141,14 @@ async fn run_open(
         return Err(anyhow!("could not open the {kind} notation"));
     }
     Ok(())
+}
+
+/// The template code a Draft's filename declares.
+fn draft_code(template: &Path) -> Result<&str> {
+    template
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| anyhow!("the selected Draft has no UTF-8 filename stem"))
 }
 
 fn offboarding_notation<'a>(
@@ -221,10 +226,7 @@ async fn run_offboard(
     let result = async {
         let project = project_coordinates(root)?;
         let template = template_path(root, OFFBOARDING)?;
-        let code = template
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .ok_or_else(|| anyhow!("the selected offboarding Draft has no UTF-8 filename stem"))?;
+        let code = draft_code(&template)?;
         if options.cancel {
             cancel_begin_notation(host, &project.code, code).await?;
             return Ok(());
@@ -860,6 +862,13 @@ pub fn git_text(root: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
+    // An argument with a NUL byte cannot be passed to any process.
+    #[cfg(test)]
+    let args = if super::test_git::broken(args) {
+        &["\0"]
+    } else {
+        args
+    };
     Command::new("git")
         .arg("-C")
         .arg(root)
@@ -2078,6 +2087,10 @@ By: {{client.signature}}
         assert_eq!(offboard(drafting()).await, ExitCode::FAILURE);
         let template = template_path(root.path(), OFFBOARDING).unwrap();
         std::fs::remove_file(&template).unwrap();
+        std::os::unix::fs::symlink(root.path().join("absent/letter.md"), &template).unwrap();
+        assert_eq!(offboard(drafting()).await, ExitCode::FAILURE);
+        assert!(!template.exists(), "the letter could not be written");
+        std::fs::remove_file(&template).unwrap();
         assert_eq!(offboard(drafting()).await, ExitCode::SUCCESS);
         let letter = std::fs::read_to_string(&template).unwrap();
         assert!(letter.contains("CaseAssist number 4900000-001"), "{letter}");
@@ -2371,6 +2384,11 @@ By: {{client.signature}}
         assert!(retyped.contains("kind: onboarding"));
         assert!(retyped.contains("\r\n"));
         assert!(retyped.contains("Body."));
+        let original = "---\r\ntitle: Letter\r\nkind: agreement\r\n---\r\nBody.\r\n";
+        assert_eq!(
+            super::retyped_kind(original, ONBOARDING).as_deref(),
+            Some("---\r\ntitle: Letter\r\nkind: onboarding\r\n---\r\nBody.\r\n")
+        );
         assert!(super::retyped_kind("---\ntitle: letter\n---\n", ONBOARDING).is_none());
         assert!(super::retyped_kind("no frontmatter", ONBOARDING).is_none());
     }
@@ -2741,5 +2759,66 @@ By: {{client.signature}}
         let requests = server.received_requests().await.unwrap();
         let retired = |request: &&wiremock::Request| request.url.path() == retirement;
         assert_eq!(requests.iter().filter(retired).count(), 1);
+    }
+
+    #[test]
+    fn a_draft_code_is_its_utf8_filename_stem() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let code = super::draft_code(Path::new("drafts/onboarding__letter.md")).unwrap();
+        assert_eq!(code, "onboarding__letter");
+        for unnamed in [
+            Path::new("/"),
+            Path::new(std::ffi::OsStr::from_bytes(b"\xff.md")),
+        ] {
+            let error = super::draft_code(unnamed).unwrap_err().to_string();
+            assert!(error.contains("no UTF-8 filename stem"), "{error}");
+        }
+    }
+
+    /// A Git command that cannot start is named with the repository it was for,
+    /// and an unreachable remote names the Draft it would have refreshed.
+    #[test]
+    fn a_git_command_that_cannot_run_is_named() {
+        let root = tempfile::tempdir().unwrap();
+        init_project_repository(root.path(), ONBOARDING);
+        {
+            let _broken = crate::projects::test_git::break_command(&["status"]);
+            let error = super::git_text(root.path(), &["status", "--short"]).unwrap_err();
+            assert!(error.to_string().starts_with("run git "), "{error:#}");
+            assert!(super::git_text(root.path(), &["rev-parse", "HEAD"]).is_ok());
+        }
+        let gone = root.path().join("gone.git");
+        git_ok(
+            root.path(),
+            &["remote", "set-url", "origin", gone.to_str().unwrap()],
+        );
+        let error = super::published_draft(root.path(), "drafts/onboarding__letter.md")
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("refresh published Project Draft from origin/main"),
+            "{error:#}"
+        );
+    }
+
+    /// A signed-letter folder the process may not list stops the command.
+    #[test]
+    fn an_unlistable_signed_letter_folder_is_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("blobs/onboarding");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = super::has_signed_pointer(root.path(), ONBOARDING);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = listed.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("read {}", folder.display())),
+            "{error:#}"
+        );
     }
 }

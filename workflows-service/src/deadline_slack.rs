@@ -8,7 +8,7 @@ use std::{
 };
 
 use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
-use dbos::{StepOptions, WorkflowRef, DBOS};
+use dbos::{StepOptions, DBOS};
 use serde::{Deserialize, Serialize};
 use store::application_store::ApplicationStore;
 use store::persons::{self, Role};
@@ -24,8 +24,6 @@ use workflows::SlackBot;
 use crate::firm_slack::{post_once, ProjectSlackBots};
 use crate::nightly_project_update::slack::{matter_link, slack_plain_text};
 use crate::project_slack::LaneError;
-
-const INTERVAL_SECONDS: i64 = 15 * 60;
 
 #[derive(Debug, thiserror::Error, Serialize, Deserialize)]
 enum ReminderError {
@@ -146,39 +144,13 @@ pub(crate) fn register(
             dbos::Result::<_, ReminderError>::Ok(())
         }
     })?;
-    Ok(Box::new(move |stop| tokio::spawn(schedule(sweep, stop))))
-}
-
-async fn schedule(
-    sweep: WorkflowRef<DateTime<Utc>, (), ReminderError>,
-    stop: dbos::CancellationToken,
-) {
-    let mut ticks = tokio::time::interval(Duration::from_mins(15));
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            () = stop.cancelled() => return,
-            _ = ticks.tick() => {}
-        }
-        let now = Utc::now();
-        let timestamp = now.timestamp().div_euclid(INTERVAL_SECONDS) * INTERVAL_SECONDS;
-        let Some(slot) = DateTime::from_timestamp(timestamp, 0) else {
-            continue;
-        };
-        let id = format!("DeadlineSlackSweep:{timestamp}");
-        if let Err(error) = sweep
-            .start_with(
-                slot,
-                dbos::StartOptions {
-                    workflow_id: Some(&id),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            tracing::warn!(workflow_id = %id, %error, "Slack Deadline sweep could not start");
-        }
-    }
+    Ok(Box::new(move |stop| {
+        tokio::spawn(crate::sweep_schedule::run(
+            sweep,
+            Duration::from_mins(15),
+            stop,
+        ))
+    }))
 }
 
 fn internal_channel(project: &Project) -> Option<&str> {
@@ -205,10 +177,10 @@ async fn candidates(
         .map_err(|_| ReminderError::Roster)?;
     let mut zones = BTreeMap::new();
     let mut reminders = Vec::new();
-    for deadline in deadlines.into_iter().filter(eligible) {
-        let Some(project) = projects.get(&deadline.project_id) else {
-            continue;
-        };
+    let eligible = deadlines.into_iter().filter(eligible);
+    for (project, deadline) in
+        eligible.filter_map(|row| Some((projects.get(&row.project_id)?, row)))
+    {
         let timezone = match &deadline.due_on {
             Some(on) => Some(on.timezone),
             None => match zones.entry(project.id) {
@@ -341,16 +313,14 @@ impl Delivery {
                 .map_err(|_| ReminderError::Delivery)?,
         };
         let now = Utc::now();
-        if stage(&deadline, now, &timezone) != Some(request.stage) {
-            return Ok(());
-        }
+        let due = match due_instant(&deadline) {
+            Some(due) if stage(&deadline, now, &timezone) == Some(request.stage) => due,
+            _ => return Ok(()),
+        };
         let slack = match self.bots.for_project(&self.store, project.id).await {
             Ok(slack) => slack,
             Err(LaneError::Refused(_) | LaneError::ProjectGone(_)) => return Ok(()),
             Err(_) => return Err(ReminderError::Delivery),
-        };
-        let Some(due) = due_instant(&deadline) else {
-            return Ok(());
         };
         let mentions = if due_within_24_hours(now, due) {
             self.mentions(slack.as_ref(), &deadline).await?
@@ -396,19 +366,18 @@ impl Delivery {
                 && !projects::PARTICIPATION_CLIENT_SIDE.contains(&row.participation.as_str())
                 && (row.is_lawyer_dri || Some(row.person_id) == deadline.owner_person_id)
         }) {
-            let Some(person) = persons::find_by_id(&self.store, row.person_id)
+            let person = persons::find_by_id(&self.store, row.person_id)
                 .await
                 .map_err(|_| ReminderError::Delivery)?
-            else {
+                .filter(|person| {
+                    person.role != Role::Client
+                        && (!row.is_lawyer_dri
+                            || person.role.is_lawyer_tier()
+                            || Some(person.id) == deadline.owner_person_id)
+                });
+            let Some(person) = person else {
                 continue;
             };
-            if person.role == Role::Client
-                || (row.is_lawyer_dri
-                    && !person.role.is_lawyer_tier()
-                    && Some(person.id) != deadline.owner_person_id)
-            {
-                continue;
-            }
             let identity = store::external_identities::find_by_person_and_system(
                 &self.store,
                 person.id,
@@ -983,6 +952,32 @@ mod tests {
                 .unwrap()
                 .expect("the resolved Slack member is linked for the Mark complete button");
             assert_eq!(linked.person_id, lawyer_id);
+
+            // A link that cannot be saved still leaves the lawyer mentioned.
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query("DELETE FROM person_external_identity")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            store::test_support::refuse_writes(&pg, "person_external_identity").await;
+            let logs = crate::test_logs::capture();
+            assert_eq!(
+                delivery.mentions(slack.as_ref(), &deadline).await.unwrap(),
+                "<@UFOUND> "
+            );
+            assert!(logs.text().contains("could not be linked"));
+
+            // A lawyer DRI who has left the lawyer tier and owns nothing is not mentioned.
+            deadline.owner_person_id = None;
+            sqlx::query("UPDATE person SET role = 'client' WHERE id = $1")
+                .bind(lawyer_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(
+                delivery.mentions(slack.as_ref(), &deadline).await.unwrap(),
+                ""
+            );
         })
         .await;
     }
@@ -1283,6 +1278,17 @@ mod tests {
             )
             .await
             .unwrap();
+            let zone = |zone: Option<&'static str>| {
+                sqlx::query("UPDATE project SET calendar_timezone = $2 WHERE id = $1")
+                    .bind(project.id)
+                    .bind(zone)
+                    .execute(pg.pool())
+            };
+            zone(Some("Synthetic/Nowhere")).await.unwrap();
+            let logs = crate::test_logs::capture();
+            assert!(candidates(&db, Utc::now()).await.unwrap().is_empty());
+            assert!(logs.text().contains("Could not read the Project time zone"));
+            zone(None).await.unwrap();
             let selected = candidates(&db, Utc::now()).await.unwrap();
             assert_eq!(selected.len(), 1);
             assert_eq!(selected[0].deadline_id, deadline.id);

@@ -546,7 +546,36 @@ async fn a_transfer_waits_for_an_eligible_pair_settled_charges_and_a_single_revi
             Err(CreditError::Invalid("wait for pending charges and top-ups to settle"))
         ));
         release(&pg, firm, &hold).await.unwrap();
-        assert_eq!(transfer(firm, destination).await.unwrap(), 10 * DOLLAR);
+
+        // Each Project holds a fraction of a cent, and together they make one.
+        top_up(&db, &pg, firm, destination, DOLLAR, "fixture-own-funds")
+            .await
+            .unwrap();
+        for (project, key) in [(source, "part-a"), (destination, "part-b")] {
+            debit(&db, &pg, firm, project, 4_000, key).await.unwrap();
+        }
+        let fractional = transfer(firm, destination).await;
+        assert!(matches!(
+            fractional,
+            Err(CreditError::Invalid("reconcile fractional-cent credit before transferring"))
+        ));
+        for (project, key) in [(source, "rest-a"), (destination, "rest-b")] {
+            debit(&db, &pg, firm, project, 6_000, key).await.unwrap();
+        }
+        assert_eq!(
+            transfer(firm, destination).await.unwrap(),
+            10 * DOLLAR - 10_000
+        );
+
+        // Chat usage on the personal Project settles against its own trust.
+        let hold = reserve(&pg, firm, destination, DOLLAR, "fixture-chat")
+            .await
+            .unwrap();
+        settle(&db, &pg, firm, &hold, 20_000).await.unwrap();
+        let left = balance(&pg, firm, destination).await.unwrap();
+        assert_eq!(left.settled_micros, 11 * DOLLAR - 40_000);
+        let trust = trust_position(&db, destination).await.unwrap();
+        assert_eq!(trust.held_cents(), left.settled_micros / 10_000);
 
         top_up(&db, &pg, firm, source, DOLLAR, "fixture-later-funds")
             .await
@@ -556,6 +585,73 @@ async fn a_transfer_waits_for_an_eligible_pair_settled_charges_and_a_single_revi
             later,
             Err(CreditError::Invalid("a new balance requires separate reconciliation"))
         ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn credit_without_an_engagement_has_no_trust_ledger_to_land_in() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, _) = seed_firm_with_new_brand(&db, "syntheticanchor").await;
+        let project = seed_project_on_firm(&db, Some(firm), "Unengaged matter").await;
+        assert!(matches!(
+            top_up(&db, &pg, firm, project.id, DOLLAR, "purchase-1").await,
+            Err(CreditError::NoTrustAnchor)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_close_out_that_fails_partway_finishes_on_the_next_run() {
+    use crate::matter_invoices::{self, NewRecord, Source, Status};
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        top_up(&db, &pg, firm, project, 4 * DOLLAR, "purchase-1")
+            .await
+            .unwrap();
+        for number in 1..=2 {
+            matter_invoices::record(
+                project,
+                None,
+                &NewRecord {
+                    source: Source::Other,
+                    external_id: format!("synthetic-invoice-{number}"),
+                    amount_cents: 400,
+                    currency: "USD".into(),
+                    status: Status::Sent,
+                    reference: None,
+                    issued_on: None,
+                    due_on: None,
+                    payer: None,
+                    memo: None,
+                    client_visible: true,
+                    receipt_document_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let checks = crate::closeout_checks::for_projects(&db, &pg, &[project])
+            .await
+            .unwrap();
+        assert!(!checks[&project].billing_complete);
+        assert!(!checks[&project].billing_open.is_empty());
+
+        let today = Utc::now().date_naive();
+        crate::fault_sweep_tests::sweep(&pg, "close-out", move |db, pg| async move {
+            close_out(&db, &pg, firm, project, today).await.is_err()
+        })
+        .await;
+        // The credit covers one invoice; the other stays owed.
+        let due: i64 = matter_invoices::for_projects(&db, &[project])
+            .await
+            .unwrap()
+            .iter()
+            .map(matter_invoices::MatterInvoice::balance_due_cents)
+            .sum();
+        assert_eq!(due, 400);
+        assert_eq!(balance(&pg, firm, project).await.unwrap().settled_micros, 0);
     })
     .await;
 }

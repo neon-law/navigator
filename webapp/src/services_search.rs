@@ -757,4 +757,19 @@ mod tests {
         assert_eq!(unanchored.href(""), "/");
         assert_eq!(unanchored.href("llc"), "/?q=llc");
     }
+
+    #[test]
+    fn typing_narrows_the_schedule_without_a_request() {
+        let mut page = crate::test_events::Mounted::new(VirtualDom::new_with_props(
+            ServicesSearch,
+            ServicesSearchProps {
+                band: rendered_band(),
+                query: String::new(),
+            },
+        ));
+        page.form("input", 0, "trademark");
+        let html = page.html();
+        assert!(html.contains("Apply for a trademark"), "{html}");
+        assert!(!html.contains("Start a company"), "{html}");
+    }
 }

@@ -837,4 +837,62 @@ printf 'composed' > "$7/synthetic-notice.pdf"
         let mut names = std::fs::read_dir(ready).unwrap().map(file_name);
         assert!(names.any(|name| name.to_string_lossy().ends_with("_motion-to-modify.pdf")));
     }
+
+    /// A paper whose source, or whose own folder, cannot be used is held in
+    /// place, and the packet's own dates are recorded without a case number.
+    #[test]
+    fn a_paper_that_cannot_be_read_or_moved_is_held() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let mode = |path: &Path, bits| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        let held = |outcomes: Vec<(Paper, Outcome)>| -> String {
+            let (_, outcome) = outcomes
+                .into_iter()
+                .find(|(paper, _)| paper.title == "motion-to-modify")
+                .unwrap();
+            match outcome {
+                Outcome::Held { reasons } => reasons.join("; "),
+                Outcome::Promoted { to, .. } => panic!("promoted to {}", to.display()),
+            }
+        };
+        let dir = packet();
+        let values = Values {
+            case_number: Some("00-0-00000-00".into()),
+            dates: Vec::new(),
+        };
+        let papers = scan(dir.path()).unwrap();
+        let motion = papers
+            .iter()
+            .find(|paper| paper.title == "motion-to-modify" && paper.stage == Stage::PreFiling)
+            .unwrap();
+        let source = source_for(motion, &papers).unwrap();
+        mode(&source, 0o000);
+        let reasons = held(promote(dir.path(), &values, &Lines, today).unwrap());
+        mode(&source, 0o644);
+        assert!(reasons.starts_with("read "), "{reasons}");
+
+        let folder = dir.path().join("Pre-Filing");
+        mode(&folder, 0o555);
+        let reasons = held(promote(dir.path(), &values, &Lines, today).unwrap());
+        mode(&folder, 0o755);
+        assert!(reasons.contains("aside"), "{reasons}");
+        assert!(motion.path.exists());
+
+        let hearing = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
+        let dated = Values {
+            case_number: None,
+            dates: vec![("hearing".into(), hearing)],
+        };
+        record_values(dir.path(), &dated).unwrap();
+        let manifest = dir.path().join(super::super::MANIFEST);
+        assert_eq!(
+            Manifest::read(dir.path()).unwrap().dates["hearing"],
+            hearing
+        );
+        mode(&manifest, 0o444);
+        let error = record_values(dir.path(), &dated).unwrap_err();
+        assert!(error.to_string().starts_with("write "), "{error}");
+    }
 }

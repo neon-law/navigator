@@ -835,7 +835,9 @@ mod tests {
         with_assets_storage_from, workspace_root, SyncItem, SyncOutcome,
     };
     use cloud::StorageService;
+    use std::cell::Cell;
     use std::process::ExitCode;
+    use std::sync::Arc;
 
     fn with_static_xfa(blank: &[u8]) -> Vec<u8> {
         let mut doc = lopdf::Document::load_mem(blank).expect("fixture parses");
@@ -1585,27 +1587,34 @@ mod tests {
         move |key: &str| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
     }
 
+    /// A command that records that it ran.
+    fn marks(
+        ran: &Cell<bool>,
+    ) -> impl FnOnce(Arc<dyn StorageService>) -> std::future::Ready<anyhow::Result<()>> + '_ {
+        |_| {
+            ran.set(true);
+            std::future::ready(Ok(()))
+        }
+    }
+
     #[test]
     fn a_bucket_flag_against_the_fs_backend_never_opens_storage() {
         let env = lookup(&[("NAVIGATOR_STORAGE_BACKEND", "fs".to_string())]);
-        let mut ran = false;
-        let code = with_assets_storage_from("forms sync", Some("named-bucket"), env, |_| {
-            ran = true;
-            async { Ok(()) }
-        });
+        let ran = Cell::new(false);
+        let code = with_assets_storage_from("forms sync", Some("named-bucket"), env, marks(&ran));
         assert_eq!(code, ExitCode::from(2));
-        assert!(!ran, "the contradiction is refused before any work runs");
+        assert!(
+            !ran.get(),
+            "the contradiction is refused before any work runs"
+        );
     }
 
     #[test]
     fn an_unset_storage_backend_is_refused_before_any_work_runs() {
-        let mut ran = false;
-        let code = with_assets_storage_from("forms sync", None, lookup(&[]), |_| {
-            ran = true;
-            async { Ok(()) }
-        });
+        let ran = Cell::new(false);
+        let code = with_assets_storage_from("forms sync", None, lookup(&[]), marks(&ran));
         assert_eq!(code, ExitCode::from(2));
-        assert!(!ran);
+        assert!(!ran.get());
     }
 
     #[test]
@@ -1620,6 +1629,10 @@ mod tests {
                 ),
             ])
         };
+        let ran = Cell::new(false);
+        let code = with_assets_storage_from("forms sync", None, env(), marks(&ran));
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(ran.get(), "a configured root runs the command");
         let ok = with_assets_storage_from("forms sync", None, env(), |storage| async move {
             storage
                 .put("forms/probe.pdf", b"%PDF", "application/pdf")

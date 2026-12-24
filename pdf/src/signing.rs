@@ -246,19 +246,23 @@ mod tests {
     #[test]
     fn fixed_placements_refuse_inherited_crops_rotation_and_page_scaling() {
         let blank = crate::blank_acroform(&[]);
-        let check = |bytes: &[u8]| {
-            validate_fixed_placements(
-                bytes,
-                [FixedPlacement {
-                    label: "mailing_date",
-                    page: 1,
-                    x: 40,
-                    y: 60,
-                    width: Some(100),
-                }],
-            )
+        let placement = |label, x| FixedPlacement {
+            label,
+            page: 1,
+            x,
+            y: 60,
+            width: Some(100),
         };
+        let check =
+            |bytes: &[u8]| validate_fixed_placements(bytes, vec![placement("mailing_date", 40)]);
         assert!(check(&blank).is_ok());
+        assert!(validate_fixed_placements(b"unread", vec![]).is_ok());
+        let error = validate_fixed_placements(
+            &blank,
+            vec![placement("mailing_date", 40), placement("signature", 5_000)],
+        )
+        .unwrap_err();
+        assert_eq!(error, "signature: outside page 1");
         for (key, value) in [
             (
                 b"CropBox".as_slice(),
@@ -458,5 +462,22 @@ mod tests {
         let far = placement("far", 1, 5_000, None);
         let refused = validate_fixed_placements(&blank, [near, far]).unwrap_err();
         assert!(refused.contains("far: outside page 1"));
+    }
+
+    #[test]
+    fn fixed_placements_on_one_page_share_its_size_and_none_need_no_pdf() {
+        assert_eq!(validate_fixed_placements(b"not a pdf", []), Ok(()));
+        assert!(validate_fixed_placements(b"not a pdf", [placement("a", 1, 40, None)]).is_err());
+        let blank = crate::blank_acroform(&[]);
+        let on_page = |x| {
+            [
+                placement("first", 1, 40, None),
+                placement("second", 1, x, Some(10)),
+            ]
+        };
+        assert_eq!(validate_fixed_placements(&blank, on_page(80)), Ok(()));
+        assert!(validate_fixed_placements(&blank, on_page(5_000))
+            .unwrap_err()
+            .contains("second"));
     }
 }

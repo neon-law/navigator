@@ -1217,4 +1217,34 @@ mod tests {
             divorce::AUTHORITIES.len()
         );
     }
+
+    /// A Draft the rules refuse is logged and skipped; pages that cannot be stored stop the seed.
+    #[tokio::test]
+    async fn a_refused_draft_is_skipped_and_unstorable_pages_stop_the_seed() {
+        crate::test_support::with_postgres(async {
+            let store = ApplicationStore::uninitialized();
+            let project = project(&store, "sample-refused-draft").await;
+            let root = tempfile::tempdir().unwrap();
+            let storage: Arc<dyn cloud::StorageService> =
+                Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
+            let source = crate::sample_project::StagedSource {
+                manifest: String::new(),
+                pages: Vec::new(),
+                drafts: vec![("sample__refused".into(), "no frontmatter".into())],
+                commit: None,
+            };
+            let run = || staged(&store, &storage, &project, Uuid::now_v7(), &source);
+            run().await.unwrap();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let templates: i64 = sqlx::query_scalar("SELECT count(*) FROM template")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(templates, 0);
+            crate::test_support::hide_table(&pg, "matter_page").await;
+            let refused = run().await.unwrap_err().to_string();
+            assert!(refused.contains("store the pages"), "{refused}");
+        })
+        .await;
+    }
 }

@@ -179,6 +179,20 @@ pub async fn prepare(host: Option<&str>, preparation: Preparation) -> ExitCode {
 mod tests {
     use super::*;
 
+    /// A case resolves only in its own court, and a saved notice must be a
+    /// readable message about that service.
+    #[test]
+    fn a_profile_matches_its_court_and_a_notice_must_be_readable() {
+        let court = ["District Court", "Clark County, Nevada"].map(String::from);
+        let profile = Profile::resolve(&court, "d-26-000001-d").unwrap();
+        assert!(!profile.codes.is_empty());
+        assert!(Profile::resolve(&court, "ZZ-1").is_err());
+        let refused = |notice: &[u8]| service_contacts(notice, "D-26-000001-D").unwrap_err();
+        assert!(refused(b"").to_string().contains("not a MIME message"));
+        let bare = b"Subject: Notification of Service\r\nContent-Type: image/png\r\n\r\nx";
+        assert!(refused(bare).to_string().contains("no readable body"));
+    }
+
     #[tokio::test]
     async fn an_envelope_is_prepared_only_from_a_captioned_checkout_in_a_reviewed_court() {
         let dir = tempfile::tempdir().unwrap();

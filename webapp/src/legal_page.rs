@@ -97,22 +97,12 @@ fn firm_named_body(body_html: &str, chrome: &PublicChrome) -> String {
 /// The legal document page.
 #[component]
 pub fn LegalPage() -> Element {
-    let resource = use_server_future(get_legal_page)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "legal", p { "Failed to load this document." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "legal", p { "Loading…" } }
-            }
-        }
-    };
-    legal_body(&view)
+    crate::workspace_page(
+        get_legal_page,
+        "legal",
+        "Failed to load this document.",
+        |view| legal_body(&view),
+    )
 }
 
 /// The loaded page. Split from the component so the tests render a fixed view
@@ -252,7 +242,7 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn the_page_resolves_the_injected_document_under_the_requests_brand() {
-        let dom = VirtualDom::new(|| rsx! {});
+        let dom = VirtualDom::new(VNode::empty);
         dom.provide_root_context(InjectedLegal(LegalContent {
             title: "Privacy Policy".to_string(),
             description: String::new(),

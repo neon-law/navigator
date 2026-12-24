@@ -495,3 +495,18 @@ async fn cleanup_restricted_dbos_fixture(db: &TestDatabase, dbos_login: &str, ap
             .expect("drop synthetic login");
     }
 }
+
+/// The binary refuses a setting it cannot read and says which one, before it
+/// binds a port or opens a store.
+#[test]
+fn the_neon_binary_names_a_port_it_cannot_read() {
+    let dir = std::env::temp_dir();
+    let started = std::process::Command::new(env!("CARGO_BIN_EXE_neon"))
+        .current_dir(dir)
+        .env("PORT", "not-a-port")
+        .output()
+        .expect("start the binary");
+    assert_eq!(started.status.code(), Some(1));
+    let reason = String::from_utf8_lossy(&started.stderr);
+    assert!(reason.contains("not-a-port"), "{reason}");
+}

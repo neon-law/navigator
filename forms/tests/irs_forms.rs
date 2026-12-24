@@ -91,3 +91,29 @@ fn form_4626_preserves_the_confirmed_years_and_part_i_columns() {
     assert!(!fields.contains_key("schedule__part_i.a_1b"));
     assert_eq!(fields["custom_yes_no__above_threshold"], "no");
 }
+
+#[test]
+fn a_w9_with_half_an_address_prints_no_city_line() {
+    let answers = BTreeMap::from([("address__taxpayer.city".into(), "Example City".into())]);
+    let fields = forms::fill_values("us__form_w9", &answers)
+        .unwrap()
+        .unwrap();
+    assert!(!fields.contains_key("address__taxpayer.city_state_zip"));
+}
+
+#[test]
+fn an_answer_a_form_cannot_print_refuses_the_whole_fill() {
+    let answers = BTreeMap::from([
+        (
+            "custom_single_choice__llc_classification".into(),
+            "Z".into(),
+        ),
+        ("people__trustees".into(), "not a list".into()),
+    ]);
+    for form in ["us__form_w9", "nv__business_trust_formation"] {
+        assert!(forms::fill_values(form, &answers).is_err(), "{form}");
+    }
+    assert!(forms::fill_values("not_a_vendored_form", &answers)
+        .unwrap()
+        .is_none());
+}

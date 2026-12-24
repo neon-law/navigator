@@ -1522,4 +1522,26 @@ mod tests {
             "https://us-west4-aiplatform.googleapis.com/v1/projects/sample/locations/us-west4/publishers/google/models/gemini-test:predict"
         );
     }
+
+    #[test]
+    fn every_error_keeps_its_kind_as_a_recorded_failure() {
+        let retryable = VertexError::Retryable {
+            status: None,
+            retry_after: None,
+        };
+        let authentication = VertexError::Authentication {
+            status: reqwest::StatusCode::FORBIDDEN,
+        };
+        for (error, failure) in [
+            (VertexError::Configuration, Failure::Configuration),
+            (authentication, Failure::Authentication),
+            (retryable, Failure::Retryable),
+            (VertexError::TransportRetryable, Failure::Transport),
+            (VertexError::InvalidResponse, Failure::InvalidResponse),
+            (VertexError::InvalidModelOutput, Failure::InvalidModelOutput),
+        ] {
+            let kind = std::mem::discriminant;
+            assert_eq!(kind(&Failure::from(&error)), kind(&failure));
+        }
+    }
 }

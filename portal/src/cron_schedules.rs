@@ -164,6 +164,16 @@ mod tests {
         let response = run(Path("unknown".to_string())).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
+        std::env::set_var(
+            workflows::trigger::DBOS_INGRESS_URL_ENV,
+            "http://127.0.0.1:1",
+        );
+        std::env::set_var(
+            workflows::trigger::DBOS_INGRESS_TOKEN_ENV,
+            "synthetic-token",
+        );
+        let response = run(Path("notation-reset".to_string())).await;
+        assert!(location(&response).contains("notice=not_queued:notation-reset"));
         let response = run_configured("notation-reset", None).await;
         assert!(location(&response).contains("notice=not_queued:notation-reset"));
 

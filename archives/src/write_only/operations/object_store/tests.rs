@@ -722,17 +722,22 @@ async fn exact_and_claim_recover_a_lost_ack_and_refuse_collisions() {
 async fn sealed_probe_refuses_bad_manifests_foreign_receipts_and_incomplete_replays() {
     let config = configured();
     let source = Memory::default();
-    let saved = prepare(&source, &config, "probe-request", None, || async {
-        Ok(probe())
-    })
-    .await
-    .unwrap();
-    let again = prepare(&source, &config, "probe-request", Some(&saved), || async {
-        panic!("an existing receipt must not extract")
-    })
-    .await
-    .unwrap();
+    let extractions = std::sync::atomic::AtomicUsize::new(0);
+    let prepared = async |existing| {
+        let capture = || async {
+            extractions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(probe())
+        };
+        prepare(&source, &config, "probe-request", existing, capture).await
+    };
+    let saved = prepared(None).await.unwrap();
+    let again = prepared(Some(&saved)).await.unwrap();
     assert_eq!(again.inventory_sha256, saved.inventory_sha256);
+    assert_eq!(
+        extractions.into_inner(),
+        1,
+        "a receipt is not extracted again"
+    );
 
     let mut filesystem = saved.clone();
     filesystem.object_store = None;

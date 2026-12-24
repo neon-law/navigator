@@ -335,17 +335,14 @@ mod tests {
             },
         );
         cli::credentials::save(&file, &sessions).unwrap();
-        let previous = std::env::var_os("NAVIGATOR_CREDENTIALS_FILE");
+        let previous = crate::test_env::RestoreEnv::of(["NAVIGATOR_CREDENTIALS_FILE"]);
         std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", &file);
         let host = server.uri();
         let broken = run(Some(&host)).await;
         let clean = run(Some(&host)).await;
         let refused = run(Some(&host)).await;
         let signed_out = run(Some("http://127.0.0.1:9")).await;
-        match previous {
-            Some(value) => std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", value),
-            None => std::env::remove_var("NAVIGATOR_CREDENTIALS_FILE"),
-        }
+        drop(previous);
         assert_eq!(broken, ExitCode::FAILURE);
         assert_eq!(clean, ExitCode::SUCCESS);
         assert_eq!(refused, ExitCode::from(2));

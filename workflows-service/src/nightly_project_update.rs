@@ -825,6 +825,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_failures_are_aggregated_by_cause() {
+        let logs = crate::test_logs::capture();
         let roster: Vec<_> = (0..22).map(|_| entry(true)).collect();
         let healthy = roster[0].project_id;
         let report = sweep(&roster, |tag, id| async move {
@@ -852,6 +853,12 @@ mod tests {
                 ("membership", "slack_name_taken", 21)
             ]
         );
+        let logs = logs.text();
+        let failed = logs.lines().filter(|line| {
+            line.contains("Nightly Project Update child failed")
+                && line.contains("reason=\"slack_name_taken\"")
+        });
+        assert_eq!(failed.count(), 21);
     }
 
     #[test]

@@ -444,6 +444,31 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
+    async fn a_phone_the_person_already_has_is_reported_unchanged() {
+        let server = MockServer::start().await;
+        let session = (server.uri(), "test-token".to_string());
+        let phone = format!("+1{}{}", 202, 5_550_101);
+        let held = json!({
+            "id": "synthetic", "email": "contact@example.test",
+            "phones": [{ "e164": phone, "label": "mobile", "is_primary": true }],
+        });
+        for (door, answer) in [
+            ("/app/api/people/resolve", held),
+            ("/app/api/seed", json!({ "unchanged": 1 })),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(door))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&server)
+                .await;
+        }
+        for (dry_run, outcome) in [(true, "unchanged"), (false, "already_present")] {
+            let answer = add_phone(&session, "contact@example.test", &phone, "mobile", dry_run);
+            assert_eq!(answer.await.unwrap()["outcome"], outcome);
+        }
+    }
+
+    #[tokio::test]
     async fn phone_add_previews_then_reads_back_the_saved_number() {
         let server = MockServer::start().await;
         let session = (server.uri(), "test-token".to_string());

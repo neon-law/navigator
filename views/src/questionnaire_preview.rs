@@ -514,4 +514,18 @@ questionnaire:
         assert!(parse("choices: 3\nquestionnaire:\n  BEGIN:\n    _: END\n").is_err());
         assert_eq!(role_label(""), "");
     }
+
+    #[test]
+    fn a_malformed_prompt_map_fails_and_an_unworded_question_gets_a_default() {
+        let failure =
+            super::parse("questionnaire:\n  BEGIN:\n    _: END\nprompts: [one]\n").unwrap_err();
+        assert!(failure.message.contains("map of role to wording"));
+
+        let doc: super::QuestionnaireFrontmatter = serde_yaml::from_str("{}").unwrap();
+        let state = "custom_synthetic__favorite_color";
+        assert_eq!(
+            super::question_for_state(state, &doc, None).prompt,
+            super::default_prompt("custom_synthetic", "favorite color")
+        );
+    }
 }

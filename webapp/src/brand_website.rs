@@ -193,14 +193,14 @@ mod registry_parity {
     fn the_listing_table_matches_the_compiled_registry() {
         assert_eq!(super::COMPILED_SITES.len(), BrandKey::ALL.len());
         for key in BrandKey::ALL {
-            let site = BrandWebsite::from_key(key.as_str());
+            let name = key.as_str();
+            let site = BrandWebsite::from_key(name);
             assert_eq!(
                 site.production_host,
                 Some(key.canonical_host()),
-                "{} www host",
-                key.as_str()
+                "{name} www host"
             );
-            assert_eq!(site.live, key.is_live(), "{} live flag", key.as_str());
+            assert_eq!(site.live, key.is_live(), "{name} live flag");
         }
     }
 }

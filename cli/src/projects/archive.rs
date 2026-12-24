@@ -737,18 +737,11 @@ mod tests {
         .await;
 
         let host = site.uri();
-        let mut warnings = Vec::new();
-        check_closeout(
-            Some(&host),
-            "matter",
-            ClosureReason::PitchDeclined,
-            |line| {
-                warnings.push(line.to_owned());
-            },
-        )
-        .await?;
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
-        let displayed = warnings.join("\n");
+        let warnings = std::cell::RefCell::new(Vec::new());
+        let record = |line: &str| warnings.borrow_mut().push(line.to_owned());
+        check_closeout(Some(&host), "matter", ClosureReason::PitchDeclined, record).await?;
+        assert_eq!(warnings.borrow().len(), 3, "{warnings:?}");
+        let displayed = warnings.borrow().join("\n");
         for (envelope, state) in [
             (sent, "sent"),
             (observed, "delivered"),
@@ -763,12 +756,9 @@ mod tests {
         assert!(displayed.contains(&format!("navigator project envelope read {sent}")));
         assert!(displayed.contains(&format!("navigator project envelope void {sent}")));
 
-        warnings.clear();
-        check_closeout(Some(&host), "matter", ClosureReason::FirmWithdrew, |line| {
-            warnings.push(line.to_owned());
-        })
-        .await?;
-        assert!(warnings.is_empty(), "{warnings:?}");
+        warnings.borrow_mut().clear();
+        check_closeout(Some(&host), "matter", ClosureReason::FirmWithdrew, record).await?;
+        assert!(warnings.borrow().is_empty(), "{warnings:?}");
 
         let requests = site.received_requests().await.unwrap();
         assert!(requests
@@ -1245,6 +1235,130 @@ mod tests {
         forgejo.verify().await;
     }
 
+    /// A closed Project whose filed archive holds another commit gets the
+    /// current one as a revision of the same document.
+    #[tokio::test]
+    async fn a_closed_project_revises_an_archive_of_another_commit() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_closed_project_revises_an_archive_of_another_commit"
+        )) {
+            return;
+        }
+        let stale = |_: &str| {
+            let mut archives = filed_at(OTHER);
+            archives[0]["slug"] = serde_json::json!("source_archive.zip");
+            archives
+        };
+        let (dir, site, forgejo, _login, _credential) = bound("closed", stale, 1).await;
+        accept_close_and_filing(&site).await;
+        let host = site.uri();
+        let options = CloseOptions {
+            reason: ClosureReason::EngagementCompleted,
+            effective_at: None,
+            no_archive: true,
+            dry_run: false,
+            deadlines: None,
+            no_repository: false,
+        };
+        let root = dir.path();
+        assert_eq!(
+            close(Some(&host), "matter", root, options).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            retry(Some(&host), "matter", root, false).await,
+            ExitCode::SUCCESS
+        );
+        let filed = posted(&site, "/documents").await;
+        assert_eq!(filed.len(), 2);
+        for revision in filed {
+            assert_eq!(revision["slug"], "source_archive.zip");
+        }
+        assert!(posted(&site, "/lifecycle").await.is_empty());
+        forgejo.verify().await;
+    }
+
+    /// Offboarding closes the Project and archives its repository, both from a
+    /// filed offboarding PDF and from a signed letter's Pointer.
+    #[tokio::test]
+    async fn an_offboarding_closes_the_project_and_archives_its_repository() {
+        use crate::projects::lifecycle::{offboard, Disengagement, OffboardOptions};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_offboarding_closes_the_project_and_archives_its_repository"
+        )) {
+            return;
+        }
+        for filed in [true, false] {
+            let letter =
+                |_: &str| serde_json::json!([document("offboarding", &serde_json::json!({}))]);
+            let (dir, site, forgejo, _login, _credential) = bound("open", letter, 1).await;
+            accept_close_and_filing(&site).await;
+            let requests = site.received_requests().await.unwrap();
+            assert!(requests.is_empty());
+            let root = dir.path();
+            let host = site.uri();
+            let pointer = format!(
+                "kind: offboarding\nvisibility: internal\ndocusign_envelope_id: 0199b9e4-14b7-7ad0-87a5-71ef24a46d41\ncurrent_version:\n  version: 1\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 1\n  asset_id: 00000000-0000-0000-0000-000000000001\n",
+                "a".repeat(64)
+            );
+            for (path, contents) in [
+                (
+                    "navigator.yaml",
+                    format!("project:\n  host: {host}\n  name: matter\n  client_dri: client@example.com\n"),
+                ),
+                (
+                    "drafts/offboarding__letter.md",
+                    "---\nkind: offboarding\ntitle: Letter\n---\nThank you.\n".to_owned(),
+                ),
+                ("blobs/offboarding/letter_signed.pdf.yaml", pointer),
+            ] {
+                let path = root.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, contents).unwrap();
+            }
+            git_text(root, &["add", "-A"]).unwrap();
+            git_text(root, &["commit", "-qm", "File the signed letter"]).unwrap();
+            let head = git_text(root, &["rev-parse", "HEAD"]).unwrap();
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/firm/matter/branches/main"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"name": "main", "commit": {"id": head}})),
+                )
+                .with_priority(1)
+                .mount(&forgejo)
+                .await;
+            Mock::given(wiremock::matchers::path_regex("/notation-inventory$"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+                .mount(&site)
+                .await;
+            // A close names what is unfinished and still closes.
+            Mock::given(wiremock::matchers::path_regex("/status$"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "closeout": {"billing_complete": false, "testimonial_complete": true}
+                })))
+                .with_priority(1)
+                .mount(&site)
+                .await;
+            let options = OffboardOptions {
+                filed,
+                cancel: false,
+            };
+            let flags = Disengagement::default();
+            assert_eq!(
+                offboard(Some(&host), root, None, &flags, &options).await,
+                ExitCode::SUCCESS
+            );
+            let archives = posted(&site, "/documents").await;
+            assert_eq!(archives.len(), 1);
+            assert_eq!(archives[0]["metadata"]["commit_sha"], head.as_str());
+            assert_eq!(posted(&site, "/lifecycle").await.len(), 1);
+            forgejo.verify().await;
+        }
+    }
+
     /// Each open Deadline is planned, applied unless the run is dry, and printed.
     /// Closing without a checkout files the no-snapshot record.
     #[tokio::test]
@@ -1256,7 +1370,13 @@ mod tests {
         .await;
         let answer = crate::projects::test_login::answer;
         let route = format!("/app/api/projects/{open}/deadlines");
-        answer(&site, "GET", &route, 200, serde_json::json!([])).await;
+        let deadline = uuid::Uuid::now_v7();
+        let row = serde_json::json!([{
+            "id": deadline, "status": "open", "title": "File the reply", "due_at": "2026-12-30T17:00:00Z",
+        }]);
+        answer(&site, "GET", &route, 200, row).await;
+        let cancel = format!("{route}/{deadline}/cancel");
+        answer(&site, "POST", &cancel, 200, serde_json::json!({})).await;
         accept_close_and_filing(&site).await;
         let host = site.uri();
         let options = |dry_run| CloseOptions {
@@ -1264,7 +1384,7 @@ mod tests {
             effective_at: None,
             no_archive: false,
             dry_run,
-            deadlines: None,
+            deadlines: Some(crate::projects::deadline::DeadlineChoice::Cancel),
             no_repository: true,
         };
         let root = tempfile::tempdir().unwrap();
@@ -1278,6 +1398,9 @@ mod tests {
         assert_eq!(filed.len(), 1);
         assert_eq!(filed[0]["slug"], "closed_without_repository.txt");
         assert_eq!(filed[0]["metadata"]["repository_snapshot"], "not_filed");
+        let sent = site.received_requests().await.unwrap();
+        let canceled = sent.iter().filter(|call| call.url.path() == cancel);
+        assert_eq!(canceled.count(), 1);
         let error = close_without_repository(Some(&host), "old", options(false))
             .await
             .unwrap_err();

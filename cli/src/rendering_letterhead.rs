@@ -207,11 +207,9 @@ fn cache_put(api_base: &str, key: &str, body: &str) -> Result<(), String> {
         // refusing a render over a cache that cannot exist.
         return Ok(());
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("create {}: {error}", parent.display()))?;
-    }
-    std::fs::write(&path, body).map_err(|error| format!("write {}: {error}", path.display()))
+    crate::files::create_parent(&path)
+        .and_then(|()| crate::files::write(&path, body))
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// A Brand's uploaded mark, fetched from the deployment's public assets

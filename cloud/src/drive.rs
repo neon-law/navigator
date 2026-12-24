@@ -1139,6 +1139,7 @@ struct DriveApiFiles {
 struct DrivePermission {
     id: Option<String>,
     email_address: Option<String>,
+    #[serde(rename = "type")]
     kind: Option<String>,
     role: Option<String>,
 }
@@ -2215,6 +2216,61 @@ mod tests {
         assert!(!blank.contains("SERVICE_ACCOUNT"), "{blank}");
     }
 
+    #[test]
+    fn a_deployment_reads_its_projects_folder_or_falls_back_to_its_drive() {
+        let coordinates = |deployment: Option<&'static str>, folder: Option<&'static str>| {
+            let config =
+                DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, move |key| match key {
+                    "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID" => Some("projects-drive".into()),
+                    "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER" => Some("drive@example.com".into()),
+                    "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT" => Some("robot@example.com".into()),
+                    crate::workspace::NAVIGATOR_GCP_PROJECT_ID => deployment.map(str::to_owned),
+                    crate::workspace::NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID => {
+                        folder.map(str::to_owned)
+                    }
+                    _ => None,
+                });
+            config.unwrap().projects_root_folder_id
+        };
+        assert_eq!(coordinates(None, Some("folder")), "projects-drive");
+        assert_eq!(coordinates(Some("sample"), Some("folder")), "folder");
+        for unset in [None, Some(" ")] {
+            assert_eq!(coordinates(Some("sample"), unset), "projects-drive");
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_drive_replaces_a_files_permission_and_refuses_a_poisoned_change() {
+        let drive = FakeDrive::default();
+        let folder = drive.create_folder("Sample").await.unwrap();
+        let file = drive
+            .add_file(
+                &folder.id,
+                "a.pdf",
+                "application/pdf",
+                b"sample".to_vec(),
+                None,
+            )
+            .unwrap();
+        for role in [DriveRole::Reader, DriveRole::Writer] {
+            drive
+                .set_member_permission(&file.id, &lawyer(), role)
+                .await
+                .unwrap();
+        }
+        let held = drive.state.lock().unwrap().files[&file.id]
+            .permissions
+            .clone();
+        assert_eq!(held, [(lawyer(), DriveRole::Writer)].into());
+        let poisoned = drive.clone();
+        let panicked = std::thread::spawn(move || {
+            let _state = poisoned.state.lock().unwrap();
+            panic!("a holder of the fake Drive stops midway");
+        });
+        assert!(panicked.join().is_err());
+        assert!(!drive.set_folder_access_state(&folder.id, true, true));
+    }
+
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn fake_drive_models_versions_receipts_and_interrupted_downloads() {
@@ -2715,6 +2771,43 @@ mod tests {
             .remove_member_permission("folder-1", &team)
             .await
             .unwrap();
+    }
+
+    /// Google names the kind `type`; only the row of the same kind is the member's.
+    #[tokio::test]
+    async fn google_drive_changes_and_removes_the_permission_a_member_holds() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/files/folder-5/permissions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "permissions": [
+                    {"id": "group", "emailAddress": "lawyer@example.com", "type": "group", "role": "reader"},
+                    {"id": "held", "emailAddress": "lawyer@example.com", "type": "user", "role": "writer"}
+                ]
+            })))
+            .mount(&server)
+            .await;
+        for change in ["PATCH", "DELETE"] {
+            Mock::given(method(change))
+                .and(path("/files/folder-5/permissions/held"))
+                .and(query_param("supportsAllDrives", "true"))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let drive = google(&server);
+        for role in [DriveRole::Writer, DriveRole::Reader] {
+            drive
+                .set_member_permission("folder-5", &lawyer(), role)
+                .await
+                .unwrap();
+        }
+        drive
+            .remove_member_permission("folder-5", &lawyer())
+            .await
+            .unwrap();
+        server.verify().await;
     }
 
     #[tokio::test]

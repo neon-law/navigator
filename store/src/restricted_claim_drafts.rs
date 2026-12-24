@@ -311,6 +311,12 @@ mod tests {
             assert!(!claim_member_birth_date::present(&db, project, attorney)
                 .await
                 .unwrap());
+            assert_eq!(
+                claim_member_birth_date::open(&db, &kms, project, attorney)
+                    .await
+                    .unwrap(),
+                (person, None)
+            );
             claim_member_birth_date::save(&db, &kms, project, attorney, date)
                 .await
                 .unwrap();

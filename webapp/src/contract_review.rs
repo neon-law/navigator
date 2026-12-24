@@ -528,37 +528,28 @@ fn review_body(view: &ContractReviewView) -> Element {
 /// JavaScript.
 #[component]
 pub fn LawyerContractReview() -> Element {
-    let resource = use_server_future(get_contract_review)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "contract-review", p { "Failed to load the review." } }
+    crate::workspace_page(
+        get_contract_review,
+        "contract-review",
+        "Failed to load the review.",
+        |view| {
+            rsx! {
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
+                div { id: "contract-review", tabindex: "-1", class: "nav-theme",
+                    if view.found {
+                        {review_body(&view)}
+                    } else {
+                        document::Title { "{view.firm_name} | Lawyer | Not found" }
+                        h1 { "Not found" }
+                        p { "No contract review is available at this address." }
+                    }
+                }
+                }
             }
-        }
-        None => {
-            return rsx! {
-                main { id: "contract-review", p { "Loading…" } }
-            }
-        }
-    };
-
-    rsx! {
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Projects", path: crate::app_chrome::APP_PROJECTS_HREF,
-        div { id: "contract-review", tabindex: "-1", class: "nav-theme",
-            if view.found {
-                {review_body(&view)}
-            } else {
-                document::Title { "{view.firm_name} | Lawyer | Not found" }
-                h1 { "Not found" }
-                p { "No contract review is available at this address." }
-            }
-        }
-        }
-    }
+        },
+    )
 }
 
 #[cfg(test)]

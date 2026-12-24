@@ -193,3 +193,33 @@ fn scratch_is_private_and_reclaimed_while_scope_survives_resume() -> Result<()> 
         .is_err());
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ledger file that exists but cannot be read stops the release: it is
+    /// never taken for a rollout with no saved progress.
+    #[test]
+    fn an_unreadable_ledger_is_never_taken_for_a_fresh_one() {
+        let home = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(home.path(), "26.1.1").unwrap();
+        let progress = ledger.repository("sample/matter").unwrap();
+        progress.save().unwrap();
+        let path = progress.path.clone().unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let error = ledger.repository("sample/matter").err().unwrap();
+        assert!(format!("{error:#}").starts_with("open saved release progress"));
+        fs::create_dir(ledger.directory.join("scope-r1.json")).unwrap();
+        let error = ledger.bind_scope("r1", &Value::Null).unwrap_err();
+        assert!(format!("{error:#}").starts_with("read the approved rollout scope"));
+        let detached = Progress {
+            path: Some(home.path().join("gone/progress.json")),
+            ..Progress::default()
+        };
+        assert!(detached.save().is_err());
+        let error = private_dir(&home.path().join("absent/ledger")).unwrap_err();
+        assert!(format!("{error:#}").starts_with("create the private release ledger"));
+    }
+}

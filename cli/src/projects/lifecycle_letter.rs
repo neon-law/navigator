@@ -247,10 +247,13 @@ fn apply(
     };
     let manifest = rewritten_manifest(root, source, target)?;
     let output = stage(target, contents.as_bytes())?;
-    let staged_manifest = manifest
-        .as_ref()
-        .map(|(manifest, updated)| stage(&manifest.path, updated.as_bytes()))
-        .transpose()?;
+    let manifest = match manifest {
+        Some((manifest, updated)) => {
+            let temporary = stage(&manifest.path, updated.as_bytes())?;
+            Some((manifest, temporary))
+        }
+        None => None,
+    };
     if std::fs::read(source)? != original.as_bytes()
         || target.try_exists()? != old_target.is_some()
         || old_target.as_ref().is_some_and(|previous| {
@@ -264,17 +267,20 @@ fn apply(
         bail!("a migration input changed while staging; review the files and retry");
     }
     persist(output, target)?;
-    if let Some((manifest, _)) = &manifest {
-        let temporary = staged_manifest.ok_or_else(|| anyhow!("manifest staging is missing"))?;
-        if let Err(error) = persist(temporary, &manifest.path) {
-            restore(target, old_target.as_deref())
-                .context("restore the letter after manifest replacement failed")?;
-            return Err(error);
+    let manifest = match manifest {
+        Some((manifest, temporary)) => {
+            if let Err(error) = persist(temporary, &manifest.path) {
+                restore(target, old_target.as_deref())
+                    .context("restore the letter after manifest replacement failed")?;
+                return Err(error);
+            }
+            Some(manifest)
         }
-    }
+        None => None,
+    };
     if source != target {
         if let Err(error) = remove_source(source) {
-            if let Some((manifest, _)) = &manifest {
+            if let Some(manifest) = &manifest {
                 restore(&manifest.path, Some(manifest.contents.as_bytes()))
                     .context("restore manifest after source removal failed")?;
             }
@@ -551,6 +557,32 @@ mod tests {
             );
             assert!(refused.is_err());
         }
+        // A name that is not UTF-8 cannot be recorded in the manifest, and a
+        // destination that cannot be inspected is not treated as new.
+        let unnamed = root
+            .path()
+            .join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"drafts/\xff.md"));
+        let page = "pages:\n  - slug: engagement\n    kind: engagement_billing_records\n    title: Engagement\n    draft: drafts/old.md\n";
+        std::fs::write(root.path().join("navigator.yaml"), page).unwrap();
+        let named = root.path().join("drafts").join("long".repeat(100));
+        for (source, target, reason) in [
+            (&unnamed, &source, "letter source is not UTF-8"),
+            (&source, &unnamed, "letter target is not UTF-8"),
+            (&source, &named, "too long"),
+        ] {
+            let refused = migrate_with(
+                root.path(),
+                source,
+                target,
+                "Letter.",
+                "Migrated.",
+                &refuse_removal,
+            );
+            let said = format!("{:#}", refused.unwrap_err());
+            let unwritable = reason.ends_with("UTF-8") && said.contains("os error");
+            assert!(said.contains(reason) || unwritable, "{reason}: {said}");
+        }
+        std::fs::remove_file(root.path().join("navigator.yaml")).unwrap();
         // Rewriting in place removes nothing.
         migrate_with(
             root.path(),

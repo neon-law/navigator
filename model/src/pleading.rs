@@ -364,6 +364,11 @@ mod tests {
         assert!(rendered.contains("| Sample Firm"));
         assert!(rendered.contains(word::paper::SIGNER_BOX));
         assert!(rendered.ends_with("IT IS SO ORDERED."));
+        let signed = stipulation(
+            "signatories:\n  - {name: Sample Signer, firm: Sample Firm, signed_on: 2030-01-02, signature: /s/ Sample Signer}\n",
+        )
+        .unwrap();
+        assert!(signed.contains(r"\/s\/ Sample Signer<br>"));
         let bare = stipulation("signatories: []\n").unwrap();
         assert!(bare.ends_with("Body") && !bare.contains(word::paper::PROPOSED_ORDER));
     }

@@ -74,3 +74,19 @@ pub fn walk_chain(spec: &WorkflowSpec) -> Vec<(String, String)> {
     }
     chain
 }
+
+#[cfg(test)]
+mod tests {
+    use super::walk_chain;
+    use workflows::WorkflowSpec;
+
+    #[test]
+    #[should_panic(expected = "no `_` transition out of `person__client`")]
+    fn a_state_with_only_a_named_route_is_not_a_linear_chain() {
+        let spec = WorkflowSpec::from_yaml(
+            "BEGIN:\n  _: person__client\nperson__client:\n  approved: END\nEND: {}\n",
+        )
+        .unwrap();
+        let _ = walk_chain(&spec);
+    }
+}

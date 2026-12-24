@@ -26,9 +26,8 @@ use crate::PdfError;
 /// [`PdfError::Lopdf`] when either document fails to parse, a page
 /// tree is malformed, or the result fails to serialise.
 pub fn append_document(base: &[u8], addendum: &[u8]) -> Result<Vec<u8>, PdfError> {
-    let lopdf_err = |e: String| PdfError::Lopdf(e);
-    let mut doc = Document::load_mem(base).map_err(|e| lopdf_err(e.to_string()))?;
-    let src = Document::load_mem(addendum).map_err(|e| lopdf_err(e.to_string()))?;
+    let mut doc = Document::load_mem(base)?;
+    let src = Document::load_mem(addendum)?;
 
     let parent_pages = pages_node(&doc)?;
     let mut mapping: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
@@ -46,11 +45,7 @@ pub fn append_document(base: &[u8], addendum: &[u8]) -> Result<Vec<u8>, PdfError
         return Ok(base.to_vec());
     }
 
-    let added =
-        i64::try_from(appended.len()).map_err(|e| PdfError::Lopdf(format!("page count: {e}")))?;
-    let pages_dict = doc
-        .get_dictionary_mut(parent_pages)
-        .map_err(|e| lopdf_err(e.to_string()))?;
+    let pages_dict = doc.get_dictionary_mut(parent_pages)?;
     let count = pages_dict
         .get(b"Count")
         .and_then(Object::as_i64)
@@ -58,14 +53,12 @@ pub fn append_document(base: &[u8], addendum: &[u8]) -> Result<Vec<u8>, PdfError
     let kids = pages_dict
         .get_mut(b"Kids")
         .and_then(Object::as_array_mut)
-        .map_err(|e| lopdf_err(format!("page tree Kids: {e}")))?;
-    kids.extend(appended.iter().map(|id| Object::Reference(*id)));
-    pages_dict.set("Count", count + added);
+        .map_err(|e| PdfError::Lopdf(format!("page tree Kids: {e}")))?;
+    let count = count.saturating_add_unsigned(appended.len() as u64);
+    kids.extend(appended.into_iter().map(Object::Reference));
+    pages_dict.set("Count", count);
 
-    let mut out = Vec::new();
-    doc.save_to(&mut out)
-        .map_err(|e| lopdf_err(e.to_string()))?;
-    Ok(out)
+    Ok(crate::saved(&mut doc)?)
 }
 
 /// The base document's root `/Pages` node, through trailer → catalog.
@@ -75,9 +68,7 @@ fn pages_node(doc: &Document) -> Result<ObjectId, PdfError> {
         .get(b"Root")
         .and_then(Object::as_reference)
         .map_err(|e| PdfError::Lopdf(format!("catalog: {e}")))?;
-    let catalog = doc
-        .get_dictionary(root)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let catalog = doc.get_dictionary(root)?;
     catalog
         .get(b"Pages")
         .and_then(Object::as_reference)
@@ -89,16 +80,14 @@ fn pages_node(doc: &Document) -> Result<ObjectId, PdfError> {
 /// (references remapped through `mapping`), then materialises the
 /// attributes it inherited from the source tree so the appended page
 /// keeps the geometry and resources it rendered with.
-fn copy_page(
+pub(crate) fn copy_page(
     src: &Document,
     page_id: ObjectId,
     out: &mut Document,
     parent_pages: ObjectId,
     mapping: &mut BTreeMap<ObjectId, ObjectId>,
-) -> Result<ObjectId, PdfError> {
-    let page_dict = src
-        .get_dictionary(page_id)
-        .map_err(|e| PdfError::Lopdf(e.to_string()))?;
+) -> Result<ObjectId, lopdf::Error> {
+    let page_dict = src.get_dictionary(page_id)?;
     let media = inherited(src, page_dict, b"MediaBox");
     let resources = inherited(src, page_dict, b"Resources");
     let rotate = inherited(src, page_dict, b"Rotate");
@@ -244,5 +233,31 @@ mod tests {
         let empty = document(0, &lopdf::Dictionary::new());
         assert_eq!(append_document(&base, &empty).unwrap(), base);
         assert!(append_document(b"not a pdf", &base).is_err());
+    }
+
+    /// Appended pages need a catalog and a page tree to join.
+    #[test]
+    fn a_base_whose_catalog_is_missing_is_refused() {
+        let addendum = document(1, &lopdf::Dictionary::new());
+        for damage in ["Root", "Pages"] {
+            let mut doc = Document::load_mem(&addendum).unwrap();
+            let root = doc
+                .trailer
+                .get(b"Root")
+                .and_then(Object::as_reference)
+                .unwrap();
+            if damage == "Root" {
+                doc.objects.insert(root, Object::Integer(7));
+            } else {
+                doc.get_dictionary_mut(root).unwrap().set("Pages", (900, 0));
+            }
+            let mut base = Vec::new();
+            doc.save_to(&mut base).unwrap();
+            let error = append_document(&base, &addendum).unwrap_err();
+            assert!(
+                matches!(error, crate::PdfError::Lopdf(_)),
+                "{damage}: {error}"
+            );
+        }
     }
 }

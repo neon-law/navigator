@@ -399,6 +399,10 @@ mod tests {
             list(Some(&host), None, None, false).await,
             ExitCode::SUCCESS
         );
+        assert_eq!(
+            list(Some(&host), Some("no such words"), None, false).await,
+            ExitCode::SUCCESS
+        );
         drop(login);
         let unreachable = "http://127.0.0.1:9";
         let _offline = crate::projects::test_login::signed_in(unreachable).await;
@@ -406,6 +410,14 @@ mod tests {
             run("divorce", Some(unreachable), dir, false).await,
             ExitCode::SUCCESS,
             "local checkouts still match when the site is unavailable"
+        );
+        let elsewhere = tempfile::tempdir().unwrap();
+        let linked = elsewhere.path().join("linked");
+        std::os::unix::fs::symlink(elsewhere.path(), &linked).unwrap();
+        assert_eq!(
+            run("divorce", Some(unreachable), Some(&linked), false).await,
+            ExitCode::FAILURE,
+            "a linked root is not searched"
         );
         assert_eq!(
             list(Some(unreachable), None, None, true).await,

@@ -56,7 +56,8 @@ async fn call(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .build()?;
-    for attempt in 0..3u32 {
+    let mut attempt = 0u32;
+    loop {
         let mut request = client
             .request(method.clone(), format!("{base}{route}"))
             .bearer_auth(token);
@@ -85,8 +86,8 @@ async fn call(
             Err(_) => {}
         }
         tokio::time::sleep(std::time::Duration::from_secs(1u64 << attempt)).await;
+        attempt += 1;
     }
-    bail!("assumptions retry limit reached")
 }
 
 async fn execute(firm: Uuid, host: Option<String>, action: AssumptionsCmd) -> Result<()> {
@@ -96,71 +97,22 @@ async fn execute(firm: Uuid, host: Option<String>, action: AssumptionsCmd) -> Re
 
 async fn execute_at(firm: Uuid, base: &str, token: &str, action: AssumptionsCmd) -> Result<()> {
     let route = format!("/app/api/firms/{firm}/assumptions");
-    match action {
-        AssumptionsCmd::List => println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &call(base, token, reqwest::Method::GET, &route, None).await?
-            )?
-        ),
-        AssumptionsCmd::Show { key } => println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &call(
-                    base,
-                    token,
-                    reqwest::Method::GET,
-                    &format!("{route}/{key}"),
-                    None
-                )
-                .await?
-            )?
-        ),
+    let read = reqwest::Method::GET;
+    let (method, route, body) = match action {
+        AssumptionsCmd::List => (read, route, None),
+        AssumptionsCmd::Show { key } => (read, format!("{route}/{key}"), None),
         AssumptionsCmd::Set { key, value, reason } => {
             let parsed: serde_json::Value =
                 serde_json::from_str(&value).context("the --value must be one JSON value")?;
             let body = serde_json::json!({"value": parsed, "reason": reason});
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &call(
-                        base,
-                        token,
-                        reqwest::Method::POST,
-                        &format!("{route}/{key}"),
-                        Some(&body)
-                    )
-                    .await?
-                )?
-            );
+            let write = reqwest::Method::POST;
+            (write, format!("{route}/{key}"), Some(body))
         }
-        AssumptionsCmd::History { key } => println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &call(
-                    base,
-                    token,
-                    reqwest::Method::GET,
-                    &format!("{route}/{key}/history"),
-                    None
-                )
-                .await?
-            )?
-        ),
-        AssumptionsCmd::Catalog => println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &call(
-                    base,
-                    token,
-                    reqwest::Method::GET,
-                    "/app/api/assumptions",
-                    None
-                )
-                .await?
-            )?
-        ),
-    }
+        AssumptionsCmd::History { key } => (read, format!("{route}/{key}/history"), None),
+        AssumptionsCmd::Catalog => (read, "/app/api/assumptions".to_owned(), None),
+    };
+    let answer = call(base, token, method, &route, body.as_ref()).await?;
+    println!("{}", serde_json::to_string_pretty(&answer)?);
     Ok(())
 }
 

@@ -398,6 +398,12 @@ mod tests {
     }
 
     #[test]
+    fn a_heading_reads_its_text_and_code_without_its_markup() {
+        let events: Vec<_> = pulldown_cmark::Parser::new("## The *open* `gate`").collect();
+        assert_eq!(super::heading_text(&events[1..]), "The open gate");
+    }
+
+    #[test]
     fn strip_md_label_drops_the_file_extension() {
         assert_eq!(strip_md_label("notation.md"), "notation");
         assert_eq!(strip_md_label("docs/frontmatter.md"), "docs/frontmatter");

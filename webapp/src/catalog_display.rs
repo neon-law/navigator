@@ -75,17 +75,14 @@ pub async fn catalog_display_view() -> Result<CatalogDisplayView, ServerFnError>
 /// The page's route entry.
 #[component]
 pub fn CatalogDisplayEntry() -> Element {
-    let resource = use_server_future(catalog_display_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        CatalogDisplayPage {
-            content: view.content,
-            practices: view.practices,
+    crate::loaded_page(catalog_display_view, |view| {
+        rsx! {
+            CatalogDisplayPage {
+                content: view.content,
+                practices: view.practices,
+            }
         }
-    }
+    })
 }
 
 /// The pure display face.

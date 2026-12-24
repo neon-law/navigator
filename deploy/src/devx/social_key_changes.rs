@@ -58,15 +58,15 @@ pub fn import(root: &Path, deployment: &str, request: &Path) -> Result<()> {
         }
         Ok::<_, anyhow::Error>(values)
     })?;
-    stage_values(&root.join(TREE).join(deployment), &values, set_secret)?;
+    stage_values(&root.join(TREE).join(deployment), &values, &mut set_secret)?;
     eprintln!("Encrypted changes imported. Review the diff and run inventory validation and secrets apply --dry-run. Nothing was deployed.");
     Ok(())
 }
 
-fn stage_values<F: FnMut(&Path, &str, &str) -> Result<()>>(
+fn stage_values(
     dir: &Path,
     values: &[(&String, String)],
-    mut writer: F,
+    writer: &mut dyn FnMut(&Path, &str, &str) -> Result<()>,
 ) -> Result<()> {
     let config_path = dir.join(CONFIG_FILE);
     let secret_path = dir.join(SECRETS_FILE);
@@ -180,7 +180,7 @@ mod tests {
                 (&secret_key, "synthetic-secret".into()),
                 (&id_key, "synthetic-id".into()),
             ],
-            |path, key, value| {
+            &mut |path, key, value| {
                 assert_eq!(key, secret_key);
                 assert_eq!(value, "synthetic-secret");
                 let mut content = std::fs::read_to_string(path)?;
@@ -210,7 +210,7 @@ mod tests {
         assert!(stage_values(
             dir.path(),
             &[(&key, "synthetic-secret".into())],
-            |path, _, _| {
+            &mut |path, _, _| {
                 std::fs::write(path, "CHANGED: ENC[STAGED]\n")?;
                 bail!("Synthetic provider failure")
             }
@@ -236,13 +236,17 @@ mod tests {
         std::fs::write(&config, "[env]\nEXISTING = \"coordinate\"\n").unwrap();
         std::fs::write(dir.path().join(SECRETS_FILE), original_secret).unwrap();
         let key = "NAVIGATOR_META_APP_SECRET".to_string();
-        let refused = stage_values(dir.path(), &[(&key, "synthetic".into())], |path, _, _| {
-            std::fs::write(path, "CHANGED: ENC[STAGED]\n")?;
-            // A directory in the way refuses the final rename.
-            std::fs::remove_file(&config)?;
-            std::fs::create_dir(&config)?;
-            Ok(())
-        })
+        let refused = stage_values(
+            dir.path(),
+            &[(&key, "synthetic".into())],
+            &mut |path, _, _| {
+                std::fs::write(path, "CHANGED: ENC[STAGED]\n")?;
+                // A directory in the way refuses the final rename.
+                std::fs::remove_file(&config)?;
+                std::fs::create_dir(&config)?;
+                Ok(())
+            },
+        )
         .unwrap_err();
         assert!(refused.to_string().ends_with("were rolled back"));
         assert_eq!(
@@ -385,7 +389,7 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         let error = stage_values(
             dir.path(),
             &[(&key, "synthetic-secret".into())],
-            |path, _, _| {
+            &mut |path, _, _| {
                 let config = path.parent().unwrap().join(CONFIG_FILE);
                 std::fs::remove_file(&config)?;
                 std::fs::create_dir(&config)?;
@@ -411,7 +415,7 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         std::fs::write(dir.path().join(SECRETS_FILE), original_secret).unwrap();
         let key = "SESSION_SECRET".to_string();
         let error =
-            stage_values(dir.path(), &[(&key, "value".into())], |_, _, _| Ok(())).unwrap_err();
+            stage_values(dir.path(), &[(&key, "value".into())], &mut |_, _, _| Ok(())).unwrap_err();
         assert!(error.to_string().contains("Unsupported key"), "{error}");
         assert_eq!(
             std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
@@ -426,12 +430,12 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         let bare = tempfile::tempdir().unwrap();
         std::fs::write(bare.path().join(CONFIG_FILE), original_config).unwrap();
         let id = "NAVIGATOR_META_APP_ID".to_string();
-        assert!(
-            stage_values(bare.path(), &[(&id, "synthetic-id".into())], |_, _, _| {
-                Ok(())
-            })
-            .is_err()
-        );
+        assert!(stage_values(
+            bare.path(),
+            &[(&id, "synthetic-id".into())],
+            &mut |_, _, _| { Ok(()) }
+        )
+        .is_err());
         assert_eq!(
             std::fs::read_to_string(bare.path().join(CONFIG_FILE)).unwrap(),
             original_config
@@ -440,12 +444,12 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
 
         std::fs::write(bare.path().join(SECRETS_FILE), original_secret).unwrap();
         std::fs::write(bare.path().join(CONFIG_FILE), "this = [").unwrap();
-        assert!(
-            stage_values(bare.path(), &[(&id, "synthetic-id".into())], |_, _, _| {
-                Ok(())
-            })
-            .is_err()
-        );
+        assert!(stage_values(
+            bare.path(),
+            &[(&id, "synthetic-id".into())],
+            &mut |_, _, _| { Ok(()) }
+        )
+        .is_err());
         assert_eq!(
             std::fs::read_to_string(bare.path().join(CONFIG_FILE)).unwrap(),
             "this = ["
@@ -510,6 +514,13 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
             "projects/example-project/locations/global/keyRings/app/cryptoKeys/runtime",
         );
         assert!(import(root.path(), "production", &request).is_err());
+        assert_eq!(files(), before);
+
+        // A request that changes nothing asks the key for nothing.
+        let asked = refused.lock().unwrap().len();
+        std::fs::write(&request, b"[]").unwrap();
+        import(root.path(), "production", &request).unwrap();
+        assert_eq!(refused.lock().unwrap().len(), asked);
         std::env::remove_var(key_env);
         std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
         assert_eq!(files(), before);
@@ -556,7 +567,7 @@ NAVIGATOR_SIMULATED_MATTERS = \"{simulated}\"
         let refused = stage_values(
             dir.path(),
             &[(&key, "synthetic-secret".into())],
-            |path, _, _| {
+            &mut |path, _, _| {
                 std::fs::write(path, "CHANGED: ENC[STAGED]\n")?;
                 std::fs::rename(&config, &moved)?;
                 std::fs::create_dir(&config)?;

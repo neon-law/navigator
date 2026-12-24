@@ -741,6 +741,7 @@ mod tests {
             .sum();
         assert_eq!(total, 350_000 + 5_097_000);
         assert_eq!(certain.range_cents(), Some((350_000, 350_000)));
+        assert_eq!(contingent.range_cents(), Some((-1_200_000, 16_000_000)));
     }
 
     // The reads behind the math need a live PostgreSQL.

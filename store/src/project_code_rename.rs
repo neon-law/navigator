@@ -490,8 +490,21 @@ mod tests {
                 apply(address("elsewhere")).await,
                 Err(RenameCodeError::RepositoryUrlChanged)
             ));
-            let done = apply(address("synthetic-renamed")).await.unwrap();
-            assert!(done.pending().is_empty());
+            for current in [address(&project.code), address("synthetic-renamed")] {
+                sqlx::query("UPDATE project_code_rename SET completed_targets=DEFAULT")
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                let done = apply(current).await.unwrap();
+                assert!(done.pending().is_empty());
+                let moved = crate::projects::find_by_id(&store, project.id).await.unwrap();
+                assert_eq!(
+                    moved.unwrap().repository_url,
+                    Some(address("synthetic-renamed"))
+                );
+            }
+            // A second press on a finished follow-up finishes it again.
+            super::apply_repository_url(&pg, renamed.job.id).await.unwrap();
             sqlx::query("UPDATE project_code_rename SET completed_at=NULL")
                 .execute(pg.pool())
                 .await

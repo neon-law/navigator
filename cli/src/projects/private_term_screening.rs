@@ -248,4 +248,13 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("budget"), "{error}");
     }
+
+    #[test]
+    fn a_refusal_without_a_message_still_names_its_error() {
+        let status = reqwest::StatusCode::FORBIDDEN;
+        let coded = screening_refusal(status, r#"{"error": "scope_violation"}"#).to_string();
+        assert!(coded.ends_with(": scope_violation"), "{coded}");
+        let bare = screening_refusal(status, "not json").to_string();
+        assert!(bare.ends_with("/app/api/private-term-screening"), "{bare}");
+    }
 }

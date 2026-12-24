@@ -117,6 +117,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn a_new_project_blocks_time_and_a_later_snapshot_restores_it() {
         let calendar = FakeCalendar::default();
         let target = calendar
@@ -180,14 +181,18 @@ mod tests {
             Some("2026-11-26T14:10:20+00:00")
         );
 
-        assert!(reconcile(
-            &calendar,
-            &target,
-            vec![source("2026-11-26T12:00:00Z", "invalid", "opaque")],
-            true,
-        )
-        .await
-        .is_err());
+        for end in ["invalid", "2026-11-26T12:00:00Z"] {
+            assert!(matches!(
+                reconcile(
+                    &calendar,
+                    &target,
+                    vec![source("2026-11-26T12:00:00Z", end, "opaque")],
+                    true,
+                )
+                .await,
+                Err(CalendarError::UnverifiedEvent)
+            ));
+        }
         assert_eq!(
             calendar
                 .mirrored_events(&target, MARKER, VERSION)
@@ -219,5 +224,38 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_marked_event_without_its_interval_stops_the_pass() {
+        let calendar = FakeCalendar::default();
+        let target = calendar
+            .create_calendar("Availability", "UTC")
+            .await
+            .unwrap()
+            .id;
+        let start = "2026-11-26T12:00:00Z"
+            .parse::<DateTime<chrono::Utc>>()
+            .unwrap();
+        let start = start.fixed_offset();
+        let unverified = CalendarEvent {
+            summary: "Busy".into(),
+            description: None,
+            location: None,
+            color_id: None,
+            start,
+            timing: EventTiming::BusyUntil(start + chrono::Duration::hours(1)),
+            sequence: 0,
+            cancelled: false,
+            reminder_minutes: Vec::new(),
+            private_properties: BTreeMap::from([(MARKER.into(), VERSION.into())]),
+        };
+        calendar.insert_event(&target, &unverified).await.unwrap();
+        assert!(matches!(
+            reconcile(&calendar, &target, Vec::new(), true).await,
+            Err(CalendarError::UnverifiedEvent)
+        ));
+        let kept = calendar.mirrored_events(&target, MARKER, VERSION).await;
+        assert_eq!(kept.unwrap().len(), 1);
     }
 }

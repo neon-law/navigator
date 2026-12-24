@@ -13,7 +13,6 @@
 //! extension (ENG-447) resolves against at runtime, so the mapping cannot
 //! drift between the two.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -146,7 +145,7 @@ async fn download(
         .bytes()
         .await
         .with_context(|| format!("read body of {download_url}"))?;
-    std::fs::create_dir_all(&dest_dir).with_context(|| format!("create {}", dest_dir.display()))?;
+    crate::files::create_dir_all(&dest_dir)?;
     let dest_path = dest_dir.join(archive.binary_name);
     let executable = extract_from_tar_gz(&bytes, archive.binary_name)?;
     write_executable(&dest_path, &executable)?;
@@ -174,21 +173,15 @@ fn extract_from_tar_gz(bytes: &[u8], member: &str) -> Result<Vec<u8>> {
 /// Write `bytes` to `path`, marking it executable on Unix (archives carry no
 /// permission bits worth trusting across the zip/tar split above).
 fn write_executable(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file =
-        std::fs::File::create(path).with_context(|| format!("create {}", path.display()))?;
-    file.write_all(bytes)
-        .with_context(|| format!("write {}", path.display()))?;
+    crate::files::write(path, bytes)?;
     set_executable(path)
 }
 
 #[cfg(unix)]
 fn set_executable(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mut perms = std::fs::metadata(path)
-        .with_context(|| format!("stat {}", path.display()))?
-        .permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(path, perms).with_context(|| format!("chmod {}", path.display()))
+    let executable = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(path, executable).context("mark the download executable")
 }
 
 #[cfg(not(unix))]
@@ -338,7 +331,7 @@ mod tests {
             .expect("append tar entry");
         let tar_bytes = builder.into_inner().expect("finish tar");
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        encoder.write_all(&tar_bytes).expect("gzip tar");
+        std::io::Write::write_all(&mut encoder, &tar_bytes).expect("gzip tar");
         encoder.finish().expect("finish gzip")
     }
 
@@ -482,15 +475,31 @@ mod tests {
             assert!(error.starts_with(step), "{error}");
         }
 
-        let server = release(200, tar_gz("navigator-lsp", b"binary")).await;
+        // A listed asset whose own host is gone names that download.
+        let gone = MockServer::start().await;
+        let asset = lsp_release_asset_name(
+            "26.9.23",
+            lsp_release_archive_for_host(LINUX.0, LINUX.1).unwrap(),
+        );
+        let link = "http://127.0.0.1:1/asset";
+        let body = serde_json::json!({"assets": [{"name": asset, "browser_download_url": link}]});
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&gone)
+            .await;
         let home = tempfile::tempdir().unwrap();
+        let into = Some(home.path().to_path_buf());
+        let error = download(&gone.uri(), LINUX, "26.9.23", into, None).await;
+        assert_eq!(error.unwrap_err().to_string(), format!("GET {link}"));
+
+        let server = release(200, tar_gz("navigator-lsp", b"binary")).await;
         let file = home.path().join("file");
         std::fs::write(&file, b"plain").unwrap();
         let below = Some(file.join("bin"));
         let error = download(&server.uri(), LINUX, "26.9.23", below, None).await;
         assert!(format!("{:#}", error.unwrap_err()).starts_with("create "));
         let error = write_executable(home.path(), b"binary").unwrap_err();
-        assert!(format!("{error:#}").starts_with("create "), "{error:#}");
+        assert!(format!("{error:#}").starts_with("write "), "{error:#}");
     }
 
     #[test]

@@ -1076,6 +1076,29 @@ mod tests {
         }
     }
 
+    /// Two rows that differ only by case predate the case-blind name check.
+    #[tokio::test]
+    async fn a_plan_name_already_on_record_is_refused_however_it_is_spelled() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (firm, _) =
+                crate::test_support::seed_firm_with_new_brand(&db, "sample-brand").await;
+            let mut conn = pg.pool().acquire().await.unwrap();
+            super::insert_plan(&mut conn, firm, &plan()).await.unwrap();
+            let again = super::insert_plan(&mut conn, firm, &plan()).await;
+            assert!(matches!(again, Err(LegalPlanError::Exists)));
+            let lower = NewLegalPlan {
+                name: "arag".into(),
+                ..plan()
+            };
+            super::insert_plan(&mut conn, firm, &lower).await.unwrap();
+            let ambiguous = super::configured_plan_id(&mut conn, firm, "Arag").await;
+            assert!(matches!(ambiguous, Err(LegalPlanError::Exists)));
+        })
+        .await;
+    }
+
     #[test]
     fn matter_type_round_trips_its_stored_word() {
         for matter_type in [

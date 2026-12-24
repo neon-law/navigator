@@ -229,7 +229,11 @@ mod tests {
             email.subject = store::plan_assignment::fixtures::ARAG_SUBJECT.into();
             email.text = store::plan_assignment::fixtures::arag_case_request_text();
             email.message_id = Some("<plan-notice-1@notice.arag.com>".into());
+            let logs = crate::test_tracing::capture_text();
             receive(&db, &storage, &service, &email).await.unwrap();
+            let logged = logs.text();
+            drop(logs);
+            assert!(logged.contains("staged=true parsed=true"), "{logged}");
             assert!(service.captured().is_empty());
             // A redelivery stages the same record once, not twice.
             receive(&db, &storage, &service, &email).await.unwrap();
@@ -528,6 +532,18 @@ mod tests {
             store::test_support::restore_table(&pg, "message").await;
             assert!(refused.is_err());
             assert!(service.captured().is_empty());
+
+            // No failed statement passes for an acknowledged message.
+            let attempts = std::sync::atomic::AtomicUsize::new(0);
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut email = email.clone();
+                email.message_id = Some(format!("synthetic-attempt-{attempt}@example.com"));
+                let (storage, service) = (storage.clone(), service.clone());
+                Box::pin(async move { receive(&db, &storage, &service, &email).await.is_err() })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
         })
         .await;
     }

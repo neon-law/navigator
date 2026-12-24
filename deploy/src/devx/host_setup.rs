@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn host_setup_stops_before_any_lookup_without_dns_credentials() {
         let keys = ["DNS_SIMPLE", "DNSIMPLE_API_TOKEN", "DNS_ACCT"];
-        let previous = keys.map(std::env::var_os);
+        let previous = crate::test_env::RestoreEnv::of(keys);
         for key in keys {
             std::env::remove_var(key);
         }
@@ -592,12 +592,7 @@ mod tests {
             true,
             1,
         );
-        for (key, value) in keys.into_iter().zip(previous) {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
+        drop(previous);
         let message = outcome.unwrap_err().to_string();
         assert!(message.contains("DNS_SIMPLE"), "{message}");
     }
@@ -613,5 +608,15 @@ mod tests {
         let refused = refused.lock().unwrap();
         assert!(!refused.is_empty());
         assert!(refused.iter().all(|host| host == "api.dnsimple.com:443"));
+    }
+
+    #[test]
+    fn a_public_host_that_does_not_resolve_asks_for_the_gateway_address() {
+        let error = gateway_ip(None, "bad\0host").unwrap_err();
+        assert!(
+            error.to_string().ends_with("for its gateway address"),
+            "{error}"
+        );
+        assert_eq!(gateway_ip(None, "127.0.0.1").unwrap(), "127.0.0.1");
     }
 }

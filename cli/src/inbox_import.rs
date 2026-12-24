@@ -88,14 +88,7 @@ fn collect_payloads(files: &[PathBuf], dir: Option<&Path>) -> Result<Vec<PathBuf
         payloads.push(file.clone());
     }
     if let Some(dir) = dir {
-        let entries = std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))?;
-        let mut dir_payloads = entries
-            .map(|entry| {
-                entry
-                    .with_context(|| format!("read {}", dir.display()))
-                    .map(|entry| entry.path())
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut dir_payloads = crate::files::list(dir)?;
         dir_payloads.retain(|path| {
             path.is_file()
                 && !path
@@ -103,7 +96,8 @@ fn collect_payloads(files: &[PathBuf], dir: Option<&Path>) -> Result<Vec<PathBuf
                     .is_some_and(|name| name.to_string_lossy().starts_with('.'))
         });
         dir_payloads.retain(|path| {
-            !explicit.contains(&path.canonicalize().unwrap_or_else(|_| path.clone()))
+            path.canonicalize()
+                .map_or(true, |path| !explicit.contains(&path))
         });
         dir_payloads.sort();
         payloads.extend(dir_payloads);
@@ -267,8 +261,7 @@ pub async fn import(new: NewInboxImport) -> Result<()> {
     };
 
     for payload in payloads {
-        let bytes =
-            std::fs::read(&payload).with_context(|| format!("read {}", payload.display()))?;
+        let bytes = crate::files::read(&payload)?;
         if bytes.is_empty() {
             return Err(anyhow!("{} is empty", payload.display()));
         }
@@ -606,7 +599,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let absent = dir.path().join("absent");
         let error = collect_payloads(&[], Some(&absent)).unwrap_err();
-        assert!(error.to_string().starts_with("read "), "{error}");
+        assert!(error.to_string().starts_with("list "), "{error}");
         let error = collect_payloads(std::slice::from_ref(&absent), None).unwrap_err();
         assert!(error.to_string().contains("is not a readable file"));
     }

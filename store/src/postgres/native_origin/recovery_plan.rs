@@ -1401,4 +1401,17 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_contract_extends_only_a_list_that_starts_with_it() {
+        let list = |values: &[i64]| serde_json::json!(values);
+        assert!(prefix(&list(&[1]), &list(&[1, 2])));
+        for (older, newer) in [
+            (list(&[]), list(&[1])),
+            (list(&[2]), list(&[1, 2])),
+            (Value::Null, list(&[1])),
+        ] {
+            assert!(!prefix(&older, &newer), "{older} {newer}");
+        }
+    }
 }

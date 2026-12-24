@@ -340,6 +340,8 @@ mod tests {
 
             let broke = metered(client).next_step(&ask, &[]).await.unwrap();
             assert!(matches!(broke, Step::Done(message) if message == OUT_OF_CREDIT));
+            let unopened = metered(Payer::Client(None)).next_step(&ask, &[]).await;
+            assert!(matches!(unopened, Ok(Step::Done(message)) if message == OUT_OF_CREDIT));
             let answered = metered(Payer::Firm(person)).next_step(&ask, &[]).await;
             assert!(matches!(answered, Ok(Step::Call(_))));
 

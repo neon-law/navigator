@@ -996,4 +996,24 @@ mod tests {
         assert!(board.filter.needs_coverage && board.filter.through.is_none());
         assert!(load("from=soon").await.is_err());
     }
+
+    #[test]
+    fn every_flag_reads_as_its_own_label() {
+        let labels = [
+            Flag::Overlap,
+            Flag::Uncovered,
+            Flag::Unrecorded,
+            Flag::Unverified,
+        ]
+        .map(|flag| flag_tag(flag).1);
+        assert_eq!(
+            labels,
+            [
+                "Schedule conflict",
+                "Needs coverage",
+                "Not on the Deadlines list",
+                "Awaiting review"
+            ]
+        );
+    }
 }

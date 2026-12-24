@@ -458,6 +458,8 @@ async fn downloads_scan_reports_each_files_intake_facts() {
     assert_eq!(facts[0]["class"], "credential");
     assert_eq!(facts[1]["size_bytes"], 6);
 
+    let absent = ["downloads", "scan", "--dir", "absent"];
+    site.navigator(&absent).await.refused(1, "sweep ");
     let later = ["downloads", "scan", "--since", "2999-01-01"];
     let none = site.navigator(&later).await;
     assert!(none.succeeded().contains("holds no candidates"));
@@ -780,6 +782,21 @@ async fn document_log_get_and_diff_read_the_revision_chain_a_pointer_names() {
         2,
         "version 9 is not visible under your lens (available: 1..=2)",
     );
+    // The managed copy holds only the pointer's own revision.
+    let managed = "documents/Work Product/Research (Work Product)/memos/notes.txt";
+    let folder = site.dir.path().join(managed);
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    put(&site, ".gitignore", "documents/\n");
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(site.dir.path())
+        .status();
+    assert!(init.unwrap().success());
+    let stale = [&get[..], &[managed, "--version", "1"]].concat();
+    site.navigator(&stale)
+        .await
+        .refused(2, "revision 1 is not it");
+    assert!(!site.dir.path().join(managed).exists());
     let into_blobs = [&get[..], &["blobs/memos/copy.txt"]].concat();
     site.navigator(&into_blobs)
         .await

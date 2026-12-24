@@ -111,23 +111,12 @@ pub async fn get_entity_new_form() -> Result<EntityNewView, ServerFnError> {
 /// `/app/admin/entities` carrying the CSRF token, so it works without JavaScript.
 #[component]
 pub fn LawyerEntityNew() -> Element {
-    let resource = use_server_future(get_entity_new_form)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "entity-new", p { "Failed to load the form." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "entity-new", p { "Loading…" } }
-            }
-        }
-    };
-
-    entity_new_body(&view)
+    crate::workspace_page(
+        get_entity_new_form,
+        "entity-new",
+        "Failed to load the form.",
+        |view| entity_new_body(&view),
+    )
 }
 
 /// The loaded form. Split from the component so the tests render a fixed view

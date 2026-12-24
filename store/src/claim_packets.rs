@@ -331,3 +331,24 @@ async fn project_facts(
     .await?
     .ok_or(ClaimError::NotFound)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{service_label, Service};
+
+    #[test]
+    fn a_packet_names_each_service_in_words() {
+        for (service, label) in [
+            (Service::AragAdviceOnly, "Advice only"),
+            (Service::AragRepresentation, "Representation"),
+            (Service::LegalEaseLegalGuard, "LegalGuard"),
+            (
+                Service::LegalEasePaymentAuthorization,
+                "Payment authorization",
+            ),
+            (Service::Manual, "Covered service"),
+        ] {
+            assert_eq!(service_label(service), label);
+        }
+    }
+}

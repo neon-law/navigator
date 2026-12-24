@@ -1,6 +1,6 @@
 //! Immutable ordinary Parquet/CSV reference files, separate from recovery archives.
 
-use crate::ephemeris_duckdb::Tool;
+use crate::ephemeris_duckdb::{SnapshotTool, Tool};
 use std::io::{Read, Seek, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -527,7 +527,7 @@ pub(crate) async fn publish(
         source,
         saved,
         location,
-        duckdb.as_ref(),
+        duckdb.as_ref().map(|tool| tool as &dyn SnapshotTool),
         &operation,
     )
     .await
@@ -540,7 +540,7 @@ async fn publish_table(
     source: Vec<u8>,
     saved: Option<(DerivedManifest, String)>,
     location: Option<String>,
-    duckdb: Option<&Tool>,
+    duckdb: Option<&dyn SnapshotTool>,
     operation: &TableOperation<'_>,
 ) -> Result<TableResult> {
     let (from, to) = (table.from, table.to_exclusive);
@@ -567,7 +567,7 @@ async fn publish_table(
         } else {
             None
         };
-        let duckdb_sha256 = if let Some(tool) = &duckdb {
+        let duckdb_sha256 = if let Some(tool) = duckdb {
             let manifest = serde_json::to_vec_pretty(&saved)?;
             let reference = crate::ephemeris_duckdb::Reference {
                 snapshot_id: &saved.snapshot_id,
@@ -719,7 +719,7 @@ async fn publish_new(
     content: Content,
     batch: &RecordBatch,
     location: Option<&str>,
-    duckdb: Option<&crate::ephemeris_duckdb::Tool>,
+    duckdb: Option<&dyn SnapshotTool>,
 ) -> Result<()> {
     let from = content.from;
     let to = content.to_exclusive;
@@ -1905,5 +1905,126 @@ mod artifact_tests {
         .err()
         .unwrap();
         assert!(error.to_string().contains("reference body type"));
+    }
+
+    use crate::ephemeris_duckdb::{QueryObservations, Reference, Step, DATABASE, QUERY, RECEIPT};
+
+    /// Writes the snapshot files a bundle lists, refusing one it did not write.
+    struct SyntheticSnapshot;
+
+    impl SnapshotTool for SyntheticSnapshot {
+        fn author<'a>(&'a self, dir: &'a Path, reference: &'a Reference<'a>) -> Step<'a, ()> {
+            Box::pin(async move {
+                for name in [RECEIPT, QUERY, DATABASE] {
+                    write_new(&dir.join(name), reference.snapshot_id.as_bytes())?;
+                }
+                Ok(())
+            })
+        }
+
+        fn verify<'a>(&'a self, dir: &'a Path, reference: &'a Reference<'a>) -> Step<'a, String> {
+            Box::pin(async move {
+                let receipt = std::fs::read(dir.join(RECEIPT))?;
+                ensure!(
+                    receipt == reference.snapshot_id.as_bytes(),
+                    "synthetic snapshot differs"
+                );
+                Ok(digest(&receipt))
+            })
+        }
+
+        fn measure<'a>(&'a self, _: &'a Path, _: &'a Reference<'a>) -> Step<'a, QueryObservations> {
+            Box::pin(async { Ok(QueryObservations::default()) })
+        }
+    }
+
+    /// A bundle with a portable snapshot publishes both together, then
+    /// reverifies or measures the pair without rewriting either.
+    #[tokio::test]
+    async fn a_snapshot_publishes_verifies_and_measures_with_its_bundle() {
+        use crate::ephemeris_download::{report_result, MAX_REPORT_BYTES};
+        use std::process::ExitCode;
+
+        let table = table();
+        let (from, to) = (table.from, table.to_exclusive);
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("reference");
+        let run = |saved, operation| {
+            let (dir, table) = (&dir, &table);
+            async move {
+                publish_table(
+                    dir,
+                    table,
+                    source(),
+                    saved,
+                    None,
+                    Some(&SyntheticSnapshot),
+                    &operation,
+                )
+                .await
+            }
+        };
+        let reload = || existing_manifest(&dir, from, to, &source(), false, true).unwrap();
+        run(None, TableOperation::Generate(None)).await.unwrap();
+        let snapshot = reload().unwrap().0.snapshot_id;
+
+        let verified = run(reload(), TableOperation::Verify(None)).await.unwrap();
+        let TableResult::Verified(verified) = verified else {
+            panic!("verification returns a receipt");
+        };
+        assert_eq!(verified.duckdb_sha256, Some(digest(snapshot.as_bytes())));
+
+        let measured = run(reload(), TableOperation::Measure(Path::new("synthetic")))
+            .await
+            .unwrap();
+        let TableResult::Measured(mut observed) = measured else {
+            panic!("measurement returns an observation");
+        };
+        assert_eq!(observed.reference_snapshot_id, snapshot);
+        assert_eq!((observed.coverage_days, observed.row_count), (1, 2));
+
+        observed.reference_snapshot_id = "x".repeat(MAX_REPORT_BYTES);
+        let oversized = report_result(Ok(TableResult::Measured(observed)), false);
+        assert_eq!(oversized, ExitCode::FAILURE);
+        let measured = run(reload(), TableOperation::Measure(Path::new("synthetic"))).await;
+        assert_eq!(report_result(measured, false), ExitCode::SUCCESS);
+
+        std::fs::write(dir.join(RECEIPT), b"changed").unwrap();
+        let error = run(reload(), TableOperation::Verify(None))
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("synthetic snapshot differs"),
+            "{error}"
+        );
+    }
+
+    /// A bundle that matches its manifest still has to hold the pinned kernel.
+    #[tokio::test]
+    async fn a_source_that_is_not_the_kernel_is_never_calculated() {
+        let mut manifest = crate::ephemeris_download::expected_manifest().unwrap();
+        let bytes = b"synthetic kernel";
+        manifest.files[0].bytes = bytes.len() as u64;
+        manifest.files[0].sha256 = digest(bytes);
+        let parent = tempfile::tempdir().unwrap();
+        let source = parent.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("de440.bsp"), bytes).unwrap();
+        std::fs::write(source.join(SOURCE), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        verify_bundle(&source, &manifest).unwrap();
+        let from = NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
+        let to = NaiveDate::from_ymd_opt(1900, 1, 2).unwrap();
+        assert!(calculate_table(&source, &manifest, from, to).is_err());
+    }
+
+    /// A path through a file is an error to report, not an absent bundle.
+    #[test]
+    fn a_bundle_path_through_a_file_is_an_error() {
+        let parent = tempfile::tempdir().unwrap();
+        std::fs::write(parent.path().join("file"), b"").unwrap();
+        let day = NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
+        let inside = parent.path().join("file").join("reference");
+        assert!(existing_manifest(&inside, day, day, b"", false, false).is_err());
     }
 }

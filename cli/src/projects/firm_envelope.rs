@@ -78,7 +78,7 @@ fn finish(
         Ok(value) => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&value).unwrap_or_default()
+                serde_json::to_string_pretty(&value).expect("invariant: a report serializes")
             );
             after(&value);
             ExitCode::SUCCESS

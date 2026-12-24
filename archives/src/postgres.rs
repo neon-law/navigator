@@ -1001,14 +1001,7 @@ fn arrow_schema_with_field_ids(
         if source != Some(this_relation) {
             bail!("PostgreSQL relation identity changed or prior identity missing; start a new archive lineage");
         }
-        crate::iceberg::validate_postgres_metadata_mapping(&metadata, this_relation)?;
-        field_ids = crate::iceberg::parse_postgres_field_mapping(
-            this_relation,
-            metadata
-                .properties()
-                .get("navigator.postgres.field-ids")
-                .context("prior PostgreSQL field mapping missing")?,
-        )?;
+        field_ids = crate::iceberg::validate_postgres_metadata_mapping(&metadata, this_relation)?;
         metadata
             .last_column_id()
             .checked_add(1)
@@ -1188,7 +1181,7 @@ pub(crate) mod tests {
         Array, AsArray, BinaryArray, FixedSizeBinaryArray, Int32Array, Int64Array, StringArray,
         TimestampMicrosecondArray,
     };
-    use cloud::{FsStorage, ObjectListing, StorageError, StoredObject};
+    use cloud::FsStorage;
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use sqlx::postgres::{PgConnectOptions, PgSslMode};
 
@@ -1337,10 +1330,11 @@ pub(crate) mod tests {
                 navigator: reviewed(db.pool()).await,
                 forgejo: reviewed(&forgejo.pool).await,
             };
-            let export = async |coverage: String| {
+            let export = async |coverage: String, reader: bool| {
                 let setting = |key: &str| {
                     Some(match key {
                         "NAVIGATOR_ARCHIVE_COVERAGE" => coverage.clone(),
+                        "NAVIGATOR_ARCHIVE_POSTGRES_USER" if !reader => return None,
                         "NAVIGATOR_ARCHIVE_POSTGRES_USER" | "NAVIGATOR_ARCHIVE_FORGEJO_USER" => {
                             "postgres".into()
                         }
@@ -1350,9 +1344,10 @@ pub(crate) mod tests {
                 export_configured(setting, &storage, None).await
             };
             let unreviewed = r#"{"navigator":{"relations":[]},"forgejo":{"relations":[]}}"#;
-            let refused = export(unreviewed.into()).await;
+            // Without its own login the archive reads as the runtime does.
+            let refused = export(unreviewed.into(), false).await;
             let published = storage.list("").await.unwrap();
-            let paired = export(serde_json::to_string(&coverage).unwrap()).await;
+            let paired = export(serde_json::to_string(&coverage).unwrap(), true).await;
             forgejo.remove().await;
             assert!(matches!(refused, Some(PostgresExport::Failed { .. })));
             assert!(published.is_empty());
@@ -1442,6 +1437,13 @@ pub(crate) mod tests {
         let schema = arrow::array::RecordBatchReader::schema(&reader);
         let batches: Vec<RecordBatch> = reader.map(Result::unwrap).collect();
         arrow::compute::concat_batches(&schema, &batches).unwrap()
+    }
+
+    fn list(field: &iceberg::spec::NestedField) -> &iceberg::spec::ListType {
+        match field.field_type.as_ref() {
+            iceberg::spec::Type::List(list) => list,
+            other => panic!("{} must be an Iceberg list, got {other}", field.name),
+        }
     }
 
     async fn object(storage: &dyn StorageService, key: &str) -> Vec<u8> {
@@ -1759,9 +1761,7 @@ pub(crate) mod tests {
         assert_eq!(iceberg_type("big"), "long");
         assert_eq!(iceberg_type("doc"), "string");
         let tags = iceberg_schema.field_by_name("tags").unwrap();
-        let iceberg::spec::Type::List(list) = tags.field_type.as_ref() else {
-            panic!("text[] must be an Iceberg list, got {}", tags.field_type);
-        };
+        let list = list(tags);
         assert_eq!(list.element_field.field_type.to_string(), "string");
         assert!(!list.element_field.required, "array elements may be null");
 
@@ -1773,16 +1773,7 @@ pub(crate) mod tests {
             .map(|field| (field.name.as_str(), field.id))
             .collect();
         let old_last_column_id = metadata.last_column_id();
-        let old_tag_element_id = match metadata
-            .current_schema()
-            .field_by_name("tags")
-            .unwrap()
-            .field_type
-            .as_ref()
-        {
-            iceberg::spec::Type::List(list) => list.element_field.id,
-            other => panic!("tags must remain a list, got {other}"),
-        };
+        let old_tag_element_id = list.element_field.id;
         sqlx::raw_sql(
             "ALTER TABLE archive_type_probe RENAME COLUMN note TO caption;
              ALTER TABLE archive_type_probe DROP COLUMN small;
@@ -1853,10 +1844,9 @@ pub(crate) mod tests {
         );
         let new_status_id = evolved.field_by_name("status").unwrap().id;
         assert!(new_status_id > old_last_column_id);
-        let new_tag_element_id = match evolved.field_by_name("tags").unwrap().field_type.as_ref() {
-            iceberg::spec::Type::List(list) => list.element_field.id,
-            other => panic!("tags must remain a list, got {other}"),
-        };
+        let new_tag_element_id = self::list(evolved.field_by_name("tags").unwrap())
+            .element_field
+            .id;
         assert_eq!(new_tag_element_id, old_tag_element_id);
         assert_eq!(
             next_batch
@@ -2104,42 +2094,13 @@ pub(crate) mod tests {
         );
     }
 
-    /// Storage that refuses one key, standing in for an upload outage partway
-    /// through publication.
-    struct RefuseKey {
-        inner: FsStorage,
-        refused: &'static str,
-    }
-
-    #[async_trait::async_trait]
-    impl StorageService for RefuseKey {
-        async fn put(
-            &self,
-            key: &str,
-            bytes: &[u8],
-            content_type: &str,
-        ) -> Result<(), StorageError> {
-            if key.contains(self.refused) {
-                return Err(StorageError::Unsupported("synthetic outage"));
-            }
-            self.inner.put(key, bytes, content_type).await
-        }
-        async fn get(&self, key: &str) -> Result<StoredObject, StorageError> {
-            self.inner.get(key).await
-        }
-        async fn delete(&self, key: &str) -> Result<(), StorageError> {
-            self.inner.delete(key).await
-        }
-        async fn list(&self, prefix: &str) -> Result<Vec<ObjectListing>, StorageError> {
-            self.inner.list(prefix).await
-        }
-        async fn signed_url(
-            &self,
-            key: &str,
-            ttl: std::time::Duration,
-        ) -> Result<String, StorageError> {
-            self.inner.signed_url(key, ttl).await
-        }
+    /// Storage in which `key` cannot hold objects, standing in for an upload
+    /// outage partway through publication.
+    async fn refusing(root: &std::path::Path, key: &str) -> FsStorage {
+        let blocked = root.join(key);
+        std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        std::fs::write(blocked, b"").unwrap();
+        FsStorage::new(root).await.unwrap()
     }
 
     #[tokio::test]
@@ -2147,13 +2108,12 @@ pub(crate) mod tests {
         let Some(pool) = postgres().await else { return };
         seed_brand(&pool, "sample-brand").await;
         let dir = tempfile::tempdir().unwrap();
-        let storage = RefuseKey {
-            inner: FsStorage::new(dir.path()).await.unwrap(),
-            refused: "/post/",
-        };
-        assert!(export_generation(&pool, &storage, &["brand", "post"], None)
-            .await
-            .is_err());
+        let storage = refusing(dir.path(), "postgres/navigator/post/data").await;
+        let refused = export_generation(&pool, &storage, &["brand", "post"], None).await;
+        assert!(refused.is_err());
+        let published = storage.list("postgres/navigator/").await.unwrap();
+        assert_eq!(published.len(), 1, "the outage follows the first table");
+        assert!(published[0].key.contains("/brand/data/"));
         assert!(storage
             .list("postgres/navigator/_generations/")
             .await
@@ -2246,10 +2206,18 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = FsStorage::new(dir.path()).await.unwrap();
         let table = "archive_identity_probe";
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Arc::new(log.reopen().unwrap()));
+        let _logging = tracing::subscriber::set_default(subscriber.finish());
         let first = export_generation(&pool, &storage, &[table], None)
             .await
             .unwrap();
         let entry = &first.tables[0];
+        let logged = std::fs::read_to_string(log.path()).unwrap();
+        assert!(logged.contains(&first.manifest_key), "{logged}");
+        assert!(logged.contains("tables=1"), "{logged}");
         let batch = parquet(object(&storage, &entry.key).await);
         let ratio = batch.column_by_name("ratio").unwrap();
         let ratio = ratio
@@ -2316,14 +2284,32 @@ pub(crate) mod tests {
         assert!(locked.contains(&second.manifest_key));
 
         let dir = tempfile::tempdir().unwrap();
-        let storage = RefuseKey {
-            inner: FsStorage::new(dir.path()).await.unwrap(),
-            refused: "_generations/",
-        };
+        let storage = refusing(dir.path(), "postgres/navigator/_generations").await;
         let error = export_generation(&pool, &storage, &["brand"], None)
             .await
             .unwrap_err();
-        assert!(format!("{error:#}").contains("synthetic outage"));
+        assert!(error.downcast_ref::<cloud::StorageError>().is_some());
         assert!(error.to_string().contains("publish postgres/navigator/"));
+    }
+
+    /// A column decoded as the wrong type names the column.
+    #[tokio::test]
+    async fn a_value_of_another_type_names_its_column() {
+        store::test_support::with_postgres(async {
+            let db = store::postgres::PostgresDb::application().await.unwrap();
+            let row = sqlx::query("SELECT 'sample'::text")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+            let column = Column {
+                name: "note".into(),
+                kind: Kind::Text,
+            };
+            let note = get::<String>(&row, 0, &column).unwrap();
+            assert_eq!(note.as_deref(), Some("sample"));
+            let error = get::<i32>(&row, 0, &column).unwrap_err();
+            assert_eq!(error.to_string(), "decode column `note`");
+        })
+        .await;
     }
 }

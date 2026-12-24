@@ -651,3 +651,66 @@ fn the_command_runs_the_validator_on_the_source_and_publishes_only_on_success() 
     );
     assert_eq!(sh(&out, &["rev-list", "--count", "HEAD"]), "1");
 }
+
+/// Each git step that fails stops the snapshot. A stand-in `git` breaks one
+/// step and passes every other call to the real one.
+#[test]
+fn a_failing_git_step_stops_the_snapshot() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let found = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(found.stdout).unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let stub = bin.path().join("git");
+    let _restore = crate::test_env::RestoreEnv::of(["PATH"]);
+    let path = std::env::var("PATH").unwrap();
+    let source = source_repo();
+    let scratch = tempfile::tempdir().unwrap();
+    std::env::set_var("PATH", format!("{}:{path}", bin.path().display()));
+    for (index, (step, answer, message)) in [
+        ("status --porcelain", "exit 1", "git status failed"),
+        (
+            "update-index -z",
+            "cat >/dev/null; exit 1",
+            "git update-index failed",
+        ),
+        ("write-tree", "exit 1", "git write-tree failed"),
+        ("--format=%cn%x00%ce%x00%cd", "exit 1", "git log failed"),
+        (
+            "--format=%cn%x00%ce%x00%cd",
+            "echo name-only; exit 0",
+            "could not read the source commit's committer",
+        ),
+        ("init --quiet", "exit 1", "git init failed"),
+        (
+            "index-pack",
+            "cat >/dev/null; exit 1",
+            "copying the snapshot objects into --out failed",
+        ),
+        (
+            "rev-list --count",
+            "echo 2; exit 0",
+            "the --out repository does not hold exactly one commit",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *'{step}'*) {answer} ;; esac\nexec '{}' \"$@\"\n",
+                real.trim()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = scratch.path().join(index.to_string());
+        let Err(Failure::Failed(error)) = prepare(&request(source.path(), &out), passes) else {
+            panic!("{step} did not stop the snapshot");
+        };
+        assert!(format!("{error:#}").contains(message), "{step}: {error:#}");
+    }
+}

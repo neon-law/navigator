@@ -842,6 +842,38 @@ async fn execute_reports_each_destination_as_acknowledged_unconfirmed_or_unprepa
             })
         ));
 
+        // An answer lost after the object landed leaves the delivery unknown.
+        let lost = Arc::new(crate::write_only::tests::CreateOnly {
+            lost_ack: Some(0),
+            ..Default::default()
+        });
+        let interrupted = move |_: String| -> futures::future::BoxFuture<'static, _> {
+            let target: Arc<dyn cloud::StorageService> = lost.clone();
+            Box::pin(async move { Ok(target) })
+        };
+        let report = execute_to(&request, &interrupted).await.unwrap();
+        assert!(matches!(
+            report.destinations[0].outcome,
+            Some(DestinationOutcome::Unconfirmed {
+                acknowledged: 0,
+                ..
+            })
+        ));
+
+        // Without its started marker an upload opens no destination.
+        let (local, destinations) = (&report.local, &request.config);
+        let prepared = prepare_destination(local, destinations, 0).await.unwrap();
+        let marker = root.join(format!("{}.started", prepared.inventory_key));
+        let folder = marker.parent().unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode;
+        std::fs::set_permissions(folder, mode(0o500)).unwrap();
+        let sha256 = &local.inventory_sha256;
+        let refused = upload(&prepared, destinations, 0, sha256, &unavailable).await;
+        std::fs::set_permissions(folder, mode(0o700)).unwrap();
+        let error = refused.unwrap_err();
+        let error = error.downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+
         // The first upload loses the sealed copy, so the second destination cannot be prepared.
         request.config.destinations.push(Destination {
             bucket: "example-backup-two".into(),

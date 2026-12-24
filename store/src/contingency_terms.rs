@@ -392,6 +392,11 @@ pub(crate) mod tests {
                 crate::postgres::history::Family::Notation,
             )
             .await;
+            fee_agreement_row(pg, m).await
+        }
+
+        /// The same Notation, for a fixture whose families are already activated.
+        pub(crate) async fn fee_agreement_row(pg: &PostgresDb, m: &Matter) -> Uuid {
             let template: Uuid = sqlx::query_scalar(
                 "INSERT INTO template (id,code,title,respondent_type,is_current,inserted_at,updated_at) \
                  VALUES ($1,'synthetic-fee-agreement','Synthetic Fee Agreement','person',false,now(),now()) \

@@ -416,7 +416,7 @@ echo "log of $last"
             std::fs::write(&file, body).unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let previous = std::env::var_os("PATH");
+        let previous = crate::test_env::RestoreEnv::of(["PATH"]);
         std::env::set_var("PATH", format!("{d}:/bin:/usr/bin"));
         let url = format!("{}/", server.uri());
 
@@ -426,10 +426,7 @@ echo "log of $last"
         let unstarted = run("example/sample", 9, &url, Some("gke"), "forgejo");
         std::fs::write(bin.path().join("gone"), "").unwrap();
         let unwritten = run("example/sample", 4, &url, Some("gke"), "forgejo");
-        match previous {
-            Some(value) => std::env::set_var("PATH", value),
-            None => std::env::remove_var("PATH"),
-        }
+        drop(previous);
 
         from_api.expect("the API serves run 5's log");
         assert!(untouched, "an API read needs no cluster access");

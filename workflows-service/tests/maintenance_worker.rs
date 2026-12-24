@@ -7,7 +7,12 @@ use workflows::dbos_engine::{
     release_maintenance::{Job, APP, RELEASE_QUEUE},
 };
 
+#[derive(Debug, serde::Serialize, serde::Deserialize, thiserror::Error)]
+#[error("maintenance runner did not complete: {0}")]
+struct Failure(String);
+
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn maintenance_worker_repairs_failed_checks_once_and_replays_the_result() {
     store::test_support::with_native_application_fixture(|_, pg| async move {
         let scratch = tempfile::tempdir().unwrap();
@@ -19,6 +24,12 @@ async fn maintenance_worker_repairs_failed_checks_once_and_replays_the_result() 
 set -eu
 input=$(cat)
 printf '%s %s\n' "$1" "$input" >> "$TEST_INVOCATIONS"
+case "$1 $input" in
+  update*26.12.16*) exit 0 ;;
+  update*26.12.17*) exit 3 ;;
+  update*26.12.18*) kill -KILL $$ ;;
+  repair*26.12.19*) exit 2 ;;
+esac
 case "$1" in
   update) exit 1 ;;
   repair) exit 0 ;;
@@ -81,6 +92,31 @@ esac
             Ok::<(), dbos::Error>(())
         })
         .await;
+        let mut outcomes = Vec::new();
+        for release in ["26.12.16", "26.12.17", "26.12.18", "26.12.19"] {
+            let job = Job {
+                release: release.into(),
+                ..job.clone()
+            };
+            let id = job.key("release");
+            let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+                client
+                    .enqueue_with::<_, (), Failure>(
+                        "ApplyProjectRelease",
+                        &job,
+                        EnqueueOptions {
+                            workflow_id: Some(&id),
+                            app_name: Some(APP),
+                            ..EnqueueOptions::new(RELEASE_QUEUE)
+                        },
+                    )
+                    .await?
+                    .result()
+                    .await
+            })
+            .await;
+            outcomes.push((release, outcome));
+        }
         let pid = worker.id().unwrap();
         let stopped = tokio::process::Command::new("kill")
             .args(["-INT", &pid.to_string()])
@@ -100,7 +136,23 @@ esac
 
         let output = std::fs::read_to_string(log).unwrap();
         let invocations: Vec<_> = output.lines().collect();
-        assert_eq!(invocations.len(), 2, "{output}");
+        assert_eq!(invocations.len(), 7, "{output}");
+        for ((release, outcome), expected) in outcomes.into_iter().zip([
+            None,
+            Some("update exit 3"),
+            Some("update exit signal"),
+            Some("repair exit 2"),
+        ]) {
+            let outcome = outcome.expect("the release concluded before the deadline");
+            let failure = outcome.err().map(|error| error.to_string());
+            match (failure, expected) {
+                (None, None) => {}
+                (Some(failure), Some(expected)) => {
+                    assert!(failure.contains(expected), "{release}: {failure}");
+                }
+                (failure, expected) => panic!("{release}: {failure:?}, expected {expected:?}"),
+            }
+        }
         let update = invocations[0].strip_prefix("update ").unwrap();
         let repair = invocations[1].strip_prefix("repair ").unwrap();
         let update: serde_json::Value = serde_json::from_str(update).unwrap();

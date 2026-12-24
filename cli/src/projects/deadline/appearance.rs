@@ -179,4 +179,16 @@ mod tests {
             ExitCode::FAILURE
         );
     }
+
+    #[test]
+    fn a_row_is_a_hearing_by_its_category_when_it_carries_one() {
+        let mut row = hearing(
+            "open",
+            "Synthetic hearing notice",
+            &json!({"mode": "remote"}),
+        );
+        let now = "2027-01-01T12:00:00Z".parse().unwrap();
+        row.category = Some("not-a-category".into());
+        assert_eq!(plan(&row, "sample", now).unwrap()["project_code"], "sample");
+    }
 }

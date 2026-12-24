@@ -50,7 +50,7 @@ dbos = ["cloud/forge-sync", "cloud/git-bundle", "dep:tempfile", "dep:chrono-tz",
 sqlx.workspace = true
 store = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 wiremock.workspace = true
 # Trace-propagation test: a real tracer + the W3C propagator so the trigger's
 # injected span context produces a well-formed `traceparent` on the wire.

@@ -1386,6 +1386,60 @@ mod tests {
                 .and_then(|fact| fact.value.clone())
         }
 
+        /// A held hearing reads the same facts to both sides: the client sees
+        /// that the date was reviewed, never the Firm's own authority note.
+        #[tokio::test]
+        async fn a_held_hearing_names_an_unverified_mode_and_hides_the_firms_authority() {
+            store::test_support::with_postgres(async {
+                let s = scene().await;
+                let now = Utc::now();
+                let held = s
+                    .hearing("Held hearing", now - TimeDelta::days(2), Some(1))
+                    .await;
+                let input = ReportInput {
+                    mode: model::project_deadlines::HearingMode::Remote,
+                    appearances: "Counsel appeared".into(),
+                    results: Vec::new(),
+                    order: "Taken under submission".into(),
+                    next_at: None,
+                };
+                let zone = chrono_tz::America::Los_Angeles;
+                let (project, id) = (s.project.id, held.id);
+                store::hearing_work::report(&s.pg, project, id, s.lawyer, input, zone, now, false)
+                    .await
+                    .unwrap();
+                // A report may predate the check that asks for its mode.
+                sqlx::query(
+                    r#"UPDATE project_deadlines SET authority_kind='internal', calendar_review_pending=false,
+                       hearing_work=jsonb_set(hearing_work, '{report,details,mode}', '"unknown"') WHERE id=$1"#,
+                )
+                    .bind(id)
+                    .execute(s.pg.pool())
+                    .await
+                    .unwrap();
+                let facts = |page: Page| {
+                    let sections = page.sections.into_iter();
+                    sections
+                        .flat_map(|section| section.facts)
+                        .collect::<Vec<_>>()
+                };
+                let lawyer = facts(s.page(s.lawyer, ViewerRole::Lawyer, id).await.unwrap());
+                assert!(lawyer.iter().any(
+                    |fact| fact.label == "Mode" && fact.value.as_deref() == Some("Unverified")
+                ));
+                let client = person(Some(project), "Synthetic Client", Role::Client).await;
+                let client = facts(s.page(client, ViewerRole::Client, id).await.unwrap());
+                let named = |source: &str| {
+                    client
+                        .iter()
+                        .any(|fact| fact.source.as_deref() == Some(source))
+                };
+                assert!(named("Reviewed Deadline"), "{client:?}");
+                assert!(!named("Synthetic court setting"));
+            })
+            .await;
+        }
+
         #[tokio::test]
         #[allow(clippy::too_many_lines)] // One scene feeds every section the lawyer page assembles.
         async fn the_lawyer_page_assembles_brief_case_history_and_coverage() {

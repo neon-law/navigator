@@ -205,136 +205,61 @@ pub fn render_notation(
         .is_some();
     let document = document_xml(&blocks, letterhead, pleading, &caption, stipulation, roman);
     let core = core_xml(options.source_revision);
-    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let file_options = SimpleFileOptions::default();
-
-    write_entry(
-        &mut archive,
-        "[Content_Types].xml",
-        content_types(letterhead.is_some(), !notes.is_empty(), has_tables).as_bytes(),
-        file_options,
-    )?;
-    write_entry(
-        &mut archive,
-        "_rels/.rels",
-        root_rels(options.provenance.is_some()).as_bytes(),
-        file_options,
-    )?;
-    write_entry(
-        &mut archive,
-        "docProps/core.xml",
-        core.as_bytes(),
-        file_options,
-    )?;
-    write_entry(
-        &mut archive,
-        "docProps/app.xml",
-        APP_XML.as_bytes(),
-        file_options,
-    )?;
+    let mut parts: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "[Content_Types].xml",
+            content_types(letterhead.is_some(), !notes.is_empty(), has_tables).into(),
+        ),
+        (
+            "_rels/.rels",
+            root_rels(options.provenance.is_some()).into(),
+        ),
+        ("docProps/core.xml", core.into()),
+        ("docProps/app.xml", APP_XML.into()),
+    ];
     if let Some(provenance) = &options.provenance {
-        write_entry(
-            &mut archive,
-            PROVENANCE_PART,
-            provenance.with_blocks(body).as_bytes(),
-            file_options,
-        )?;
+        parts.push((PROVENANCE_PART, provenance.with_blocks(body).into()));
     }
-    write_entry(
-        &mut archive,
-        "word/document.xml",
-        document.as_bytes(),
-        file_options,
-    )?;
-    write_entry(
-        &mut archive,
+    parts.push(("word/document.xml", document.into()));
+    parts.push((
         "word/styles.xml",
         pleading
             .map_or_else(
                 || STYLES_XML.to_string(),
                 |frame| pleading_styles_xml(frame, california),
             )
-            .as_bytes(),
-        file_options,
-    )?;
-    write_entry(
-        &mut archive,
+            .into(),
+    ));
+    parts.push((
         "word/_rels/document.xml.rels",
-        document_rels(letterhead.is_some(), !notes.is_empty(), has_tables).as_bytes(),
-        file_options,
-    )?;
+        document_rels(letterhead.is_some(), !notes.is_empty(), has_tables).into(),
+    ));
     if !notes.is_empty() {
-        write_entry(
-            &mut archive,
-            "word/footnotes.xml",
-            footnotes_xml(&notes).as_bytes(),
-            file_options,
-        )?;
+        parts.push(("word/footnotes.xml", footnotes_xml(&notes).into()));
     }
     if has_tables {
-        write_entry(
-            &mut archive,
-            "word/settings.xml",
-            UPDATE_FIELDS_XML.as_bytes(),
-            file_options,
-        )?;
+        parts.push(("word/settings.xml", UPDATE_FIELDS_XML.into()));
     }
-    write_entry(
-        &mut archive,
-        "word/header1.xml",
-        running_header_xml(pleading).as_bytes(),
-        file_options,
-    )?;
+    parts.push(("word/header1.xml", running_header_xml(pleading).into()));
     let footer = match (pleading, &paper) {
         (Some(_), Some(paper)) => court_footer_xml(paper, roman),
         _ => footer_xml(),
     };
-    write_entry(
-        &mut archive,
-        "word/footer1.xml",
-        footer.as_bytes(),
-        file_options,
-    )?;
-    write_entry(
-        &mut archive,
-        "word/footer2.xml",
-        footer.as_bytes(),
-        file_options,
-    )?;
+    parts.push(("word/footer1.xml", footer.clone().into()));
+    parts.push(("word/footer2.xml", footer.into()));
     if let Some(letterhead) = letterhead {
-        write_entry(
-            &mut archive,
-            "word/header2.xml",
-            first_header_xml(letterhead).as_bytes(),
-            file_options,
-        )?;
+        parts.push(("word/header2.xml", first_header_xml(letterhead).into()));
         if !letterhead.logo_png.is_empty() {
-            write_entry(
-                &mut archive,
-                "word/_rels/header2.xml.rels",
-                HEADER_RELS.as_bytes(),
-                file_options,
-            )?;
-            write_entry(
-                &mut archive,
-                "word/media/letterhead-mark.png",
-                letterhead.logo_png,
-                file_options,
-            )?;
+            parts.push(("word/_rels/header2.xml.rels", HEADER_RELS.into()));
+            parts.push(("word/media/letterhead-mark.png", letterhead.logo_png.into()));
         }
     }
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in parts {
+        archive.start_file(name, SimpleFileOptions::default())?;
+        archive.write_all(&bytes)?;
+    }
     Ok(archive.finish()?.into_inner())
-}
-
-fn write_entry(
-    archive: &mut zip::ZipWriter<Cursor<Vec<u8>>>,
-    name: &str,
-    bytes: &[u8],
-    options: SimpleFileOptions,
-) -> Result<(), RenderError> {
-    archive.start_file(name, options)?;
-    archive.write_all(bytes)?;
-    Ok(())
 }
 
 /// One top-level Markdown block as the renderer's own walker sees it: the
@@ -416,6 +341,17 @@ fn blocks(markdown: &str) -> Vec<Block> {
         .into_iter()
         .map(|pair| pair.block)
         .collect()
+}
+
+/// The paragraph text lands in: the open table cell, else the open block.
+fn open_text<'a>(
+    cell: &'a mut Option<Paragraph>,
+    current: &'a mut Option<Paragraph>,
+) -> &'a mut Paragraph {
+    match cell {
+        Some(cell) => cell,
+        None => current.get_or_insert_with(Paragraph::default),
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -521,17 +457,15 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                     && table.is_none()
                     && BriefTable::from_comment(&html).is_some() =>
             {
-                if let Some(table) = BriefTable::from_comment(&html) {
-                    result.push(SourcePair {
-                        kind: SourceBlockKind::Paragraph,
-                        source: range,
-                        block: Block::Paragraph(Paragraph {
-                            text: table.title().into(),
-                            brief_table: Some(table),
-                            ..Paragraph::default()
-                        }),
-                    });
-                }
+                result.extend(BriefTable::from_comment(&html).map(|table| SourcePair {
+                    kind: SourceBlockKind::Paragraph,
+                    source: range,
+                    block: Block::Paragraph(Paragraph {
+                        text: table.title().into(),
+                        brief_table: Some(table),
+                        ..Paragraph::default()
+                    }),
+                }));
             }
             Event::Start(Tag::Heading { level, .. }) => {
                 current_start.get_or_insert(range.start);
@@ -610,28 +544,9 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
                     });
                 }
             }
-            Event::Text(text) | Event::Code(text) if cell.is_some() => {
-                append_text(
-                    cell.get_or_insert_with(Paragraph::default),
-                    &text,
-                    italic_depth > 0,
-                    bold_depth > 0,
-                );
-            }
-            Event::SoftBreak if cell.is_some() => {
-                append_text(
-                    cell.get_or_insert_with(Paragraph::default),
-                    " ",
-                    italic_depth > 0,
-                    bold_depth > 0,
-                );
-            }
-            Event::HardBreak if cell.is_some() => {
-                cell.get_or_insert_with(Paragraph::default).text.push('\n');
-            }
             Event::Text(text) | Event::Code(text) => {
                 append_text(
-                    current.get_or_insert_with(Paragraph::default),
+                    open_text(&mut cell, &mut current),
                     &text,
                     italic_depth > 0,
                     bold_depth > 0,
@@ -644,18 +559,13 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
             // end of the block — becomes a `<w:br/>` in `document_xml`.
             Event::SoftBreak => {
                 append_text(
-                    current.get_or_insert_with(Paragraph::default),
+                    open_text(&mut cell, &mut current),
                     " ",
                     italic_depth > 0,
                     bold_depth > 0,
                 );
             }
-            Event::HardBreak => {
-                current
-                    .get_or_insert_with(Paragraph::default)
-                    .text
-                    .push('\n');
-            }
+            Event::HardBreak => open_text(&mut cell, &mut current).text.push('\n'),
             Event::Rule => {
                 let text = "────────────────────────".into();
                 result.push(SourcePair {
@@ -671,14 +581,7 @@ fn blocks_with_source(markdown: &str) -> Vec<SourcePair> {
             Event::Html(html) | Event::InlineHtml(html)
                 if crate::paper::is_html_line_break(&html) =>
             {
-                if let Some(cell) = cell.as_mut() {
-                    cell.text.push('\n');
-                } else {
-                    current
-                        .get_or_insert_with(Paragraph::default)
-                        .text
-                        .push('\n');
-                }
+                open_text(&mut cell, &mut current).text.push('\n');
             }
             // A Signer Box the fill wrote in place of an unanswered
             // placeholder: an empty rule the signer completes by hand.
@@ -3113,5 +3016,54 @@ mod tests {
         assert!(!split.contains("w:cantSplit"));
         let kept = super::caption_table([4680, 4680], 480, &[String::new(), String::new()], false);
         assert!(kept.contains(r#"<w:trHeight w:val="480" w:hRule="atLeast"/>"#));
+    }
+
+    /// Counsel sits at half the text width without a rail, and at the center
+    /// of the sheet on California paper.
+    #[test]
+    fn a_caption_divides_by_its_paper() {
+        let body = CAPTIONED.replacen("```caption\n", "```caption\ncalifornia: true\n", 1);
+        assert_ne!(body, CAPTIONED);
+        let render = |markdown: &str, frame| {
+            let options = RenderOptions {
+                pleading: Some(frame),
+                ..RenderOptions::default()
+            };
+            part(
+                &render_notation(markdown, None, &options).unwrap(),
+                "word/document.xml",
+            )
+        };
+        let center = RAILED.to_page_center_twips();
+        assert!(render(&body, RAILED).contains(&format!(r#"w:w="{center}""#)));
+        let unrailed = render(CAPTIONED, UNRAILED);
+        assert!(unrailed.contains("<w:tbl>"));
+        assert!(!unrailed.contains(&format!(r#"w:w="{center}""#)));
+    }
+
+    /// A note holding a table keeps only its prose, an authority link with no
+    /// text cites nothing, and a list inside a list item starts a new block.
+    #[test]
+    fn unusual_blocks_keep_their_text_and_nothing_else() {
+        let markdown = "<!-- table-of-authorities -->\n\nA claim.[^1] \
+                        [](https://example.com \"authority\")\n\n- - Nested\n\n\
+                        [^1]: The note.\n\n    | A |\n    | --- |\n    | cell |\n";
+        let bytes = render_notation(markdown, None, &RenderOptions::default()).unwrap();
+        let notes = part(&bytes, "word/footnotes.xml");
+        assert!(
+            notes.contains("The note.") && !notes.contains("cell"),
+            "{notes}"
+        );
+        let document = part(&bytes, "word/document.xml");
+        assert!(document.contains("Nested"));
+        assert!(!document.contains("example.com"), "{document}");
+    }
+
+    #[test]
+    fn a_table_without_columns_draws_nothing() {
+        assert_eq!(
+            super::table_xml(&super::Table { rows: Vec::new() }, 9360),
+            ""
+        );
     }
 }

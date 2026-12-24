@@ -1995,10 +1995,7 @@ mod render_tests {
             ],
             ..ProjectDetailView::default()
         });
-        let at = |needle: &str| {
-            html.find(needle)
-                .unwrap_or_else(|| panic!("{needle}: {html}"))
-        };
+        let at = |needle: &str| crate::test_text::position(&html, needle);
         assert!(at("<h2>Onboarding</h2>") < at("Engagement letter"));
         assert!(at("Engagement letter") < at("<h2>Other agreements</h2>"));
         assert!(at("<h2>Other agreements</h2>") < at("Scope amendment"));

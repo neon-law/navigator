@@ -270,9 +270,8 @@ mod tests {
             "postgres://example.invalid/navigator",
             "billing-digest-test",
         ));
-        let workflow: super::BillingDigestWorkflow = dbos
-            .register_workflow("BillingDigest", |(): ()| std::future::pending())
-            .unwrap();
+        let workflow: super::BillingDigestWorkflow =
+            crate::dbos_engine::schedule_loop_tests::stub(&dbos, "BillingDigest");
         for now in [
             Utc.with_ymd_and_hms(2026, 10, 21, 13, 5, 0).unwrap(),
             Utc.with_ymd_and_hms(2026, 10, 21, 12, 0, 0).unwrap(),
@@ -286,5 +285,48 @@ mod tests {
             .await
             .unwrap();
         }
+    }
+
+    /// The production context posts to the ops channel, and its reader reports
+    /// a missing Google identity as a failed query.
+    #[tokio::test]
+    async fn a_configured_digest_reads_with_the_runtime_identity() {
+        let lookup = |channel: Option<&'static str>| {
+            move |key: &str| match key {
+                "BILLING_EXPORT_TABLE" => Some("project.dataset.export".to_owned()),
+                "BIGQUERY_PROJECT" => Some("synthetic-project".to_owned()),
+                crate::notify::OPS_CHANNEL_ENV => channel.map(str::to_owned),
+                _ => None,
+            }
+        };
+        let bot = std::sync::Arc::new(crate::CapturingSlackBot::new());
+        assert!(matches!(
+            Context::from_lookup(bot.clone(), lookup(None)),
+            Err(SettingsError::Missing(crate::notify::OPS_CHANNEL_ENV))
+        ));
+        let context = Context::from_lookup(bot.clone(), lookup(Some("C0OPS"))).unwrap();
+        context
+            .email
+            .send(crate::OutboundEmail::new(
+                "ops@example.com",
+                "digest",
+                "body",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(bot.posted_messages()[0].0, "C0OPS");
+        crate::dbos_engine::tests::refuse_google_credentials();
+        let query = context.config.query.clone().unwrap();
+        assert!(matches!(
+            context.source.query(&query, 7).await,
+            Err(super::BillingDigestError::Query)
+        ));
+        std::env::set_var("BILLING_FAKE_TOKEN", "1");
+        let empty = crate::billing_digest::QueryConfig {
+            tables: Vec::new(),
+            ..query
+        };
+        let report = context.source.query(&empty, 7).await.unwrap();
+        assert!(report.accounts.is_empty());
     }
 }

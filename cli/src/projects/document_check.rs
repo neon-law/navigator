@@ -1198,19 +1198,14 @@ fn index_pointers(dir: &Path, errors: &mut Vec<CheckFailure>) -> Result<BTreeMap
             };
             continue;
         }
-        let local = match read_pointer(&absolute) {
-            Ok(Some(pointer)) => Local::Pointer {
+        let read =
+            read_pointer(&absolute).and_then(|pointer| pointer.context("pointer file disappeared"));
+        let local = match read {
+            Ok(pointer) => Local::Pointer {
                 relative,
                 absolute,
                 pointer: Box::new(pointer),
             },
-            Ok(None) => {
-                errors.push(CheckFailure {
-                    location: relative.clone(),
-                    message: "pointer file disappeared".to_string(),
-                });
-                Local::Unusable { relative }
-            }
             Err(error) => {
                 errors.push(CheckFailure {
                     location: relative.clone(),
@@ -1666,10 +1661,6 @@ fn apply_fix(
 ) -> Result<()> {
     let yaml = pointer.to_yaml()?;
     if write {
-        if let Some(parent) = absolute.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("create {}", parent.display()))?;
-        }
         write_pointer_atomically(absolute, &yaml)?;
     }
     fixes.push(CheckFix {
@@ -1752,21 +1743,16 @@ fn note_for_block(error: &std::io::Error, path: &Path, cloud_storage: &Path) -> 
 /// when macOS blocked it, the plain context otherwise. Shared by every read
 /// the standalone check makes, so one blocked folder explains itself once.
 pub fn with_permission_note<T>(result: std::io::Result<T>, path: &Path) -> anyhow::Result<T> {
-    result.map_err(|error| match cloud_storage_permission_note(&error, path) {
-        Some(note) => anyhow!("{}: {note}", path.display()),
-        None => io_error_with(error, path, "read"),
-    })
+    result.map_err(|error| io_error_with(error, path, "read"))
 }
 
-/// `error` as an `anyhow` error whose context is `action` plus `path` — the
-/// plain form when macOS did not block the read. `anyhow::Context` fits
-/// `Result`/`Option`, not a bare `anyhow::Error`, so this goes through the
-/// `Result` form to attach the message.
+/// The macOS permission note when the block is the `CloudStorage` one,
+/// otherwise `error` under the context `action` plus `path`.
 fn io_error_with(error: std::io::Error, path: &Path, action: &str) -> anyhow::Error {
-    let message = format!("{action} {}", path.display());
-    Err::<(), std::io::Error>(error)
-        .with_context(|| message)
-        .unwrap_err()
+    match cloud_storage_permission_note(&error, path) {
+        Some(note) => anyhow!("{}: {note}", path.display()),
+        None => anyhow::Error::new(error).context(format!("{action} {}", path.display())),
+    }
 }
 
 /// The offline document checks over any tree laid out like `documents/`
@@ -1784,12 +1770,7 @@ pub fn check_documents_root(documents: &Path) -> Result<Vec<CheckFailure>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(anyhow!("{} does not exist", documents.display()));
         }
-        Err(error) => {
-            return Err(match cloud_storage_permission_note(&error, documents) {
-                Some(note) => anyhow!("{}: {note}", documents.display()),
-                None => io_error_with(error, documents, "inspect"),
-            });
-        }
+        Err(error) => return Err(io_error_with(error, documents, "inspect")),
     }
     let mut errors = Vec::new();
     let mut unknown: Vec<PathBuf> = Vec::new();
@@ -1804,12 +1785,10 @@ pub fn check_documents_root(documents: &Path) -> Result<Vec<CheckFailure>> {
     {
         let entry = match entry {
             Ok(entry) => entry,
-            Err(error) => return Err(walk_error(&error, documents)),
+            Err(error) => return Err(walk_error(error, documents)),
         };
         let path = entry.path().to_path_buf();
-        let Ok(relative) = path.strip_prefix(documents) else {
-            continue;
-        };
+        let relative = path.strip_prefix(documents)?;
         // The Case Timeline records are checked against their Docket
         // Entries by `check_timeline_records`, never as documents.
         if crate::document_layout::is_case_timeline(relative) {
@@ -1823,9 +1802,7 @@ pub fn check_documents_root(documents: &Path) -> Result<Vec<CheckFailure>> {
             // below it is checked file by file. A dot-directory is Finder and
             // sync-tool litter, like `.DS_Store`, and is never a document.
             if entry.depth() == 1 && !entry.file_name().to_string_lossy().starts_with('.') {
-                let name = relative
-                    .to_str()
-                    .map_or_else(|| relative.display().to_string(), str::to_string);
+                let name = relative.display().to_string();
                 if !crate::document_layout::is_sibling(relative)
                     && relative.to_str() != Some(crate::document_layout::MAIL_DIRECTORY)
                 {
@@ -1944,21 +1921,11 @@ pub fn document_filename_finding(relative: &Path, path: &Path, file_name: &str) 
     Some(rules::c004::finding_message(file_name))
 }
 
-/// The walk error for [`check_documents_root`]: the `macOS` permission note
-/// when the block is the `CloudStorage` one, the plain context otherwise.
-fn walk_error(error: &walkdir::Error, documents: &Path) -> anyhow::Error {
-    let Some(io) = error.io_error() else {
-        return anyhow!("{error}");
-    };
+/// The walk error for [`check_documents_root`], naming the folder that
+/// stopped the walk.
+fn walk_error(error: walkdir::Error, documents: &Path) -> anyhow::Error {
     let path = error.path().unwrap_or(documents).to_path_buf();
-    match cloud_storage_permission_note(io, &path) {
-        Some(note) => anyhow!("{}: {note}", path.display()),
-        None => io_error_with(
-            std::io::Error::new(io.kind(), io.to_string()),
-            documents,
-            "walk",
-        ),
-    }
+    io_error_with(error.into(), &path, "walk")
 }
 
 /// Resolve the Project's matter folder in Google Drive for desktop to its
@@ -1977,7 +1944,9 @@ pub fn resolve_drive_local(project: &str) -> Result<PathBuf> {
 /// The testable core of [`resolve_drive_local`]: search one
 /// `~/Library/CloudStorage` root.
 fn resolve_drive_local_in(project: &str, cloud_storage: &Path) -> Result<PathBuf> {
-    let mounts = match std::fs::read_dir(cloud_storage) {
+    let mounts =
+        std::fs::read_dir(cloud_storage).and_then(Iterator::collect::<std::io::Result<Vec<_>>>);
+    let mounts = match mounts {
         Ok(mounts) => mounts,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(anyhow!(
@@ -1985,24 +1954,10 @@ fn resolve_drive_local_in(project: &str, cloud_storage: &Path) -> Result<PathBuf
                 cloud_storage.display()
             ));
         }
-        Err(error) => {
-            return Err(match cloud_storage_permission_note(&error, cloud_storage) {
-                Some(note) => anyhow!("{}: {note}", cloud_storage.display()),
-                None => io_error_with(error, cloud_storage, "read"),
-            });
-        }
+        Err(error) => return Err(io_error_with(error, cloud_storage, "read")),
     };
     let mut found = Vec::new();
     for mount in mounts {
-        let mount = match mount {
-            Ok(mount) => mount,
-            Err(error) => {
-                return Err(match cloud_storage_permission_note(&error, cloud_storage) {
-                    Some(note) => anyhow!("{}: {note}", cloud_storage.display()),
-                    None => io_error_with(error, cloud_storage, "read"),
-                });
-            }
-        };
         if !mount
             .file_name()
             .to_string_lossy()
@@ -2052,10 +2007,7 @@ fn read_mount_children(shared_drives: &Path) -> Result<Vec<PathBuf>> {
             .map(|drive| drive.path())
             .collect()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(match cloud_storage_permission_note(&error, shared_drives) {
-            Some(note) => anyhow!("{}: {note}", shared_drives.display()),
-            None => io_error_with(error, shared_drives, "read"),
-        }),
+        Err(error) => Err(io_error_with(error, shared_drives, "read")),
     }
 }
 
@@ -2377,6 +2329,112 @@ mod tests {
         .unwrap();
         assert_eq!(newer.signing, None);
         assert!(newer.notarization.is_empty());
+
+        // The live notarization wins over the committed one.
+        let mut notarized = operative_revision(asset_id);
+        notarized
+            .notarization
+            .clone_from(&hand_recorded.notarization);
+        let from_live = desired_pointer(None, "onboarding", &[notarized]).unwrap();
+        assert_eq!(from_live.notarization, hand_recorded.notarization);
+
+        // A digest that is not SHA-256 cannot be committed, and a receipt
+        // pointer without a recorded receipt gains none.
+        let mut undigested = operative_revision(asset_id);
+        undigested.sha256 = "short".into();
+        assert!(desired_pointer(None, "onboarding", &[undigested]).is_err());
+        let plain = desired_pointer(Some(&unsigned), "receipt", &[operative_revision(asset_id)]);
+        assert!(plain.unwrap().receipt.is_none());
+    }
+
+    /// The integrity rows settle a chain whatever order they arrive in, and a
+    /// chain with a gap is left to the revisions door.
+    #[test]
+    fn an_integrity_chain_is_ordered_newest_first_and_needs_every_version() {
+        let row = |version: u64, operative: bool| -> IntegrityAsset {
+            let asset_id = Uuid::now_v7();
+            let mut row = complete_row(asset_id, "a.pdf", "a.pdf");
+            row["version"] = serde_json::json!(version);
+            row["operative"] = serde_json::json!(operative);
+            row["revision"]["version"] = row["version"].clone();
+            row["revision"]["operative"] = row["operative"].clone();
+            serde_json::from_value(row).unwrap()
+        };
+        let (first, second, third) = (row(1, false), row(2, false), row(3, true));
+        let (chain, _) = integrity_chain("a.pdf", &[&first, &third, &second]).unwrap();
+        let versions: Vec<_> = chain.revisions.iter().map(|row| row.version).collect();
+        assert_eq!(versions, [3, 2, 1]);
+        assert!(integrity_chain("a.pdf", &[&first, &third]).is_none());
+    }
+
+    /// A reslug the checkout cannot follow keeps the committed Pointer: the
+    /// stored object is missing, another live document still uses the old
+    /// slug, or the bytes changed. A file in the way ends the check.
+    #[tokio::test]
+    async fn a_reslug_the_checkout_cannot_follow_keeps_its_pointer() {
+        for case in ["missing object", "old slug live", "other bytes", "occupied"] {
+            let (server, project_id, asset_id) = server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let old = "blobs/old.pdf.yaml";
+            write_tree(dir.path(), old, &pointer_yaml(asset_id, SHA));
+            gitignore(dir.path());
+            let mut moved = asset(asset_id, Some("new.pdf"), case != "missing object", None);
+            let mut assets = Vec::new();
+            let mut sha = SHA;
+            match case {
+                "old slug live" => {
+                    let other = Uuid::now_v7();
+                    assets.push(asset(other, Some("old.pdf"), true, None));
+                    mount_revisions(&server, project_id, "old.pdf", other, SHA).await;
+                }
+                "other bytes" => {
+                    sha = OTHER_SHA;
+                    moved["sha256"] = serde_json::json!(OTHER_SHA);
+                }
+                "occupied" => {
+                    write_tree(dir.path(), "blobs/new.pdf.yaml/kept", "synthetic");
+                }
+                _ => {}
+            }
+            assets.push(moved);
+            mount_integrity(&server, project_id, serde_json::json!({ "assets": assets })).await;
+            mount_revisions(&server, project_id, "new.pdf", asset_id, sha).await;
+            let checked = check(dir.path(), &client(&server, project_id), true, false).await;
+            if case == "occupied" {
+                let error = checked.unwrap_err();
+                assert!(error.to_string().contains("already exists"), "{error:#}");
+            } else {
+                let outcome = checked.unwrap();
+                assert!(
+                    !outcome
+                        .fixes
+                        .iter()
+                        .any(|fix| fix.action.starts_with("move")),
+                    "{case}: {:?}",
+                    outcome.fixes
+                );
+            }
+            assert!(dir.path().join(old).is_file(), "{case}");
+        }
+    }
+
+    /// A live document whose folder is a file in the checkout cannot be
+    /// written, and the check names the folder.
+    #[tokio::test]
+    async fn a_pointer_folder_that_is_a_file_ends_the_check() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        write_tree(dir.path(), "blobs/pleadings", "not a folder");
+        gitignore(dir.path());
+        let slug = "pleadings/summons.pdf";
+        let assets = serde_json::json!({ "assets": [asset(asset_id, Some(slug), true, None)] });
+        mount_integrity(&server, project_id, assets).await;
+        mount_revisions(&server, project_id, slug, asset_id, SHA).await;
+        let error = check(dir.path(), &client(&server, project_id), true, false)
+            .await
+            .unwrap_err();
+        let folder = dir.path().join("blobs/pleadings");
+        assert_eq!(error.to_string(), format!("create {}", folder.display()));
     }
 
     fn pointer_yaml(asset_id: Uuid, sha: &str) -> String {
@@ -3462,11 +3520,7 @@ mod tests {
             "{:?}",
             outcome.errors
         );
-        assert!(
-            !outcome.fixes.iter().any(|fix| fix.action == WRITE_POINTER),
-            "{:?}",
-            outcome.fixes
-        );
+        assert!(outcome.fixes.is_empty(), "{:?}", outcome.fixes);
         assert!(!dir.path().join(relative).exists());
     }
 
@@ -4645,6 +4699,19 @@ mod tests {
         assert_eq!(mints.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    /// A session with no recorded mint time is not renewed ahead of a refusal.
+    #[tokio::test]
+    async fn a_session_without_a_mint_time_is_read_as_it_is() {
+        let (server, project_id, _) = server().await;
+        mount_integrity(&server, project_id, serde_json::json!({ "assets": [] })).await;
+        let client = client(&server, project_id);
+        let (remint, mints) = counting_remint();
+        let session = LiveSession::new(&client, Some(&remint));
+        session.state().minted_at = None;
+        assert!(session.integrity(false).await.unwrap().assets.is_empty());
+        assert_eq!(mints.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
     /// A page that never recovers fails the check, naming the status, the
     /// page, the attempts and the elapsed time without dumping the HTML body.
     #[tokio::test]
@@ -4756,6 +4823,10 @@ mod tests {
         let shared = session.renew(0).await.unwrap();
         assert!(std::sync::Arc::ptr_eq(&first, &shared));
         assert_eq!(mints.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // A generation this session never reached has nothing to share.
+        let session = LiveSession::new(&client, Some(&remint));
+        session.renew(7).await.unwrap();
+        assert_eq!(mints.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     /// A renewal that counts its mints and hands back `fresh-token`.
@@ -5273,6 +5344,22 @@ mod tests {
         );
         let plain = with_permission_note::<()>(Err(denied()), dir.path()).unwrap_err();
         assert!(plain.to_string().starts_with("read "), "{plain}");
+    }
+
+    #[test]
+    fn a_machine_without_a_home_has_no_drive_mount() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_machine_without_a_home_has_no_drive_mount"
+        )) {
+            return;
+        }
+        std::env::remove_var("HOME");
+        let error = resolve_drive_local("sample-matter").unwrap_err();
+        assert!(
+            error.to_string().starts_with("HOME is not set"),
+            "{error:#}"
+        );
     }
 
     #[test]

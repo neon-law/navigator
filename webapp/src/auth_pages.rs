@@ -684,15 +684,9 @@ mod tests {
             None,
         )
         .0;
-        let google = html
-            .find(GOOGLE_SIGN_IN)
-            .unwrap_or_else(|| panic!("missing {GOOGLE_SIGN_IN}: {html}"));
-        let microsoft = html
-            .find(MICROSOFT_SIGN_IN)
-            .unwrap_or_else(|| panic!("missing {MICROSOFT_SIGN_IN}: {html}"));
-        let apple = html
-            .find(APPLE_SIGN_IN)
-            .unwrap_or_else(|| panic!("missing {APPLE_SIGN_IN}: {html}"));
+        let google = crate::test_text::position(&html, GOOGLE_SIGN_IN);
+        let microsoft = crate::test_text::position(&html, MICROSOFT_SIGN_IN);
+        let apple = crate::test_text::position(&html, APPLE_SIGN_IN);
         assert!(google < microsoft, "primary provider must render first");
         assert!(microsoft < apple, "Apple must render after Microsoft");
         assert!(html.contains("/auth/login/oidc?return_to=/app/projects"));
@@ -817,5 +811,21 @@ mod signup_tests {
         let html = password_reset_sent().0;
         assert!(html.contains("Check your inbox"));
         assert!(html.contains("/auth/password/reset"));
+    }
+
+    #[test]
+    fn a_notice_wears_the_style_of_its_outcome() {
+        for (notice, class) in [
+            (
+                crate::auth_pages::LoginNotice::Danger("No.".into()),
+                "nav-alert--danger",
+            ),
+            (
+                crate::auth_pages::LoginNotice::Success("Yes.".into()),
+                "nav-alert--success",
+            ),
+        ] {
+            assert!(notice.class().ends_with(class));
+        }
     }
 }

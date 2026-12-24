@@ -9437,6 +9437,15 @@ pub fn documented_paths() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Every operation of `doc` as its uppercase method, its path, and its body.
+fn each_operation(doc: &Value) -> impl Iterator<Item = (String, String, &Value)> {
+    let paths = doc["paths"].as_object().into_iter().flatten();
+    paths.flat_map(|(path, methods)| {
+        let methods = methods.as_object().into_iter().flatten();
+        methods.map(|(verb, operation)| (verb.to_uppercase(), path.clone(), operation))
+    })
+}
+
 /// Every operation declared in [`document`] as an uppercase
 /// `(HTTP method, path)` pair — one entry per method key under each
 /// path. This is the operation-level view of the document that
@@ -9446,18 +9455,9 @@ pub fn documented_paths() -> Vec<String> {
 /// already-documented path is now caught.
 #[must_use]
 pub fn documented_operations() -> Vec<(String, String)> {
-    let doc = document();
-    let mut ops = Vec::new();
-    if let Some(paths) = doc["paths"].as_object() {
-        for (path, methods) in paths {
-            if let Some(methods) = methods.as_object() {
-                for verb in methods.keys() {
-                    ops.push((verb.to_uppercase(), path.clone()));
-                }
-            }
-        }
-    }
-    ops
+    each_operation(&document())
+        .map(|(verb, path, _)| (verb, path))
+        .collect()
 }
 
 /// MCP tools that legitimately carry no `x-mcp-tool` annotation, each
@@ -9650,20 +9650,12 @@ fn add_court_date_schemas(document: &mut Value) {
 /// carrying it, as `(tool, METHOD, path)`.
 #[must_use]
 pub fn annotated_mcp_tools() -> Vec<(String, String, String)> {
-    let doc = document();
-    let mut out = Vec::new();
-    if let Some(paths) = doc["paths"].as_object() {
-        for (path, methods) in paths {
-            if let Some(methods) = methods.as_object() {
-                for (verb, op) in methods {
-                    if let Some(tool) = op.get("x-mcp-tool").and_then(|v| v.as_str()) {
-                        out.push((tool.to_string(), verb.to_uppercase(), path.clone()));
-                    }
-                }
-            }
-        }
-    }
-    out
+    each_operation(&document())
+        .filter_map(|(verb, path, operation)| {
+            let tool = operation.get("x-mcp-tool")?.as_str()?;
+            Some((tool.to_owned(), verb, path))
+        })
+        .collect()
 }
 
 /// Firm journal commands share the Firm capability resolver and require authenticated admin-tier access.

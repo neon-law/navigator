@@ -482,9 +482,10 @@ mod tests {
             }
         }
         let out = ssr(app);
-        let call = out
-            .find(r#"class="site-header__call nav-btn nav-btn--primary" href="tel:+15108002090""#)
-            .unwrap_or_else(|| panic!("the call link dials digits: {out}"));
+        let call = crate::test_text::position(
+            &out,
+            r#"class="site-header__call nav-btn nav-btn--primary" href="tel:+15108002090""#,
+        );
         let burger = out.find("site-header__toggle").expect("burger renders");
         assert!(call < burger, "the call link sits outside the menu: {out}");
         assert!(

@@ -186,6 +186,41 @@ pub mod workspace_contacts;
 pub mod workspace_documents;
 pub mod world_page;
 
+/// Reading and searching the text a test inspects.
+#[cfg(test)]
+pub(crate) mod test_text {
+    /// Where `needle` starts in `text`.
+    #[track_caller]
+    pub(crate) fn position(text: &str, needle: &str) -> usize {
+        match text.find(needle) {
+            Some(at) => at,
+            None => panic!("missing {needle:?} in: {text}"),
+        }
+    }
+
+    /// A source file of the repository.
+    #[track_caller]
+    pub(crate) fn read(path: impl AsRef<std::path::Path>) -> String {
+        let path = path.as_ref();
+        match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) => panic!("read {}: {error}", path.display()),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "missing \"needle\" in: a synthetic page")]
+    fn a_missing_needle_is_named_with_the_text_it_is_missing_from() {
+        position("a synthetic page", "needle");
+    }
+
+    #[test]
+    #[should_panic(expected = "read synthetic/absent.css: ")]
+    fn an_unreadable_file_is_named() {
+        read("synthetic/absent.css");
+    }
+}
+
 /// Drives a component's event listeners natively, so a test can observe what
 /// a click or an edit does to the next render.
 #[cfg(test)]
@@ -439,6 +474,49 @@ pub fn App() -> Element {
     }
 }
 
+/// A route entry's page: load its view on the server, then render it. The clone
+/// leaves the read guard behind, because the rendered page outlives it.
+fn loaded_page<T, F>(
+    load: fn() -> F,
+    page: fn(T) -> dioxus::prelude::Element,
+) -> dioxus::prelude::Element
+where
+    T: Clone + serde::Serialize + serde::de::DeserializeOwned + 'static,
+    F: std::future::Future<Output = Result<T, dioxus::prelude::ServerFnError>> + 'static,
+{
+    use dioxus::prelude::*;
+    let resource = use_server_future(load)?;
+    let view = match &*resource.read() {
+        Some(Ok(view)) => view.clone(),
+        _ => return rsx! {},
+    };
+    page(view)
+}
+
+/// A workspace route entry: [`loaded_page`], except that a refused loader shows
+/// `failed` in the page's own landmark `id`.
+fn workspace_page<T, F>(
+    load: fn() -> F,
+    id: &'static str,
+    failed: &'static str,
+    page: fn(T) -> dioxus::prelude::Element,
+) -> dioxus::prelude::Element
+where
+    T: Clone + serde::Serialize + serde::de::DeserializeOwned + 'static,
+    F: std::future::Future<Output = Result<T, dioxus::prelude::ServerFnError>> + 'static,
+{
+    use dioxus::prelude::*;
+    let resource = use_server_future(load)?;
+    let view = match &*resource.read() {
+        Some(Ok(view)) => view.clone(),
+        unanswered => {
+            let text = unanswered.as_ref().map_or("Loading…", |_| failed);
+            return rsx! { main { id, p { "{text}" } } };
+        }
+    };
+    page(view)
+}
+
 pub mod communication_dashboard;
 
 pub mod billing_dashboard;
@@ -452,6 +530,10 @@ mod tests {
 
     /// Render the root for a request carrying `injected`, the way a portal router mounts it.
     fn render_app(injected: axum::http::Extensions) -> String {
+        render(super::App, injected)
+    }
+
+    fn render(page: fn() -> Element, injected: axum::http::Extensions) -> String {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -459,7 +541,7 @@ mod tests {
         runtime.block_on(crate::public_chrome::in_public_request(
             move |extensions| extensions.extend(injected),
             async {
-                let mut dom = VirtualDom::new(super::App);
+                let mut dom = VirtualDom::new(page);
                 dom.rebuild_in_place();
                 dom.wait_for_suspense().await;
                 dioxus_ssr::render(&dom)
@@ -497,5 +579,55 @@ mod tests {
 
         let html = render_app(axum::http::Extensions::new());
         assert!(html.contains(r#"<main id="dioxus-demo">"#), "{html}");
+    }
+
+    type Loaded = std::future::Ready<Result<String, ServerFnError>>;
+
+    fn answers() -> Loaded {
+        std::future::ready(Ok("synthetic content".to_owned()))
+    }
+
+    fn refuses() -> Loaded {
+        std::future::ready(Err(ServerFnError::new("synthetic outage")))
+    }
+
+    fn public_page(load: fn() -> Loaded) -> Element {
+        super::loaded_page(load, |text| rsx! { main { "{text}" } })
+    }
+
+    fn workspace_page(load: fn() -> Loaded) -> Element {
+        let page = |text| rsx! { main { "{text}" } };
+        super::workspace_page(load, "synthetic", "Failed to load.", page)
+    }
+
+    /// A route entry shows its page once the loader answers. A refused loader
+    /// leaves a public page empty and says so on a workspace page.
+    #[test]
+    fn a_route_entry_shows_its_page_only_when_the_loader_answers() {
+        let none = axum::http::Extensions::new;
+        let shown = "<main>synthetic content</main>";
+        assert_eq!(render(|| public_page(answers), none()), shown);
+        assert!(!render(|| public_page(refuses), none()).contains("main"));
+        assert_eq!(render(|| workspace_page(answers), none()), shown);
+        assert_eq!(
+            render(|| workspace_page(refuses), none()),
+            r#"<main id="synthetic"><p>Failed to load.</p></main>"#
+        );
+    }
+
+    /// A portal page opened without a code or a signed-in reader says so.
+    #[test]
+    fn a_portal_page_without_its_record_says_it_was_not_found() {
+        type Page = fn() -> Element;
+        for (page, answer) in [
+            (
+                crate::notation_show::NotationShow as Page,
+                "Notation not found",
+            ),
+            (crate::assistant_chat::AssistantChat, "Chat not found"),
+        ] {
+            let html = render(page, axum::http::Extensions::new());
+            assert!(html.contains(answer), "{html}");
+        }
     }
 }

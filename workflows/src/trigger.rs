@@ -802,6 +802,12 @@ mod ingress_tests {
         .await
         .unwrap_err();
         assert!(cron.to_string().contains("503"), "{cron}");
+        // A worker that is gone is a failed submission.
+        std::env::set_var(DBOS_INGRESS_URL_ENV, "http://127.0.0.1:1");
+        assert_eq!(
+            start_inbound_triage(message).await,
+            Err(TriggerError::Transport.to_string())
+        );
         std::env::remove_var(DBOS_INGRESS_URL_ENV);
         std::env::remove_var(DBOS_INGRESS_TOKEN_ENV);
         std::env::remove_var(INBOX_ATTACHMENT_FILING_DBOS_ENABLED_ENV);

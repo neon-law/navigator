@@ -612,4 +612,101 @@ mod tests {
         let error = render(&root, "navigator", &coordinates).unwrap_err();
         assert!(error.to_string().contains("two integration audiences"));
     }
+
+    /// A manifest that cannot be written stops the render before the
+    /// kustomization names it.
+    #[test]
+    fn an_unwritable_manifest_leaves_the_kustomization_unchanged() {
+        let id = "6e608601-5fd5-4486-8ef1-02484a475d34";
+        let rules = json!({ id: {
+            "repository": "sample-firm/team-rules", "issuer": "https://issuer.example.test/cluster",
+            "audience": "u:1:rules", "service_account_uid": id
+        }})
+        .to_string();
+        let workloads = json!({
+            "issuer": "https://issuer.example.test/cluster",
+            "audiences": { id: "u:1:firm", "provisioner": "u:2:provisioner", "release-publisher": "u:3:release" }
+        })
+        .to_string();
+        for (key, value, manifest) in [
+            (
+                FORGEJO_PROJECT_TEAM_IDS,
+                json!({ id: 42 }).to_string(),
+                "patches/forgejo-project-teams.yaml",
+            ),
+            (
+                FORGEJO_NON_PROJECT_REPOSITORIES,
+                json!({ id: ["shared-rules"] }).to_string(),
+                "patches/forgejo-non-project-repositories.yaml",
+            ),
+            (
+                RULES_IDENTITIES,
+                rules.clone(),
+                "forgejo-rules-bindings.yaml",
+            ),
+            (RULES_IDENTITIES, rules, "patches/forgejo-rules.yaml"),
+            (
+                WORKLOAD_IDENTITIES,
+                workloads.clone(),
+                "forgejo-workload-bindings.yaml",
+            ),
+            (
+                WORKLOAD_IDENTITIES,
+                workloads,
+                "patches/forgejo-workload-identities.yaml",
+            ),
+        ] {
+            let rendered = super::super::render_manifests_with(&[]).unwrap();
+            let root = rendered.path().join(super::super::GKE_KUSTOMIZE_SUBPATH);
+            let before = fs::read_to_string(root.join("kustomization.yaml")).unwrap();
+            fs::create_dir(root.join(manifest)).unwrap();
+            let coordinates = BTreeMap::from([
+                (
+                    NAVIGATOR_FORGEJO_ROOT_URL_ENV.into(),
+                    "https://forge.example.test/".into(),
+                ),
+                (key.into(), value),
+                (store::config::NAVIGATOR_STAGING.into(), "false".into()),
+            ]);
+            assert!(
+                render(&root, "navigator", &coordinates).is_err(),
+                "{manifest}"
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("kustomization.yaml")).unwrap(),
+                before
+            );
+        }
+    }
+
+    /// An empty rules map renders no binding, and a workload without an
+    /// operator login names none.
+    #[test]
+    fn optional_identities_are_omitted() {
+        let rendered = super::super::render_manifests_with(&[]).unwrap();
+        let root = rendered.path().join(super::super::GKE_KUSTOMIZE_SUBPATH);
+        let coordinates = BTreeMap::from([
+            (
+                NAVIGATOR_FORGEJO_ROOT_URL_ENV.into(),
+                "https://forge.example.test/".into(),
+            ),
+            (RULES_IDENTITIES.into(), "{}".into()),
+            (
+                WORKLOAD_IDENTITIES.into(),
+                json!({
+                    "issuer": "https://issuer.example.test/cluster",
+                    "audiences": { "6e608601-5fd5-4486-8ef1-02484a475d34": "u:1:firm", "provisioner": "u:2:provisioner", "release-publisher": "u:3:release" }
+                })
+                .to_string(),
+            ),
+        ]);
+        render(&root, "navigator", &coordinates).unwrap();
+        assert!(!root.join("forgejo-rules-bindings.yaml").exists());
+        let patch =
+            fs::read_to_string(root.join("patches/forgejo-workload-identities.yaml")).unwrap();
+        assert!(
+            !patch.contains(NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV),
+            "{patch}"
+        );
+    }
 }

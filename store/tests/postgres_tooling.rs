@@ -585,3 +585,15 @@ async fn template_pin_upgrade_refuses_orphans_then_preserves_repaired_rows() {
     assert_eq!(validated, 3);
     db.close().await;
 }
+
+/// The operator's binary refuses an unknown flag before it reads any configuration.
+#[test]
+fn the_migration_entrypoint_refuses_an_unknown_flag() {
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_navigator-migrate"))
+        .args(["--force", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    assert!(stderr.starts_with("usage: navigator-migrate"), "{stderr}");
+}

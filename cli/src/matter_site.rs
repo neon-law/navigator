@@ -807,11 +807,8 @@ fn describe_bundled_questions(output: &mut String, frontmatter: &str) -> anyhow:
         };
         write!(output, "  {state}  {}", kind.as_str())?;
         if !kind.row_parts().is_empty() {
-            write!(
-                output,
-                " (list of rows with {})",
-                kind.row_parts().join(", ")
-            )?;
+            let parts = kind.row_parts().join(", ");
+            write!(output, " (list of rows with {parts})")?;
         } else if kind.cardinality() == Cardinality::Aggregate {
             write!(output, " (list)")?;
         } else if kind == QuestionType::Person {

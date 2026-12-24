@@ -21,7 +21,7 @@ use anyhow::{anyhow, Context, Result};
 use comfy_table::{presets::UTF8_FULL, Cell, ContentArrangement, Table};
 use model::document_pointers::DocumentPointer;
 
-use crate::document_sync::{read_manifest, read_pointer, slash_path};
+use crate::document_sync::{read_manifest, read_pointer, slash_path, CommittedPointer};
 use crate::remote::{DocumentClient, RevisionSummary, RevisionsResponse};
 
 /// [`crate::remote::exit_code_for`] distinguishes a CI mint refusal (exit
@@ -424,7 +424,7 @@ pub async fn get(pointer: &Path, version: Option<usize>, out: &Path) -> ExitCode
             ));
         }
 
-        std::fs::write(out, &bytes).with_context(|| format!("write {}", out.display()))?;
+        crate::files::write(out, &bytes)?;
         println!(
             "wrote revision {} ({} bytes, sha256 {actual_sha}) to {}",
             target.version,
@@ -561,8 +561,7 @@ pub fn discover_pointers(root: &Path) -> Result<Vec<PathBuf>> {
         return Ok(Vec::new());
     }
     let mut pointers = Vec::new();
-    for entry in walkdir::WalkDir::new(&blobs).follow_links(false) {
-        let entry = entry.with_context(|| format!("walk {}", blobs.display()))?;
+    for entry in crate::files::walk(&blobs)? {
         if entry.file_type().is_file() && crate::document_sync::is_pointer_path(entry.path()) {
             let relative = entry
                 .path()
@@ -624,30 +623,25 @@ pub async fn validate_live_pointers(root: &Path) -> Result<()> {
     };
     let mut checked = 0usize;
     let mut failures = 0usize;
-    for relative in &pointers {
-        let path = root.join(relative);
-        let Some(pointer) = read_pointer(&path)? else {
-            continue;
-        };
+    for CommittedPointer {
+        relative, pointer, ..
+    } in crate::document_sync::committed_pointers(root, |_| true)?
+    {
         let result = if let Some(authority_id) = pointer.authority_id {
-            match client.download_authority_archive(authority_id).await {
-                Ok(bytes) => {
-                    let sha = model::documents::sha256_hex(&bytes);
-                    let size = i64::try_from(bytes.len()).context("archive size overflow")?;
-                    if sha == pointer.current_version.sha256
-                        && size == pointer.current_version.size_bytes
-                    {
-                        Ok(())
-                    } else {
-                        Err(anyhow!(
-                            "drift: Authority archive sha256 or size differs from pointer"
-                        ))
-                    }
-                }
-                Err(error) => Err(error),
-            }
+            client
+                .download_authority_archive(authority_id)
+                .await
+                .and_then(|bytes| {
+                    let recorded = &pointer.current_version;
+                    anyhow::ensure!(
+                        model::documents::sha256_hex(&bytes) == recorded.sha256
+                            && i64::try_from(bytes.len()).ok() == Some(recorded.size_bytes),
+                        "drift: Authority archive sha256 or size differs from pointer"
+                    );
+                    Ok(())
+                })
         } else {
-            let slug = slug_from_pointer(root, relative)?;
+            let slug = slug_from_pointer(root, &relative)?;
             client
                 .list_revisions(&slug)
                 .await
@@ -658,7 +652,7 @@ pub async fn validate_live_pointers(root: &Path) -> Result<()> {
             failures += 1;
             eprintln!(
                 "{}: live document verification failed: {error:#}",
-                path.display()
+                root.join(relative).display()
             );
         }
     }
@@ -885,6 +879,41 @@ mod tests {
             let error = result.unwrap_err().to_string();
             assert!(error.contains("`mail/source/0.pdf`"), "{error}");
             assert!(!error.contains("`mail/source/0`"), "{error}");
+        }
+    }
+
+    /// Without a pointer, or with one whose revision the Project no longer
+    /// lists, the slug's own refusal stands.
+    #[tokio::test]
+    async fn a_missing_chain_without_a_live_alternate_reports_its_own_slug() {
+        use crate::projects::test_login::answer;
+        let server = wiremock::MockServer::start().await;
+        let project = Uuid::now_v7();
+        let documents = format!("/app/api/projects/{project}/documents");
+        let absent = serde_json::json!({});
+        answer(
+            &server,
+            "GET",
+            &format!("{documents}/revisions"),
+            404,
+            absent,
+        )
+        .await;
+        answer(&server, "GET", &documents, 200, serde_json::json!([])).await;
+        let client = crate::remote::DocumentClient::from_project(
+            server.uri(),
+            "synthetic".into(),
+            project,
+            "fixture".into(),
+        )
+        .unwrap();
+        let checkout = checkout();
+        let pointer = checkout.path().join("blobs/pleadings/motion.pdf.yaml");
+        let local = super::read_pointer(&pointer).unwrap();
+        for local in [None, local.as_ref()] {
+            let read = super::read_pointer_chain(&client, "pleadings/motion.pdf".into(), local);
+            let error = read.await.unwrap_err();
+            assert!(error.is::<crate::remote::RevisionNotFound>(), "{error:#}");
         }
     }
 
@@ -1331,6 +1360,7 @@ mod tests {
             lexical(Path::new("/m"), Path::new("./a/./b")),
             Path::new("/m/a/b")
         );
+        assert_eq!(lexical(Path::new("./m"), Path::new("a")), Path::new("m/a"));
     }
 
     /// `get` run inside a checkout: the managed copy takes only the pointer's
@@ -1372,7 +1402,7 @@ mod tests {
         let earlier = serde_json::json!({
             "version": 1, "asset_id": replaced, "operative": false,
             "filename": "motion.pdf", "created_at": "2025-12-01T00:00:00Z",
-            "sha256": "b".repeat(64), "size_bytes": 5
+            "sha256": model::documents::sha256_hex(b"early"), "size_bytes": 5
         });
         let chain = serde_json::json!({"kind": "pleading", "revisions": [held, earlier]});
         answer(&server, "GET", &door, 200, chain).await;
@@ -1393,7 +1423,16 @@ mod tests {
         };
         assert_eq!(downloads().await, 0);
         // The same revision may be fetched to a path outside documents/.
-        let _ = get(pointer, Some(1), Path::new("earlier.pdf")).await;
-        assert_eq!(downloads().await, 1);
+        let bytes = format!("/app/projects/sample-matter/documents/{replaced}/download");
+        wiremock::Mock::given(wiremock::matchers::path(bytes))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes("early"))
+            .mount(&server)
+            .await;
+        let earlier = Path::new("earlier.pdf");
+        assert_eq!(get(pointer, Some(1), earlier).await, ExitCode::SUCCESS);
+        assert_eq!(std::fs::read(earlier).unwrap(), b"early");
+        let unwritable = Path::new("absent/earlier.pdf");
+        assert_ne!(get(pointer, Some(1), unwritable).await, ExitCode::SUCCESS);
+        assert_eq!(downloads().await, 2);
     }
 }

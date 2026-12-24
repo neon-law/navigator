@@ -387,185 +387,171 @@ fn templates_label(count: usize) -> String {
 /// `/app/admin/clauses`.
 #[component]
 pub fn ClauseLibrary() -> Element {
-    let resource = use_server_future(get_clause_library)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "clause-library", p { "Failed to load the Clause library." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "clause-library", p { "Loading…" } }
-            }
-        }
-    };
-    let shown = view.rows.len();
-    rsx! {
-        {head(&view.chrome, "Clauses")}
-        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
-        div { id: "clause-library", class: "nav-theme",
-            header { class: "page-header",
-                h1 { "Clauses" }
-                p {
-                    "The reusable wording Templates pin by version. Read-only: change wording by adding a version to the library."
-                }
-            }
-            form {
-                class: "clause-search",
-                role: "search",
-                method: "get",
-                action: "{CLAUSES_PATH}",
-                label { class: "nav-label", r#for: "clause-q", "Search code, kind, or wording" }
-                input {
-                    id: "clause-q",
-                    class: "nav-input",
-                    r#type: "search",
-                    name: "q",
-                    value: "{view.query}",
-                    maxlength: "200",
-                    autocomplete: "off",
-                }
-                label { class: "nav-label", r#for: "clause-kind", "Kind" }
-                select { id: "clause-kind", class: "nav-select", name: "kind",
-                    option { value: "", selected: view.kind.is_empty(), "All kinds" }
-                    for kind in view.kinds.iter() {
-                        option {
-                            value: "{kind}",
-                            selected: *kind == view.kind,
-                            "{kind}"
+    crate::workspace_page(
+        get_clause_library,
+        "clause-library",
+        "Failed to load the Clause library.",
+        |view| {
+            let shown = view.rows.len();
+            rsx! {
+                {head(&view.chrome, "Clauses")}
+                crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                div { id: "clause-library", class: "nav-theme",
+                    header { class: "page-header",
+                        h1 { "Clauses" }
+                        p {
+                            "The reusable wording Templates pin by version. Read-only: change wording by adding a version to the library."
                         }
                     }
-                }
-                button { class: "nav-btn nav-btn--primary", r#type: "submit", "Search" }
-            }
-            p { class: "clause-count", role: "status", "Showing {shown} of {view.total} Clauses" }
-            div { class: "nav-table-wrap",
-                table { class: "nav-table",
-                    caption { class: "visually-hidden", "Clause library" }
-                    thead {
-                        tr {
-                            th { scope: "col", "Code" }
-                            th { scope: "col", "Version" }
-                            th { scope: "col", "Kind" }
-                            th { scope: "col", "Inputs" }
-                            th { scope: "col", "Used by" }
+                    form {
+                        class: "clause-search",
+                        role: "search",
+                        method: "get",
+                        action: "{CLAUSES_PATH}",
+                        label { class: "nav-label", r#for: "clause-q", "Search code, kind, or wording" }
+                        input {
+                            id: "clause-q",
+                            class: "nav-input",
+                            r#type: "search",
+                            name: "q",
+                            value: "{view.query}",
+                            maxlength: "200",
+                            autocomplete: "off",
                         }
-                    }
-                    tbody {
-                        if view.rows.is_empty() {
-                            tr {
-                                td { colspan: "5", class: "clause-empty", "No Clauses match." }
-                            }
-                        }
-                        for row in view.rows.iter() {
-                            tr { class: "clause-row",
-                                td {
-                                    a { href: "{clause_href(&row.code)}", "{row.code}" }
+                        label { class: "nav-label", r#for: "clause-kind", "Kind" }
+                        select { id: "clause-kind", class: "nav-select", name: "kind",
+                            option { value: "", selected: view.kind.is_empty(), "All kinds" }
+                            for kind in view.kinds.iter() {
+                                option {
+                                    value: "{kind}",
+                                    selected: *kind == view.kind,
+                                    "{kind}"
                                 }
-                                td { "{row.version}" if row.retired { " (retired)" } }
-                                td { "{row.kind}" }
-                                td { "{row.inputs}" }
-                                td { "{templates_label(row.templates)}" }
+                            }
+                        }
+                        button { class: "nav-btn nav-btn--primary", r#type: "submit", "Search" }
+                    }
+                    p { class: "clause-count", role: "status", "Showing {shown} of {view.total} Clauses" }
+                    div { class: "nav-table-wrap",
+                        table { class: "nav-table",
+                            caption { class: "visually-hidden", "Clause library" }
+                            thead {
+                                tr {
+                                    th { scope: "col", "Code" }
+                                    th { scope: "col", "Version" }
+                                    th { scope: "col", "Kind" }
+                                    th { scope: "col", "Inputs" }
+                                    th { scope: "col", "Used by" }
+                                }
+                            }
+                            tbody {
+                                if view.rows.is_empty() {
+                                    tr {
+                                        td { colspan: "5", class: "clause-empty", "No Clauses match." }
+                                    }
+                                }
+                                for row in view.rows.iter() {
+                                    tr { class: "clause-row",
+                                        td {
+                                            a { href: "{clause_href(&row.code)}", "{row.code}" }
+                                        }
+                                        td { "{row.version}" if row.retired { " (retired)" } }
+                                        td { "{row.kind}" }
+                                        td { "{row.inputs}" }
+                                        td { "{templates_label(row.templates)}" }
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                }
             }
-        }
-        }
-    }
+        },
+    )
 }
 
 /// `/app/admin/clauses/{code}`.
 #[component]
 pub fn ClauseDetail() -> Element {
-    let resource = use_server_future(get_clause_detail)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "clause-detail", p { "Failed to load the Clause." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "clause-detail", p { "Loading…" } }
-            }
-        }
-    };
-    if view.versions.is_empty() {
-        return rsx! {
-            {head(&view.chrome, "Clause not found")}
-            crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
-            div { id: "clause-detail", class: "nav-theme",
-                h1 { "Clause not found" }
-                p { a { href: "{CLAUSES_PATH}", "← All Clauses" } }
-            }
-        }
-        };
-    }
-    rsx! {
-        {head(&view.chrome, &view.code)}
-        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
-        div { id: "clause-detail", class: "nav-theme",
-            header { class: "page-header",
-                h1 { "{view.code}" }
-                p { a { href: "{CLAUSES_PATH}", "← All Clauses" } }
-            }
-            for version in view.versions.iter() {
-                section {
-                    class: "clause-version",
-                    "aria-labelledby": "clause-v{version.version}",
-                    h2 { id: "clause-v{version.version}",
-                        "{view.code}@{version.version}"
-                        if version.retired_at.is_some() {
-                            " (retired)"
-                        } else if version.is_current {
-                            " (current)"
-                        }
-                    }
-                    p { "Kind: {version.kind}" }
-                    if let Some(retired_at) = &version.retired_at {
-                        p { "Retired: {retired_at}. Available for provenance; new references are refused." }
-                    }
-                    h3 { "Body" }
-                    pre { class: "clause-body", "{version.body}" }
-                    h3 { "Inputs" }
-                    if version.inputs.is_empty() {
-                        p { "No inputs." }
-                    } else {
-                        dl { class: "clause-inputs",
-                            for input in version.inputs.iter() {
-                                dt { "{input.name}" }
-                                dd { "{input.prompt} ({input.types.join(\", \")})" }
-                            }
-                        }
-                    }
-                    h3 { "Pinned by shared Templates" }
-                    if version.templates.is_empty() {
-                        p { "No Template pins this version." }
-                    } else {
-                        ul { class: "clause-templates",
-                            for template in version.templates.iter() {
-                                li { "{template.title} ({template.code})" }
-                            }
-                        }
-                    }
-                    if let Some(usage) = view.project_usage.versions.get(&version.version) {
-                        {pinning_projects("Project Templates", &usage.templates)}
-                        {pinning_projects("Notations", &usage.notations)}
+    crate::workspace_page(
+        get_clause_detail,
+        "clause-detail",
+        "Failed to load the Clause.",
+        |view| {
+            if view.versions.is_empty() {
+                return rsx! {
+                    {head(&view.chrome, "Clause not found")}
+                    crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                    div { id: "clause-detail", class: "nav-theme",
+                        h1 { "Clause not found" }
+                        p { a { href: "{CLAUSES_PATH}", "← All Clauses" } }
                     }
                 }
+                };
             }
-            {pinning_projects("Open Project onboarding with no library Clause beyond arbitration", &view.project_usage.arbitration_only)}
-            if view.project_usage.unreadable_templates > 0 {
-                p { class: "nav-muted", "Some Template sources could not be verified." }
+            rsx! {
+                {head(&view.chrome, &view.code)}
+                crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                div { id: "clause-detail", class: "nav-theme",
+                    header { class: "page-header",
+                        h1 { "{view.code}" }
+                        p { a { href: "{CLAUSES_PATH}", "← All Clauses" } }
+                    }
+                    for version in view.versions.iter() {
+                        section {
+                            class: "clause-version",
+                            "aria-labelledby": "clause-v{version.version}",
+                            h2 { id: "clause-v{version.version}",
+                                "{view.code}@{version.version}"
+                                if version.retired_at.is_some() {
+                                    " (retired)"
+                                } else if version.is_current {
+                                    " (current)"
+                                }
+                            }
+                            p { "Kind: {version.kind}" }
+                            if let Some(retired_at) = &version.retired_at {
+                                p { "Retired: {retired_at}. Available for provenance; new references are refused." }
+                            }
+                            h3 { "Body" }
+                            pre { class: "clause-body", "{version.body}" }
+                            h3 { "Inputs" }
+                            if version.inputs.is_empty() {
+                                p { "No inputs." }
+                            } else {
+                                dl { class: "clause-inputs",
+                                    for input in version.inputs.iter() {
+                                        dt { "{input.name}" }
+                                        dd { "{input.prompt} ({input.types.join(\", \")})" }
+                                    }
+                                }
+                            }
+                            h3 { "Pinned by shared Templates" }
+                            if version.templates.is_empty() {
+                                p { "No Template pins this version." }
+                            } else {
+                                ul { class: "clause-templates",
+                                    for template in version.templates.iter() {
+                                        li { "{template.title} ({template.code})" }
+                                    }
+                                }
+                            }
+                            if let Some(usage) = view.project_usage.versions.get(&version.version) {
+                                {pinning_projects("Project Templates", &usage.templates)}
+                                {pinning_projects("Notations", &usage.notations)}
+                            }
+                        }
+                    }
+                    {pinning_projects("Open Project onboarding with no library Clause beyond arbitration", &view.project_usage.arbitration_only)}
+                    if view.project_usage.unreadable_templates > 0 {
+                        p { class: "nav-muted", "Some Template sources could not be verified." }
+                    }
+                }
+                }
             }
-        }
-        }
-    }
+        },
+    )
 }
 
 fn pinning_projects(heading: &str, pins: &[ProjectClausePin]) -> Element {

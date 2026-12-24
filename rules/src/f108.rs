@@ -6,8 +6,6 @@ pub struct F108TemplateCodeRequired;
 
 impl F108TemplateCodeRequired {
     pub const CODE: &'static str = "N108";
-    /// The final release that accepts the retired frontmatter key with a warning.
-    pub const FINAL_COMPATIBILITY_RELEASE: &'static str = "26.9.29";
 }
 
 impl Rule for F108TemplateCodeRequired {
@@ -19,27 +17,17 @@ impl Rule for F108TemplateCodeRequired {
         let Some(fm) = frontmatter::extract(&file.contents) else {
             return Vec::new();
         };
-        let Some(declared) = frontmatter::field(fm, "code") else {
+        if frontmatter::field(fm, "code").is_none() {
             return Vec::new();
-        };
+        }
         let stem = file
             .path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or_default();
-        let expired = after_compatibility_release(env!("CARGO_PKG_VERSION"));
-        if !expired && declared == stem {
-            return Vec::new();
-        }
-        let message = if expired {
-            format!(
-                "Frontmatter `code:` is no longer accepted; filename stem `{stem}` is the template code"
-            )
-        } else {
-            format!(
-                "Frontmatter `code:` `{declared}` does not match filename stem `{stem}`; remove it because the filename supplies the template code"
-            )
-        };
+        let message = format!(
+            "Frontmatter `code:` is no longer accepted; filename stem `{stem}` is the template code"
+        );
         let line = fm
             .lines()
             .position(|line| line.starts_with("code:"))
@@ -64,21 +52,9 @@ impl Rule for F108TemplateCodeRequired {
     }
 }
 
-fn after_compatibility_release(current: &str) -> bool {
-    let Ok(current) = semver::Version::parse(current) else {
-        return false;
-    };
-    let Ok(final_release) =
-        semver::Version::parse(F108TemplateCodeRequired::FINAL_COMPATIBILITY_RELEASE)
-    else {
-        return false;
-    };
-    current > final_release
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{after_compatibility_release, F108TemplateCodeRequired};
+    use super::F108TemplateCodeRequired;
     use crate::{Rule, SourceFile};
     use std::path::PathBuf;
 
@@ -122,17 +98,9 @@ mod tests {
     }
 
     #[test]
-    fn compatibility_ends_after_the_one_accepting_release() {
-        assert!(!after_compatibility_release("26.9.29"));
-        assert!(after_compatibility_release("26.9.30"));
-        assert!(after_compatibility_release("26.9.30-rc.1"));
-    }
-
-    #[test]
-    fn a_file_without_frontmatter_and_an_unparseable_version_are_left_alone() {
+    fn a_file_without_frontmatter_is_left_alone() {
         assert!(F108TemplateCodeRequired
             .lint(&file("# Body only\n"))
             .is_empty());
-        assert!(!after_compatibility_release("not-a-version"));
     }
 }

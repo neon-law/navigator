@@ -235,4 +235,17 @@ mod tests {
             .0
             .is_empty());
     }
+
+    #[test]
+    fn a_recipient_without_an_address_is_left_off_the_list() {
+        let mut notice = model::nef::parse_eml(include_bytes!(
+            "../../../../model/tests/fixtures/nef/bankruptcy-transfer.eml"
+        ))
+        .unwrap();
+        for recipient in &mut notice.service_list {
+            recipient.emails.clear();
+        }
+        let lists = Lists::from_notices([("SAMPLE-42", &notice)].into_iter());
+        assert!(lists.0.values().all(|list| list.contacts.is_empty()));
+    }
 }

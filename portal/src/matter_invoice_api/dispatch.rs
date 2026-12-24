@@ -29,26 +29,24 @@ pub(crate) struct Failure {
     message: String,
 }
 
+const UNWRITTEN: &str = "the invoice could not be written right now";
+
 impl Failure {
     async fn from_invoice(error: InvoiceError, project: Uuid) -> Self {
         let response = refusal(&error, "send_invoice", project);
         let status = response.status().as_u16();
-        let message = match body::to_bytes(response.into_body(), 4096).await {
-            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .and_then(|value| value["error"].as_str().map(str::to_owned)),
-            Err(_) => None,
-        };
-        Self {
-            status,
-            message: message.unwrap_or_else(|| "the invoice could not be written right now".into()),
-        }
+        let answer = body::to_bytes(response.into_body(), 4096).await;
+        let message = serde_json::from_slice::<serde_json::Value>(&answer.unwrap_or_default())
+            .ok()
+            .and_then(|value| value["error"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| UNWRITTEN.into());
+        Self { status, message }
     }
 
     fn database_unavailable() -> dbos::Error<Self> {
         dbos::Error::Application(Self {
             status: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
-            message: "the invoice could not be written right now".into(),
+            message: UNWRITTEN.into(),
         })
     }
 
@@ -243,6 +241,20 @@ mod tests {
             // A completed workflow still answers from the stored invoice.
             let (status, _) = error_body(send(&completed, project, Uuid::now_v7()).await).await;
             assert_eq!(status, StatusCode::NOT_FOUND);
+            dbos.shutdown().await;
+
+            // A step that cannot reach the application store asks for another try.
+            let dbos = dbos::DBOS::new(workflows::dbos_engine::config(
+                url.as_str(),
+                "invoice-dispatch-unavailable",
+            ));
+            let kms = Arc::new(cloud::NoRuntimeKms);
+            let away = register(&dbos, ApplicationStore::uninitialized(), kms).unwrap();
+            dbos.launch().await.unwrap();
+            std::env::remove_var("NAVIGATOR_POSTGRES_HOST");
+            let (status, body) = error_body(send(&away, project, invoice).await).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["error"], UNWRITTEN);
             dbos.shutdown().await;
         })
         .await;

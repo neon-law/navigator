@@ -67,12 +67,24 @@ impl ExportTable {
 
     pub async fn aggregate(&self, date: NaiveDate) -> Result<Vec<DailyCost>> {
         let runtime = AdcToken::new("https://www.googleapis.com/auth/cloud-platform").await?;
-        let token = self
-            .reader_token("https://iamcredentials.googleapis.com", &runtime)
-            .await?;
+        self.aggregate_as(
+            &runtime,
+            "https://iamcredentials.googleapis.com",
+            "https://bigquery.googleapis.com/bigquery/v2",
+            date,
+        )
+        .await
+    }
 
-        self.read("https://bigquery.googleapis.com/bigquery/v2", date, &token)
-            .await
+    async fn aggregate_as(
+        &self,
+        runtime: &dyn TokenProvider,
+        credentials: &str,
+        bigquery: &str,
+        date: NaiveDate,
+    ) -> Result<Vec<DailyCost>> {
+        let token = self.reader_token(credentials, runtime).await?;
+        self.read(bigquery, date, &token).await
     }
 
     async fn reader_token(&self, base: &str, runtime: &dyn TokenProvider) -> Result<String> {
@@ -325,13 +337,6 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let token = export
-            .reader_token(
-                &server.uri(),
-                &crate::gcp_cost::StaticToken("source".into()),
-            )
-            .await
-            .unwrap();
         let base = "/projects/x/datasets/sample/tables/billing";
         let schema = [
             "currency", "invoice", "labels", "project", "cost", "service", "credits",
@@ -378,10 +383,11 @@ mod tests {
             .mount(&server)
             .await;
         let rows = export
-            .read(
+            .aggregate_as(
+                &crate::gcp_cost::StaticToken("source".into()),
+                &server.uri(),
                 &server.uri(),
                 NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
-                &token,
             )
             .await
             .unwrap();

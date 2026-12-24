@@ -92,14 +92,7 @@ pub async fn glossary_page_view() -> Result<GlossaryPageView, ServerFnError> {
 /// The page's route entry.
 #[component]
 pub fn GlossaryPageEntry() -> Element {
-    let resource = use_server_future(glossary_page_view)?;
-    // Clone the view out of the read guard before rendering so the borrow does
-    // not outlive it (the `rsx!` output escapes this scope).
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    glossary_body(&view)
+    crate::loaded_page(glossary_page_view, |view| glossary_body(&view))
 }
 
 /// A title as authored splits into prose and code spans: `` `cargo` ``

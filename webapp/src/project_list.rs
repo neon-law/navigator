@@ -839,32 +839,25 @@ fn label_groups(view: &ProjectListView) -> Vec<(&str, Vec<FilterChip>)> {
 /// and the stage column wait on stage lists per matter type.
 #[component]
 pub fn LawyerProjects() -> Element {
-    let resource = use_server_future(get_project_list)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "projects", p { "Failed to load projects." } }
+    crate::workspace_page(
+        get_project_list,
+        "projects",
+        "Failed to load projects.",
+        |view| {
+            rsx! {
+                document::Title { "Matters · Navigator" }
+                crate::redesign::Shell {
+                    destinations: view.counts.destinations(view.role, view.firm, false),
+                    active: "Projects",
+                    logo: view.logo.clone(),
+                    person: view.shell_person.clone(),
+                    firms: crate::redesign::ShellFirms { firms: Vec::new(), selected: view.firm, path: "/app/projects".into() },
+                    alerts: view.counts.overdue(),
+                    {matters_body(&view)}
+                }
             }
-        }
-        None => {
-            return rsx! {
-                main { id: "projects", p { "Loading…" } }
-            }
-        }
-    };
-    rsx! {
-        document::Title { "Matters · Navigator" }
-        crate::redesign::Shell {
-            destinations: view.counts.destinations(view.role, view.firm, false),
-            active: "Projects",
-            logo: view.logo.clone(),
-            person: view.shell_person.clone(),
-            firms: crate::redesign::ShellFirms { firms: Vec::new(), selected: view.firm, path: "/app/projects".into() },
-            alerts: view.counts.overdue(),
-            {matters_body(&view)}
-        }
-    }
+        },
+    )
 }
 
 /// The page's address with one query value changed and every other kept.

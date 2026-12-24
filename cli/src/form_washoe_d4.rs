@@ -202,19 +202,19 @@ fn add_children(
             let sex = child
                 .sex
                 .map_or(String::new(), |sex| format!(", {}", sex.label()));
-            writeln!(
+            let _ = writeln!(
                 continuation,
                 "\n== Child {number}: {name}\n\nDate of birth: {birth}{sex}"
-            )?;
+            );
             for row in extra {
                 let moved = row.moved_on.format("%m/%d/%Y");
                 let address = pdf::escape_typst_markup(&row.address);
                 let occupant = pdf::escape_typst_markup(&row.occupant);
                 let relationship = pdf::escape_typst_markup(&row.relationship);
-                writeln!(
+                let _ = writeln!(
                     continuation,
                     "\n- Moved {moved}; address: {address}; lived with: {occupant}; relationship: {relationship}."
-                )?;
+                );
             }
         }
     }

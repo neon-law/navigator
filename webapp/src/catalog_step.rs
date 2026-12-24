@@ -117,18 +117,15 @@ pub async fn catalog_step_view() -> Result<CatalogStepView, ServerFnError> {
 /// The page's route entry.
 #[component]
 pub fn CatalogStepEntry() -> Element {
-    let resource = use_server_future(catalog_step_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        CatalogStepPage {
-            chrome: view.chrome,
-            content: view.content,
-            practices: view.practices,
+    crate::loaded_page(catalog_step_view, |view| {
+        rsx! {
+            CatalogStepPage {
+                chrome: view.chrome,
+                content: view.content,
+                practices: view.practices,
+            }
         }
-    }
+    })
 }
 
 /// The pure classroom step.

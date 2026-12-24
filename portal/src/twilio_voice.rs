@@ -489,6 +489,20 @@ mod tests {
             let replay = status(State(state.clone()), headers, body).await;
             assert_eq!(replay.status(), StatusCode::OK);
 
+            // Without its alert the call is not acknowledged, so Twilio redelivers it.
+            let ingress =
+                crate::test_support::workflow_ingress(Some("inbound-message-alert")).await;
+            let (headers, body) = signed_body(&token, "www.neonlaw.com", &fields);
+            let unalerted = status(State(state.clone()), headers, body).await;
+            assert_eq!(unalerted.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(ingress.received_requests().await.unwrap().len(), 1);
+            let _ingress = crate::test_support::workflow_ingress(None).await;
+            let logs = crate::test_tracing::capture_text();
+            let (headers, body) = signed_body(&token, "www.neonlaw.com", &fields);
+            let alerted = status(State(state.clone()), headers, body).await;
+            assert_eq!(alerted.status(), StatusCode::OK);
+            assert!(logs.text().contains(r#"status="completed""#));
+
             let rows = store::inbox::list_intake(&db, owner).await.unwrap();
             let voice: Vec<_> = rows
                 .iter()

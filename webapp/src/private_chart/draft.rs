@@ -294,9 +294,7 @@ mod tests {
                 ..input()
             },
         ] {
-            let Err(message) = draft.payload() else {
-                panic!("invalid input must be refused");
-            };
+            let message = draft.payload().expect_err("invalid input must be refused");
             assert!(!message.contains(private_marker));
         }
     }

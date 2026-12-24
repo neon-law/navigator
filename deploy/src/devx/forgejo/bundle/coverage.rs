@@ -359,7 +359,7 @@ mod tests {
 
     struct CredentialsFile {
         _dir: tempfile::TempDir,
-        previous: Option<String>,
+        _restore: crate::test_env::RestoreEnv,
     }
 
     impl CredentialsFile {
@@ -367,11 +367,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("navigator.json");
             cli::credentials::save(&path, creds).unwrap();
-            let previous = std::env::var("NAVIGATOR_CREDENTIALS_FILE").ok();
+            let restore = crate::test_env::RestoreEnv::of(["NAVIGATOR_CREDENTIALS_FILE"]);
             std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", &path);
             Self {
                 _dir: dir,
-                previous,
+                _restore: restore,
             }
         }
 
@@ -391,15 +391,6 @@ mod tests {
                 },
             );
             Self::write(&creds)
-        }
-    }
-
-    impl Drop for CredentialsFile {
-        fn drop(&mut self) {
-            match &self.previous {
-                Some(value) => std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", value),
-                None => std::env::remove_var("NAVIGATOR_CREDENTIALS_FILE"),
-            }
         }
     }
 

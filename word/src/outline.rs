@@ -1652,4 +1652,17 @@ mod tests {
         assert_eq!(count(crate::DiagnosticCode::AmbiguousOutline), 1);
         assert!(count(crate::DiagnosticCode::MissingSourceAnchor) >= 1);
     }
+
+    #[test]
+    fn an_unnumbered_paragraph_in_a_signature_style_is_a_signature() {
+        let mut block = paragraph("p1", None, "Sample Signer");
+        if let Block::Paragraph(paragraph) = &mut block {
+            paragraph.style_id = Some("SignatureLine".into());
+        }
+        let document = model(vec![block], Vec::new()).canonical_outline();
+        assert_eq!(
+            document.stories[0].blocks[0].kind,
+            CanonicalBlockKind::Signature
+        );
+    }
 }

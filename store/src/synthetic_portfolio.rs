@@ -2226,6 +2226,51 @@ mod tests {
         None
     }
 
+    #[test]
+    #[should_panic(expected = "invalid fixed date `tomorrow`")]
+    fn a_fixture_date_that_does_not_parse_is_named() {
+        fixed_date("tomorrow");
+    }
+
+    /// Without the canonical seed there is no template, ledger, or pooled
+    /// account to write to, and each writer names what it could not file.
+    #[tokio::test]
+    async fn a_writer_without_its_canonical_records_names_what_it_could_not_file() {
+        crate::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project =
+                crate::test_support::seed_project_on_firm(&db, None, "Synthetic bare matter").await;
+            let onboarding =
+                file_synthetic_onboarding_signature(&db, project.id, Uuid::now_v7()).await;
+            assert!(
+                format!("{:#}", onboarding.unwrap_err()).contains("missing onboarding template")
+            );
+
+            let mut plan = PortfolioPlan::new();
+            let mut movement =
+                crate::trust::Movement::refund(project.id, 100, "2026-01-01T00:00:00Z".to_string())
+                    .with_external_ref("synthetic-invalid");
+            movement.usd_value_cents = -100;
+            let refused =
+                plan_trust_movement(&db, &mut plan, Mode::Apply, project.id, movement).await;
+            assert!(format!("{:#}", refused.unwrap_err()).contains("trust movement"));
+
+            let withdrawal = plan_iolta_withdrawal(
+                &db,
+                &mut plan,
+                Mode::Apply,
+                "synthetic-withdrawal",
+                "no-such-account",
+                "USD",
+                fixed_date("2026-01-01T00:00:00Z"),
+                vec![("INV-1".to_string(), 100)],
+            )
+            .await;
+            assert!(format!("{:#}", withdrawal.unwrap_err()).contains("synthetic-withdrawal"));
+        })
+        .await;
+    }
+
     /// A process that does not disclose simulated matters writes nothing,
     /// whatever target it was given.
     #[tokio::test]
@@ -2283,6 +2328,10 @@ mod tests {
         }
         assert!(verify_target(Some(STAGING_TARGET), Production, &disclosed).is_ok());
         assert!(verify_target(Some(" staging "), Production, &disclosed).is_ok());
+        for (value, allowed) in [("true", true), ("false", false)] {
+            let verified = verify_target(Some(STAGING_TARGET), Production, discloses(value));
+            assert_eq!(verified.is_ok(), allowed, "{value}");
+        }
         assert!(verify_target(Some(STAGING_TARGET), Dev, &disclosed).is_ok());
 
         // The right target with no disclosure is still refused — disclosure

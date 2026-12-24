@@ -1105,4 +1105,18 @@ lenses:\n      lawyer: [authority_table, boundary_note, provenance_statement]\n\
         let paths: Vec<_> = found.iter().map(|draft| draft.path.as_str()).collect();
         assert_eq!(paths, ["drafts/a.md", "drafts/b.md"]);
     }
+
+    #[tokio::test]
+    async fn a_manifest_that_cannot_be_written_keeps_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(manifest::FILE);
+        let yaml = "project: acme\nskills:\n  - jurisdiction: NV\n    practice_area: litigation\n    version: \"1\"\n";
+        std::fs::write(&path, yaml).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        let error = super::init(dir.path(), true, false).await.unwrap_err();
+        assert!(error.starts_with("cannot write navigator.yaml"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), yaml);
+    }
 }

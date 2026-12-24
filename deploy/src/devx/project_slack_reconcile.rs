@@ -118,6 +118,11 @@ mod tests {
         let parsed = Command::try_parse_from(argv()).unwrap();
         let Operation::ReconcileClientView(args) = parsed.operation;
         assert_eq!(args.request().decision, Decision::VerifiedNotPosted);
+        let mut posted = argv();
+        *posted.last_mut().unwrap() = "posted".into();
+        let Operation::ReconcileClientView(args) =
+            Command::try_parse_from(posted).unwrap().operation;
+        assert_eq!(args.request().decision, Decision::Posted);
         for flag in [
             "--operation",
             "--project",

@@ -190,23 +190,12 @@ fn options_with_placeholder(choices: &[FormChoice]) -> Vec<Choice> {
 /// values — or a not-found state when the id resolves to no entity.
 #[component]
 pub fn LawyerEntityEdit() -> Element {
-    let resource = use_server_future(get_entity_edit_form)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "entity-edit", p { "Failed to load the entity." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "entity-edit", p { "Loading…" } }
-            }
-        }
-    };
-
-    entity_edit_body(&view)
+    crate::workspace_page(
+        get_entity_edit_form,
+        "entity-edit",
+        "Failed to load the entity.",
+        |view| entity_edit_body(&view),
+    )
 }
 
 /// The avatar preview and upload form, a sibling `FormCard` to the main edit

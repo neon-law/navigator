@@ -70,18 +70,15 @@ pub(crate) fn public_testimonial_card(
 /// The public page entry.
 #[component]
 pub fn TestimonialsPageEntry() -> Element {
-    let resource = use_server_future(testimonials_page_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        TestimonialsPage {
-            chrome: view.chrome,
-            testimonials: view.testimonials,
-            invitation: view.invitation,
+    crate::loaded_page(testimonials_page_view, |view| {
+        rsx! {
+            TestimonialsPage {
+                chrome: view.chrome,
+                testimonials: view.testimonials,
+                invitation: view.invitation,
+            }
         }
-    }
+    })
 }
 
 /// The pure page. The heading remains when the store has no published rows;

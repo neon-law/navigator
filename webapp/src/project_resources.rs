@@ -558,10 +558,8 @@ mod tests {
         };
         let resources = visible_resources(&links, ViewerRole::Lawyer);
         assert!(
-            !resources
-                .iter()
-                .any(|r| r.kind == ResourceKind::PrivateNotionPage),
-            "a blank page is not a resource"
+            resources.is_empty(),
+            "a blank page is not a resource: {resources:?}"
         );
     }
 
@@ -667,13 +665,7 @@ mod tests {
         for role in [ViewerRole::Lawyer, ViewerRole::Clerk, ViewerRole::Client] {
             let resources =
                 visible_resources(&every_link().for_firm(FirmIntegrations::default()), role);
-            assert!(resources.iter().all(|resource| !matches!(
-                resource.kind,
-                ResourceKind::PrivateSlackChannel
-                    | ResourceKind::SharedSlackChannel
-                    | ResourceKind::PrivateNotionPage
-                    | ResourceKind::SharedNotionPage
-            )));
+            assert!(resources.is_empty(), "{role:?}: {resources:?}");
         }
     }
 

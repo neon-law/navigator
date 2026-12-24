@@ -524,7 +524,7 @@ mod tests {
             project: "sample-project".into(),
             claim_id: Uuid::nil(),
             state: ClaimState::new(work),
-            payments: Vec::new(),
+            payments: vec![super::super::Event::Prepared],
         };
         let reason = |claim: &Candidate| match decide(&notice, &notice.lines[0], claim) {
             (Action::Review { reason }, None) => reason,

@@ -76,22 +76,24 @@ impl OAuth {
             ))
     }
 
-    async fn browser(&self, cookies: &Cookies) -> Option<SessionData> {
+    /// The signed-in browser session and the Person it names.
+    async fn browser(&self, cookies: &Cookies) -> Option<(SessionData, Uuid)> {
         let user = self
             .app
             .sessions
             .decode(cookies.get(SESSION_COOKIE_NAME)?.value())?;
+        let person = user.person_id?;
         (user.source == SessionSource::Browser
             && user.scope.is_none()
             && store::persons::session_is_current(
                 &self.app.application_store,
-                user.person_id?,
+                person,
                 user.role,
                 user.authenticated_at_micros,
             )
             .await
             .ok()?)
-        .then_some(user)
+        .then_some((user, person))
     }
 }
 
@@ -231,7 +233,7 @@ async fn consent(
     if !q.valid(&o, &headers) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Some(user) = o.browser(&cookies).await else {
+    let Some((user, person)) = o.browser(&cookies).await else {
         let query = reqwest::Url::parse_with_params(
             "https://localhost/auth/login",
             &[("return_to", uri.to_string())],
@@ -246,10 +248,7 @@ async fn consent(
     if !role_matches_resource(user.role, &q.resource) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(id) = user.person_id else {
-        return StatusCode::FORBIDDEN.into_response();
-    };
-    match store::mcp_authorization_codes::allowed(id).await {
+    match store::mcp_authorization_codes::allowed(person).await {
         Ok(true)=>{},
         Ok(false)=>return (StatusCode::FORBIDDEN,Html("<p>Contact Neon Law to request Navigator access for ChatGPT.</p><a href='/contact'>Contact Neon Law</a>")).into_response(),
         Err(_)=>return StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -323,15 +322,12 @@ async fn authorize(
     if !q.valid(&o, &headers) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Some(user) = o.browser(&cookies).await else {
+    let Some((user, person)) = o.browser(&cookies).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     if !role_matches_resource(user.role, &q.resource) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(person) = user.person_id else {
-        return StatusCode::FORBIDDEN.into_response();
-    };
     let issuer = q
         .resource
         .trim_end_matches(CLIENT_PATH)
@@ -711,10 +707,8 @@ async fn attach_firm_access(
     {
         return Err(StatusCode::FORBIDDEN.into_response());
     }
-    let issued = access
-        .iat
-        .checked_mul(1_000_000)
-        .ok_or_else(|| StatusCode::UNAUTHORIZED.into_response())?;
+    // `firm_access` admits no bearer issued after now, so this cannot saturate.
+    let issued = access.iat.saturating_mul(1_000_000);
     if !store::persons::session_is_current(db, person.id, person.role, issued)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?
@@ -1164,6 +1158,63 @@ mod door_tests {
         .await;
     }
 
+    /// A Firm bearer signs in on the Firm's own brand host, and every record
+    /// the door cannot read asks for a retry.
+    #[tokio::test]
+    async fn a_firm_bearer_reports_every_unreadable_record() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let owned = views::brand::BrandKey::LIVE[0];
+            let foreign = views::brand::BrandKey::LIVE[1];
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "connector-read").await;
+            for attach in [
+                "UPDATE brand SET firm_id=$1 WHERE brand_key=$2",
+                "UPDATE firm_brand SET firm_id=$1 WHERE brand_key=$2",
+            ] {
+                sqlx::query(attach)
+                    .bind(firm)
+                    .bind(owned.as_str())
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+            }
+            let subject = format!("synthetic-subject-{}", Uuid::new_v4());
+            store::persons::link_oidc_subject(&db, admin, &subject)
+                .await
+                .unwrap();
+            for (brand, answer) in [(owned, StatusCode::OK), (foreign, StatusCode::FORBIDDEN)] {
+                let host = brand.canonical_host();
+                let resource = format!("https://{host}{FIRM_PATH}");
+                let bearer = firm_bearer(&subject, firm, "navigator:lawyer", &resource);
+                let send = |db: store::application_store::ApplicationStore| {
+                    let request = Request::builder()
+                        .uri(FIRM_PATH)
+                        .header(header::HOST, host)
+                        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                        .body(Body::empty())
+                        .unwrap();
+                    async move {
+                        let door: axum::routing::MethodRouter = any(|| async { "reached" }).layer(
+                            axum::middleware::from_fn_with_state(
+                                firm_oauth(db).await,
+                                authenticate,
+                            ),
+                        );
+                        door.oneshot(request).await.unwrap().status()
+                    }
+                };
+                assert_eq!(send(db.clone()).await, answer, "{host}");
+                let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                    let answer = send(db);
+                    Box::pin(async move { answer.await == StatusCode::SERVICE_UNAVAILABLE })
+                })
+                .await;
+                assert_eq!(unreported, [""; 0], "{host}");
+            }
+        })
+        .await;
+    }
+
     fn cookie_form(method: Method, uri: &str, body: &str, token: &str) -> Request {
         let mut request = form(method, uri, body);
         request.headers_mut().insert(
@@ -1178,6 +1229,77 @@ mod door_tests {
             .fetch_one(pg.pool())
             .await
             .unwrap()
+    }
+
+    /// Consent belongs to one lens: a firm session cannot grant the client
+    /// connector, and a store that stops answering issues no page and no code.
+    #[tokio::test]
+    async fn consent_refuses_the_other_lens_and_reports_an_unreadable_store() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (_, lawyer) = store::test_support::seed_firm_with_new_brand(&db, "lens").await;
+            let app = crate::test_support::app_state(db).await;
+            let mut session = SessionData::fresh("synthetic", store::persons::Role::Admin);
+            session.person_id = Some(lawyer);
+            let token = app.sessions.encode(&session);
+            let send = |app: &AppState, method: Method, path: &str| {
+                let o = OAuth::new(app, ISSUER);
+                let uri = authorize_uri(&format!("{ISSUER}{path}"));
+                let body = format!("csrf={}", session.csrf_token);
+                let request = cookie_form(method, &uri, &body, &token);
+                o.routes().layer(CookieManagerLayer::new()).oneshot(request)
+            };
+            for method in [Method::GET, Method::POST] {
+                let other = send(&app, method, CLIENT_PATH).await.unwrap();
+                assert_eq!(other.status(), StatusCode::FORBIDDEN);
+            }
+            for method in [Method::GET, Method::POST] {
+                let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                    let app = AppState {
+                        application_store: db,
+                        ..app.clone()
+                    };
+                    let answer = send(&app, method.clone(), FIRM_PATH);
+                    Box::pin(async move { answer.await.unwrap().status() != StatusCode::OK })
+                })
+                .await;
+                assert_eq!(unreported, [""; 0], "{method}");
+            }
+            assert_eq!(codes(&pg).await, 1);
+        })
+        .await;
+    }
+
+    /// Discovery documents exist only for a host this deployment answers on.
+    #[tokio::test]
+    async fn every_discovery_document_is_absent_on_an_unknown_host() {
+        let o = oauth().await;
+        let documents = o
+            .routes()
+            .merge(
+                Router::new()
+                    .route("/client", get(client_metadata))
+                    .route("/firm", get(firm_endpoint_metadata))
+                    .with_state(o),
+            )
+            .layer(CookieManagerLayer::new());
+        for path in [
+            "/.well-known/oauth-authorization-server",
+            "/client",
+            "/firm",
+        ] {
+            for (host, expected) in [
+                (HOST, StatusCode::OK),
+                ("unknown.example.org", StatusCode::NOT_FOUND),
+            ] {
+                let request = Request::builder()
+                    .uri(path)
+                    .header(header::HOST, host)
+                    .body(Body::empty())
+                    .unwrap();
+                let answer = documents.clone().oneshot(request).await.unwrap();
+                assert_eq!(answer.status(), expected, "{host}{path}");
+            }
+        }
     }
 
     /// A signed-in lawyer grants ChatGPT only what they may reach: access an
@@ -1247,6 +1369,7 @@ mod door_tests {
     /// A connector token ends with the person it names, and a store that
     /// cannot answer asks for a retry instead of admitting the caller.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn a_connector_token_signs_in_only_a_current_person() {
         store::test_support::with_postgres(async {
             let db = store::application_store::ApplicationStore::uninitialized();
@@ -1298,6 +1421,51 @@ mod door_tests {
             assert_eq!(removed.status(), StatusCode::UNAUTHORIZED);
             let unreadable = send(lawyer, i64::MAX).await.unwrap();
             assert_eq!(unreadable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+            // Each path names its own resource, whether or not a router stands in front.
+            let at = |path: &str, host: &str, bearer: String| {
+                let door: axum::routing::MethodRouter = any(|| async { "reached" }).layer(
+                    axum::middleware::from_fn_with_state(o.clone(), authenticate),
+                );
+                let request = Request::builder()
+                    .uri(path)
+                    .header(header::HOST, host)
+                    .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                    .body(Body::empty())
+                    .unwrap();
+                async move { door.oneshot(request).await.unwrap().status() }
+            };
+            let minted = |aud: String| {
+                let token = Token {
+                    scope: SCOPE.into(),
+                    project: None,
+                    aud,
+                    person: lawyer,
+                    authenticated_at_micros: now,
+                    exp: now_unix_secs() + 60,
+                };
+                let bytes = serde_json::to_vec(&token).unwrap();
+                format!("{PREFIX}{}", o.app.sessions.encode_signed_bytes(&bytes))
+            };
+            let client = format!("{ISSUER}{CLIENT_PATH}");
+            for (path, host, bearer, expected) in [
+                (
+                    "/app/api/mcp/rpc",
+                    HOST,
+                    minted(o.resource.clone()),
+                    StatusCode::OK,
+                ),
+                (CLIENT_PATH, HOST, minted(client), StatusCode::FORBIDDEN),
+                (CLIENT_PATH, HOST, "first-party".into(), StatusCode::OK),
+                (
+                    FIRM_PATH,
+                    "unknown.example.org",
+                    minted(o.resource.clone()),
+                    StatusCode::UNAUTHORIZED,
+                ),
+            ] {
+                assert_eq!(at(path, host, bearer).await, expected, "{host}{path}");
+            }
             sqlx::query("UPDATE person SET sessions_revoked_at=now() WHERE id=$1")
                 .bind(lawyer)
                 .execute(pg.pool())

@@ -2018,4 +2018,20 @@ mod tests {
             assert!(tamper.is_err(), "audit events must be immutable");
         }
     }
+
+    #[test]
+    fn evidence_is_looked_up_among_the_records_of_its_own_kind() {
+        use super::EvidenceKind;
+        for (word, table) in [
+            ("document", "FROM asset "),
+            ("notation", "FROM notation "),
+            ("deadline", "FROM project_deadlines "),
+            ("communication", "FROM communication "),
+        ] {
+            let kind = EvidenceKind::parse(word).unwrap();
+            assert!(kind.lookup().contains(table), "{word}");
+            assert!(kind.lookup().contains("project_id=$2"), "{word}");
+        }
+        assert_eq!(EvidenceKind::parse("memo"), None);
+    }
 }

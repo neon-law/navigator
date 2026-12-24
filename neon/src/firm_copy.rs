@@ -141,44 +141,13 @@ mod firm_copy_tests {
             .join(" ")
     }
 
-    /// Read every published download field into the copy guards below.
-    fn downloads_text(band: &Band) -> String {
-        let Band::Downloads {
-            overline,
-            heading,
-            description,
-            version,
-            archive_label,
-            items,
-            package,
-            ..
-        } = band
-        else {
-            unreachable!("downloads_text receives a downloads band")
-        };
-        let boxes = items
-            .iter()
-            .map(|d| format!("{} {} {}", d.label, d.detail, d.filename))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let package = package.as_ref().map_or_else(String::new, |p| {
-            format!(
-                "{} {} {}",
-                p.heading,
-                paragraphs(&p.body),
-                p.commands.join(" ")
-            )
-        });
-        let description = description.clone().unwrap_or_default();
-        format!("{overline} {heading} {description} {version} {archive_label} {boxes} {package}")
-    }
-
     /// Every word of prose a band renders, flattened. Titles, leads, overlines,
     /// descriptions, chips, and card bodies all count: a reader does not
     /// distinguish the struct field a claim arrived in, so a regulated claim (a
     /// rate, a turnaround promise, a comparative superlative) in any field must
     /// reach every guard in this module. A guard that reads only some of the
     /// page reports green on the half it cannot see.
+    #[allow(clippy::too_many_lines)] // One arm per kind of band.
     fn band_text(band: &Band) -> String {
         match band {
             Band::Photos(items) => items
@@ -191,7 +160,21 @@ mod firm_copy_tests {
                 lead,
                 body,
             } => format!("{heading} {lead} {}", paragraphs(body)),
-            Band::Cards { .. } => cards_text(band),
+            Band::Cards {
+                overline,
+                heading,
+                description,
+                items,
+                ..
+            } => {
+                let cards = items
+                    .iter()
+                    .map(|c| format!("{} {} {}", c.title, c.chips.join(" "), paragraphs(&c.body)))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let description = description.clone().unwrap_or_default();
+                format!("{overline} {heading} {description} {cards}")
+            }
             Band::Video {
                 overline,
                 heading,
@@ -202,7 +185,31 @@ mod firm_copy_tests {
                 "{overline} {heading} {} {label}",
                 description.clone().unwrap_or_default()
             ),
-            Band::Steps { .. } => steps_text(band),
+            Band::Steps {
+                overline,
+                heading,
+                description,
+                items,
+                tabs,
+                ..
+            } => {
+                let steps = items
+                    .iter()
+                    .chain(tabs.iter().flat_map(|tab| tab.items.iter()))
+                    .map(|s| {
+                        format!(
+                            "{} {} {} {}",
+                            s.title,
+                            s.price.as_deref().unwrap_or_default(),
+                            s.cadence.as_deref().unwrap_or_default(),
+                            paragraphs(&s.body)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let description = description.clone().unwrap_or_default();
+                format!("{overline} {heading} {description} {steps}")
+            }
             Band::ProjectNetwork {
                 overline,
                 heading,
@@ -228,110 +235,67 @@ mod firm_copy_tests {
                     saas_tools.join(" ")
                 )
             }
-            Band::Downloads { .. } => downloads_text(band),
+            Band::Downloads {
+                overline,
+                heading,
+                description,
+                version,
+                archive_label,
+                items,
+                package,
+                ..
+            } => {
+                let boxes = items
+                    .iter()
+                    .map(|d| format!("{} {} {}", d.label, d.detail, d.filename))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let package = package.as_ref().map_or_else(String::new, |p| {
+                    format!(
+                        "{} {} {}",
+                        p.heading,
+                        paragraphs(&p.body),
+                        p.commands.join(" ")
+                    )
+                });
+                let description = description.clone().unwrap_or_default();
+                format!("{overline} {heading} {description} {version} {archive_label} {boxes} {package}")
+            }
             Band::Services(services) => services_text(services),
-            Band::Stats { .. } => stats_text(band),
-            Band::Testimonials { .. } => testimonials_text(band),
+            Band::Stats {
+                overline,
+                heading,
+                description,
+                items,
+                ..
+            } => {
+                let stats = items
+                    .iter()
+                    .map(|s| format!("{} {} {}", s.value, s.label, s.note))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let description = description.clone().unwrap_or_default();
+                format!("{overline} {heading} {description} {stats}")
+            }
+            Band::Testimonials {
+                overline,
+                heading,
+                description,
+                items,
+                ..
+            } => {
+                let reviews = items
+                    .iter()
+                    .map(|t| format!("{} {} {}", t.author, t.when, t.body))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let description = description.clone().unwrap_or_default();
+                format!("{overline} {heading} {description} {reviews}")
+            }
             Band::Cta { heading, body, .. } => {
                 format!("{heading} {}", body.clone().unwrap_or_default())
             }
         }
-    }
-
-    /// Every word of prose a Cards band renders, flattened.
-    fn cards_text(band: &Band) -> String {
-        let Band::Cards {
-            overline,
-            heading,
-            description,
-            items,
-            ..
-        } = band
-        else {
-            unreachable!("cards_text is only called on Band::Cards")
-        };
-        let cards = items
-            .iter()
-            .map(|c| format!("{} {} {}", c.title, c.chips.join(" "), paragraphs(&c.body)))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let description = description.clone().unwrap_or_default();
-        format!("{overline} {heading} {description} {cards}")
-    }
-
-    /// Every word of prose a Steps band renders, flattened.
-    fn steps_text(band: &Band) -> String {
-        let Band::Steps {
-            overline,
-            heading,
-            description,
-            items,
-            tabs,
-            ..
-        } = band
-        else {
-            unreachable!("steps_text is only called on Band::Steps")
-        };
-        let steps = items
-            .iter()
-            .chain(tabs.iter().flat_map(|tab| tab.items.iter()))
-            .map(|s| {
-                format!(
-                    "{} {} {} {}",
-                    s.title,
-                    s.price.as_deref().unwrap_or_default(),
-                    s.cadence.as_deref().unwrap_or_default(),
-                    paragraphs(&s.body)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let description = description.clone().unwrap_or_default();
-        format!("{overline} {heading} {description} {steps}")
-    }
-
-    /// Every word of prose a Stats band renders, flattened. The qualifier is
-    /// the part of a stat a regulator reads, so it belongs in the flattened
-    /// text the guards scan.
-    fn stats_text(band: &Band) -> String {
-        let Band::Stats {
-            overline,
-            heading,
-            description,
-            items,
-            ..
-        } = band
-        else {
-            unreachable!("stats_text is only called on Band::Stats")
-        };
-        let stats = items
-            .iter()
-            .map(|s| format!("{} {} {}", s.value, s.label, s.note))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let description = description.clone().unwrap_or_default();
-        format!("{overline} {heading} {description} {stats}")
-    }
-
-    /// Every word of prose a Testimonials band renders, flattened.
-    fn testimonials_text(band: &Band) -> String {
-        let Band::Testimonials {
-            overline,
-            heading,
-            description,
-            items,
-            ..
-        } = band
-        else {
-            unreachable!("testimonials_text is only called on Band::Testimonials")
-        };
-        let reviews = items
-            .iter()
-            .map(|t| format!("{} {} {}", t.author, t.when, t.body))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let description = description.clone().unwrap_or_default();
-        format!("{overline} {heading} {description} {reviews}")
     }
 
     /// Bands the published catalogs do not use still flatten the words a reader would see.
@@ -408,6 +372,12 @@ mod firm_copy_tests {
             }],
         });
         assert!(reviews.contains("A. Client 2026 The firm wrote back."));
+
+        let photo = webapp::marketing_page::StepImage {
+            src: "/assets/synthetic.webp".into(),
+            alt: "A signed letter".into(),
+        };
+        assert_eq!(band_text(&Band::Photos(vec![photo])), "A signed letter");
     }
 
     fn page_text(bands: &[Band]) -> String {

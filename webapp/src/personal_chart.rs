@@ -101,21 +101,12 @@ async fn profile_birth_source() -> ChartBirthSource {
 /// The signed-in chart page.
 #[component]
 pub fn PersonalChart() -> Element {
-    let resource = use_server_future(get_personal_chart)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "personal-chart", p { "Failed to load the chart page." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "personal-chart", p { "Loading…" } }
-            }
-        }
-    };
-    rsx! { PersonalChartPage { view } }
+    crate::workspace_page(
+        get_personal_chart,
+        "personal-chart",
+        "Failed to load the chart page.",
+        |view| rsx! { PersonalChartPage { view } },
+    )
 }
 
 #[component]

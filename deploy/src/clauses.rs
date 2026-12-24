@@ -187,6 +187,13 @@ mod tests {
                 show_source("missing").await.unwrap_err(),
                 "invalid Clause source `missing`; use code@version"
             );
+            let pg = PostgresDb::from_env().await.unwrap();
+            sqlx::query("ALTER TABLE clause RENAME TO clause_offline")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let unread = show_source(&first).await.unwrap_err();
+            assert!(!unread.starts_with("unknown Clause"), "{unread}");
         })
         .await;
     }

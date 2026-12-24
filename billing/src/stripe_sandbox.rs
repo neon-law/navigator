@@ -270,16 +270,26 @@ async fn two_account_invoice_lifecycle() -> Result<()> {
         eprintln!("skipped Stripe sandbox lifecycle: both account keys are required");
         return Ok(());
     };
-    let nevada = StripeInvoiceClient::new(&nevada, false)?;
-    let operating = StripeInvoiceClient::new(&operating, false)?;
+    lifecycle(
+        &StripeInvoiceClient::new(&nevada, false)?,
+        &StripeInvoiceClient::new(&operating, false)?,
+    )
+    .await
+}
+
+/// Each account settles its own invoice and cannot read the other's.
+async fn lifecycle(
+    nevada: &StripeInvoiceClient<'_>,
+    operating: &StripeInvoiceClient<'_>,
+) -> Result<()> {
     ensure!(
         nevada.account_id().await? != operating.account_id().await?,
         "configure two distinct sandbox accounts"
     );
-    scenario(&nevada, &operating, false)
+    scenario(nevada, operating, false)
         .await
         .context("Nevada sandbox")?;
-    scenario(&operating, &nevada, true)
+    scenario(operating, nevada, true)
         .await
         .context("operating sandbox")
 }
@@ -287,6 +297,7 @@ async fn two_account_invoice_lifecycle() -> Result<()> {
 /// A sandbox account that answers the lifecycle the way Stripe does, and
 /// settles the finalized invoice as `finalized` says.
 struct FakeAccount {
+    invoice: &'static str,
     finalized: Value,
     tag: std::sync::Mutex<String>,
 }
@@ -295,7 +306,13 @@ impl wiremock::Respond for FakeAccount {
     fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
         use serde_json::json;
         let path = request.url.path().trim_start_matches("/v1/");
-        let body = match (request.method.as_str(), path) {
+        let invoice = self.invoice;
+        let action = path.strip_prefix(&format!("invoices/{invoice}"));
+        if path.starts_with("invoices/") && action.is_none() {
+            return wiremock::ResponseTemplate::new(404);
+        }
+        let body = match (request.method.as_str(), action.unwrap_or(path)) {
+            ("GET", "account") => json!({"id": format!("acct_{invoice}")}),
             ("POST", "test_helpers/test_clocks") => json!({"id": "clock_1"}),
             ("POST", "coupons") => json!({"id": "coupon_1"}),
             ("POST", "customers") => json!({"id": "cus_1"}),
@@ -305,11 +322,11 @@ impl wiremock::Respond for FakeAccount {
                     .split('&')
                     .find_map(|pair| pair.strip_prefix("metadata%5Bnavigator_batch_id%5D="));
                 *self.tag.lock().unwrap() = tag.unwrap_or_default().to_owned();
-                json!({"id": "in_1", "livemode": false})
+                json!({"id": invoice, "livemode": false})
             }
             ("POST", "invoiceitems") => json!({"id": "ii_1", "livemode": false}),
-            ("GET", "invoices/in_1") => json!({
-                "id": "in_1", "livemode": false, "auto_advance": false,
+            ("GET", "") => json!({
+                "id": invoice, "livemode": false, "auto_advance": false,
                 "status": "draft", "currency": "usd", "total": 1000,
                 "customer": "cus_1",
                 "metadata": {"navigator_batch_id": *self.tag.lock().unwrap()},
@@ -317,8 +334,8 @@ impl wiremock::Respond for FakeAccount {
                     {"parent": {"invoice_item_details": {"invoice_item": "ii_1"}}}
                 ]},
             }),
-            ("POST", "invoices/in_1/finalize") => self.finalized.clone(),
-            ("POST", "invoices/in_1/void") => json!({"status": "void"}),
+            ("POST", "/finalize") => self.finalized.clone(),
+            ("POST", "/void") => json!({"status": "void"}),
             ("DELETE", _) => json!({"deleted": true}),
             _ => json!({}),
         };
@@ -327,9 +344,17 @@ impl wiremock::Respond for FakeAccount {
 }
 
 async fn fake_account(finalized: Value) -> (wiremock::MockServer, StripeInvoiceClient<'static>) {
+    fake_account_holding("in_1", finalized).await
+}
+
+async fn fake_account_holding(
+    invoice: &'static str,
+    finalized: Value,
+) -> (wiremock::MockServer, StripeInvoiceClient<'static>) {
     let server = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::any())
         .respond_with(FakeAccount {
+            invoice,
             finalized,
             tag: std::sync::Mutex::default(),
         })
@@ -363,6 +388,34 @@ fn open_with_credit() -> Value {
     })
 }
 
+fn settled_by_coupon() -> Value {
+    serde_json::json!({
+        "lines": {"data": [{"discount_amounts": [{"amount": 1000}]}]},
+        "total": 0, "amount_due": 0, "status": "paid"
+    })
+}
+
+#[tokio::test]
+async fn the_lifecycle_needs_two_accounts_and_settles_an_invoice_in_each() {
+    let (nevada_server, nevada) = fake_account(open_with_credit()).await;
+    let (operating_server, operating) = fake_account_holding("in_2", settled_by_coupon()).await;
+    let error = lifecycle(&nevada, &nevada).await.unwrap_err();
+    assert_eq!(error.to_string(), "configure two distinct sandbox accounts");
+    lifecycle(&nevada, &operating).await.unwrap();
+    assert!(calls(&nevada_server, "POST")
+        .await
+        .contains(&"invoices/in_1/void".to_owned()));
+    assert!(calls(&operating_server, "POST")
+        .await
+        .contains(&"invoices/in_2/finalize".to_owned()));
+
+    // A step that fails names itself.
+    let error = post(&nevada, "invoices/in_9/void", Uuid::nil(), "void", &[])
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Stripe sandbox void");
+}
+
 #[tokio::test]
 async fn a_prior_payment_reduces_the_balance_and_the_open_invoice_is_voided() {
     let (server, account) = fake_account(open_with_credit()).await;
@@ -380,11 +433,7 @@ async fn a_prior_payment_reduces_the_balance_and_the_open_invoice_is_voided() {
 
 #[tokio::test]
 async fn a_full_coupon_settles_at_finalization_and_both_fixtures_are_removed() {
-    let (server, account) = fake_account(serde_json::json!({
-        "lines": {"data": [{"discount_amounts": [{"amount": 1000}]}]},
-        "total": 0, "amount_due": 0, "status": "paid"
-    }))
-    .await;
+    let (server, account) = fake_account(settled_by_coupon()).await;
     let (_other_server, other) = empty_account().await;
     scenario(&account, &other, true).await.unwrap();
     let posts = calls(&server, "POST").await;

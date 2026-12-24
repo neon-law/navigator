@@ -85,7 +85,7 @@ pub(crate) struct LoginCanceled(&'static str);
 pub(crate) async fn login_inner(
     host: &str,
     no_browser: bool,
-    progress: &mut (impl Write + Send),
+    progress: &mut (dyn Write + Send),
 ) -> Result<String> {
     login(host, no_browser, progress, false).await
 }
@@ -93,7 +93,7 @@ pub(crate) async fn login_inner(
 async fn login(
     host: &str,
     no_browser: bool,
-    progress: &mut (impl Write + Send),
+    progress: &mut (dyn Write + Send),
     interactive_change: bool,
 ) -> Result<String> {
     // A host with its own session is its own serving host.
@@ -183,7 +183,7 @@ async fn login(
 async fn confirm_replacement(
     base: &str,
     previous: &HostCredential,
-    progress: &mut (impl Write + Send),
+    progress: &mut (dyn Write + Send),
     interactive_change: bool,
 ) -> Result<()> {
     writeln!(
@@ -380,7 +380,7 @@ async fn wait_for_token(listener: TcpListener, expected_state: &str, base: &str)
         .await
         .map_err(|_| LoginCanceled("timed out waiting for the browser redirect"))?
         .context("accept callback connection")?;
-    handle_callback_socket(socket, expected_state, base).await
+    handle_callback_socket(socket, expected_state, base, Duration::from_secs(10)).await
 }
 
 /// Render the tiny page the loopback callback hands back to the browser, in
@@ -436,9 +436,10 @@ async fn handle_callback_socket(
     mut socket: tokio::net::TcpStream,
     expected_state: &str,
     base: &str,
+    patience: Duration,
 ) -> Result<String> {
     let mut buf = [0u8; 8192];
-    let n = tokio::time::timeout(Duration::from_secs(10), async {
+    let n = tokio::time::timeout(patience, async {
         let mut used = 0;
         while used < buf.len() {
             let read = socket
@@ -908,17 +909,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_overlong_or_malformed_callback_line_is_refused() {
+    async fn an_overlong_malformed_or_unfinished_callback_line_is_refused() {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
         for (request, refusal) in [
             ("a".repeat(8192), "callback request line is too long"),
             ("GET :70000 HTTP/1.1\r\n".to_owned(), "parse callback path"),
+            ("GET /cb".to_owned(), "timed out reading callback request"),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let mut caller = tokio::net::TcpStream::connect(addr).await.unwrap();
             caller.write_all(request.as_bytes()).await.unwrap();
             let (socket, _) = listener.accept().await.unwrap();
-            let refused = handle_callback_socket(socket, "state", "http://127.0.0.1:1").await;
+            let refused =
+                handle_callback_socket(socket, "state", "http://127.0.0.1:1", PATIENCE).await;
             let error = refused.unwrap_err();
             assert!(error.to_string().contains(refusal), "{error}");
         }

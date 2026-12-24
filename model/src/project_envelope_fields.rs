@@ -304,11 +304,19 @@ mod tests {
         assert_eq!(checkbox["tooltip"], "Tick");
         assert!(checkbox.get("locked").is_none());
 
-        let refused = |edit: fn(&mut Vec<SignerField>)| {
+        let validated = |edit: fn(&mut Vec<SignerField>)| {
             let mut fields = spec.fields.clone();
             edit(&mut fields);
-            validate(&fields, 1, |role| role == "applicant").unwrap_err()
+            validate(&fields, 1, |role| role == "applicant")
         };
+        let refused = |edit| validated(edit).unwrap_err();
+        assert_eq!(
+            validated(|f| f[1].when = Some(Condition {
+                group: "plan".into(),
+                value: "a".into(),
+            })),
+            Ok(())
+        );
         assert!(refused(|f| f[0].role = "stranger".into()).contains("not a declared signer"));
         assert!(refused(|f| f[1].label = "plan".into()).contains("unique field label"));
         assert!(refused(|f| f[1].label = "nlsig-x".into()).contains("unique field label"));

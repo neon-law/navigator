@@ -1426,3 +1426,26 @@ async fn plan_claims_without_a_fee_or_a_firm_scope_stay_out_of_verified_fees() {
     assert!(actions.contains(&"approved"));
     pg.pool().close().await;
 }
+
+#[tokio::test]
+async fn every_refused_statement_of_a_billing_report_reaches_the_caller() {
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let (fixture, project) = billing_matter(&pg).await;
+    let today = Utc::now().date_naive();
+    crate::fault_sweep_tests::sweep(&pg, "billing report", move |_, pg| {
+        let project = project.clone();
+        async move {
+            let mut report = BillingReport::default();
+            let scope = ProjectScope {
+                responsible: true,
+                project_view: true,
+                claims_firm: project.firm_id,
+            };
+            add_project(&mut report, &pg, &project, fixture.lawyer, today, scope)
+                .await
+                .is_err()
+        }
+    })
+    .await;
+}

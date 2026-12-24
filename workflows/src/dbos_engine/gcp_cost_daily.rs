@@ -53,11 +53,14 @@ pub(super) fn register(
     dbos: &dbos::DBOS,
     table: ExportTable,
 ) -> dbos::Result<super::ScheduleStarter> {
-    let workflow = register_reader(dbos, move |date| {
+    Ok(starter(register_table(dbos, table)?, Utc::now))
+}
+
+fn register_table(dbos: &dbos::DBOS, table: ExportTable) -> dbos::Result<Workflow> {
+    register_reader(dbos, move |date| {
         let table = table.clone();
         async move { table.aggregate(date).await }
-    })?;
-    Ok(starter(workflow, Utc::now))
+    })
 }
 
 /// Report yesterday's partition at 13:00 UTC, after the export has settled.
@@ -194,6 +197,29 @@ mod tests {
             stop.cancel();
             running.await.unwrap();
             assert!(days.try_recv().is_err());
+            runtime.shutdown().await;
+        })
+        .await;
+    }
+
+    /// Without a usable Google identity the report fails and names no detail.
+    #[tokio::test]
+    async fn a_report_without_a_google_identity_fails() {
+        store::test_support::with_postgres(async {
+            super::super::tests::refuse_google_credentials();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let runtime = dbos::DBOS::new(super::super::config(url.as_str(), "daily-cost-test"));
+            let table = ExportTable::parse(
+                "example-project.billing.export",
+                concat!("reader@", "example", ".iam.gserviceaccount.com"),
+            )
+            .unwrap();
+            let workflow = register_table(&runtime, table).unwrap();
+            runtime.launch().await.unwrap();
+            let date = NaiveDate::from_ymd_opt(2026, 11, 21).unwrap();
+            let failed = workflow.run(date).await.err().unwrap().to_string();
+            assert!(!failed.contains("synthetic"), "{failed}");
             runtime.shutdown().await;
         })
         .await;

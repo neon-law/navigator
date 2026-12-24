@@ -183,6 +183,16 @@ fn a_malformed_organization_url_is_an_error() {
         .any(|e| e.contains("organizations[0].url")));
 }
 
+#[test]
+fn a_payload_without_a_version_takes_the_supported_one_and_bad_syntax_is_refused() {
+    let unversioned = SAMPLE.replace("  \"version\": 1,\n", "");
+    assert_ne!(unversioned, SAMPLE);
+    let payload = parse(&unversioned).expect("parse");
+    assert_eq!(payload.version, import::SUPPORTED_VERSION);
+    assert!(parse("{\"version\": 1,").is_err());
+    assert!(parse("version: [1").is_err());
+}
+
 /// The six contacts from the original outreach list, four organizations.
 const SAMPLE: &str = r#"{
   "version": 1,

@@ -160,6 +160,10 @@ fn the_rate_includes_unpaid_work_and_reports_cash_with_unknown_time_separately()
     assert_eq!(plan.net_collected_per_attorney_hour_cents, Some(6_000));
     assert_eq!(plan.net_collected_this_week_cents, 12_500);
     assert_eq!(plan.claims_missing_attorney_time, 1);
+    // Cash with no known time has no hourly rate.
+    let untimed = summarize(now, vec![row(None, 500)], true).unwrap();
+    let plan = &untimed.plans["ARAG"];
+    assert_eq!(plan.net_collected_per_attorney_hour_cents, None);
 }
 
 #[test]
@@ -615,6 +619,10 @@ async fn grouped_plan_work_has_one_filing_receipt_and_payment() {
         assert!(matches!(
             record_for(project, ids[1], submit(2_000)).await,
             Err(ClaimError::Invalid(_))
+        ));
+        assert!(matches!(
+            for_packet(&pg, project, firm, ids[1]).await,
+            Err(ClaimError::Invalid("use the claim that includes this work"))
         ));
         let original = receipt::Receipt {
             provider_reference: "SAMPLE-GROUP".into(),
@@ -1585,6 +1593,11 @@ async fn a_closed_case_without_a_claim_is_counted_only_for_a_plan_that_pays_clai
             .unwrap();
         let counted = worklist(&pg, firm, None).await.unwrap();
         assert_eq!(counted.plans["ARAG"].closed_projects_without_claim_count, 1);
+        let unnamed: &[String] = &counted.plans["ARAG"].closed_projects_without_claim;
+        assert!(unnamed.is_empty());
+        // A reader's own matters are named; the Firm total is only counted.
+        let own = worklist(&pg, firm, Some(&[project])).await.unwrap();
+        assert_eq!(own.plans["ARAG"].closed_projects_without_claim.len(), 1);
         sqlx::query("UPDATE legal_plan SET name='Synthetic Plan' WHERE id=$1")
             .bind(plan_id)
             .execute(pg.pool())
@@ -1592,6 +1605,47 @@ async fn a_closed_case_without_a_claim_is_counted_only_for_a_plan_that_pays_clai
             .unwrap();
         let unpaid = worklist(&pg, firm, None).await.unwrap();
         assert!(unpaid.plans.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_refused_claim_statement_reaches_the_caller() {
+    crate::test_support::with_postgres(async {
+        let (pg, firm, actor, project, _) = plan_case("synthetic-refused-claims").await;
+        let today = Utc::now().date_naive();
+        crate::fault_sweep_tests::sweep(&pg, "claim and its documents", move |_, pg| async move {
+            let claim = Uuid::new_v4();
+            let recorded = |event| {
+                record(
+                    &pg,
+                    project,
+                    firm,
+                    actor,
+                    chrono_tz::UTC,
+                    change(claim, today, event),
+                )
+            };
+            let mut work = fixed_fee_work(today);
+            // One filing per benefit keeps each run's claim its own.
+            work.benefit = format!("SYNTHETIC-{}", &claim.simple().to_string()[20..]);
+            for event in [Event::WorkRecorded { work }, Event::Prepared] {
+                if recorded(event).await.is_err() {
+                    return true;
+                }
+            }
+            let packet = crate::claim_packets::read(&pg, project, firm, claim).await;
+            if packet.is_err() {
+                return true;
+            }
+            assert_eq!(packet.unwrap().claim_stage, "prepared");
+            false
+        })
+        .await;
+        crate::fault_sweep_tests::sweep(&pg, "claim lists", move |_, pg| async move {
+            list(&pg, project, firm).await.is_err() || worklist(&pg, firm, None).await.is_err()
+        })
+        .await;
     })
     .await;
 }

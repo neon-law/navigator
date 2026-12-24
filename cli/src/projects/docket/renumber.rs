@@ -9,11 +9,11 @@
 //! unresolved for a lawyer to settle.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use model::document_pointers::MatterFolder;
+use model::document_pointers::{DocumentPointer, MatterFolder};
 use serde_json::Value;
 
 use super::{case_timeline, entries, ingest};
@@ -173,76 +173,76 @@ pub fn validate_filing(slug: &str, asset_id: &str, entries: &[Value]) -> Result<
     Ok(())
 }
 
+/// Every file under the checkout's Docket Filings folder, hidden files aside.
+fn docket_files(root: &Path) -> Result<Vec<PathBuf>> {
+    crate::document_sync::ensure_documents_tree_is_safe(&root.join("documents"))?;
+    let folder = root.join("documents/Docket Filings");
+    let mut files = Vec::new();
+    if folder.exists() {
+        for file in walkdir::WalkDir::new(&folder).follow_links(false) {
+            let file = file?;
+            if file.file_type().is_file() && !file.file_name().to_string_lossy().starts_with('.') {
+                files.push(file.into_path());
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Every committed Pointer, with its path under `root`.
+fn pointers(root: &Path) -> Result<Vec<(PathBuf, DocumentPointer)>> {
+    let mut found = Vec::new();
+    for relative in crate::document_read::discover_pointers(root)? {
+        let pointer = crate::document_sync::read_pointer(&root.join(&relative))?;
+        found.extend(pointer.map(|pointer| (relative, pointer)));
+    }
+    Ok(found)
+}
+
+/// The document slug a Pointer's path under the checkout names.
+fn pointer_slug(relative: &Path) -> Result<String> {
+    crate::document_sync::slash_path(relative)?
+        .strip_prefix("blobs/")
+        .and_then(crate::document_sync::strip_pointer_extension)
+        .map(str::to_owned)
+        .context("invalid Pointer path")
+}
+
 /// Whether the checkout has court papers that need live folder and naming verification.
 pub fn has_filings(root: &Path) -> Result<bool> {
-    crate::document_sync::ensure_documents_tree_is_safe(&root.join("documents"))?;
-    for file in walkdir::WalkDir::new(root.join("documents/Docket Filings")).follow_links(false) {
-        match file {
-            Ok(file)
-                if file.file_type().is_file()
-                    && !file.file_name().to_string_lossy().starts_with('.') =>
-            {
-                return Ok(true)
-            }
-            Err(error)
-                if error
-                    .io_error()
-                    .is_none_or(|error| error.kind() != std::io::ErrorKind::NotFound) =>
-            {
-                return Err(error.into())
-            }
-            _ => {}
-        }
+    if !docket_files(root)?.is_empty() {
+        return Ok(true);
     }
-    for path in crate::document_read::discover_pointers(root)? {
-        if crate::document_sync::read_pointer(&root.join(path))?.is_some_and(|pointer| {
-            pointer.matter_folder() == MatterFolder::DocketFilings
-                || MatterFolder::for_kind(&pointer.kind) == MatterFolder::DocketFilings
-        }) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(pointers(root)?.iter().any(|(_, pointer)| {
+        pointer.matter_folder() == MatterFolder::DocketFilings
+            || MatterFolder::for_kind(&pointer.kind) == MatterFolder::DocketFilings
+    }))
 }
 
 /// Check Docket Filings names and agreement with the live Matter Folder.
 pub fn validate_checkout(root: &Path, entries: &[Value]) -> Result<()> {
     let folder = root.join("documents/Docket Filings");
-    crate::document_sync::ensure_documents_tree_is_safe(&root.join("documents"))?;
-    if folder.exists() {
-        for file in walkdir::WalkDir::new(&folder).follow_links(false) {
-            let file = file?;
-            if !file.file_type().is_file() || file.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let relative = file.path().strip_prefix(root.join("documents"))?;
-            // The Pointer pass checks the same path's exact asset and slug.
-            if crate::document_sync::committed_slug_of_document_bytes(root, relative)?.is_none() {
-                let rooted = crate::document_sync::slash_path(relative)?;
-                let legacy = crate::document_sync::slash_path(file.path().strip_prefix(&folder)?)?;
-                let matches = entries
-                    .iter()
-                    .filter(|entry| {
-                        name_check_accepts(entry, &rooted) || name_check_accepts(entry, &legacy)
-                    })
-                    .count();
-                anyhow::ensure!(
-                    matches == 1,
-                    "{legacy}: filename must match exactly one Docket Entry"
-                );
-            }
+    for file in docket_files(root)? {
+        let relative = file.strip_prefix(root.join("documents"))?;
+        // The Pointer pass checks the same path's exact asset and slug.
+        if crate::document_sync::committed_slug_of_document_bytes(root, relative)?.is_none() {
+            let rooted = crate::document_sync::slash_path(relative)?;
+            let legacy = crate::document_sync::slash_path(file.strip_prefix(&folder)?)?;
+            let matches = entries
+                .iter()
+                .filter(|entry| {
+                    name_check_accepts(entry, &rooted) || name_check_accepts(entry, &legacy)
+                })
+                .count();
+            anyhow::ensure!(
+                matches == 1,
+                "{legacy}: filename must match exactly one Docket Entry"
+            );
         }
     }
-    for path in crate::document_read::discover_pointers(root)? {
-        let Some(pointer) = crate::document_sync::read_pointer(&root.join(&path))? else {
-            continue;
-        };
+    for (path, pointer) in pointers(root)? {
         let id = pointer.current_version.asset_id.to_string();
-        let slash = crate::document_sync::slash_path(&path)?;
-        let slug = slash
-            .strip_prefix("blobs/")
-            .and_then(crate::document_sync::strip_pointer_extension)
-            .context("invalid Pointer path")?;
+        let slug = &pointer_slug(&path)?;
         let local_is_filing = pointer.matter_folder() == MatterFolder::DocketFilings;
         let in_docket_folder =
             crate::document_layout::document_path(root, Path::new(slug), &pointer)
@@ -286,17 +286,10 @@ pub async fn record_live_visibility(
     if !is_checkout_of(root, &c.project_code) {
         return Ok(());
     }
-    let mut linked = None;
-    for relative in crate::document_read::discover_pointers(root)? {
-        let path = root.join(&relative);
-        if let Some(pointer) = crate::document_sync::read_pointer(&path)? {
-            if pointer.current_version.asset_id.to_string() == asset {
-                linked = Some((relative, path, pointer));
-                break;
-            }
-        }
-    }
-    let Some((relative, path, mut pointer)) = linked else {
+    let linked = pointers(root)?
+        .into_iter()
+        .find(|(_, pointer)| pointer.current_version.asset_id.to_string() == asset);
+    let Some((relative, mut pointer)) = linked else {
         return Ok(());
     };
     let client = crate::remote::DocumentClient::with_credential(
@@ -315,7 +308,7 @@ pub async fn record_live_visibility(
         return Ok(());
     }
     pointer.visibility = live.visibility;
-    crate::document_sync::write_pointer_atomically(&path, &pointer.to_yaml()?)?;
+    crate::document_sync::write_pointer_atomically(&root.join(&relative), &pointer.to_yaml()?)?;
     let meaning = if pointer.visibility == "client" {
         "the document is now visible to the client"
     } else {
@@ -453,25 +446,17 @@ pub fn filings(root: &Path) -> Result<Vec<Filing>> {
         )
     })?;
     let mut filings = Vec::new();
-    for relative in crate::document_read::discover_pointers(root)? {
-        let slash = crate::document_sync::slash_path(&relative)?;
-        let Some(slug) = slash
-            .strip_prefix(&format!("{}/", crate::document_sync::POINTER_DIRECTORY))
-            .and_then(crate::document_sync::strip_pointer_extension)
-        else {
-            continue;
-        };
-        let filename = slug.rsplit('/').next().unwrap_or(slug);
-        if let Some(pointer) = crate::document_sync::read_pointer(&root.join(&relative))? {
-            if pointer.matter_folder() == MatterFolder::DocketFilings
-                || (pointer.folder.is_none() && ingest::docket_key(filename).is_some())
-            {
-                filings.push(Filing {
-                    slug: slug.to_string(),
-                    asset_id: pointer.current_version.asset_id.to_string(),
-                    docket_exempt: is_docket_exempt(&pointer.kind, &manifest.dockets),
-                });
-            }
+    for (relative, pointer) in pointers(root)? {
+        let slug = pointer_slug(&relative)?;
+        let filename = slug.rsplit('/').next().unwrap_or(&slug);
+        if pointer.matter_folder() == MatterFolder::DocketFilings
+            || (pointer.folder.is_none() && ingest::docket_key(filename).is_some())
+        {
+            filings.push(Filing {
+                asset_id: pointer.current_version.asset_id.to_string(),
+                docket_exempt: is_docket_exempt(&pointer.kind, &manifest.dockets),
+                slug,
+            });
         }
     }
     Ok(filings)
@@ -1227,13 +1212,7 @@ mod tests {
         let outcome = crate::projects::document_check::check_with(root, &client, None, true, false)
             .await
             .unwrap();
-        assert!(
-            outcome
-                .fixes
-                .iter()
-                .all(|fix| !fix.path.starts_with("blobs/")),
-            "{outcome:?}"
-        );
+        assert!(outcome.fixes.is_empty(), "{outcome:?}");
         assert!(outcome.errors.is_empty(), "{outcome:?}");
         assert_eq!(std::fs::read(&pointer).unwrap(), before);
     }
@@ -1443,7 +1422,7 @@ mod tests {
         drop(login);
 
         // In its checkout an occupied destination stops the move.
-        let (server, _login, c) =
+        let (server, login, c) =
             docket_site(document(json!(target), json!("Docket Filings")), json!([])).await;
         let manifest = format!("project:\n  host: {}\n  name: sample\n", server.uri());
         std::fs::write(root.join("navigator.yaml"), manifest).unwrap();
@@ -1464,6 +1443,20 @@ mod tests {
             .unwrap();
         assert!(moved.matter_folder().is(MatterFolder::DocketFilings));
         name_linked_document(&c, &row, root).await.unwrap();
+
+        // A linked document under its first name is renamed with its Pointer.
+        drop((server, login));
+        let live = document(json!("order.pdf"), json!("Docket Filings"));
+        let (server, _login, c) = docket_site(live, json!([])).await;
+        let manifest = format!("project:\n  host: {}\n  name: sample\n", server.uri());
+        std::fs::write(root.join("navigator.yaml"), manifest).unwrap();
+        std::fs::rename(&pointer, root.join("blobs/order.pdf.yaml")).unwrap();
+        let route = format!("/app/api/projects/{}/documents/{asset}", c.project_id);
+        let renamed = json!({"slug": target, "previous_slug": "order.pdf"});
+        answer(&server, "PATCH", &route, 200, renamed).await;
+        name_linked_document(&c, &row, root).await.unwrap();
+        assert!(pointer.is_file());
+        assert!(!root.join("blobs/order.pdf.yaml").exists());
     }
 
     /// A filing whose Pointer cannot record its new folder goes back to where
@@ -1501,6 +1494,22 @@ mod tests {
         let filed = root.join("documents/Docket Filings").join(target);
         assert!(!filed.exists());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), pointer_yaml(asset));
+
+        // Without local bytes there is nothing to move back.
+        std::fs::remove_file(&source).unwrap();
+        std::fs::set_permissions(&blobs, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = name_linked_document(&c, &row, root).await;
+        std::fs::set_permissions(&blobs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err());
+        assert!(!filed.exists() && !source.exists());
+
+        // A Pointer that records its own checkout path keeps its bytes there.
+        let placed = format!("{}checkout_path: Letters/order.pdf\n", pointer_yaml(asset));
+        std::fs::write(&path, placed).unwrap();
+        name_linked_document(&c, &row, root).await.unwrap();
+        let kept = crate::document_sync::read_pointer(&path).unwrap().unwrap();
+        assert!(kept.checkout_path.is_some());
+        assert!(kept.matter_folder().is(MatterFolder::DocketFilings));
     }
 
     #[tokio::test]

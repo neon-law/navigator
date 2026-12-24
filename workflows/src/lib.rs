@@ -56,6 +56,8 @@ pub mod social_publish;
 pub mod spec;
 pub mod specs;
 pub mod step;
+#[cfg(test)]
+mod test_logs;
 pub mod trigger;
 
 pub use attest::{

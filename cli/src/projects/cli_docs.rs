@@ -207,6 +207,7 @@ mod tests {
     #[test]
     fn a_retired_group_is_unresolved_and_a_live_path_is_not() {
         let tree = tree();
+        assert_eq!(unresolved_verb("cargo template", &tree), None);
         assert_eq!(
             unresolved_verb("navigator template render file.md", &tree).as_deref(),
             Some("template")

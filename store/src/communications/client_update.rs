@@ -50,7 +50,7 @@ pub async fn read(
                     WHERE r.project_id=project.id AND (r.participation='client' OR r.is_client_dri)
                       AND r.person_id<>c.author_person_id
                       AND (
-                        lower(btrim(c.counterparty))=p.email_lower
+                        btrim(c.counterparty)::citext=p.email
                         OR c.counterparty=p.phone
                         OR EXISTS (
                             SELECT FROM person_mailbox alias

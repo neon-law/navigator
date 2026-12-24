@@ -911,15 +911,24 @@ mod tests {
         )
         .expect("write curl");
         std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let previous = std::env::var_os("PATH");
+        let previous = crate::test_env::RestoreEnv::of(["PATH"]);
         std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
         let tree =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deployment-tree");
         let outcome = run_for_deployment("example-deployment", Some(&tree), None, 3);
-        match previous {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
+        let unshippable = crate::test_env::unshippable_tree();
+        let unresolved =
+            run_for_deployment("example-deployment", Some(unshippable.path()), None, 3);
+        let unselected = run_for_deployment("example-deployment", None, Some("Bad"), 3);
+        drop(previous);
+        assert_eq!(
+            unresolved.unwrap_err().to_string(),
+            "resolve ShipConfig for deployment example-deployment"
+        );
+        assert_eq!(
+            unselected.unwrap_err().to_string(),
+            "--project-id must be a GCP project ID"
+        );
         let message = outcome.unwrap_err().to_string();
         assert!(
             message.contains("release-readiness checks failed for example-deployment"),

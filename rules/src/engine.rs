@@ -888,9 +888,6 @@ pub fn classify_source(file: &SourceFile) -> DocumentKind {
     let Some(kind) = crate::kind::declared(&file.contents) else {
         return DocumentKind::Markdown;
     };
-    if kind.is_notation() {
-        return DocumentKind::NotationTemplate;
-    }
     // A matter page kind is declared in a Project manifest's `pages:`
     // block, never in Markdown frontmatter. Such a file is prose, and
     // `S103` refuses its `kind:` with a pointer to `pages:`.
@@ -902,8 +899,8 @@ pub fn classify_source(file: &SourceFile) -> DocumentKind {
         crate::kind::Kind::Post => DocumentKind::BlogPost,
         crate::kind::Kind::Workshop => DocumentKind::Workshop,
         crate::kind::Kind::Github => DocumentKind::Github,
-        // Every notation-family kind is handled by the `is_notation()`
-        // branch above; the content kinds are exhausted here.
+        // The content kinds are exhausted above; every other kind is held to
+        // the notation rules.
         _ => DocumentKind::NotationTemplate,
     }
 }

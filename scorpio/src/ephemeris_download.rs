@@ -11,7 +11,7 @@ use ephemeris::{EphemerisFile, EphemerisManifest};
 use sha2::{Digest, Sha256};
 
 const MAX_CATALOGUE_BYTES: usize = 65_536;
-const MAX_REPORT_BYTES: usize = 65_536;
+pub(crate) const MAX_REPORT_BYTES: usize = 65_536;
 const MANIFEST_NAME: &str = "source-manifest.json";
 
 #[derive(Subcommand)]
@@ -174,7 +174,7 @@ pub(crate) async fn run(action: EphemerisCmd) -> ExitCode {
     report_result(result, promoting)
 }
 
-fn report_result(
+pub(crate) fn report_result(
     result: Result<crate::ephemeris_tables::TableResult>,
     promoting: bool,
 ) -> ExitCode {

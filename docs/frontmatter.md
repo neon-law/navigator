@@ -155,8 +155,7 @@ Each key, in plain English:
 - **Filename stem** — the document's permanent file number, in `snake_case` (e.g. `onboarding__letter`). It must be
   unique across the whole project, and you do not change it once clients have signed under it. The stem is how a signed
   document is traced back to the blueprint it came from, so changing it later would cut the audit trail your malpractice
-  carrier may one day need to read. A mismatched legacy `code:` warns through release `26.9.29` and is removed by
-  `navigator validate --fix`; later releases reject any remaining `code:` key.
+  carrier may one day need to read. A frontmatter `code:` key is refused; `navigator validate --fix` removes it.
 - **`respondent_type`** — who signs: `person`, `entity`, or `person_and_entity`. Nothing else is accepted.
 - **`jurisdiction`** — the state whose law governs: `NV`, `CA`, or `US`.
 - **`confidential`** — `true` or `false`. There is no default; you state it on purpose, every time, because the system

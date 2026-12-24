@@ -460,8 +460,9 @@ fn run_command(command: &mut Command, context: &str) -> Result<()> {
 mod tests {
     use super::{
         best_orientation_with, confidence_points, deskew, estimate_skew, orientation_from_report,
-        orientation_with, parse_tsv, projection_score, rotate_grayscale, rounded_image_coordinate,
-        run_command, transcribe_pdf, transcribe_pdf_with,
+        orientation_with, parse_tsv, projection_score, read_page, rotate_grayscale,
+        rounded_image_coordinate, run_command, transcribe_image_with, transcribe_pdf,
+        transcribe_pdf_with,
     };
     use super::{resolution_from_report, within_limit};
     use image::{DynamicImage, GrayImage, Luma};
@@ -729,7 +730,7 @@ mod tests {
 
     #[test]
     fn a_word_without_a_numeric_score_is_skipped() {
-        let row = "5\t1\t1\t1\t1\t1\t0\t0\t0\t0\tunscored\tWord\n";
+        let row = "level\n5\t1\t1\t1\t1\t1\t0\t0\t0\t0\tunscored\tWord\n";
         assert_eq!(parse_tsv(row).text, "");
     }
 
@@ -747,5 +748,79 @@ mod tests {
             within_limit(image::DynamicImage::new_luma8(80, 60)).width(),
             80
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_page_that_cannot_be_rendered_opened_or_read_names_the_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = include_bytes!("../../cli/testdata/synthetic-initial-case-assessment.pdf");
+        let refuses = fake_program(dir.path(), "refuses", "#!/bin/sh\nexit 3\n");
+        let silent = fake_program(dir.path(), "silent", "#!/bin/sh\nexit 0\n");
+        let step = |pdftoppm: &std::path::Path| {
+            transcribe_pdf_with(pdf, pdftoppm.as_os_str(), refuses.as_os_str())
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(
+            step(&refuses).contains("render PDF page"),
+            "{}",
+            step(&refuses)
+        );
+        assert_eq!(step(&silent), "open rendered page 1");
+
+        let page = DynamicImage::ImageLuma8(GrayImage::from_pixel(20, 12, Luma([255])));
+        let input = dir.path().join("page.png");
+        page.save(&input).unwrap();
+        assert!(read_page(&page, &input, dir.path(), refuses.as_os_str()).is_err());
+        assert!(transcribe_image_with(b"not an image", refuses.as_os_str()).is_err());
+    }
+
+    #[test]
+    fn a_pdf_without_pages_has_nothing_to_transcribe() {
+        use lopdf::dictionary;
+
+        let mut document = lopdf::Document::with_version("1.7");
+        let pages = document.add_object(dictionary! {
+            "Type" => "Pages", "Kids" => Vec::<lopdf::Object>::new(), "Count" => 0,
+        });
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog", "Pages" => pages,
+        });
+        document.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        assert_eq!(
+            transcribe_pdf(&bytes).unwrap_err().to_string(),
+            "source PDF has no pages"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn three_confident_words_settle_a_page_at_its_suggested_orientation() {
+        let dir = tempfile::tempdir().unwrap();
+        let word = |text: &str| format!("5\t1\t1\t1\t1\t1\t0\t0\t0\t0\t90\t{text}");
+        let tsv = ["level".into(), word("One"), word("Two"), word("Three")].join("\n");
+        let calls = dir.path().join("calls.txt");
+        let tesseract = fake_program(
+            dir.path(),
+            "tesseract",
+            &format!(
+                "#!/bin/sh\necho \"$4\" >> {}\nif [ \"$4\" = 0 ]; then printf 'Rotate: 0\\n'; else printf '%s\\n' '{tsv}'; fi\n",
+                shell_quote(&calls.display().to_string())
+            ),
+        );
+        let page = DynamicImage::ImageLuma8(GrayImage::from_pixel(20, 12, Luma([255])));
+        let input = dir.path().join("page.png");
+        page.save(&input).unwrap();
+        let read = read_page(&page, &input, dir.path(), tesseract.as_os_str()).unwrap();
+        assert_eq!(read.recognized_words, 3);
+        let recognitions = std::fs::read_to_string(calls)
+            .unwrap()
+            .lines()
+            .filter(|mode| *mode != "0")
+            .count();
+        assert_eq!(recognitions, 2);
     }
 }

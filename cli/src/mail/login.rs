@@ -435,16 +435,22 @@ fn secret_from_client_json(bytes: &[u8], client_id: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("the client secret file has no installed.client_secret"))
 }
 
+/// The device a process reads its controlling terminal through.
+pub(crate) const CONTROLLING_TERMINAL: &str = "/dev/tty";
+
+/// Open the terminal at `device` for a question, never a pipe or a file the
+/// command was handed.
+pub(crate) fn open_terminal(device: &str) -> Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    let opened = options.read(true).write(true).open(device);
+    opened.context("no terminal to ask on; run this command interactively")
+}
+
 /// Reads one line from the controlling terminal with echo off. Refuses when
 /// there is no terminal, so a secret is never read from a pipe or a file.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn prompt_hidden(prompt: &str) -> Result<String> {
-    let tty = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-        .context("no terminal to prompt for the secret on; run this command interactively")?;
-    prompt_hidden_on(&tty, prompt)
+    prompt_hidden_on(&open_terminal(CONTROLLING_TERMINAL)?, prompt)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1262,6 +1268,11 @@ mod tests {
         let file = std::fs::File::create(dir.path().join("not-a-terminal")).unwrap();
         let refused = prompt_hidden_on(&file, "Secret: ").unwrap_err();
         assert!(refused.to_string().contains("terminal settings"));
+        let absent = dir.path().join("absent");
+        let refused = open_terminal(absent.to_str().unwrap()).unwrap_err();
+        assert!(refused
+            .to_string()
+            .contains("run this command interactively"));
     }
 
     #[test]

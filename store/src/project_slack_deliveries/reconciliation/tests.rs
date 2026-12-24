@@ -297,3 +297,30 @@ async fn firm_authorization_reuses_the_only_available_transaction_connection() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_replay_that_disagrees_with_the_retained_disposition_is_a_conflict() {
+    crate::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let request = fixture(&pg).await;
+        reconcile(&pg, request).await.unwrap();
+        sqlx::query("UPDATE project_slack_handover SET client_view_disposition='not_posted'")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            reconcile(&pg, request).await,
+            Err(ReconciliationError::Conflict)
+        ));
+        let repeated =
+            sqlx::query("INSERT INTO brand(name,brand_key) SELECT name,brand_key FROM brand")
+                .execute(pg.pool())
+                .await
+                .unwrap_err();
+        assert!(matches!(
+            ReconciliationError::from(repeated),
+            ReconciliationError::Conflict
+        ));
+    })
+    .await;
+}

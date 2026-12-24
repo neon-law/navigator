@@ -92,26 +92,22 @@ mod tests {
                 .to_string()
         };
         assert!(line("letter ").contains(" letter "), "{}", line("letter "));
-        assert!(
-            line("directive").contains(" plain "),
-            "{}",
-            line("directive")
-        );
+        let directive = line("directive");
+        assert!(directive.contains(" plain "), "{directive}");
         assert!(line("post").contains("not rendered"), "{}", line("post"));
     }
 
     #[test]
     fn help_names_every_notation_kind_under_its_default_frame() {
         for kind in Kind::ALL.iter().filter(|k| k.is_notation()) {
-            let frame = kind.default_output();
+            let (frame, name) = (kind.default_output(), kind.as_str());
             let line = RENDER_FRAME_HELP
                 .lines()
                 .find(|l| l.trim_start().starts_with(frame) && l.contains("  "))
                 .unwrap_or_default();
             assert!(
-                line.contains(kind.as_str()),
-                "help does not list {} under {frame}",
-                kind.as_str()
+                line.contains(name),
+                "help does not list {name} under {frame}"
             );
             let rows = RENDER_FRAME_HELP
                 .lines()
@@ -122,15 +118,10 @@ mod tests {
                         .split([' ', ','])
                         .filter(|word| !word.is_empty())
                         .skip(1)
-                        .any(|word| word == kind.as_str())
+                        .any(|word| word == name)
                 })
                 .count();
-            assert_eq!(
-                rows,
-                1,
-                "help lists {} under more than one frame",
-                kind.as_str()
-            );
+            assert_eq!(rows, 1, "help lists {name} under more than one frame");
         }
     }
 }

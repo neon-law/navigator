@@ -636,6 +636,40 @@ mod tests {
         ));
     }
 
+    /// One server hangs up at once; the other promises more than it sends.
+    #[tokio::test]
+    async fn a_broken_connection_maps_to_the_http_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for reply in ["", "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                if !reply.is_empty() {
+                    let mut request = vec![0; 65536];
+                    let _ = stream.read(&mut request).await.unwrap();
+                    stream.write_all(reply.as_bytes()).await.unwrap();
+                }
+            });
+            let question = ChoiceQuestion::new("Assign the thread.".to_owned(), BTreeMap::new());
+            let state = super::ThreadState {
+                from: "client@example.test".to_owned(),
+                to: Vec::new(),
+                cc: Vec::new(),
+                subject: None,
+                date: None,
+                attachments: Vec::new(),
+                body: None,
+            };
+            let result = JevClient::new(&base, "test-key")
+                .choose(&question, &state)
+                .await;
+            assert!(matches!(result, Err(JevError::Http(_))), "{reply:?}");
+            server.await.unwrap();
+        }
+    }
+
     #[test]
     fn the_gate_refuses_without_the_operator_flag() {
         std::env::remove_var(ZDR_CONFIRMED_ENV);
@@ -668,6 +702,11 @@ mod tests {
         std::env::set_var(API_KEY_ENV, "test-key");
         std::env::set_var(BASE_URL_ENV, "http://127.0.0.1:1");
         assert!(gate_from_env().is_ok());
+        std::env::remove_var(BASE_URL_ENV);
+        assert!(gate_from_env()
+            .unwrap()
+            .endpoint
+            .starts_with(super::DEFAULT_BASE_URL));
         std::env::remove_var(ZDR_CONFIRMED_ENV);
         std::env::remove_var(API_KEY_ENV);
         std::env::remove_var(BASE_URL_ENV);

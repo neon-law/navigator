@@ -597,6 +597,7 @@ mod tests {
         let client = GcpClient::new(Arc::new(StaticToken("t".into())))
             .with_base_url(GcpService::Storage, "http://127.0.0.1:1")
             .with_dry_run();
+        let logs = crate::test_env::Logs::capture();
         let resp = client
             .post_json(
                 GcpService::Storage,
@@ -606,14 +607,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status_u16(), 200);
+        client
+            .shell_out_with_stdin("kubectl", &["apply", "-f", "-"], Some("kind: Example"))
+            .await
+            .unwrap();
+        let plan = logs.text();
+        assert!(plan.contains("would call GCP"), "{plan}");
+        assert!(plan.contains("p-assets"), "{plan}");
+        assert!(plan.contains("would shell out"), "{plan}");
+        assert!(plan.contains("kind: Example"), "{plan}");
         let calls = client.recorded_calls();
-        assert_eq!(calls.len(), 1);
+        assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].method, "POST");
         assert!(calls[0].url.ends_with("/storage/v1/b?project=p"));
+        let body = calls[0].body.as_deref().unwrap();
         assert!(
-            calls[0].body.as_deref().unwrap().contains("p-assets"),
-            "body should contain bucket name, got {:?}",
-            calls[0].body
+            body.contains("p-assets"),
+            "body should contain bucket name, got {body}"
         );
     }
 

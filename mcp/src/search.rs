@@ -575,4 +575,75 @@ mod tests {
         let legal_aid = Descrybe::new(closed, "sample".into()).search(&terms).await;
         assert!(legal_aid.unwrap_err().0.contains("Descrybe request failed"));
     }
+
+    /// Serve one HTTP response that promises more bytes than it sends.
+    async fn truncated_response() -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 64\r\n\r\n{")
+                .await
+                .unwrap();
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_response_cut_short_reads_as_a_search_error() {
+        let providers: [(&str, Box<dyn SearchProvider>); 2] = [
+            (
+                "CourtListener body unreadable",
+                Box::new(CourtListener::new(truncated_response().await, None)),
+            ),
+            (
+                "Descrybe body unreadable",
+                Box::new(Descrybe::new(
+                    truncated_response().await,
+                    "synthetic".into(),
+                )),
+            ),
+        ];
+        for (expected, provider) in providers {
+            let error = provider.search(&terms("notice", 5)).await.unwrap_err();
+            assert!(error.0.contains(expected), "{}", error.0);
+        }
+    }
+
+    /// `from_env` reads the process environment, so the configured deployment
+    /// runs in a child process of this test binary.
+    #[test]
+    fn a_configured_deployment_offers_both_backends() {
+        const CHILD: &str = "NAVIGATOR_SEARCH_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let backends = SearchBackends::from_env();
+            assert!(backends.case_law.is_some() && backends.legal_aid.is_some());
+            assert_eq!(
+                CourtListener::from_env().token.as_deref(),
+                Some("synthetic-token")
+            );
+            let legal_aid = Descrybe::from_env().unwrap();
+            assert_eq!(legal_aid.base_url, "https://search.example.test");
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "a_configured_deployment_offers_both_backends",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("COURTLISTENER_TOKEN", "synthetic-token")
+            .env("DESCRYBE_BASE_URL", "https://search.example.test")
+            .env("DESCRYBE_API_KEY", "synthetic-key")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

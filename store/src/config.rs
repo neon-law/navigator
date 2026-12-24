@@ -240,6 +240,16 @@ mod tests {
         NAVIGATOR_ENVIRONMENT, NAVIGATOR_SIMULATED_MATTERS,
     };
 
+    /// A process configured with exactly `rows`.
+    fn configured<'a>(
+        rows: &'a [(&'a str, Option<&'a str>)],
+    ) -> impl Fn(&str) -> Option<String> + Copy + 'a {
+        move |key| {
+            let row = rows.iter().find(|(name, _)| *name == key)?;
+            row.1.map(str::to_owned)
+        }
+    }
+
     #[test]
     fn only_an_explicit_false_reads_as_real_matters() {
         use super::simulated_matters_from;
@@ -272,12 +282,12 @@ mod tests {
                 Err(SocialEgressDenied::InvalidConfiguration),
             ),
         ] {
-            let lookup = |key: &str| match key {
-                NAVIGATOR_STAGING => staging.map(str::to_owned),
-                NAVIGATOR_ENVIRONMENT => Some("production".into()),
-                NAVIGATOR_SIMULATED_MATTERS => Some("false".into()),
-                _ => None,
-            };
+            let rows = [
+                (NAVIGATOR_STAGING, staging),
+                (NAVIGATOR_ENVIRONMENT, Some("production")),
+                (NAVIGATOR_SIMULATED_MATTERS, Some("false")),
+            ];
+            let lookup = configured(&rows);
             assert_eq!(social_egress_from(lookup), expected, "{staging:?}");
             assert_eq!(
                 sample_matters_from(DeploymentEnvironment::Production, lookup),
@@ -309,12 +319,12 @@ mod tests {
             (Some(GUIEB_SHOOK.1), Some(VESTA.1), false),
             (Some(VESTA.1), None, false),
         ] {
-            let get = |key: &str| match key {
-                "NAVIGATOR_PUBLIC_HOST" => public.map(str::to_owned),
-                "CANONICAL_HOST" => canonical.map(str::to_owned),
-                NAVIGATOR_ENVIRONMENT => Some("production".into()),
-                _ => None,
-            };
+            let rows = [
+                ("NAVIGATOR_PUBLIC_HOST", public),
+                ("CANONICAL_HOST", canonical),
+                (NAVIGATOR_ENVIRONMENT, Some("production")),
+            ];
+            let get = configured(&rows);
             assert_eq!(staging_from(get), Ok(staging));
             assert_eq!(
                 sample_matters_from(DeploymentEnvironment::Production, get),
@@ -330,11 +340,11 @@ mod tests {
             );
         }
 
-        let conflicting_hosts = |key: &str| match key {
-            "NAVIGATOR_PUBLIC_HOST" => Some(NEON.1.into()),
-            "CANONICAL_HOST" => Some(GUIEB_SHOOK.1.into()),
-            _ => None,
-        };
+        let rows = [
+            ("NAVIGATOR_PUBLIC_HOST", Some(NEON.1)),
+            ("CANONICAL_HOST", Some(GUIEB_SHOOK.1)),
+        ];
+        let conflicting_hosts = configured(&rows);
         assert_eq!(
             staging_from(conflicting_hosts),
             Err(SocialEgressDenied::InvalidConfiguration)
@@ -387,11 +397,10 @@ mod tests {
         ];
         for ((environment, value), expected) in cases {
             assert_eq!(
-                sample_matters_from(environment, |key| {
-                    (key == NAVIGATOR_SIMULATED_MATTERS)
-                        .then(|| value.map(str::to_owned))
-                        .flatten()
-                }),
+                sample_matters_from(
+                    environment,
+                    configured(&[(NAVIGATOR_SIMULATED_MATTERS, value)])
+                ),
                 expected,
                 "{environment:?} with {value:?}"
             );
@@ -407,9 +416,10 @@ mod tests {
     fn sample_matters_parser_is_exact() {
         for value in ["True", "TRUE", "1", "yes", "on", " true", "true ", "False"] {
             assert_eq!(
-                sample_matters_from(DeploymentEnvironment::Production, |_| Some(
-                    value.to_owned()
-                )),
+                sample_matters_from(
+                    DeploymentEnvironment::Production,
+                    configured(&[(NAVIGATOR_SIMULATED_MATTERS, Some(value))])
+                ),
                 Err(SampleMattersError::Invalid(value.to_owned())),
                 "`{value}` must not parse"
             );
@@ -486,11 +496,11 @@ mod tests {
             ),
         ];
         for ((environment, simulated), expected) in cases {
-            let lookup = |key: &str| match key {
-                NAVIGATOR_ENVIRONMENT => environment.map(str::to_owned),
-                NAVIGATOR_SIMULATED_MATTERS => simulated.map(str::to_owned),
-                _ => None,
-            };
+            let rows = [
+                (NAVIGATOR_ENVIRONMENT, environment),
+                (NAVIGATOR_SIMULATED_MATTERS, simulated),
+            ];
+            let lookup = configured(&rows);
             assert_eq!(
                 social_egress_from(lookup),
                 expected,

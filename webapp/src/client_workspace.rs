@@ -1209,9 +1209,7 @@ mod tests {
         let mut at = 0;
         for page in ClientPage::ALL {
             let link = format!(r#"href="{}""#, page.path());
-            let found = html[at..]
-                .find(&link)
-                .unwrap_or_else(|| panic!("{link}: {html}"));
+            let found = crate::test_text::position(&html[at..], &link);
             at += found;
         }
         assert!(

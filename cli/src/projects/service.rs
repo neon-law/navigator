@@ -417,6 +417,10 @@ mod tests {
         let error = super::call(client.get("http://127.0.0.1:1/"), "list").await;
         let error = error.unwrap_err().to_string();
         assert!(error.contains("list service record"), "{error}");
+        assert_eq!(
+            super::finish(Err(anyhow::anyhow!("no service record"))),
+            std::process::ExitCode::FAILURE
+        );
     }
 
     #[test]

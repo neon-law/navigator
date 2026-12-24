@@ -41,6 +41,18 @@ pub(in crate::devx) fn archive(
     receipt_path: &Path,
     publish_receipt: bool,
 ) -> Result<()> {
+    archive_from(mirror, object, receipt_path, publish_receipt, &|| {
+        Box::pin(open_archive())
+    })
+}
+
+fn archive_from(
+    mirror: &Path,
+    object: &str,
+    receipt_path: &Path,
+    publish_receipt: bool,
+    open_archive: &dyn Fn() -> BoxFuture<'static, Result<ArchivePair>>,
+) -> Result<()> {
     ensure!(
         coverage::project_key(object).is_some(),
         "use a Firm and Project Git bundle object key with a unique snapshot UUID"
@@ -49,17 +61,25 @@ pub(in crate::devx) fn archive(
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let (writer, reader) = archive_clients().await?;
+        let (writer, reader) = open_archive().await?;
         archive_once(
             mirror,
             object,
             receipt_path,
             publish_receipt,
-            &writer,
-            &reader,
+            writer.as_ref(),
+            reader.as_ref(),
         )
         .await
     })
+}
+
+/// Every ref of `repository` and the object it names, one per line.
+fn ref_hashes(repository: &Path) -> Result<Vec<u8>> {
+    text(
+        repository,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    )
 }
 
 /// Archive the mirror, or verify the receipt an earlier run left, then publish the receipt when asked.
@@ -100,17 +120,11 @@ async fn archive_with_storage(
     let mirror = mirror.canonicalize().context("open local mirror")?;
     let temp = tempfile::tempdir().context("create private archive workspace")?;
     let bundle_path = temp.path().join("repository.bundle");
-    let expected_refs = text(
-        &mirror,
-        &["for-each-ref", "--format=%(refname) %(objectname)"],
-    )?;
+    let expected_refs = ref_hashes(&mirror)?;
     let expected_head = text(&mirror, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
     create(&mirror, &bundle_path)?;
     ensure!(
-        text(
-            &mirror,
-            &["for-each-ref", "--format=%(refname) %(objectname)"]
-        )? == expected_refs,
+        ref_hashes(&mirror)? == expected_refs,
         "source refs changed during archive creation; retry from a stable mirror"
     );
     ensure!(
@@ -350,10 +364,7 @@ async fn export_closed_source(
     {
         return "close-commit-mismatch";
     }
-    let Ok(refs) = text(
-        &mirror,
-        &["for-each-ref", "--format=%(refname) %(objectname)"],
-    ) else {
+    let Ok(refs) = ref_hashes(&mirror) else {
         return "refs-unavailable";
     };
     let Ok(head) = text(&mirror, &["rev-parse", "--symbolic-full-name", "HEAD"]) else {
@@ -547,10 +558,7 @@ mod tests {
             ],
         )?;
         let output = work.path().join("backup.bundle");
-        let expected_refs = text(
-            &mirror,
-            &["for-each-ref", "--format=%(refname) %(objectname)"],
-        )?;
+        let expected_refs = ref_hashes(&mirror)?;
         let expected_head = text(&mirror, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
         create(&mirror, &output)?;
         let proof = tempfile::tempdir_in(&root)?;
@@ -560,13 +568,7 @@ mod tests {
             &expected_refs,
             &expected_head,
         )?;
-        assert_eq!(
-            text(
-                &restored_from_bytes,
-                &["for-each-ref", "--format=%(refname) %(objectname)"]
-            )?,
-            expected_refs
-        );
+        assert_eq!(ref_hashes(&restored_from_bytes)?, expected_refs);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -617,9 +619,9 @@ mod tests {
         Ok(())
     }
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct MemoryStorage {
-        bytes: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        bytes: std::sync::Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
         corrupt_read: bool,
     }
 
@@ -640,10 +642,7 @@ mod tests {
             let bytes = self
                 .bytes
                 .lock()
-                .map_err(|_| cloud::StorageError::Gcs {
-                    key: key.into(),
-                    message: "lock poisoned".into(),
-                })?
+                .expect("lock")
                 .get(key)
                 .cloned()
                 .ok_or_else(|| cloud::StorageError::NotFound(key.into()))?;
@@ -670,10 +669,7 @@ mod tests {
             bytes: &[u8],
             _content_type: &str,
         ) -> std::result::Result<cloud::ImmutableObject, cloud::StorageError> {
-            let mut slot = self.bytes.lock().map_err(|_| cloud::StorageError::Gcs {
-                key: key.into(),
-                message: "lock poisoned".into(),
-            })?;
+            let mut slot = self.bytes.lock().expect("lock");
             if slot.contains_key(key) {
                 return Err(cloud::StorageError::Gcs {
                     key: key.into(),
@@ -821,16 +817,7 @@ mod tests {
         let storage = MemoryStorage::default();
         archive_with_storage(&mirror, "opaque-object-key", &receipt, &storage, &storage).await?;
         restore_with_storage(&receipt, &output, &storage).await?;
-        assert_eq!(
-            text(
-                &mirror,
-                &["for-each-ref", "--format=%(refname) %(objectname)"]
-            )?,
-            text(
-                &output,
-                &["for-each-ref", "--format=%(refname) %(objectname)"]
-            )?
-        );
+        assert_eq!(ref_hashes(&mirror)?, ref_hashes(&output)?);
         assert_eq!(
             text(&mirror, &["rev-parse", "--symbolic-full-name", "HEAD"])?,
             text(&output, &["rev-parse", "--symbolic-full-name", "HEAD"])?
@@ -990,7 +977,7 @@ mod tests {
         let mirror = synthetic_mirror(work.path())?;
         let receipt = work.path().join("archive.receipt");
         let storage = MemoryStorage {
-            bytes: Mutex::default(),
+            bytes: std::sync::Arc::default(),
             corrupt_read: true,
         };
         assert!(
@@ -1013,10 +1000,7 @@ mod tests {
         let bundle = work.path().join("verified.bundle");
         create(&mirror, &bundle)?;
         let bytes = std::fs::read(bundle)?;
-        let refs = text(
-            &mirror,
-            &["for-each-ref", "--format=%(refname) %(objectname)"],
-        )?;
+        let refs = ref_hashes(&mirror)?;
         let head = text(&mirror, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
         let wrong_refs = tempfile::tempdir_in(work.path())?;
         assert!(verify_bundle_bytes(
@@ -1271,7 +1255,7 @@ mod tests {
     }
 
     struct LoginFile {
-        previous: Option<std::ffi::OsString>,
+        _restore: crate::test_env::RestoreEnv,
         _dir: tempfile::TempDir,
     }
 
@@ -1290,20 +1274,11 @@ mod tests {
                 },
             );
             cli::credentials::save(&path, &creds).expect("save credentials");
-            let previous = std::env::var_os("NAVIGATOR_CREDENTIALS_FILE");
+            let restore = crate::test_env::RestoreEnv::of(["NAVIGATOR_CREDENTIALS_FILE"]);
             std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", &path);
             Self {
-                previous,
+                _restore: restore,
                 _dir: dir,
-            }
-        }
-    }
-
-    impl Drop for LoginFile {
-        fn drop(&mut self) {
-            match &self.previous {
-                Some(value) => std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", value),
-                None => std::env::remove_var("NAVIGATOR_CREDENTIALS_FILE"),
             }
         }
     }
@@ -1330,7 +1305,8 @@ mod tests {
                     {"code": "open-matter", "firm_id": null, "status": "open"},
                     {"code": "sample-estate", "firm_id": null, "status": "closed"},
                     {"code": "sample-estate", "firm_id": null, "status": "closed"},
-                    {"code": "missing-matter", "firm_id": null, "status": "closed"}
+                    {"code": "missing-matter", "firm_id": null, "status": "closed"},
+                    {"code": "sample-divorce", "firm_id": null, "status": "closed"}
                 ])))
                 .mount(&server)
                 .await;
@@ -1348,6 +1324,13 @@ mod tests {
                     {
                         "id": uuid::Uuid::now_v7(),
                         "code": "sample-estate",
+                        "repository_url": null,
+                        "firm_id": null,
+                        "status": "closed"
+                    },
+                    {
+                        "id": uuid::Uuid::now_v7(),
+                        "code": "sample-divorce",
                         "repository_url": null,
                         "firm_id": null,
                         "status": "closed"
@@ -1372,7 +1355,8 @@ mod tests {
         let rows: Vec<serde_json::Value> =
             serde_json::from_reader(std::fs::File::open(report.path()).expect("open report"))
                 .expect("report json");
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[3]["outcome"], "repository-unrecorded");
         assert!(rows.iter().any(|row| row["outcome"] == "ambiguous-project"));
         assert!(rows
             .iter()
@@ -1393,9 +1377,15 @@ mod tests {
         )
         .expect("gh script");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let _restore = crate::test_env::RestoreEnv::of([
+            "PATH",
+            "GH_FAKE_STATUS",
+            "GH_FAKE_BODY",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+        ]);
         let previous_path = std::env::var_os("PATH");
-        let previous_status = std::env::var_os("GH_FAKE_STATUS");
-        let previous_body = std::env::var_os("GH_FAKE_BODY");
         let inherited = previous_path
             .as_deref()
             .map(std::ffi::OsStr::to_string_lossy)
@@ -1403,38 +1393,24 @@ mod tests {
         std::env::set_var("PATH", format!("{}:{inherited}", bin.path().display()));
         let body = bin.path().join("body.json");
         std::env::set_var("GH_FAKE_BODY", &body);
-        struct Restore(
-            Option<std::ffi::OsString>,
-            Option<std::ffi::OsString>,
-            Option<std::ffi::OsString>,
-        );
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                for (key, value) in [
-                    ("PATH", &self.0),
-                    ("GH_FAKE_STATUS", &self.1),
-                    ("GH_FAKE_BODY", &self.2),
-                ] {
-                    match value {
-                        Some(value) => std::env::set_var(key, value),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
-        }
-        let _restore = Restore(previous_path, previous_status, previous_body);
 
         let server = MockServer::start().await;
         let _login = LoginFile::host(&server.uri());
         let listed = uuid::Uuid::now_v7();
         let failing = uuid::Uuid::now_v7();
         let ambiguous = uuid::Uuid::now_v7();
+        let exported = uuid::Uuid::now_v7();
+        let work = tempfile::tempdir().expect("mirror workspace");
+        let mirror = synthetic_mirror(work.path()).expect("mirror");
+        let close_commit =
+            String::from_utf8(text(&mirror, &["rev-parse", "HEAD"]).expect("head")).expect("utf-8");
         Mock::given(method("GET"))
             .and(path("/app/api/projects"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
                 {"id": listed, "code": "sample-estate", "repository_url": null, "firm_id": null, "status": "closed"},
                 {"id": failing, "code": "docs-fail", "repository_url": null, "firm_id": null, "status": "closed"},
-                {"id": ambiguous, "code": "two-commits", "repository_url": null, "firm_id": null, "status": "closed"}
+                {"id": ambiguous, "code": "two-commits", "repository_url": null, "firm_id": null, "status": "closed"},
+                {"id": exported, "code": "one-commit", "repository_url": null, "firm_id": null, "status": "closed"}
             ])))
             .mount(&server)
             .await;
@@ -1454,6 +1430,14 @@ mod tests {
         Mock::given(method("GET"))
             .and(path(format!("/app/api/projects/{listed}/documents")))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{exported}/documents")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([document(close_commit.trim())])),
+            )
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -1484,6 +1468,13 @@ mod tests {
             }
         }
 
+        let with_gh = std::env::var_os("PATH").expect("PATH");
+        std::env::set_var("PATH", bin.path().join("absent"));
+        assert_eq!(
+            check_github_archive("example-firm", "sample-estate").await,
+            Err("github-inaccessible")
+        );
+        std::env::set_var("PATH", with_gh);
         std::env::set_var("GH_FAKE_STATUS", "1");
         assert_eq!(
             backfill_one(
@@ -1584,6 +1575,29 @@ mod tests {
                 .count(),
             0
         );
+
+        // Git reads the recorded URL from the local mirror instead of the network.
+        std::env::set_var("GIT_CONFIG_COUNT", "1");
+        std::env::set_var(
+            "GIT_CONFIG_KEY_0",
+            format!("url.{}.insteadOf", mirror.display()),
+        );
+        std::env::set_var(
+            "GIT_CONFIG_VALUE_0",
+            "https://github.com/example-firm/one-commit",
+        );
+        assert_eq!(
+            backfill_one(
+                &server.uri(),
+                &github("one-commit", exported),
+                receipts.path(),
+                &storage,
+                &storage
+            )
+            .await,
+            "verified"
+        );
+        assert!(!storage.bytes.lock().expect("lock").is_empty());
     }
 
     #[tokio::test]
@@ -1600,6 +1614,14 @@ mod tests {
         let storage = MemoryStorage::default();
         let project = uuid::Uuid::now_v7();
 
+        let corrupt = MemoryStorage {
+            bytes: std::sync::Arc::default(),
+            corrupt_read: true,
+        };
+        assert_eq!(
+            export_closed_source(url, head, project, &receipts, &corrupt, &corrupt).await,
+            "archive-or-restore-failed"
+        );
         let missing = work.path().join("absent.git");
         assert_eq!(
             export_closed_source(
@@ -1632,11 +1654,7 @@ mod tests {
             .and_then(|name| name.to_str())
             .context("receipt name")?;
         assert!(name.starts_with(&format!("{project}-")), "{name}");
-        let stored = storage
-            .bytes
-            .lock()
-            .map_err(|_| anyhow::anyhow!("lock"))?
-            .len();
+        let stored = storage.bytes.lock().expect("lock").len();
 
         assert_eq!(
             export_closed_source(url, head, project, &receipts, &storage, &storage).await,
@@ -1644,11 +1662,7 @@ mod tests {
             "a rerun restores the existing receipt"
         );
         assert_eq!(
-            storage
-                .bytes
-                .lock()
-                .map_err(|_| anyhow::anyhow!("lock"))?
-                .len(),
+            storage.bytes.lock().expect("lock").len(),
             stored,
             "a rerun uploads nothing new"
         );
@@ -1803,6 +1817,31 @@ mod tests {
         assert!(rows
             .iter()
             .all(|row| row["outcome"] == "source-is-not-github"));
+    }
+
+    /// The command opens its archive only for a well-formed key, and stores through the pair it opened.
+    #[test]
+    fn the_archive_command_stores_through_the_archive_it_opened() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let mirror = synthetic_mirror(work.path())?;
+        let receipt = work.path().join("archive.receipt");
+        let id = uuid::Uuid::now_v7();
+        let object = format!("forgejo/{id}/{id}/{id}.bundle");
+        let storage = MemoryStorage::default();
+        let opened = std::cell::Cell::new(0);
+        let open = || -> BoxFuture<'static, Result<ArchivePair>> {
+            opened.set(opened.get() + 1);
+            let (writer, reader) = (storage.clone(), storage.clone());
+            Box::pin(async move { Ok((Box::new(writer) as _, Box::new(reader) as _)) })
+        };
+        assert!(archive_from(&mirror, "loose.bundle", &receipt, false, &open).is_err());
+        assert_eq!(opened.get(), 0);
+        archive_from(&mirror, &object, &receipt, false, &open)?;
+        assert_eq!(opened.get(), 1);
+        assert!(storage.bytes.lock().expect("lock").contains_key(&object));
+        let saved: BundleReceipt = serde_json::from_slice(&std::fs::read(&receipt)?)?;
+        assert_eq!(saved.object, object);
+        Ok(())
     }
 }
 

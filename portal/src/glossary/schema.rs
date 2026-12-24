@@ -106,5 +106,11 @@ mod tests {
         assert_eq!(tables.len(), 2);
         assert!(!tables["item"].contains("CREATE INDEX"));
         assert!(tables["item_event"].contains("CREATE INDEX"));
+        let unowned = table_sql("CREATE EXTENSION vector;\nCREATE TABLE item (id UUID);\n");
+        assert_eq!(
+            unowned.len(),
+            1,
+            "a statement that names no table is not shown"
+        );
     }
 }

@@ -455,6 +455,18 @@ mod tests {
     }
 
     #[test]
+    fn an_input_too_deep_to_convert_is_an_error() {
+        let mut input = json!(null);
+        for _ in 0..512 {
+            input = json!([input]);
+        }
+        assert!(matches!(
+            PolicyClient::new(POLICY).unwrap().evaluate(&input),
+            Err(PolicyError::Rego { stage: "input conversion", message }) if !message.is_empty()
+        ));
+    }
+
+    #[test]
     fn malformed_policy_fails_construction_and_passthrough_stays_explicit() {
         assert!(matches!(
             PolicyClient::new("this is not Rego"),

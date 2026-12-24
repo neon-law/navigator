@@ -590,6 +590,16 @@ LwIDAQAB
         server.reset().await;
         Mock::given(method("POST"))
             .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not a grant"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            auth.mint(0).await,
+            Err(SignatureError::Provider(_))
+        ));
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "access_token": "synthetic-grant" })),

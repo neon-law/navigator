@@ -2024,10 +2024,7 @@ mod tests {
     #[test]
     fn email_and_password_inputs_render_only_through_field() {
         fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for entry in entries.flatten() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let path = entry.path();
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
@@ -2084,9 +2081,7 @@ mod tests {
             if file.ends_with("webapp/src/components/form.rs") {
                 continue;
             }
-            let Ok(source) = std::fs::read_to_string(&file) else {
-                continue;
-            };
+            let source = std::fs::read_to_string(&file).unwrap_or_default();
             // Test modules sit at the bottom and assert on rendered markup.
             let code = source.split("#[cfg(test)]").next().unwrap_or_default();
             let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();

@@ -360,6 +360,13 @@ mod tests {
             .unwrap()
         };
         let timed = serde_json::json!({"dateTime": "2026-12-22T13:00:00-05:00"});
+        let clock = |deadline| {
+            if deadline == Some(court) {
+                store::projects::CalendarZone::America__Los_Angeles
+            } else {
+                store::projects::FIRM_CLOCK
+            }
+        };
         let shown = scheduled_events(
             Ok(vec![
                 event(timed.clone(), serde_json::json!({"deadline_id": court})),
@@ -369,17 +376,9 @@ mod tests {
                     serde_json::json!({}),
                 ),
             ]),
-            |deadline| {
-                if deadline == Some(court) {
-                    store::projects::CalendarZone::America__Los_Angeles
-                } else {
-                    store::projects::FIRM_CLOCK
-                }
-            },
+            clock,
         );
-        let ScheduledEvents::Listed(list) = shown else {
-            panic!("events were read");
-        };
+        let list = listed(shown).expect("events were read");
         assert_eq!(
             list.iter()
                 .map(|event| event.when.as_str())
@@ -391,9 +390,18 @@ mod tests {
             ]
         );
         assert_eq!(
-            scheduled_events(Err(()), |_| store::projects::FIRM_CLOCK),
+            scheduled_events(Err(()), clock),
             ScheduledEvents::Unavailable
         );
+        assert!(listed(scheduled_events(Err(()), clock)).is_none());
+    }
+
+    #[cfg(feature = "server")]
+    fn listed(shown: ScheduledEvents) -> Option<Vec<super::ScheduledEvent>> {
+        match shown {
+            ScheduledEvents::Listed(list) => Some(list),
+            ScheduledEvents::Unavailable => None,
+        }
     }
 
     /// A synthetic empty-state message: the test exercises whatever text the
@@ -594,9 +602,7 @@ mod tests {
             ]),
             |_| store::projects::FIRM_CLOCK,
         );
-        let ScheduledEvents::Listed(list) = shown else {
-            panic!("events were read");
-        };
+        let list = listed(shown).expect("events were read");
         let read: Vec<_> = list
             .iter()
             .map(|event| (event.when.as_str(), event.summary.as_str()))

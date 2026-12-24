@@ -229,10 +229,10 @@ mod tests {
                 platform.label
             );
         }
+        let macos = PLATFORMS[0].detail;
         assert!(
-            PLATFORMS[0].detail.contains("Apple silicon"),
-            "the macOS archive is arm64 only, and says so: {}",
-            PLATFORMS[0].detail
+            macos.contains("Apple silicon"),
+            "the macOS archive is arm64 only, and says so: {macos}"
         );
     }
 

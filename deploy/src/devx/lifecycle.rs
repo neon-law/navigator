@@ -668,10 +668,10 @@ mod tests {
         .unwrap_err();
 
         assert!(err.to_string().contains("unmanaged or non-staging"));
+        let verbs = cluster.verbs();
         assert!(
             cluster.deletes().is_empty(),
-            "a refused target must not be deleted, but ran: {:?}",
-            cluster.verbs(),
+            "a refused target must not be deleted, but ran: {verbs:?}"
         );
     }
 
@@ -689,10 +689,10 @@ mod tests {
             &boundary,
         )
         .is_err());
+        let verbs = cluster.verbs();
         assert!(
             cluster.calls.is_empty(),
-            "a production environment must not even be inspected: {:?}",
-            cluster.verbs(),
+            "a production environment must not even be inspected: {verbs:?}"
         );
     }
 

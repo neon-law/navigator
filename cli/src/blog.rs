@@ -287,8 +287,7 @@ async fn run_source(binary: &str, host: Option<&str>, file: &Path, path: &str) -
     report(
         binary,
         async {
-            let source = std::fs::read_to_string(file)
-                .with_context(|| format!("read {}", file.display()))?;
+            let source = crate::files::read_to_string(file)?;
             let body: Value = serde_yaml::from_str(&source).context("parse Post YAML")?;
             request(host, Method::POST, path, Some(body)).await
         }
@@ -360,8 +359,7 @@ async fn import_receipts(binary: &str, host: Option<&str>, file: &Path) -> ExitC
     report(
         binary,
         async {
-            let source = std::fs::read_to_string(file)
-                .with_context(|| format!("read {}", file.display()))?;
+            let source = crate::files::read_to_string(file)?;
             let metadata = read_receipt_metadata(&source)?;
             let body = serde_json::to_value(&metadata).context("encode Post receipt metadata")?;
             request(host, Method::POST, "/app/api/blog/record", Some(body)).await

@@ -253,6 +253,26 @@ pub enum PdfError {
     Reauthor(String),
 }
 
+impl From<lopdf::Error> for PdfError {
+    fn from(error: lopdf::Error) -> Self {
+        Self::Lopdf(error.to_string())
+    }
+}
+
+/// A content stream's operations; none when the stream does not decode.
+pub(crate) fn operations(data: &[u8]) -> Vec<lopdf::content::Operation> {
+    lopdf::content::Content::decode(data)
+        .map(|content| content.operations)
+        .unwrap_or_default()
+}
+
+/// Serialize a document the caller has finished editing.
+pub(crate) fn saved(doc: &mut lopdf::Document) -> Result<Vec<u8>, lopdf::Error> {
+    let mut out = Vec::new();
+    doc.save_to(&mut out)?;
+    Ok(out)
+}
+
 /// How a redacted passage is rendered in the output PDF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedactionStyle {

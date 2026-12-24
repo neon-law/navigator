@@ -243,9 +243,7 @@ pub fn load(path: &Path) -> Result<Credentials> {
 /// crashed write never leaves a half-written (or world-readable)
 /// credential file in place — login is all-or-nothing.
 pub fn save(path: &Path, creds: &Credentials) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
+    crate::files::create_parent(path)?;
     let bytes = serde_json::to_vec_pretty(creds).context("serialize credentials")?;
     let tmp = path.with_extension("json.tmp");
     write_with_mode_0600(&tmp, &bytes).with_context(|| format!("write {}", tmp.display()))?;

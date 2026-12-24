@@ -149,3 +149,16 @@ pub fn render_system_context(skill_ids: &[SkillId]) -> String {
         .collect();
     sections.join("\n\n---\n\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skill_without_frontmatter_keeps_its_id_and_body() {
+        let bare = skill("sample", "# Sample\n");
+        assert_eq!(bare.id.to_string(), "sample");
+        assert_eq!((bare.name.as_str(), bare.description.as_str()), ("", ""));
+        assert_eq!(bare.markdown, "# Sample\n");
+    }
+}

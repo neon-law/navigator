@@ -470,7 +470,7 @@ if [ -f "DIR/$4.json" ]; then cat "DIR/$4.json"; else echo '{"items":[]}'; fi
         let kubectl = bin.path().join("kubectl");
         std::fs::write(&kubectl, script.replace("DIR", &d)).unwrap();
         std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let previous = std::env::var_os("PATH");
+        let previous = crate::test_env::RestoreEnv::of(["PATH"]);
         std::env::set_var("PATH", format!("{d}:/bin:/usr/bin"));
 
         let healthy = super::run("example");
@@ -484,10 +484,9 @@ if [ -f "DIR/$4.json" ]; then cat "DIR/$4.json"; else echo '{"items":[]}'; fi
         let garbled = super::run("example");
         std::fs::write(bin.path().join("refuse"), "").unwrap();
         let refused = super::run("example");
-        match previous {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
+        std::env::set_var("PATH", "/nonexistent");
+        let absent = super::run("example");
+        drop(previous);
 
         healthy.expect("an empty namespace has no findings");
         assert_eq!(wedged.unwrap_err().to_string(), "1 critical finding(s)");
@@ -499,6 +498,7 @@ if [ -f "DIR/$4.json" ]; then cat "DIR/$4.json"; else echo '{"items":[]}'; fi
             refused.unwrap_err().to_string(),
             "kubectl get pods failed: forbidden"
         );
+        assert_eq!(absent.unwrap_err().to_string(), "running kubectl get pods");
         let log = std::fs::read_to_string(bin.path().join("log")).unwrap();
         assert!(
             log.starts_with(

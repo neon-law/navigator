@@ -61,23 +61,12 @@ pub async fn team_home_view() -> Result<TeamHomeView, ServerFnError> {
 /// The route entry for `/app/team`.
 #[component]
 pub fn TeamHome() -> Element {
-    let resource = use_server_future(team_home_view)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "team-home", p { "Failed to load the team home." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "team-home", p { "Loading…" } }
-            }
-        }
-    };
-
-    team_home_body(&view)
+    crate::workspace_page(
+        team_home_view,
+        "team-home",
+        "Failed to load the team home.",
+        |view| team_home_body(&view),
+    )
 }
 
 /// One destination on the team home: a titled, described link into a firm
@@ -313,11 +302,10 @@ mod tests {
             ViewerRole::Admin,
             ViewerRole::Owner,
         ] {
-            let html = render(role);
+            let (html, rank) = (render(role), role.authority_rank());
             assert!(
                 html.contains(r#"id="team-card-fonts""#),
-                "rank {} must see the brand-font card: {html}",
-                role.authority_rank()
+                "rank {rank} must see the brand-font card: {html}"
             );
             assert!(
                 html.contains(r#"href="/app/team/fonts/gorp-serif.zip""#),
@@ -348,10 +336,10 @@ mod tests {
     #[test]
     fn the_workbench_card_is_the_lawyer_tier_only() {
         for role in [ViewerRole::Lawyer, ViewerRole::Admin, ViewerRole::Owner] {
+            let rank = role.authority_rank();
             assert!(
                 render(role).contains(r#"href="/app/lawyer""#),
-                "rank {} reaches the workbench",
-                role.authority_rank()
+                "rank {rank} reaches the workbench"
             );
         }
         let clerk = render(ViewerRole::Clerk);

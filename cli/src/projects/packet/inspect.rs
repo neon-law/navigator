@@ -463,4 +463,19 @@ mod tests {
         assert_eq!(inspection.text(), "");
         assert!(inspection.colour_pages.contains(&1));
     }
+
+    /// A drawing with no operands, or a page with no resources, reads as no
+    /// image or as a refusal, never as a crash.
+    #[test]
+    fn a_malformed_drawing_is_refused_or_skipped() {
+        for content in [&b"Do"[..], b"3 Do", b"/Im0 Do ]"] {
+            match inspect(&drawn(content, "Image")) {
+                Ok(inspection) => assert!(inspection.images.len() <= 1),
+                Err(error) => assert!(error.to_string().contains("PDF"), "{error}"),
+            }
+        }
+        let mut document = lopdf::Document::with_version("1.5");
+        let page = document.add_object(dictionary! { "Type" => "Page" });
+        assert!(page_xobjects(&document, page).is_none());
+    }
 }

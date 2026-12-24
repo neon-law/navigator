@@ -155,33 +155,27 @@ pub struct FreeResourcesJurisdictionView {
 /// The index page's route entry, mounted once per host.
 #[component]
 pub fn FreeResourcesIndexEntry() -> Element {
-    let resource = use_server_future(free_resources_index_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        FreeResourcesIndexPage {
-            chrome: view.chrome,
-            content: view.content,
+    crate::loaded_page(free_resources_index_view, |view| {
+        rsx! {
+            FreeResourcesIndexPage {
+                chrome: view.chrome,
+                content: view.content,
+            }
         }
-    }
+    })
 }
 
 /// The jurisdiction page's route entry.
 #[component]
 pub fn FreeResourcesJurisdictionEntry() -> Element {
-    let resource = use_server_future(free_resources_jurisdiction_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        _ => return rsx! {},
-    };
-    rsx! {
-        FreeResourcesJurisdictionPage {
-            chrome: view.chrome,
-            content: view.content,
+    crate::loaded_page(free_resources_jurisdiction_view, |view| {
+        rsx! {
+            FreeResourcesJurisdictionPage {
+                chrome: view.chrome,
+                content: view.content,
+            }
         }
-    }
+    })
 }
 
 fn shell_header(chrome: &PublicChrome) -> Element {

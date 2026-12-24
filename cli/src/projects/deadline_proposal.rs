@@ -767,6 +767,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("does not match"), "{error}");
+        other.authority_id = uuid::Uuid::from_u128(4);
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/authorities/{}", other.authority_id)))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        let unread = execute(&base, "synthetic-token", None, &args(), &other).await;
+        assert!(unread.is_err());
         let mut overriding = args();
         overriding.confirm = true;
         overriding.due_on = Some("2028-03-05".parse().unwrap());
@@ -787,6 +795,27 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("reviewed --due-on"), "{error}");
+
+        // A list the site answers in another shape is not "no earlier row".
+        let project = Uuid::new_v4();
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project}/deadlines")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rows": []})))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        projectless.confirm = true;
+        let unread = execute(
+            &base,
+            "synthetic-token",
+            Some(project),
+            &projectless,
+            &rule(),
+        )
+        .await;
+        assert!(unread.is_err());
+        let sent = server.received_requests().await.unwrap();
+        assert!(sent.iter().all(|request| request.method.as_str() == "GET"));
     }
 
     #[tokio::test]

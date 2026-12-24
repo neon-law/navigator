@@ -157,6 +157,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_store_that_loses_the_claim_record_is_an_outage() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Claim record matter",
+                "claim-record-lawyer@example.test",
+            )
+            .await;
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let actor = session.person_id.unwrap();
+            let failures = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let mut state = state.clone();
+                state.application_store = db;
+                Box::pin(async move {
+                    present(&state, project.id, actor).await == Err(StatusCode::SERVICE_UNAVAILABLE)
+                })
+            })
+            .await;
+            assert_eq!(failures, [""; 0]);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn each_door_refuses_a_bearer_and_reports_an_unreachable_store() {
         let state = crate::expense_forms::tests::api_state(
             store::application_store::ApplicationStore::uninitialized(),

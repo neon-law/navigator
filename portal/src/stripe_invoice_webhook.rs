@@ -887,6 +887,7 @@ mod tests {
                 StatusCode::BAD_REQUEST
             );
 
+            let logs = crate::test_tracing::capture_text();
             let live = livemode();
             let ignored = serde_json::to_vec(&serde_json::json!({
                 "type": "customer.created",
@@ -925,6 +926,16 @@ mod tests {
                 .await,
                 StatusCode::NO_CONTENT
             );
+            let logged = logs.text();
+            for named in ["customer.created", "charge.dispute.created"] {
+                assert!(logged.contains(named), "{logged}");
+            }
+            // A deployment whose Stripe mode is unreadable takes no event.
+            let staging = crate::test_support::ScopedEnv::set(&[("NAVIGATOR_STAGING", "perhaps")]);
+            let signature = sign(secret, &dispute, now);
+            let unread = post(&state, firm, &account, &dispute, Some(&signature)).await;
+            drop(staging);
+            assert_eq!(unread, StatusCode::BAD_REQUEST);
             // A chargeback the ledger cannot look up is left for Stripe to retry.
             let pg = store::postgres::PostgresDb::application().await.unwrap();
             store::test_support::hide_table(&pg, "matter_invoice_payment").await;
@@ -1014,33 +1025,6 @@ mod tests {
             hosted_invoice_url: None,
             number: None,
             invoice_pdf: None,
-        }
-    }
-
-    struct Restore(Vec<(&'static str, Option<String>)>);
-
-    impl Restore {
-        fn set(pairs: &[(&'static str, &str)]) -> Self {
-            let saved = pairs
-                .iter()
-                .map(|(key, value)| {
-                    let previous = std::env::var(key).ok();
-                    std::env::set_var(key, value);
-                    (*key, previous)
-                })
-                .collect();
-            Self(saved)
-        }
-    }
-
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            for (key, previous) in &self.0 {
-                match previous {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
         }
     }
 
@@ -1202,7 +1186,10 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = Restore::set(&[("NAVIGATOR_STRIPE_API_BASE", &server.uri())]);
+            let _base = crate::test_support::ScopedEnv::set(&[(
+                "NAVIGATOR_STRIPE_API_BASE",
+                &server.uri(),
+            )]);
             let stripe = billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false)
                 .expect("sandbox client");
             let db = store::application_store::ApplicationStore::uninitialized();
@@ -1457,7 +1444,7 @@ mod tests {
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
             // A sandbox deployment, so the synthetic test key and the loopback stand-in are accepted.
-            let _base = Restore::set(&[
+            let _base = crate::test_support::ScopedEnv::set(&[
                 ("NAVIGATOR_ENVIRONMENT", "dev"),
                 ("NAVIGATOR_STRIPE_API_BASE", &server.uri()),
             ]);
@@ -1571,7 +1558,10 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = Restore::set(&[("NAVIGATOR_STRIPE_API_BASE", &server.uri())]);
+            let _base = crate::test_support::ScopedEnv::set(&[(
+                "NAVIGATOR_STRIPE_API_BASE",
+                &server.uri(),
+            )]);
             let stripe = billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false)
                 .expect("sandbox client");
             let db = store::application_store::ApplicationStore::uninitialized();
@@ -1707,7 +1697,10 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = Restore::set(&[("NAVIGATOR_STRIPE_API_BASE", &server.uri())]);
+            let _base = crate::test_support::ScopedEnv::set(&[(
+                "NAVIGATOR_STRIPE_API_BASE",
+                &server.uri(),
+            )]);
             let stripe = billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false)
                 .expect("sandbox client");
             let db = store::application_store::ApplicationStore::uninitialized();
@@ -1876,7 +1869,10 @@ mod tests {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
             let server = wiremock::MockServer::start().await;
-            let _base = Restore::set(&[("NAVIGATOR_STRIPE_API_BASE", &server.uri())]);
+            let _base = crate::test_support::ScopedEnv::set(&[(
+                "NAVIGATOR_STRIPE_API_BASE",
+                &server.uri(),
+            )]);
             let stripe = billing::stripe::StripeInvoiceClient::new("sk_test_synthetic", false)
                 .expect("sandbox client");
             let db = store::application_store::ApplicationStore::uninitialized();

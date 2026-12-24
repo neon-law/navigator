@@ -384,6 +384,83 @@ mod tests {
         .await;
     }
 
+    /// A Stripe key whose stored mode Navigator does not know is an error, and a
+    /// refusal the administrator can act on says so.
+    #[tokio::test]
+    async fn an_unknown_stored_mode_is_an_error_and_a_store_refusal_keeps_its_meaning() {
+        let refused = ApiError::from(SecretStoreError::ForgejoWorkloadIdentity);
+        assert!(matches!(refused, ApiError::MalformedBody(message) if message.contains("Forgejo")));
+        let hidden = ApiError::from(SecretStoreError::NotAuthorized);
+        assert!(matches!(hidden, ApiError::NotFound));
+        let mismatched = ApiError::from(SecretStoreError::InvalidStripeKey);
+        assert!(
+            matches!(mismatched, ApiError::MalformedBody(message) if message.contains("Stripe key"))
+        );
+        let lost = ApiError::from(SecretStoreError::Postgres);
+        assert!(matches!(lost, ApiError::Db(_)));
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "sample-mode").await;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let mut session = crate::SessionData::fresh("synthetic-subject", Role::Admin);
+            session.person_id = Some(admin);
+            let kms = cloud::FakeKms::new("fixture-key");
+            for (provider, kind, value) in [
+                (
+                    firm_secrets::IntegrationProvider::Notion,
+                    firm_secrets::IntegrationSecretKind::NotionToken,
+                    "fixture-token".to_owned(),
+                ),
+                (
+                    firm_secrets::IntegrationProvider::Stripe,
+                    firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
+                    ["sk_test_", "SyntheticMode"].concat(),
+                ),
+            ] {
+                let put = firm_secrets::SecretPutRequest {
+                    actor_role: Role::Admin,
+                    actor_person_id: Some(admin),
+                    firm_id: firm,
+                    provider,
+                    kind,
+                    value: &value,
+                };
+                std::env::set_var("NAVIGATOR_STAGING", "true");
+                firm_secrets::put(&db, put, &kms).await.unwrap();
+            }
+            let listed = || {
+                list(
+                    State(state.clone()),
+                    AdminSession(session.clone()),
+                    Path(firm),
+                )
+            };
+            assert_eq!(listed().await.unwrap().0.keys.len(), 1);
+            let constraints: Vec<String> = sqlx::query_scalar(
+                "SELECT conname::text FROM pg_constraint
+                 WHERE conrelid='firm_integration_secret'::regclass AND contype='c'",
+            )
+            .fetch_all(pg.pool())
+            .await
+            .unwrap();
+            for name in constraints {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ALTER TABLE firm_integration_secret DROP CONSTRAINT {name}"
+                )))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            sqlx::query("UPDATE firm_integration_secret SET stripe_mode='synthetic'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let unknown = listed().await.err().unwrap();
+            assert!(matches!(unknown, ApiError::Db(message) if message.contains("Stripe mode")));
+        })
+        .await;
+    }
+
     /// A scoped session never reaches Firm credentials, a blank value is
     /// refused, and an unreadable store never reads as "not configured".
     #[tokio::test]

@@ -1614,4 +1614,23 @@ mod tests {
             Err(ForgeError::InvalidConfig(FORGEJO_IDENTITY_DIR))
         ));
     }
+
+    #[tokio::test]
+    async fn a_team_listing_that_never_ends_is_refused() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/orgs/{ORG}/teams")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 7, "name": "Owners", "permission": "owner", "includes_all_repositories": true}
+            ])))
+            .mount(&server)
+            .await;
+        let forge = ForgejoOrganizations::new(&server.uri(), "op-token").unwrap();
+        assert!(matches!(
+            forge.project_team(ORG, 9).await,
+            Err(OrganizationError::Forge(ForgeError::InvalidConfig(
+                "Forgejo team pagination"
+            )))
+        ));
+    }
 }

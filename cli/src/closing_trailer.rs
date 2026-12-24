@@ -275,6 +275,18 @@ fn named_step(lower: &str) -> Option<PendingStep> {
 mod tests {
     use super::{pull_request_body, refusals, PendingStep};
 
+    #[test]
+    fn only_a_rollout_a_caller_pin_or_an_apply_names_a_step() {
+        for (words, step) in [
+            ("the rolled out change", Some(PendingStep::Rollout)),
+            ("callers still pinned", Some(PendingStep::CallerPin)),
+            ("not applied", Some(PendingStep::Apply)),
+            ("the review is open", None),
+        ] {
+            assert_eq!(super::named_step(words), step, "{words}");
+        }
+    }
+
     /// The shape of a closing PR whose rollout to other repositories is
     /// left for later.
     const ROLLOUT_PENDING: &str = "\

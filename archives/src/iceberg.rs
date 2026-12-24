@@ -96,7 +96,7 @@ pub(crate) fn parse_postgres_field_mapping(
 pub(crate) fn validate_postgres_metadata_mapping(
     metadata: &TableMetadata,
     relation: &str,
-) -> Result<()> {
+) -> Result<std::collections::BTreeMap<String, i32>> {
     let field_ids = parse_postgres_field_mapping(
         relation,
         metadata
@@ -119,7 +119,7 @@ pub(crate) fn validate_postgres_metadata_mapping(
     {
         bail!("malformed or incomplete prior PostgreSQL field identity mapping");
     }
-    Ok(())
+    Ok(field_ids)
 }
 
 /// One Parquet data file written this run, to be appended to the table as a
@@ -1087,6 +1087,20 @@ mod tests {
             "{error:#}"
         );
 
+        malformed_prior["properties"][POSTGRES_FIELD_IDS_PROPERTY] = serde_json::json!("damaged");
+        let damaged: TableMetadata = serde_json::from_value(malformed_prior).unwrap();
+        let error = validate_postgres_metadata_mapping(&damaged, relation).unwrap_err();
+        assert_eq!(error.to_string(), "decode PostgreSQL source field mapping");
+
+        let mut mixed = arrow.fields().iter().cloned().collect::<Vec<_>>();
+        mixed.push(Arc::new(postgres_field(changed_relation, "2", "note", "2")));
+        let mixed = ArrowSchema::new_with_metadata(mixed, arrow.metadata().clone());
+        let error = author_snapshot(&input(&mixed, &[])).await.unwrap_err();
+        assert!(
+            error.to_string().contains("mixes relation identities"),
+            "{error:#}"
+        );
+
         let mut missing_relation_prior: serde_json::Value =
             serde_json::from_slice(&first_json).unwrap();
         missing_relation_prior["properties"]
@@ -1881,6 +1895,32 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             "malformed PostgreSQL source field mapping"
+        );
+    }
+
+    /// An archive that cannot be listed is not an archive with nothing in it.
+    #[tokio::test]
+    async fn an_unlistable_archive_is_an_error_and_not_an_empty_table() {
+        let storage = crate::test_support::CollisionStorage::unlistable();
+        let prior = read_prior_metadata(&storage, "application/person").await;
+        let request = PromotionRequest {
+            lane: "application",
+            table: "person",
+            location_base: "gs://exports",
+            run_date: chrono::NaiveDate::from_ymd_opt(2026, 6, 14).unwrap(),
+            data_key: None,
+            snapshot_id: 1,
+            timestamp_ms: 1_700_000_000_000,
+            expire_before_ms: None,
+        };
+        let promoted = author_iceberg_for_prefix(&storage, request).await;
+        assert!(prior
+            .unwrap_err()
+            .to_string()
+            .contains("list metadata versions under application/person/metadata/"));
+        assert_eq!(
+            promoted.unwrap_err().to_string(),
+            "list application/person/data/dt=2026-06-14/"
         );
     }
 }

@@ -2,7 +2,6 @@
 //! LAW-507). `create` composes a draft Stripe invoice the lawyer reviews;
 //! nothing reaches the client until `send`. `record` and `payment` keep
 //! money collected outside Stripe on the same ledger.
-use std::fmt::Write;
 use std::process::ExitCode;
 
 use anyhow::{anyhow, Context, Result};
@@ -559,7 +558,7 @@ pub async fn run(
                 value["id"].as_str().context("missing linked item id")?
             )
         } else {
-            render(&value)?
+            render(&value)
         })
     }
     .await;
@@ -608,12 +607,11 @@ fn dollars(cents: &Value) -> String {
     format!("{sign}${}.{:02}", cents.abs() / 100, cents.abs() % 100)
 }
 
-fn invoice_line(text: &mut String, invoice: &Value) -> std::fmt::Result {
+fn invoice_line(invoice: &Value) -> String {
     let paid = invoice["amount_paid_cents"].as_i64().unwrap_or_default();
     let amount = invoice["amount_cents"].as_i64().unwrap_or_default();
-    writeln!(
-        text,
-        "{} · {} · {} · {} · balance {} · {} {}",
+    format!(
+        "{} · {} · {} · {} · balance {} · {} {}\n",
         invoice["id"].as_str().unwrap_or_default(),
         invoice["status"].as_str().unwrap_or_default(),
         invoice["source"].as_str().unwrap_or_default(),
@@ -632,57 +630,50 @@ fn render_payments(value: &Value) -> Result<String> {
 
     let mut text = String::new();
     for payment in payments {
-        writeln!(
-            text,
-            "{}  {}  {}  {}",
+        text.extend([format!(
+            "{}  {}  {}  {}\n",
             payment["id"].as_str().context("missing payment ID")?,
             payment["received_on"].as_str().unwrap_or_default(),
             dollars(&payment["amount_cents"]),
             payment["source"].as_str().unwrap_or_default(),
-        )?;
+        )]);
     }
     Ok(text)
 }
 
-fn render(value: &Value) -> Result<String> {
-    let mut text = String::new();
+fn render(value: &Value) -> String {
     if let Some(rows) = value.as_array() {
         if rows.is_empty() {
-            text.push_str("No invoices\n");
+            return "No invoices\n".to_owned();
         }
-        for row in rows {
-            invoice_line(&mut text, row)?;
-        }
-        return Ok(text);
+        return rows.iter().map(invoice_line).collect();
     }
     let invoice = value.get("invoice").unwrap_or(value);
-    invoice_line(&mut text, invoice)?;
+    let mut text = invoice_line(invoice);
     for line in value["line_items"].as_array().into_iter().flatten() {
-        writeln!(
-            text,
-            "  {:>12}  {}",
+        text.extend([format!(
+            "  {:>12}  {}\n",
             dollars(&line["unit_amount_cents"]),
             line["description"].as_str().unwrap_or_default()
-        )?;
+        )]);
     }
     if let Some(coupon) = value["coupon"].as_str() {
-        writeln!(text, "  coupon {coupon}, applied by Stripe")?;
+        text.extend(["  coupon ", coupon, ", applied by Stripe\n"]);
     }
     if let Some(preview) = value.get("replacement") {
-        writeln!(
-            text,
-            "  Original total  {}  |  Payments carried  {}  |  Replacement due  {}",
+        text.extend([format!(
+            "  Original total  {}  |  Payments carried  {}  |  Replacement due  {}\n",
             dollars(&preview["original_total_cents"]),
             dollars(&preview["carried_cents"]),
             dollars(&preview["replacement_due_cents"]),
-        )?;
+        )]);
         text.push_str(
             "Review the replacement, then approve it with `invoice approve-replacement`.\n",
         );
     } else if invoice["status"] == "draft" {
         text.push_str("Draft only: review it, then `navigator project invoice send <id>`.\n");
     }
-    Ok(text)
+    text
 }
 
 #[cfg(test)]
@@ -813,8 +804,7 @@ mod tests {
             "id": id, "status": "draft", "source": "stripe", "amount_cents": 54_000,
             "amount_paid_cents": 0, "destination": "trust", "external_id": "in_synthetic",
             "line_items": [{"description": "Consultation (2 × $250.00)", "unit_amount_cents": 50_000}]
-        }))
-        .unwrap();
+        }));
         assert!(shown.contains("Consultation (2 × $250.00)"));
         assert!(shown.contains("Draft only"));
     }
@@ -1176,7 +1166,7 @@ mod tests {
 
     #[test]
     fn invoice_text_names_balances_payments_and_the_draft() {
-        let empty = render(&json!([])).unwrap();
+        let empty = render(&json!([]));
         assert_eq!(empty, "No invoices\n");
         let listed = render(&json!([{
             "id": "inv",
@@ -1186,8 +1176,7 @@ mod tests {
             "amount_paid_cents": 0,
             "destination": "trust",
             "external_id": "in_1"
-        }]))
-        .unwrap();
+        }]));
         assert!(
             listed.contains("inv · sent · stripe · -$1.50 · balance $0.00 · trust in_1"),
             "{listed}"
@@ -1202,8 +1191,7 @@ mod tests {
             },
             "line_items": [{"unit_amount_cents": 2500, "description": "Retainer"}],
             "coupon": "SPRING"
-        }))
-        .unwrap();
+        }));
         assert!(draft.contains("$0.00"), "{draft}");
         assert!(draft.contains("Retainer"), "{draft}");
         assert!(
@@ -1220,8 +1208,7 @@ mod tests {
                 "carried_cents": 2500,
                 "replacement_due_cents": 2500
             }
-        }))
-        .unwrap();
+        }));
         assert!(
             replacement.contains("Original total  $50.00"),
             "{replacement}"

@@ -682,6 +682,14 @@ mod tests {
             .any(|(label, text)| label.contains(" diff file ")
                 && text == "++ synthetic confidential text\n"));
         assert!(sections.iter().all(|(label, _)| !label.contains(name)));
+
+        // A contributor's scan reads the message without its attribution.
+        let trailer = concat!("Co-Authored-By: Claude <noreply@", "anthropic.com>");
+        let message = format!("body\n\n{trailer}");
+        command(&["commit", "-q", "--allow-empty", "-m", &message]);
+        let sections = range_sections(dir.path(), "HEAD~1..HEAD", false).unwrap();
+        assert!(sections.iter().any(|(_, text)| text.contains("body")));
+        assert!(sections.iter().all(|(_, text)| !text.contains("noreply@")));
     }
 
     #[test]
@@ -1340,7 +1348,7 @@ mod tests {
                 let response = screening::evaluate(&body.candidates, &terms, unresolved).unwrap();
                 ResponseTemplate::new(200).set_body_json(response)
             })
-            .expect(3)
+            .expect(4)
             .mount(&server)
             .await;
 
@@ -1374,6 +1382,11 @@ mod tests {
         let signed_out = Some("http://127.0.0.1:9");
         let refused = run_as(draft("Wrong rule.\n"), &[], &one, false, signed_out, firm).await;
         assert_ne!(refused, ExitCode::SUCCESS);
+        // A term given on the command line and found on the site is one finding.
+        let terms = ["Harper Cruller".to_owned()];
+        let both = draft("Harper Cruller wrote.\n");
+        let given = run_as(both, &terms, &one, false, here, firm).await;
+        assert_ne!(given, ExitCode::SUCCESS);
         // An outside contributor holds no matter data: no screening request.
         for outside in [
             "dev@example.com",

@@ -357,4 +357,26 @@ mod tests {
             assert_eq!(classify(refused), PostNoticeAttempt::Rejected);
         }
     }
+
+    #[test]
+    fn a_notice_goes_only_to_its_own_firms_channel_for_the_deployment() {
+        let firm_id = Uuid::new_v4();
+        let select = |post_firm, simulated, production, simulated_channel| {
+            select_post_notice_channel(
+                &PostNoticeChannels {
+                    firm_id,
+                    production,
+                    simulated: simulated_channel,
+                },
+                post_firm,
+                simulated,
+            )
+        };
+        let (live, test) = (Some("CLIVE"), Some("CTEST"));
+        assert_eq!(select(firm_id, false, live, test), live);
+        assert_eq!(select(firm_id, true, live, test), test);
+        assert_eq!(select(firm_id, true, live, live), None);
+        assert_eq!(select(firm_id, false, Some("general"), test), None);
+        assert_eq!(select(Uuid::new_v4(), false, live, test), None);
+    }
 }

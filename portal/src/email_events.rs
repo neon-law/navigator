@@ -498,6 +498,20 @@ mod tests {
         );
     }
 
+    /// `SendGrid` retries on a server error, so an unwritten batch answers one.
+    #[tokio::test]
+    async fn webhook_reports_a_batch_it_could_not_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("objects");
+        let mut state = state(None).await;
+        state.storage = std::sync::Arc::new(cloud::FsStorage::new(&root).await.unwrap());
+        // A file replaces the storage root, so no object can be written beneath it.
+        std::fs::remove_dir(&root).unwrap();
+        std::fs::write(&root, "occupied").unwrap();
+        let error = post(state, "anything", SAMPLE).await.unwrap_err();
+        assert!(matches!(error, super::EventError::Storage(_)), "{error}");
+    }
+
     #[tokio::test]
     async fn webhook_rejects_a_malformed_batch_as_a_bad_request() {
         let error = post(state(None).await, "anything", b"[{\"timestamp\":\"soon\"}]")

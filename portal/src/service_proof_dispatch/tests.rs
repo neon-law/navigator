@@ -249,6 +249,71 @@ async fn an_uncertain_dispatch_is_held_across_replay() {
     .await;
 }
 
+/// The workflow checks the lawyer, the review, and the account again when it
+/// runs, so nothing that changed after the click reaches DocuSign.
+async fn refuse_before_release(
+    db: &ApplicationStore,
+    pg: &store::postgres::PostgresDb,
+    provider: &dyn SignatureProvider,
+    reviewed: &Request,
+    unrelated: &Person,
+    server: &MockServer,
+) {
+    let refusal = async |provider: &dyn SignatureProvider, request: &Request| {
+        run(db, provider, request).await.unwrap_err().to_string()
+    };
+    let outsider = Request {
+        lawyer: unrelated.id,
+        ..reviewed.clone()
+    };
+    let unavailable = Refusal::Unavailable.to_string();
+    assert_eq!(refusal(provider, &outsider).await, unavailable);
+    let stale = Request {
+        review_digest: "synthetic-earlier-review".into(),
+        ..reviewed.clone()
+    };
+    assert_eq!(
+        refusal(provider, &stale).await,
+        Refusal::Changed.to_string()
+    );
+    let other_account = crate::docusign_completion::tests::RecoveryConnection {
+        firm: Uuid::now_v7(),
+        account: Uuid::now_v7(),
+        shared_with: None,
+        provider: crate::signature::DocuSignSignatureProvider::new(
+            server.uri(),
+            Uuid::now_v7().to_string(),
+            "synthetic-token",
+            "sender@example.test",
+            "Example Sender",
+        ),
+    };
+    assert_eq!(refusal(&other_account, reviewed).await, unavailable);
+    for (change, restore, expected) in [
+        (
+            "UPDATE person_firm_role SET membership='clerk' WHERE person_id=$1",
+            "UPDATE person_firm_role SET membership='lawyer' WHERE person_id=$1",
+            Refusal::Unavailable,
+        ),
+        (
+            "UPDATE project_envelope SET evidence=jsonb_set(evidence,'{status}','\"voided\"') WHERE $1::uuid IS NOT NULL",
+            "UPDATE project_envelope SET evidence=jsonb_set(evidence,'{status}','\"created\"') WHERE $1::uuid IS NOT NULL",
+            Refusal::Changed,
+        ),
+    ] {
+        let apply = async |sql| {
+            sqlx::query(sql)
+                .bind(reviewed.lawyer)
+                .execute(pg.pool())
+                .await
+                .unwrap()
+        };
+        assert_ne!(apply(change).await.rows_affected(), 0, "{change}");
+        assert_eq!(refusal(provider, reviewed).await, expected.to_string());
+        apply(restore).await;
+    }
+}
+
 #[allow(clippy::too_many_lines)] // The surfaces read the same workflow run and envelope.
 async fn exercise(scenario: Scenario) {
     let pg = store::postgres::PostgresDb::application().await.unwrap();
@@ -344,11 +409,12 @@ async fn exercise(scenario: Scenario) {
     state.signature_provider = provider.clone();
     state.policy = crate::policy::PolicyClient::embedded().unwrap();
     let url = pg.pool().connect_options().to_url_lossy();
+    let detached = crate::router(state.clone());
     let executor = dbos::DBOS::new(workflows::dbos_engine::config(
         url.as_str(),
         "synthetic-service-proof",
     ));
-    let workflow = register(&executor, db.clone(), provider).unwrap();
+    let workflow = register(&executor, db.clone(), provider.clone()).unwrap();
     executor.launch().await.unwrap();
     let app = crate::router(state).layer(Extension(workflow));
     let (status, services) = request(
@@ -409,6 +475,17 @@ async fn exercise(scenario: Scenario) {
         .0,
         StatusCode::CONFLICT
     );
+    // Without an executor nothing can release the proof.
+    let (status, output) =
+        request(&detached, &lawyer, &pg, &dispatch, Some(approval.clone())).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{output}");
+    let reviewed = Request {
+        project: project.id,
+        envelope,
+        review_digest: draft["reviewDigest"].as_str().unwrap().into(),
+        lawyer: lawyer.id,
+    };
+    refuse_before_release(&db, &pg, provider.as_ref(), &reviewed, &unrelated, &server).await;
     assert_eq!(
         server
             .received_requests()
@@ -451,6 +528,8 @@ async fn exercise(scenario: Scenario) {
         project_envelopes::observe(&pg, firm, account, project.id, chrono::Utc::now(), &late)
             .await
             .unwrap();
+        let released = run(&db, provider.as_ref(), &reviewed).await;
+        assert!(matches!(released, Err(Refusal::Reconcile)));
     }
     let (status, output) = request(&app, &lawyer, &pg, &lookup, None).await;
     assert_eq!(status, StatusCode::OK, "{output}");

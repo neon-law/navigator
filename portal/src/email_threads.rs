@@ -1652,6 +1652,8 @@ mod tests {
     /// so command tests can assert `@approve` reached the workflow.
     #[derive(Default)]
     struct RecordingRuntime {
+        /// Refuses every transition instead of recording it.
+        refuses: bool,
         signals: Mutex<Vec<(uuid::Uuid, String, Option<String>)>>,
         contexts: Mutex<Vec<workflows::SignalContext>>,
     }
@@ -1673,6 +1675,9 @@ mod tests {
             condition: &str,
             payload: Option<&str>,
         ) -> Result<StateName, WorkflowRuntimeError> {
+            if self.refuses {
+                return Err(WorkflowRuntimeError::BackNotSupported);
+            }
             self.signals.lock().unwrap().push((
                 notation_id,
                 condition.to_string(),
@@ -1707,54 +1712,6 @@ mod tests {
             None
         }
         async fn events(&self, _kind: MachineKind, _notation_id: uuid::Uuid) -> Vec<WorkflowEvent> {
-            Vec::new()
-        }
-    }
-
-    /// A workflow that refuses every transition.
-    struct RefusingRuntime;
-
-    #[async_trait::async_trait]
-    impl StateMachineRuntime for RefusingRuntime {
-        async fn start(
-            &self,
-            _: MachineKind,
-            _: uuid::Uuid,
-            _: &WorkflowSpec,
-        ) -> Result<(), WorkflowRuntimeError> {
-            Err(WorkflowRuntimeError::BackNotSupported)
-        }
-        async fn signal(
-            &self,
-            _: MachineKind,
-            _: uuid::Uuid,
-            _: &str,
-            _: Option<&str>,
-        ) -> Result<StateName, WorkflowRuntimeError> {
-            Err(WorkflowRuntimeError::BackNotSupported)
-        }
-        async fn signal_with_context(
-            &self,
-            _: MachineKind,
-            _: uuid::Uuid,
-            _: &str,
-            _: Option<&str>,
-            _: workflows::SignalContext,
-        ) -> Result<StateName, WorkflowRuntimeError> {
-            Err(WorkflowRuntimeError::BackNotSupported)
-        }
-        async fn back(
-            &self,
-            _: MachineKind,
-            _: uuid::Uuid,
-            _: workflows::SignalContext,
-        ) -> Result<StateName, WorkflowRuntimeError> {
-            Err(WorkflowRuntimeError::BackNotSupported)
-        }
-        async fn current_state(&self, _: MachineKind, _: uuid::Uuid) -> Option<StateName> {
-            None
-        }
-        async fn events(&self, _: MachineKind, _: uuid::Uuid) -> Vec<WorkflowEvent> {
             Vec::new()
         }
     }
@@ -4122,7 +4079,14 @@ mod tests {
         super::fire_signal(&ctx, &orphaned, "approved", None, uuid::Uuid::now_v7())
             .await
             .unwrap();
-        let refusing = ThreadCtx { runtime: &RefusingRuntime, ..ctx };
+        let refusing_runtime = RecordingRuntime {
+            refuses: true,
+            ..RecordingRuntime::default()
+        };
+        let refusing = ThreadCtx {
+            runtime: &refusing_runtime,
+            ..ctx
+        };
         let refused =
             super::fire_signal(&refusing, &convo, "approved", None, uuid::Uuid::now_v7()).await;
         assert!(matches!(refused, Err(super::ThreadError::Runtime(_))));
@@ -4266,6 +4230,7 @@ mod tests {
             bytes: b"%PDF bytes".to_vec(),
         }];
 
+        let logged = crate::test_tracing::capture_text();
         thread_inbound(
             &application_store,
             &storage,
@@ -4277,6 +4242,11 @@ mod tests {
         )
         .await
         .unwrap();
+        let logged = logged.text();
+        assert!(
+            logged.contains("thread with no linked matter") && logged.contains("count=1"),
+            "{logged}"
+        );
 
         // No document is filed...
         let docs = store::assets::list_all(&application_store).await.unwrap();

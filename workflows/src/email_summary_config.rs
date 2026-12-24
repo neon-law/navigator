@@ -549,4 +549,18 @@ mod tests {
             .expect_err("a non-hex, non-64-char digest is invalid");
         assert!(matches!(error, SummaryError::InvalidRunConfig));
     }
+
+    #[test]
+    fn a_plain_ingress_needs_the_harness_switch() {
+        for (value, harness, valid) in [
+            ("https://worker.example.com", None, true),
+            ("http://127.0.0.1:1", None, false),
+            ("http://127.0.0.1:1", Some("0"), false),
+            ("http://127.0.0.1:1", Some("1"), true),
+            ("http://127.0.0.1:1", Some("true"), true),
+            ("ftp://127.0.0.1", Some("1"), false),
+        ] {
+            assert_eq!(valid_ingress(value, harness), valid, "{value} {harness:?}");
+        }
+    }
 }

@@ -379,24 +379,23 @@ mod tests {
                 "role": role, "id": uuid::Uuid::nil(), "sha256_hex": "ab", "page": 1,
             })
         };
-        let mut value = serde_json::json!({
-            "id": uuid::Uuid::nil(), "project_id": uuid::Uuid::nil(), "revision": 2,
-            "status": status, "deadline_id": null, "reviewer_id": null, "reviewed_at": null,
-            "reason": null, "kind": kind, "title": "Synthetic hearing",
-            "timezone": "America/Los_Angeles", "due_on": null, "due_at": null, "cutoff": null,
-            "category": null, "calendar_role": null, "hearing": null, "calculation": null,
-            "evidence": [
-                source("hearing_notice"), source("authority"),
-                {"role": "clerk_confirmation", "id": uuid::Uuid::nil(), "sha256_hex": "cd",
-                 "page": 1, "excerpt": "Synthetic clerk note"},
-            ],
-        });
-        if let serde_json::Value::Object(fields) = when {
-            for (key, field) in fields {
-                value[key] = field;
-            }
-        }
-        serde_json::from_value(value).unwrap()
+        let mut value: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_value(serde_json::json!({
+                "id": uuid::Uuid::nil(), "project_id": uuid::Uuid::nil(), "revision": 2,
+                "status": status, "deadline_id": null, "reviewer_id": null, "reviewed_at": null,
+                "reason": null, "kind": kind, "title": "Synthetic hearing",
+                "timezone": "America/Los_Angeles", "due_on": null, "due_at": null, "cutoff": null,
+                "category": null, "calendar_role": null, "hearing": null, "calculation": null,
+                "evidence": [
+                    source("hearing_notice"), source("authority"),
+                    {"role": "clerk_confirmation", "id": uuid::Uuid::nil(), "sha256_hex": "cd",
+                     "page": 1, "excerpt": "Synthetic clerk note"},
+                ],
+            }))
+            .unwrap();
+        let changes: serde_json::Map<_, _> = serde_json::from_value(when).unwrap();
+        value.extend(changes);
+        serde_json::from_value(value.into()).unwrap()
     }
 
     #[cfg(feature = "server")]

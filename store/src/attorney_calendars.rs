@@ -116,15 +116,6 @@ pub async fn postgres() -> Result<PostgresDb, AttorneyCalendarError> {
 ///
 /// # Errors
 /// [`AttorneyCalendarError::InvalidId`] or a PostgreSQL failure.
-#[cfg(test)]
-fn record_primary_if_absent_id(calendar_id: &str) -> Result<(), AttorneyCalendarError> {
-    if is_valid_calendar_id(calendar_id.trim()) {
-        Ok(())
-    } else {
-        Err(AttorneyCalendarError::InvalidId)
-    }
-}
-
 pub async fn record_primary_if_absent(
     pg: &PostgresDb,
     person_id: Uuid,
@@ -558,9 +549,9 @@ mod tests {
 
     #[test]
     fn a_link_is_not_a_calendar_id() {
-        assert!(
-            super::record_primary_if_absent_id("https://calendar.google.com/calendar/r").is_err()
-        );
+        assert!(!super::is_valid_calendar_id(
+            "https://calendar.google.com/calendar/r"
+        ));
     }
 
     #[tokio::test]

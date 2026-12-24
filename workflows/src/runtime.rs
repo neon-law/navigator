@@ -309,11 +309,9 @@ impl InMemoryRuntime {
                 path.push(event.to.clone());
             }
         }
-        if path.last() != Some(state) || path.len() < 2 {
-            return Ok(state.clone());
-        }
-        let Some(previous) = path.iter().rev().nth(1).cloned() else {
-            return Ok(state.clone());
+        let previous = match path.as_slice() {
+            [.., previous, last] if last == state => previous.clone(),
+            _ => return Ok(state.clone()),
         };
         history.push(WorkflowEvent {
             notation_id,
@@ -847,6 +845,47 @@ END: {}
             StateMachineRuntime::events(&rt, MachineKind::Questionnaire, N42)
                 .await
                 .is_empty()
+        );
+    }
+
+    /// An instance whose state its spec does not define refuses a signal, and
+    /// a Questionnaire whose history does not reach its state stays put.
+    #[tokio::test]
+    async fn an_instance_out_of_step_with_its_spec_or_history_does_not_move() {
+        let runtime = InMemoryRuntime::new();
+        let id = Uuid::now_v7();
+        let orphan = StateName::from("orphan");
+        let spec = |states: &str| crate::spec::WorkflowSpec::from_yaml(states).unwrap();
+        runtime.lock_inner().instances.insert(
+            (MachineKind::Workflow, id),
+            (
+                spec("BEGIN:\n  _: END\nEND: {}\n"),
+                orphan.clone(),
+                Vec::new(),
+            ),
+        );
+        assert!(matches!(
+            runtime.advance(MachineKind::Workflow, id, "_", None),
+            Err(WorkflowRuntimeError::UnknownState(state)) if state == orphan
+        ));
+
+        let asked = StateName::from("full_name");
+        runtime.lock_inner().instances.insert(
+            (MachineKind::Questionnaire, id),
+            (
+                spec("BEGIN:\n  _: full_name\nfull_name:\n  _: email\nemail:\n  _: END\nEND: {}\n"),
+                asked.clone(),
+                Vec::new(),
+            ),
+        );
+        let context = SignalContext {
+            acting_person_id: Uuid::now_v7(),
+        };
+        assert_eq!(
+            runtime
+                .back_questionnaire(MachineKind::Questionnaire, id, context)
+                .unwrap(),
+            asked
         );
     }
 }

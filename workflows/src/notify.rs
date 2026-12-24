@@ -1797,20 +1797,6 @@ mod tests {
         assert!(refusing.canvas_writes().is_empty());
     }
 
-    /// Collects formatted log lines for a test to read.
-    #[derive(Clone, Default)]
-    struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Logs {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().write(bytes)
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn a_refused_channel_post_logs_the_reason_slack_gave() {
         use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
@@ -1825,14 +1811,7 @@ mod tests {
             "synthetic-token",
             server.uri(),
         ));
-        let logs = Logs::default();
-        let writer = logs.clone();
-        let _guard = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish(),
-        );
+        let logs = crate::test_logs::capture();
 
         super::ChannelNotifier::new(bot.clone(), "C0NOTICE")
             .notify("notice".into())
@@ -1850,7 +1829,7 @@ mod tests {
             .await
         );
 
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let logs = logs.text();
         for channel in ["C0NOTICE", "C0ALERT"] {
             if channel == "C0ALERT" && cfg!(not(feature = "dbos")) {
                 continue;
@@ -3436,5 +3415,56 @@ mod tests {
             bot.posted_messages(),
             [("COPS".to_owned(), "delivered".to_owned())]
         );
+    }
+
+    /// A message whose timestamp is missing or blank proves nothing was
+    /// posted, and a body Slack never documents is a transport failure.
+    #[tokio::test]
+    async fn a_history_without_a_timestamp_or_shape_confirms_no_receipt() {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+        for (body, expected) in [
+            (
+                serde_json::json!({"ok": true, "messages": [{"ts": "", "client_msg_id": "key"}]}),
+                "none",
+            ),
+            (serde_json::json!({"ok": false}), "unknown_error"),
+            (serde_json::json!({"ok": "yes"}), "invalid type"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(any())
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+            let bot = SlackBotClient::with_base_url("synthetic-token", server.uri());
+            let read = match bot.message_receipt_by_correlation("C1", "key").await {
+                Ok(None) => "none".to_owned(),
+                Ok(Some(receipt)) => format!("{receipt:?}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(read.contains(expected), "{expected}: {read}");
+        }
+    }
+
+    /// The capturing bot reports a poisoned receipt list as a failed delivery.
+    #[tokio::test]
+    async fn a_poisoned_receipt_list_fails_the_capturing_bot() {
+        let bot = CapturingSlackBot::new();
+        let receipts = bot.receipts.clone();
+        std::thread::spawn(move || {
+            let _held = receipts.lock().unwrap();
+            panic!("synthetic poison");
+        })
+        .join()
+        .unwrap_err();
+        for error in [
+            bot.post_message_with_receipt("C1", "text", None)
+                .await
+                .unwrap_err(),
+            bot.message_receipt_by_correlation("C1", "key")
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("receipt lock poisoned"));
+        }
     }
 }

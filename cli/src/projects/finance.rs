@@ -231,4 +231,18 @@ mod tests {
         answer(&server, "POST", &runs, 202, json!({"run_id": "run-1"})).await;
         assert_eq!(start(None, None).await.unwrap(), "run-1");
     }
+
+    /// A report whose run stored no totals still prints.
+    #[tokio::test]
+    async fn a_report_without_totals_is_shown() {
+        let id = uuid::Uuid::from_u128(43);
+        let (server, _login) = site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let door = format!("/app/api/projects/{id}/finance");
+        answer(&server, "GET", &door, 200, json!({"run_id": "run-1"})).await;
+        let host = server.uri();
+        assert_eq!(
+            show(Some(&host), Some("sample-matter"), false).await,
+            ExitCode::SUCCESS
+        );
+    }
 }

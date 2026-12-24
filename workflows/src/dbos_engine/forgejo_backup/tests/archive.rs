@@ -393,18 +393,27 @@ async fn daily_manifest_records_oversized_and_failed_captures() -> anyhow::Resul
         repository: 43,
         ..oversized
     };
+    let readable = Source {
+        project: Uuid::new_v4(),
+        repository: 44,
+        ..oversized
+    };
+    let bundle = git_fixture().await?;
     let (executor, schema, url) = test_executor("forgejo-daily-failure-manifest");
     let backend = storage.clone();
     let capture = executor.register_workflow("DailyArchiveFailures", move |()| {
         let storage = backend.clone();
+        let bundle = bundle.clone();
         async move {
             let inventory = Inventory {
-                eligible: vec![oversized, unavailable],
+                eligible: vec![oversized, unavailable, readable],
                 ..Inventory::default()
             };
             capture_inventory(inventory, date, &storage, &storage, |source| {
                 std::future::ready(if source.project == oversized.project {
                     Err(git_bundle::BundleTooLarge.into())
+                } else if source.project == readable.project {
+                    Ok(bundle.clone())
                 } else {
                     Err(anyhow::anyhow!("synthetic source unavailable"))
                 })
@@ -424,8 +433,9 @@ async fn daily_manifest_records_oversized_and_failed_captures() -> anyhow::Resul
     let manifest = load_manifest(&storage, date)
         .await?
         .expect("published manifest");
-    assert!(manifest.verified.is_empty());
-    assert_eq!(manifest.inventory.eligible.len(), 2);
+    assert_eq!(manifest.verified.len(), 1);
+    assert_eq!(manifest.verified[0].source.project, readable.project);
+    assert_eq!(manifest.inventory.eligible.len(), 3);
     assert_eq!(
         manifest
             .failed
@@ -437,7 +447,11 @@ async fn daily_manifest_records_oversized_and_failed_captures() -> anyhow::Resul
             (unavailable.project, FailureReason::CaptureFailed),
         ]
     );
-    assert_eq!(stored.objects.lock().unwrap().len(), 1);
+    assert_eq!(
+        stored.objects.lock().unwrap().len(),
+        3,
+        "the manifest, the readable bundle, and its receipt"
+    );
     Ok(())
 }
 
@@ -461,7 +475,11 @@ async fn a_capture_records_its_inventory_and_an_unreadable_one_records_nothing()
             let storage = storage.clone();
             async move { Ok((storage.clone(), storage)) }
         };
+        let logs = crate::test_logs::capture();
         capture_into(&context, date, open).await.unwrap();
+        assert!(logs.text().contains(
+            "daily Forgejo Git backup inventory recorded eligible=0 verified=0 failed=0"
+        ));
         let manifest = load_manifest(&storage, date).await.unwrap().unwrap();
         assert!(manifest.inventory.unavailable >= 1);
         assert!(manifest.verified.is_empty() && manifest.failed.is_empty());
@@ -488,21 +506,71 @@ async fn a_rebuilt_bundle_with_the_same_fingerprints_is_uploaded() -> anyhow::Re
         repository: 42,
     };
     let (plan, bytes) = git_fixture().await?;
-    let rebuilt = plan.clone();
-    let published = publish_capture(&storage, &storage, source, &plan, None, async {
-        Ok((rebuilt, bytes))
-    })
-    .await?;
-    let Publication::Verified(verified) = published else {
-        anyhow::bail!("the rebuilt bundle was not published");
+    let publish = |plan: &Prepared, held, rebuilt: Option<(Prepared, Vec<u8>)>| {
+        let (storage, plan) = (storage.clone(), plan.clone());
+        async move {
+            publish_capture(&storage, &storage, source, &plan, held, async {
+                rebuilt.context("the bundle must not be rebuilt")
+            })
+            .await
+        }
     };
-    assert_eq!(verified.attempt, plan.attempt);
-    assert!(stored
-        .objects
-        .lock()
-        .unwrap()
-        .contains_key(&bundle_key(source, plan.attempt)));
+    let mut moved = plan.clone();
+    moved.intent.refs_sha256 = "different".into();
+    assert!(matches!(
+        publish(&plan, None, Some((moved, bytes.clone()))).await?,
+        Publication::Reprepare
+    ));
+    assert!(stored.objects.lock().unwrap().is_empty());
+
+    let held = Prepared {
+        attempt: Uuid::new_v4(),
+        ..plan.clone()
+    };
+    for (plan, held, rebuilt) in [
+        (&plan, None, Some((plan.clone(), bytes.clone()))),
+        // The upload is already in the archive.
+        (&plan, None, None),
+        // This process still holds the bytes it prepared.
+        (&held, Some(bytes), None),
+    ] {
+        let Publication::Verified(verified) = publish(plan, held, rebuilt).await? else {
+            anyhow::bail!("the bundle was not published");
+        };
+        assert_eq!(verified.attempt, plan.attempt);
+        assert!(stored
+            .objects
+            .lock()
+            .unwrap()
+            .contains_key(&bundle_key(source, plan.attempt)));
+    }
     Ok(())
+}
+
+/// An archive that refuses its credential is an error, never a missing run.
+#[tokio::test]
+async fn a_refusing_archive_is_neither_a_missing_manifest_nor_a_recorded_run() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    let storage = GcsStorage::new_from_config(cloud::GcsStorageConfig {
+        bucket: "fixture".into(),
+        endpoint: Some(server.uri()),
+    })
+    .await
+    .unwrap();
+    let date = Utc.with_ymd_and_hms(2026, 12, 12, 3, 0, 0).unwrap();
+    assert!(load_manifest(&storage, date).await.is_err());
+    let recorded = capture_inventory(Inventory::default(), date, &storage, &storage, |_| async {
+        anyhow::bail!("nothing is eligible")
+    })
+    .await;
+    assert!(matches!(
+        recorded,
+        Err(dbos::Error::Application(BackupError::Publish))
+    ));
 }
 
 /// A repository that moves under both attempts is given up for the day.
@@ -535,18 +603,27 @@ async fn a_repository_that_keeps_moving_is_left_for_the_next_day() {
 }
 
 #[tokio::test]
-async fn a_coverage_gap_slack_does_not_acknowledge_fails_the_monitor() {
+async fn a_coverage_gap_posts_and_one_slack_does_not_acknowledge_fails_the_monitor() {
     let at = Utc.with_ymd_and_hms(2026, 12, 12, 6, 0, 0).unwrap();
-    assert!(matches!(
-        monitor_coverage(
-            &crate::dbos_engine::tests::unreachable_slack(),
-            "C000FIXTURE",
-            at,
-            || async { Ok(Some("a synthetic gap".to_owned())) }
-        )
-        .await,
-        Err(dbos::Error::Application(BackupError::Alert))
-    ));
+    let slack = crate::notify::CapturingSlackBot::new();
+    let refusing = crate::dbos_engine::tests::unreachable_slack();
+    for (bot, gap, delivered, posts) in [
+        (&slack as &dyn SlackBot, None, true, 0),
+        (&refusing, None, true, 0),
+        (&slack, Some("a synthetic gap"), true, 1),
+        (&refusing, Some("a synthetic gap"), false, 1),
+    ] {
+        let outcome = monitor_coverage(bot, "C000FIXTURE", at, move || async move {
+            Ok(gap.map(str::to_owned))
+        })
+        .await;
+        match outcome {
+            Ok(()) => assert!(delivered),
+            Err(dbos::Error::Application(BackupError::Alert)) => assert!(!delivered),
+            Err(other) => panic!("{other}"),
+        }
+        assert_eq!(slack.posted_messages().len(), posts);
+    }
 }
 
 fn register_monitor_fixture(
@@ -600,12 +677,12 @@ async fn only_switched_on_rows_register_the_backup_workflows() -> anyhow::Result
             .filter(|_| key != excluded)
             .map(ToString::to_string)
     };
-    assert!(
-        Context::from_lookup(postgres.clone(), slack.clone(), true, |key| {
-            lookup(ENABLED_ENV, key)
-        })?
-        .is_none()
-    );
+    let context = |real_bot, excluded: &'static str| {
+        Context::from_lookup(postgres.clone(), slack.clone(), real_bot, |key| {
+            lookup(excluded, key)
+        })
+    };
+    assert!(context(true, ENABLED_ENV)?.is_none());
     for missing in [
         OPS_CHANNEL_ENV,
         "NAVIGATOR_FORGEJO_ARCHIVES_BUCKET",
@@ -613,20 +690,10 @@ async fn only_switched_on_rows_register_the_backup_workflows() -> anyhow::Result
         cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV,
         cloud::forgejo_organization::FORGEJO_IDENTITY_DIR,
     ] {
-        assert!(
-            Context::from_lookup(postgres.clone(), slack.clone(), true, |key| lookup(
-                missing, key
-            ))
-            .is_err()
-        );
+        assert!(context(true, missing).is_err(), "{missing}");
     }
-    assert!(
-        Context::from_lookup(postgres.clone(), slack.clone(), false, |key| lookup(
-            "", key
-        ))
-        .is_err()
-    );
-    let context = Context::from_lookup(postgres, slack, true, |key| lookup("", key))?.unwrap();
+    assert!(context(false, "").is_err());
+    let context = context(true, "")?.unwrap();
     let _starter = register(&executor, context)?;
     Ok(())
 }

@@ -6455,6 +6455,152 @@ records:
         .await;
     }
 
+    /// Each refusal reaches the caller from the reconciler that read the record.
+    #[tokio::test]
+    async fn a_seed_record_that_resolves_to_nothing_is_refused_by_its_own_model() {
+        crate::test_support::with_postgres(async {
+            let store = crate::application_store::ApplicationStore::uninitialized();
+            let malformed = "lookup_fields: [unrelated]\nrecords: []\n";
+            let actor = unrestricted_actor();
+            for (model, answer) in [
+                (
+                    "person_project_role",
+                    super::reconcile_person_project_roles(&store, malformed, &actor, None).await,
+                ),
+                (
+                    "person_entity_role",
+                    super::reconcile_person_entity_roles(&store, malformed, &actor, None).await,
+                ),
+                (
+                    "relationship_log",
+                    super::reconcile_relationship_logs(&store, malformed, &actor, None).await,
+                ),
+                (
+                    "project_reference",
+                    super::reconcile_project_references(&store, malformed, "Firm", &actor, None)
+                        .await,
+                ),
+            ] {
+                let error = answer.map(drop).expect_err(model);
+                assert!(error.to_string().contains("lookup_fields"), "{error:#}");
+            }
+
+            let nobody = super::resolve_reference_party(&store, "Firm", true, None, None)
+                .await
+                .map(drop)
+                .unwrap_err();
+            assert!(nobody
+                .to_string()
+                .contains("neither a person nor an entity"));
+
+            for missing in ["unknown entity type", "unknown jurisdiction"] {
+                let refused = reconcile_yaml(
+                    &store,
+                    SeedModel::Entity,
+                    &entity_yaml("Sample Holdings"),
+                    "Firm",
+                    false,
+                    &actor,
+                )
+                .await
+                .map(drop)
+                .expect_err(missing);
+                assert!(format!("{refused:#}").contains(missing), "{refused:#}");
+                entity_types::create(&store, "LLC").await.ok();
+            }
+
+            let stranded = super::wait_for_seed_entity(&store, "Sample Holdings").await;
+            assert!(stranded
+                .unwrap_err()
+                .to_string()
+                .contains("no visible Entity: Sample Holdings"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_entity_already_on_record_is_left_alone_or_found_unchanged() {
+        crate::test_support::with_postgres(async {
+            let store = crate::application_store::ApplicationStore::uninitialized();
+            crate::test_support::seed_compiled_brands_postgres(&store).await;
+            entity_type_and_jurisdiction(&store).await;
+            for (overwrite, expected) in [(false, (1, 0, 0)), (false, (0, 0, 1)), (true, (0, 0, 1))]
+            {
+                let report = reconcile_yaml(
+                    &store,
+                    SeedModel::Entity,
+                    &entity_yaml("Sample Holdings"),
+                    "Firm",
+                    overwrite,
+                    &unrestricted_actor(),
+                )
+                .await
+                .unwrap();
+                assert_eq!((report.created, report.updated, report.unchanged), expected);
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_actor_on_another_matter_does_not_reach_an_entity() {
+        crate::test_support::with_postgres(async {
+            let store = crate::application_store::ApplicationStore::uninitialized();
+            let theirs = project_fixture(&store, "acme").await;
+            let other = project_fixture(&store, "widget-works").await;
+            let lawyer = persons::create(
+                &store,
+                &NewPerson::with_role("Lena Lawyer", "lena@example.com", Role::Lawyer),
+            )
+            .await
+            .unwrap();
+            projects::add_participation(&store, theirs.id, lawyer.id, "lawyer")
+                .await
+                .unwrap();
+            let actor = lawyer_actor(lawyer.id);
+            for (entity, reached) in [(theirs.entity_id, true), (other.entity_id, false)] {
+                let answer = super::require_seed_reach_entity(&store, &actor, entity).await;
+                assert_eq!(answer.is_ok(), reached);
+            }
+        })
+        .await;
+    }
+
+    /// The Brand-domain policy loads once and holds for every firm-side record.
+    #[tokio::test]
+    async fn every_firm_side_record_answers_to_the_brand_domains() {
+        crate::test_support::with_postgres(async {
+            let store = crate::application_store::ApplicationStore::uninitialized();
+            crate::test_support::seed_compiled_brands_postgres(&store).await;
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let domain = "sample-brand.example";
+            sqlx::query("UPDATE brand SET website_url=$1 WHERE brand_key='neon'")
+                .bind(format!("https://{domain}"))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let yaml = format!(
+                "lookup_fields: [email]\nrecords:\n  - {{ email: 'sample.one@{domain}', name: Sample One, role: lawyer }}\n  - {{ email: sample.two@unapproved.example, name: Sample Two, role: clerk }}\n"
+            );
+            let refused = reconcile_yaml(
+                &store,
+                SeedModel::Person,
+                &yaml,
+                "Firm",
+                false,
+                &unrestricted_actor(),
+            )
+            .await
+            .map(drop)
+            .unwrap_err();
+            assert!(
+                refused.to_string().contains("sample.two@unapproved.example"),
+                "{refused:#}"
+            );
+        })
+        .await;
+    }
+
     fn person_project_role_yaml(email: &str, code: &str) -> String {
         format!(
             "lookup_fields:\n  - person_id\n  - project_id\nrecords:\n  - person:\n      email: {email}\n    project:\n      code: {code}\n"

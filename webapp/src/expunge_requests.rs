@@ -106,99 +106,90 @@ pub async fn list_expunge_queue() -> Result<ExpungeQueueView, ServerFnError> {
 /// token, so they work without JavaScript. Only admins see "Authorize deletion".
 #[component]
 pub fn LawyerExpungeQueue() -> Element {
-    let resource = use_server_future(list_expunge_queue)?;
+    crate::workspace_page(
+        list_expunge_queue,
+        "expunge-queue",
+        "Failed to load the deletion queue.",
+        |view| {
+            let is_admin = view.is_admin;
+            let csrf = view.csrf_token.clone();
+            let is_empty = view.rows.is_empty();
 
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "expunge-queue", p { "Failed to load the deletion queue." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "expunge-queue", p { "Loading…" } }
-            }
-        }
-    };
-
-    let is_admin = view.is_admin;
-    let csrf = view.csrf_token.clone();
-    let is_empty = view.rows.is_empty();
-
-    rsx! {
-        document::Title { "{view.firm_name} | Lawyer | Document deletion requests" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
-        div { id: "expunge-queue", tabindex: "-1", class: "nav-theme",
-            header { class: "page-header",
-                h1 { "Document deletion requests" }
-                p { class: "muted",
-                    "Clients who have asked to delete a document. Authorizing runs an \
-                     irreversible deletion that rewrites the matter's history."
-                }
-            }
-            div { class: "nav-table-wrap",
-                table { class: "nav-table",
-                    thead {
-                        tr {
-                            th { "Matter" }
-                            th { "Document" }
-                            th { "Requested by" }
-                            th { "Requested" }
-                            th { "Action" }
+            rsx! {
+                document::Title { "{view.firm_name} | Lawyer | Document deletion requests" }
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                div { id: "expunge-queue", tabindex: "-1", class: "nav-theme",
+                    header { class: "page-header",
+                        h1 { "Document deletion requests" }
+                        p { class: "muted",
+                            "Clients who have asked to delete a document. Authorizing runs an \
+                             irreversible deletion that rewrites the matter's history."
                         }
                     }
-                    tbody {
-                        if is_empty {
-                            tr {
-                                td { class: "expunge-empty", colspan: "5",
-                                    "No pending deletion requests."
+                    div { class: "nav-table-wrap",
+                        table { class: "nav-table",
+                            thead {
+                                tr {
+                                    th { "Matter" }
+                                    th { "Document" }
+                                    th { "Requested by" }
+                                    th { "Requested" }
+                                    th { "Action" }
                                 }
                             }
-                        }
-                        for row in view.rows.iter() {
-                            tr { class: "expunge-row",
-                                td { class: "expunge-matter", "{row.matter}" }
-                                td { class: "expunge-document",
-                                    span { class: "font-monospace", "{row.filename}" }
+                            tbody {
+                                if is_empty {
+                                    tr {
+                                        td { class: "expunge-empty", colspan: "5",
+                                            "No pending deletion requests."
+                                        }
+                                    }
                                 }
-                                td { class: "expunge-requester", "{row.requester}" }
-                                td { class: "expunge-requested-at", "{row.requested_at}" }
-                                td { class: "expunge-actions",
-                                    if is_admin {
-                                        form {
-                                            class: "d-inline",
-                                            method: "post",
-                                            action: "/app/lawyer/expunge-requests/{row.id}/authorize",
-                                            input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                                            button {
-                                                class: "nav-btn nav-btn--danger",
-                                                r#type: "submit",
-                                                "Authorize deletion"
+                                for row in view.rows.iter() {
+                                    tr { class: "expunge-row",
+                                        td { class: "expunge-matter", "{row.matter}" }
+                                        td { class: "expunge-document",
+                                            span { class: "font-monospace", "{row.filename}" }
+                                        }
+                                        td { class: "expunge-requester", "{row.requester}" }
+                                        td { class: "expunge-requested-at", "{row.requested_at}" }
+                                        td { class: "expunge-actions",
+                                            if is_admin {
+                                                form {
+                                                    class: "d-inline",
+                                                    method: "post",
+                                                    action: "/app/lawyer/expunge-requests/{row.id}/authorize",
+                                                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                    button {
+                                                        class: "nav-btn nav-btn--danger",
+                                                        r#type: "submit",
+                                                        "Authorize deletion"
+                                                    }
+                                                }
+                                                " "
+                                            }
+                                            form {
+                                                class: "d-inline",
+                                                method: "post",
+                                                action: "/app/lawyer/expunge-requests/{row.id}/deny",
+                                                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                button {
+                                                    class: "nav-btn nav-btn--secondary",
+                                                    r#type: "submit",
+                                                    "Deny"
+                                                }
                                             }
                                         }
-                                        " "
-                                    }
-                                    form {
-                                        class: "d-inline",
-                                        method: "post",
-                                        action: "/app/lawyer/expunge-requests/{row.id}/deny",
-                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                                        button {
-                                            class: "nav-btn nav-btn--secondary",
-                                            r#type: "submit",
-                                            "Deny"
-                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                }
             }
-        }
-        }
-    }
+        },
+    )
 }

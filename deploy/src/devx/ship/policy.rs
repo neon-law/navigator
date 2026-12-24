@@ -461,6 +461,19 @@ spec:
     /// A stand-in `cue` that prints `version_line`, keeps the vetted input and
     /// policy beside itself, and accepts only a GKE release.
     fn fake_cue(dir: &std::path::Path, version_line: &str) -> String {
+        stub_cue(
+            dir,
+            version_line,
+            "grep -q '\"gke\":true' \"$dir/input.json\"",
+        )
+    }
+
+    /// The pinned version of `cue`, which accepts an input when `verdict` does.
+    fn judging_cue(dir: &std::path::Path, verdict: &str) -> String {
+        stub_cue(dir, CUE_VERSION, verdict)
+    }
+
+    fn stub_cue(dir: &std::path::Path, version_line: &str, verdict: &str) -> String {
         use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("cue");
         std::fs::write(
@@ -470,7 +483,7 @@ spec:
 dir=$(dirname \"$0\")
 case \"$1\" in
   version) printf '%s\\n' '{version_line}' 'go version fixture' ;;
-  vet) cp \"$5\" \"$dir/policy.cue\"; cat > \"$dir/input.json\"; grep -q '\"gke\":true' \"$dir/input.json\" ;;
+  vet) cp \"$5\" \"$dir/policy.cue\"; cat > \"$dir/input.json\"; {verdict} ;;
 esac
 "
             ),
@@ -524,8 +537,56 @@ esac
     #[test]
     #[ignore = "requires pinned CUE; run the KIND release proof"]
     fn cue_policy_fixtures() -> Result<()> {
-        let mut valid: Value = serde_json::from_str(include_str!("release-valid.json"))?;
-        vet("cue", &valid)?;
+        check_policy("cue")
+    }
+
+    /// The release proof fails on a policy that lets one bad release through
+    /// or refuses a good one, so a green proof means the policy holds.
+    #[test]
+    fn the_policy_proof_passes_only_when_exactly_the_good_releases_are_admitted() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let good = |gke: bool| -> Result<()> {
+            let release = if gke {
+                valid_release()?
+            } else {
+                native_release(valid_release()?)
+            };
+            std::fs::write(dir.path().join(format!("{gke}.json")), release.to_string())?;
+            Ok(())
+        };
+        let cue = judging_cue(
+            dir.path(),
+            "cmp -s \"$dir/true.json\" \"$dir/input.json\" || cmp -s \"$dir/false.json\" \"$dir/input.json\"",
+        );
+        assert!(check_policy(&cue).is_err(), "nothing is admitted yet");
+        good(true)?;
+        assert!(check_policy(&cue).is_err(), "the native release is refused");
+        good(false)?;
+        check_policy(&cue)?;
+
+        let permissive = judging_cue(dir.path(), "true");
+        assert_eq!(
+            check_policy(&permissive).unwrap_err().to_string(),
+            "CUE accepted /storage/postgres/deleted"
+        );
+        Ok(())
+    }
+
+    fn valid_release() -> Result<Value> {
+        Ok(serde_json::from_str(include_str!("release-valid.json"))?)
+    }
+
+    fn native_release(mut release: Value) -> Value {
+        release["gke"] = json!(false);
+        for field in ["web", "migration", "admission"] {
+            release["database"][field] = json!("navigator_native_0123456789abcdef0123456789abcdef");
+        }
+        release
+    }
+
+    fn check_policy(cue: &str) -> Result<()> {
+        let valid = valid_release()?;
+        vet(cue, &valid)?;
         for (path, failure) in [
             ("/storage/postgres/deleted", json!("Delete")),
             ("/storage/forgejo/scaled", json!("Delete")),
@@ -551,13 +612,8 @@ esac
         ] {
             let mut invalid = valid.clone();
             *invalid.pointer_mut(path).expect("fixture field") = failure;
-            assert!(vet("cue", &invalid).is_err(), "CUE accepted {path}");
+            ensure!(vet(cue, &invalid).is_err(), "CUE accepted {path}");
         }
-        valid["gke"] = json!(false);
-        for field in ["web", "migration", "admission"] {
-            valid["database"][field] = json!("navigator_native_0123456789abcdef0123456789abcdef");
-        }
-        vet("cue", &valid)?;
-        Ok(())
+        vet(cue, &native_release(valid))
     }
 }

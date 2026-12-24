@@ -484,8 +484,8 @@ async fn sync_object_directories(
 #[cfg(test)]
 pub(crate) mod behavior {
     use super::*;
-    use cloud::{ImmutableObject, StorageError, StoredObject};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::write_only::tests::CreateOnly;
+    use cloud::ImmutableObject;
 
     fn probe() -> Capture {
         let rows = [serde_json::json!({"id": "synthetic", "name": "frozen"})];
@@ -499,93 +499,6 @@ pub(crate) mod behavior {
             },
             None,
         )
-    }
-
-    struct FixedAck {
-        generation: u64,
-        size: Option<u64>,
-    }
-
-    #[async_trait::async_trait]
-    impl StorageService for FixedAck {
-        async fn put(&self, _: &str, _: &[u8], _: &str) -> Result<(), StorageError> {
-            Err(StorageError::Unsupported(
-                "synthetic writer must not overwrite",
-            ))
-        }
-        async fn get(&self, _: &str) -> Result<StoredObject, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not read"))
-        }
-        async fn delete(&self, _: &str) -> Result<(), StorageError> {
-            Err(StorageError::Unsupported(
-                "synthetic writer must not delete",
-            ))
-        }
-        async fn signed_url(
-            &self,
-            _: &str,
-            _: std::time::Duration,
-        ) -> Result<String, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not sign"))
-        }
-        async fn put_immutable(
-            &self,
-            _: &str,
-            bytes: &[u8],
-            _: &str,
-        ) -> Result<ImmutableObject, StorageError> {
-            Ok(ImmutableObject {
-                generation: self.generation,
-                size_bytes: self.size.unwrap_or(bytes.len() as u64),
-            })
-        }
-    }
-
-    struct NthBad {
-        calls: AtomicUsize,
-        bad_at: usize,
-    }
-
-    #[async_trait::async_trait]
-    impl StorageService for NthBad {
-        async fn put(&self, _: &str, _: &[u8], _: &str) -> Result<(), StorageError> {
-            Err(StorageError::Unsupported(
-                "synthetic writer must not overwrite",
-            ))
-        }
-        async fn get(&self, _: &str) -> Result<StoredObject, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not read"))
-        }
-        async fn delete(&self, _: &str) -> Result<(), StorageError> {
-            Err(StorageError::Unsupported(
-                "synthetic writer must not delete",
-            ))
-        }
-        async fn signed_url(
-            &self,
-            _: &str,
-            _: std::time::Duration,
-        ) -> Result<String, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not sign"))
-        }
-        async fn put_immutable(
-            &self,
-            _: &str,
-            bytes: &[u8],
-            _: &str,
-        ) -> Result<ImmutableObject, StorageError> {
-            let call = self.calls.fetch_add(1, Ordering::SeqCst);
-            if call == self.bad_at {
-                return Ok(ImmutableObject {
-                    generation: 0,
-                    size_bytes: bytes.len() as u64,
-                });
-            }
-            Ok(ImmutableObject {
-                generation: u64::try_from(call).unwrap_or(1) + 1,
-                size_bytes: bytes.len() as u64,
-            })
-        }
     }
 
     #[test]
@@ -635,27 +548,29 @@ pub(crate) mod behavior {
 
         let bundle = capture.bundle("gs://example-bound-bucket").await.unwrap();
         let err = bundle
-            .upload(&FixedAck {
+            .upload(&CreateOnly::answering(|_, size_bytes| ImmutableObject {
                 generation: 0,
-                size: None,
-            })
+                size_bytes,
+            }))
             .await
             .unwrap_err();
         assert_eq!(err.acknowledged, 0);
         let err = bundle
-            .upload(&FixedAck {
+            .upload(&CreateOnly::answering(|_, _| ImmutableObject {
                 generation: 1,
-                size: Some(0),
-            })
+                size_bytes: 0,
+            }))
             .await
             .unwrap_err();
         assert_eq!(err.acknowledged, 0);
         let files = bundle.files.len();
         let err = bundle
-            .upload(&NthBad {
-                calls: AtomicUsize::new(0),
-                bad_at: files,
-            })
+            .upload(&CreateOnly::answering(move |object, size_bytes| {
+                ImmutableObject {
+                    generation: u64::from(object != files),
+                    size_bytes,
+                }
+            }))
             .await
             .unwrap_err();
         assert_eq!(err.acknowledged, files);
@@ -669,6 +584,9 @@ pub(crate) mod behavior {
         tokio::fs::create_dir(canonical.join("attempts"))
             .await
             .unwrap();
+        let missing = local.write_files(&canonical.join("missing")).await;
+        assert!(missing.is_err());
+        assert!(!canonical.join("missing").exists());
         let attempt = local.descriptor.strip_suffix("/inventory.json").unwrap();
         tokio::fs::write(canonical.join(attempt), b"not-a-directory")
             .await

@@ -1397,4 +1397,22 @@ mod tests {
         assert!(out.contains("Signed together."));
         crate::render(&out).expect("the group is closed at the end of the document");
     }
+
+    /// The marks a pleading's comments leave: an authority cited as code, a
+    /// note nothing defines, a group left open, and a group closed twice.
+    #[test]
+    fn unusual_markers_still_convert() {
+        assert!(to_typst("Before[^missing] after.").contains("missing"));
+        let open = to_typst("<!-- keep -->\n\nA line.\n");
+        assert!(
+            open.contains("#keep[") && open.trim_end().ends_with(']'),
+            "{open}"
+        );
+        let closed = to_typst("A line.\n\n<!-- /keep -->\n\n> <!-- keep -->\n");
+        assert!(!closed.contains("#keep["), "{closed}");
+        let cited = to_typst(
+            "<!-- table-of-authorities -->\n\nSee [`Example`](https://example.com \"authority\").\n",
+        );
+        assert!(cited.contains("#raw("), "{cited}");
+    }
 }

@@ -348,3 +348,85 @@ fn assert_receipt_hashes(
         );
     }
 }
+
+/// An authorized operator still cannot promote, measure, or accept a bundle
+/// that is not the pinned one.
+#[tokio::test]
+async fn an_authorized_operator_is_held_to_the_local_bundle_checks() {
+    let mut manifest: ephemeris::EphemerisManifest =
+        serde_json::from_str(include_str!("../../ephemeris/manifest.json")).unwrap();
+    manifest.files.retain(|file| file.name == "de440.bsp");
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/app/api/ephemeris/sources"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&manifest))
+        .expect(3)
+        .mount(&server)
+        .await;
+    let parent = tempfile::tempdir().unwrap();
+    let credentials = parent.path().join("credentials.json");
+    std::fs::write(
+        &credentials,
+        serde_json::to_vec(&serde_json::json!({"hosts": {server.uri(): {
+            "token": "synthetic-admin-token", "role": "owner", "expires_at": i64::MAX
+        }}}))
+        .unwrap(),
+    )
+    .unwrap();
+    let releases = tempfile::tempdir_in(parent.path()).unwrap();
+    let candidate = releases.path().join("candidate");
+    std::fs::create_dir(&candidate).unwrap();
+    let missing = parent.path().join("missing");
+    let source: Vec<&std::ffi::OsStr> = [
+        "--source-dir".as_ref(),
+        missing.as_os_str(),
+        "--from".as_ref(),
+        "2000-01-01".as_ref(),
+        "--to-exclusive".as_ref(),
+        "2000-01-02".as_ref(),
+    ]
+    .into();
+    let promote: Vec<&std::ffi::OsStr> = [
+        "--release-dir".as_ref(),
+        releases.path().as_os_str(),
+        "--bundle".as_ref(),
+        "candidate".as_ref(),
+        "--expect-current".as_ref(),
+        "absent".as_ref(),
+    ]
+    .into();
+    let measure: Vec<&std::ffi::OsStr> = [
+        "--measure".as_ref(),
+        "--duckdb-bin".as_ref(),
+        missing.as_os_str(),
+        "--dir".as_ref(),
+        candidate.as_os_str(),
+    ]
+    .into();
+    let download: Vec<&std::ffi::OsStr> = ["--dir".as_ref(), candidate.as_os_str()].into();
+    for (command, arguments, refusal) in [
+        (
+            "promote",
+            [promote, source.clone()].concat(),
+            "not a complete reference bundle",
+        ),
+        (
+            "tables",
+            [measure, source].concat(),
+            "without following links",
+        ),
+        ("download", download, "not this completed source bundle"),
+    ] {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_scorpio"))
+            .args([command, "--host", &server.uri()])
+            .args(arguments)
+            .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+            .output()
+            .await
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{command}");
+        assert!(stderr.contains(refusal), "{command}: {stderr}");
+    }
+    assert_eq!(std::fs::read_dir(&candidate).unwrap().count(), 0);
+}

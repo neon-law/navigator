@@ -346,10 +346,13 @@ mod tests {
         let draft = project.join("draft.md");
         fs::write(&draft, letter).unwrap();
         assert!(compose_project_draft(&draft, letter).unwrap().is_none());
+        let broken = super::super::test_git::break_command(&["ls-files", "--"]);
 
         let binding = project.join("AGENTS.override.md");
         let bind = |firm: &str| fs::write(&binding, format!("<!-- navigator: Firm {firm} -->\n"));
         bind("sample-firm").unwrap();
+        assert!(super::project_clauses(&project).is_err());
+        drop(broken);
         // No library is synced yet: the rules checkout has no origin.
         assert!(super::project_clauses(&project).unwrap().is_empty());
         let url = "https://forge.example.test/sample-firm/library.git";
@@ -384,7 +387,15 @@ mod tests {
             "{error:#}"
         );
 
+        // A manifest that names the Firm by id has no slug to disagree with.
         let declared = "project:\n  host: site.example.test\n  name: matter\n  firm: other-firm\n";
+        let by_id = declared.replace("other-firm", "00000000-0000-4000-8000-000000000001");
+        fs::write(project.join("navigator.yaml"), by_id).unwrap();
+        let error = super::project_clauses(&project).unwrap_err();
+        assert!(
+            error.to_string().contains("must stay in the synced"),
+            "{error:#}"
+        );
         fs::write(project.join("navigator.yaml"), declared).unwrap();
         let error = super::project_clauses(&project).unwrap_err();
         assert!(error.to_string().contains("disagrees with"), "{error:#}");
@@ -405,5 +416,33 @@ mod tests {
             error.to_string().contains("inconsistent local Firm links"),
             "{error:#}"
         );
+    }
+
+    /// The workspace manifest may name a retainer Template by its code.
+    #[test]
+    fn a_workspace_manifest_names_its_retainer_by_code() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        for folder in ["drafts", "skills", "clauses"] {
+            fs::create_dir(root.join(folder)).unwrap();
+        }
+        for file in ["README.md", "AGENTS.md"] {
+            fs::write(root.join(file), "# Sample\n").unwrap();
+        }
+        fs::write(
+            root.join(CLAUSES),
+            "firm_example@1:\n  kind: letter\n  body: The Firm clause.\n",
+        )
+        .unwrap();
+        for (retainer, accepted) in [
+            ("", true),
+            ("retainer: sample_letter\n", true),
+            ("retainer: Not a code\n", false),
+        ] {
+            let manifest = format!("kind: firm_workspace\n{retainer}");
+            fs::write(root.join(super::MANIFEST), manifest).unwrap();
+            let checked = super::validate(root);
+            assert_eq!(checked.is_ok(), accepted, "{retainer}: {checked:?}");
+        }
     }
 }

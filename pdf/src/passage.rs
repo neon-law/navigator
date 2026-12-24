@@ -69,7 +69,6 @@
 
 use std::collections::BTreeMap;
 
-use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 /// Everything [`locate`] and [`page_render`] refuse to guess at.
@@ -99,6 +98,12 @@ pub enum PassageError {
     /// extent can be measured for text set in it.
     #[error("font `{font}` declares no glyph widths, so no rect can be measured")]
     UnmeasurableFont { font: String },
+}
+
+impl From<lopdf::Error> for PassageError {
+    fn from(error: lopdf::Error) -> Self {
+        Self::Pdf(error.to_string())
+    }
 }
 
 /// A rectangle as **fractions of the page box**, origin at the page's
@@ -610,7 +615,7 @@ pub fn page_render(pdf: &[u8], page_index: usize) -> Result<Vec<u8>, PassageErro
 }
 
 fn load(pdf: &[u8]) -> Result<Document, PassageError> {
-    Document::load_mem(pdf).map_err(|e| PassageError::Pdf(e.to_string()))
+    Ok(Document::load_mem(pdf)?)
 }
 
 // ---------------------------------------------------------------------
@@ -1106,9 +1111,6 @@ impl Walk<'_> {
         mut ts: TextState,
         depth: usize,
     ) {
-        let Ok(content) = Content::decode(data) else {
-            return;
-        };
         let fonts = &resources.fonts;
 
         let mut stack: Vec<(Matrix, TextState)> = Vec::new();
@@ -1118,7 +1120,7 @@ impl Walk<'_> {
         };
         let mut tlm = Matrix::IDENTITY;
 
-        for op in content.operations {
+        for op in crate::operations(data) {
             let nums: Vec<f64> = op.operands.iter().filter_map(number).collect();
             match op.operator.as_str() {
                 "q" => stack.push((ctm, ts.clone())),
@@ -1747,39 +1749,7 @@ fn extract_single_page(doc: &Document, page_id: ObjectId) -> Result<Vec<u8>, Pas
     let pages_id = out.new_object_id();
     let mut mapping: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
 
-    let page_dict = doc
-        .get_dictionary(page_id)
-        .map_err(|e| PassageError::Pdf(e.to_string()))?;
-    let media = inherited(doc, page_dict, b"MediaBox");
-    let resources = inherited(doc, page_dict, b"Resources");
-    let rotate = inherited(doc, page_dict, b"Rotate");
-
-    let mut new_page = Dictionary::new();
-    for (key, value) in page_dict {
-        if key.as_slice() == b"Parent" {
-            continue;
-        }
-        new_page.set(key.clone(), copy_object(doc, &mut out, value, &mut mapping));
-    }
-    if let Some(res) = resources {
-        if !new_page.has(b"Resources") {
-            new_page.set("Resources", copy_object(doc, &mut out, &res, &mut mapping));
-        }
-    }
-    if let Some(rot) = rotate {
-        if !new_page.has(b"Rotate") {
-            new_page.set("Rotate", rot);
-        }
-    }
-    // Materialise the box the page inherited, so the lifted page keeps
-    // exactly the geometry every rect was normalised against.
-    if let Some(media) = media {
-        new_page.set("MediaBox", copy_object(doc, &mut out, &media, &mut mapping));
-    }
-    new_page.set("Type", Object::Name(b"Page".to_vec()));
-    new_page.set("Parent", Object::Reference(pages_id));
-
-    let new_page_id = out.add_object(Object::Dictionary(new_page));
+    let new_page_id = crate::merge::copy_page(doc, page_id, &mut out, pages_id, &mut mapping)?;
     let mut pages = Dictionary::new();
     pages.set("Type", Object::Name(b"Pages".to_vec()));
     pages.set("Kids", vec![Object::Reference(new_page_id)]);
@@ -1792,10 +1762,7 @@ fn extract_single_page(doc: &Document, page_id: ObjectId) -> Result<Vec<u8>, Pas
     let catalog_id = out.add_object(Object::Dictionary(catalog));
     out.trailer.set("Root", Object::Reference(catalog_id));
 
-    let mut bytes = Vec::new();
-    out.save_to(&mut bytes)
-        .map_err(|e| PassageError::Pdf(e.to_string()))?;
-    Ok(bytes)
+    Ok(crate::saved(&mut out)?)
 }
 
 /// A page attribute, taken from the page or inherited from its
@@ -2428,5 +2395,118 @@ endcmap";
         assert_eq!(map.get(&0x0022).map(String::as_str), Some("C"));
         assert_eq!(map.get(&0x0030).map(String::as_str), Some("a"));
         assert_eq!(map.get(&0x0031).map(String::as_str), Some("b"));
+    }
+
+    /// A page tree with a missing ancestor yields no fonts, and a page box
+    /// with too few numbers falls back to letter paper.
+    #[test]
+    fn a_broken_page_tree_reads_as_a_page_without_text() {
+        let bytes = fixture(
+            "BT /F1 12 Tf 72 720 Td (Example) Tj ET",
+            measured_font(),
+            &dictionary! {
+                "Parent" => Object::Reference((900, 0)),
+                "MediaBox" => vec![0.into(), 0.into()],
+            },
+        );
+        assert_eq!(read_text(&bytes).unwrap(), "");
+        let bytes = fixture(
+            "BT /F1 12 Tf 72 720 Td (Example) Tj ET",
+            measured_font(),
+            &dictionary! { "MediaBox" => vec![0.into(), 0.into()] },
+        );
+        let rect = super::locate(&bytes, "Example", 1).unwrap().rects[0].rect;
+        assert!((rect.x - 72.0 / 612.0).abs() < 1e-6, "{rect:?}");
+    }
+
+    #[test]
+    fn a_form_with_an_unknown_filter_adds_no_text() {
+        let coded = dictionary! { "Filter" => "UnknownDecode" };
+        let form = format!("BT /S1 10 Tf 0 0 Td ({STAMP}) Tj ET");
+        let bytes = stamped_page(&[BODY, "/Fm0 Do"], 0, Some((&form, coded)));
+        assert_eq!(read_text(&bytes).unwrap(), "UNITED STATES DISTRICT COURT");
+    }
+
+    /// A character map behind a filter this reader lacks is read as written.
+    #[test]
+    fn a_character_map_with_an_unknown_filter_is_read_as_written() {
+        let mut doc = Document::load_mem(&fixture(
+            "BT /F1 12 Tf 72 720 Td (A) Tj ET",
+            measured_font(),
+            &dictionary! {},
+        ))
+        .unwrap();
+        let map = doc.add_object(Stream::new(
+            dictionary! { "Filter" => "UnknownDecode" },
+            b"1 beginbfchar <41> <005A> endbfchar".to_vec(),
+        ));
+        for object in doc.objects.values_mut() {
+            if let Ok(font) = object.as_dict_mut() {
+                if font.has(b"BaseFont") {
+                    font.set("ToUnicode", map);
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        assert_eq!(read_text(&bytes).unwrap(), "Z");
+    }
+
+    /// A page that draws one stream twice lifts out with one copy of it.
+    #[test]
+    fn a_lifted_page_shares_an_object_it_uses_twice() {
+        let mut doc = Document::load_mem(&fixture(BODY, measured_font(), &dictionary! {})).unwrap();
+        let page = doc.get_pages()[&1];
+        let contents = doc
+            .get_dictionary(page)
+            .and_then(|page| page.get(b"Contents"))
+            .unwrap()
+            .clone();
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Contents", vec![contents.clone(), contents]);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let lifted = Document::load_mem(&page_render(&bytes, 0).unwrap()).unwrap();
+        let contents = lifted.get_page_contents(lifted.get_pages()[&1]);
+        assert_eq!(contents.len(), 2);
+        assert_eq!(contents[0], contents[1]);
+    }
+
+    /// A paragraph range that crosses a page, and text with no width, have no
+    /// single box to draw.
+    #[test]
+    fn a_passage_across_pages_or_without_width_is_unresolved() {
+        let across = crate::render(
+            "#place(top + left, dy: 50pt)[1. First example paragraph.]\n#pagebreak()\n\
+             #place(top + left, dy: 50pt)[2. Second example paragraph.]\n",
+        )
+        .unwrap();
+        let cited = |first, last| {
+            record_passage(&across, RecordPosition::Paragraphs { first, last }).unwrap()
+        };
+        assert!(cited(1, 1).is_some() && cited(2, 2).is_some());
+        assert!(cited(1, 2).is_none());
+
+        let mut flat = measured_font();
+        flat.set("Widths", vec![Object::Integer(0); 95]);
+        let bytes = fixture(
+            "BT /F1 12 Tf 72 700 Td (1. Example paragraph.) Tj ET",
+            flat,
+            &dictionary! {},
+        );
+        let cited = RecordPosition::Paragraphs { first: 1, last: 1 };
+        assert!(record_passage(&bytes, cited).unwrap().is_none());
+    }
+
+    /// A line that is only a number has no text to cite beside it.
+    #[test]
+    fn a_rail_number_alone_on_its_line_marks_nothing() {
+        let bytes = fixture(
+            "BT /F1 12 Tf 30 700 Td (12) Tj ET",
+            measured_font(),
+            &dictionary! {},
+        );
+        assert!(record_passage(&bytes, lines(1, 12, 12)).unwrap().is_none());
     }
 }

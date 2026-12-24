@@ -1970,6 +1970,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().starts_with("HTTP 404"));
+        wiremock::Mock::given(wiremock::matchers::path("/moved"))
+            .respond_with(wiremock::ResponseTemplate::new(304))
+            .mount(&server)
+            .await;
+        let error = list::<Vec<Project>>(&client, format!("{}/moved", server.uri()), "t")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().starts_with("HTTP 304"), "{error:#}");
         let malformed = project("synthetic-unreadable");
         let error = partition_batch(DeadlineBatch {
             projects: vec![malformed],
@@ -1991,6 +1999,14 @@ mod tests {
             chrono_tz::UTC,
         );
         assert!(table.contains("sample-estate (closed Project)"), "{table}");
+        let done = deadline("2026-06-01T15:00:00Z", "complete");
+        let table = render_table(
+            "https://example.test",
+            &[(project.clone(), done)],
+            chrono_tz::UTC,
+        );
+        assert!(!table.contains("Submit by"), "{table}");
+        assert!(!table.contains("Busy"), "{table}");
         let value = deadline_value("https://example.test", &project, &row, chrono_tz::UTC);
         assert_eq!(value["project_status"], "closed");
     }

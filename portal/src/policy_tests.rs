@@ -179,6 +179,7 @@ async fn a_policy_that_cannot_be_evaluated_admits_nobody() {
         .expect("policy compiles"))
     };
     let owner = cookie(&SessionData::fresh("owner-sub", Role::Owner));
+    let logged = crate::test_tracing::capture_text();
     let (status, headers, body) = send(
         broken(),
         Request::get("/app/admin/people")
@@ -195,6 +196,8 @@ async fn a_policy_that_cannot_be_evaluated_admits_nobody() {
             .starts_with("text/html"),
         "a browser page gets the styled refusal, not {body}"
     );
+    let logged = logged.text();
+    assert!(logged.contains("failing closed error="), "{logged}");
 
     let (status, _, _) = send(
         broken(),

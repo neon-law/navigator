@@ -1068,10 +1068,7 @@ mod tests {
             "720 Seneca St",
         ]
         .iter()
-        .map(|address| {
-            out.find(address)
-                .unwrap_or_else(|| panic!("{address} present: {out}"))
-        })
+        .map(|address| crate::test_text::position(&out, address))
         .collect();
         assert!(
             positions.windows(2).all(|pair| pair[0] < pair[1]),
@@ -1414,9 +1411,7 @@ mod tests {
             ("LinkedIn", "https://www.linkedin.com/company/neon-law-usa"),
             ("GitHub", "https://github.com/neon-law/navigator"),
         ] {
-            let at = social
-                .find(href)
-                .unwrap_or_else(|| panic!("{href} missing: {social}"));
+            let at = crate::test_text::position(social, href);
             assert!(at >= previous, "{label} is out of order: {social}");
             previous = at;
             assert!(
@@ -1674,8 +1669,7 @@ mod tests {
     fn every_class_the_affiliations_row_emits_is_styled_by_the_theme() {
         let theme =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/public/css/theme.css");
-        let css = std::fs::read_to_string(&theme)
-            .unwrap_or_else(|e| panic!("the theme stylesheet must be readable: {e}"));
+        let css = crate::test_text::read(&theme);
 
         let mut classes = std::collections::BTreeSet::new();
         for out in [contactable_html(), affiliated_html()] {

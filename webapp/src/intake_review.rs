@@ -314,22 +314,12 @@ pub async fn get_intake_review() -> Result<IntakeReviewView, ServerFnError> {
 /// The notation review-and-send screen.
 #[component]
 pub fn IntakeReview() -> Element {
-    let resource = use_server_future(get_intake_review)?;
-
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "intake-review", p { "Failed to load this notation." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "intake-review", p { "Loading…" } }
-            }
-        }
-    };
-    review_body(&view)
+    crate::workspace_page(
+        get_intake_review,
+        "intake-review",
+        "Failed to load this notation.",
+        |view| review_body(&view),
+    )
 }
 
 /// Which of the four phases the notation is in. Keyed off the workflow state
@@ -894,11 +884,8 @@ mod tests {
             reused_from: None,
         };
         let rows = answer_rows(vec![answer], "America/Los_Angeles".parse().unwrap());
-        assert!(
-            rows[0].recorded.starts_with("3 Dec 26, 6:05 PM PT"),
-            "{}",
-            rows[0].recorded
-        );
+        let recorded = &rows[0].recorded;
+        assert!(recorded.starts_with("3 Dec 26, 6:05 PM PT"), "{recorded}");
         assert_eq!(rows[0].recorded_at, "2026-12-04T02:05:00+00:00");
     }
 

@@ -339,5 +339,13 @@ mod tests {
         assert_eq!(report().await, ExitCode::SUCCESS);
         std::fs::write("draft.md", "Harper Cruller says section 3 is wrong.").unwrap();
         assert_eq!(report().await, ExitCode::FAILURE);
+
+        // A Project whose terms the site refuses is never reported as clean.
+        std::fs::write("draft.md", "Section 3 cites the wrong statute.").unwrap();
+        server.reset().await;
+        let projects = json!([{"id": id, "code": "sample-matter"}]);
+        answer(&server, "GET", "/app/api/projects", 200, projects).await;
+        answer(&server, "GET", &door, 403, json!({"error": "forbidden"})).await;
+        assert_eq!(report().await, ExitCode::from(2));
     }
 }

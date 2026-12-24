@@ -267,15 +267,9 @@ fn duration_value(value: &str, unit: DurationUnit) -> Option<i64> {
         return None;
     }
     let scale = 10_u128.checked_pow(u32::try_from(fraction.len()).ok()?)?;
-    let numerator = whole
+    let numerator = format!("{whole}{fraction}")
         .parse::<u128>()
         .ok()?
-        .checked_mul(scale)?
-        .checked_add(if fraction.is_empty() {
-            0
-        } else {
-            fraction.parse::<u128>().ok()?
-        })?
         .checked_mul(match unit {
             DurationUnit::Seconds => 1,
             DurationUnit::Minutes => 60,

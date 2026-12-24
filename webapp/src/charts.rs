@@ -239,10 +239,7 @@ fn line_path(points: &[(f64, f64)]) -> String {
 /// to the baseline, and closed.
 fn area_path(points: &[(f64, f64)], base_y: f64) -> String {
     use std::fmt::Write as _;
-    let Some((first_x, _)) = points.first() else {
-        return String::new();
-    };
-    let Some((last_x, _)) = points.last() else {
+    let (Some((first_x, _)), Some((last_x, _))) = (points.first(), points.last()) else {
         return String::new();
     };
     let mut d = line_path(points);

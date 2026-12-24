@@ -237,21 +237,20 @@ mod tests {
     #[test]
     fn a_page_with_a_url_emits_og_url_and_a_canonical_link() {
         let doc = render_social_meta(Some("https://www.daybridgedivorce.com/"), None);
+        let (metas, links) = (doc.metas.borrow(), doc.links.borrow());
         assert!(
-            doc.metas.borrow().contains(&(
+            metas.contains(&(
                 "og:url".to_string(),
                 "https://www.daybridgedivorce.com/".to_string()
             )),
-            "og:url must carry the absolute page URL: {:?}",
-            doc.metas.borrow()
+            "og:url must carry the absolute page URL: {metas:?}"
         );
         assert!(
-            doc.links.borrow().contains(&(
+            links.contains(&(
                 "canonical".to_string(),
                 "https://www.daybridgedivorce.com/".to_string()
             )),
-            "the canonical link must carry the same URL: {:?}",
-            doc.links.borrow()
+            "the canonical link must carry the same URL: {links:?}"
         );
     }
 
@@ -265,7 +264,7 @@ mod tests {
         );
         let links = doc.links.borrow();
         assert!(
-            links.iter().all(|(rel, _)| rel != "canonical"),
+            links.is_empty(),
             "no canonical link without a page URL: {links:?}"
         );
     }

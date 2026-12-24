@@ -198,76 +198,67 @@ fn parse_sort(raw: &str) -> Vec<(String, bool)> {
 /// `POST` form are native (work without JavaScript).
 #[component]
 pub fn LawyerEntityList() -> Element {
-    let resource = use_server_future(get_entity_list)?;
+    crate::workspace_page(
+        get_entity_list,
+        "entities",
+        "Failed to load entities.",
+        |view| {
+            let sort = SortState::parse(Some(&view.sort));
+            let columns = vec![
+                Column::sortable("name", "Name"),
+                Column::sortable("entity_type", "Type"),
+                Column::sortable("jurisdiction", "Jurisdiction"),
+                Column::fixed("actions", "Actions"),
+            ];
+            let csrf = view.csrf_token.clone();
+            let error = view.error.clone();
+            let is_empty = view.rows.is_empty();
 
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => {
-            return rsx! {
-                main { id: "entities", p { "Failed to load entities." } }
-            }
-        }
-        None => {
-            return rsx! {
-                main { id: "entities", p { "Loading…" } }
-            }
-        }
-    };
-
-    let sort = SortState::parse(Some(&view.sort));
-    let columns = vec![
-        Column::sortable("name", "Name"),
-        Column::sortable("entity_type", "Type"),
-        Column::sortable("jurisdiction", "Jurisdiction"),
-        Column::fixed("actions", "Actions"),
-    ];
-    let csrf = view.csrf_token.clone();
-    let error = view.error.clone();
-    let is_empty = view.rows.is_empty();
-
-    rsx! {
-        document::Title { "{view.firm_name} | Lawyer | Entities" }
-        document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
-        document::Stylesheet { href: "{view.tokens_href}" }
-        crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
-        div { id: "entities", tabindex: "-1", class: "nav-theme",
-            header { class: "page-header",
-                h1 { "Entities" }
-                p { a { class: "nav-btn nav-btn--primary", href: "/app/admin/entities/new", "Add entity" } }
-            }
-            if let Some(error) = error.as_ref() {
-                p { class: "nav-form-error", role: "alert", "{error}" }
-            }
-            if is_empty {
-                p { class: "entities-empty",
-                    "No entities yet. "
-                    a { href: "/app/admin/entities/new", "Add the first." }
-                }
-            } else {
-                DataTable {
-                    columns,
-                    sort,
-                    base_path: "/app/admin/entities".to_string(),
-                    for row in view.rows.iter() {
-                        tr { class: "entity-row",
-                            td { class: "entity-name", "{row.name}" }
-                            td { class: "entity-type", "{row.entity_type}" }
-                            td { class: "entity-jurisdiction", "{row.jurisdiction}" }
-                            td { class: "entity-actions",
-                                if row.can_edit {
-                                    a { class: "nav-link", href: "/app/admin/entities/{row.id}/edit", "Edit" }
-                                }
-                                if row.can_delete {
-                                    " "
-                                    form {
-                                        class: "d-inline",
-                                        method: "post",
-                                        action: "/app/admin/entities/{row.id}/delete",
-                                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
-                                        button {
-                                            class: "nav-btn nav-btn--danger",
-                                            r#type: "submit",
-                                            "Delete"
+            rsx! {
+                document::Title { "{view.firm_name} | Lawyer | Entities" }
+                document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
+                document::Stylesheet { href: "{view.tokens_href}" }
+                crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
+                div { id: "entities", tabindex: "-1", class: "nav-theme",
+                    header { class: "page-header",
+                        h1 { "Entities" }
+                        p { a { class: "nav-btn nav-btn--primary", href: "/app/admin/entities/new", "Add entity" } }
+                    }
+                    if let Some(error) = error.as_ref() {
+                        p { class: "nav-form-error", role: "alert", "{error}" }
+                    }
+                    if is_empty {
+                        p { class: "entities-empty",
+                            "No entities yet. "
+                            a { href: "/app/admin/entities/new", "Add the first." }
+                        }
+                    } else {
+                        DataTable {
+                            columns,
+                            sort,
+                            base_path: "/app/admin/entities".to_string(),
+                            for row in view.rows.iter() {
+                                tr { class: "entity-row",
+                                    td { class: "entity-name", "{row.name}" }
+                                    td { class: "entity-type", "{row.entity_type}" }
+                                    td { class: "entity-jurisdiction", "{row.jurisdiction}" }
+                                    td { class: "entity-actions",
+                                        if row.can_edit {
+                                            a { class: "nav-link", href: "/app/admin/entities/{row.id}/edit", "Edit" }
+                                        }
+                                        if row.can_delete {
+                                            " "
+                                            form {
+                                                class: "d-inline",
+                                                method: "post",
+                                                action: "/app/admin/entities/{row.id}/delete",
+                                                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                button {
+                                                    class: "nav-btn nav-btn--danger",
+                                                    r#type: "submit",
+                                                    "Delete"
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -275,8 +266,8 @@ pub fn LawyerEntityList() -> Element {
                         }
                     }
                 }
+                }
             }
-        }
-        }
-    }
+        },
+    )
 }
