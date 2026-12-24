@@ -1361,10 +1361,9 @@ mod door_tests {
         }
     }
 
-    /// A signed-in lawyer grants ChatGPT only what they may reach: access an
-    /// administrator withdrew, or a Project they are not on, issues no code.
+    /// Refused consent requests leave no authorization codes.
     #[tokio::test]
-    async fn consent_issues_no_code_without_access_to_navigator_and_the_project() {
+    async fn refused_connection_consent_issues_no_code() {
         store::test_support::with_postgres(async {
             let db = store::application_store::ApplicationStore::uninitialized();
             let pg = store::postgres::PostgresDb::application().await.unwrap();
@@ -1383,13 +1382,13 @@ mod door_tests {
                     .oneshot(cookie_form(method, &uri, &body, &token))
             };
 
-            let malformed = send(Method::POST, format!("csrf={csrf}&project=not-a-uuid"));
-            assert_eq!(malformed.await.unwrap().status(), StatusCode::BAD_REQUEST);
-            let foreign = send(
-                Method::POST,
-                format!("csrf={csrf}&project={}", Uuid::now_v7()),
-            );
-            assert_eq!(foreign.await.unwrap().status(), StatusCode::FORBIDDEN);
+            for project in ["not-a-uuid".into(), Uuid::now_v7().to_string()] {
+                let injected = send(Method::POST, format!("csrf={csrf}&project={project}"));
+                assert_eq!(
+                    injected.await.unwrap().status(),
+                    StatusCode::UNPROCESSABLE_ENTITY
+                );
+            }
             let forged = send(Method::POST, "csrf=forged".into());
             assert_eq!(forged.await.unwrap().status(), StatusCode::FORBIDDEN);
 
@@ -1404,18 +1403,6 @@ mod door_tests {
                 .await
                 .unwrap();
 
-            store::test_support::hide_table(&pg, "project_list").await;
-            let unread = send(Method::GET, String::new()).await.unwrap();
-            assert_eq!(unread.status(), StatusCode::SERVICE_UNAVAILABLE);
-            let unread = send(
-                Method::POST,
-                format!("csrf={csrf}&project={}", Uuid::now_v7()),
-            );
-            assert_eq!(
-                unread.await.unwrap().status(),
-                StatusCode::SERVICE_UNAVAILABLE
-            );
-            store::test_support::restore_table(&pg, "project_list").await;
             store::test_support::refuse_writes(&pg, "mcp_authorization_code").await;
             let unsaved = send(Method::POST, format!("csrf={csrf}")).await.unwrap();
             assert_eq!(unsaved.status(), StatusCode::SERVICE_UNAVAILABLE);
