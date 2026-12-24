@@ -35,6 +35,10 @@ const INGRESS_NAME: &str = "navigator-web-gke";
 
 const MANAGED_CERTIFICATES_ANNOTATION: &str = "networking.gke.io/managed-certificates";
 
+/// The certificates the load balancer holds, by their Compute Engine names.
+/// GKE writes it, and an entry can outlive its `ManagedCertificate`.
+const PRE_SHARED_CERTIFICATES_ANNOTATION: &str = "ingress.gcp.kubernetes.io/pre-shared-cert";
+
 /// The rendered Ingress, relative to the GKE kustomize root.
 const INGRESS_FILE: &str = "ingress/ingress.yaml";
 
@@ -196,9 +200,14 @@ fn certificate_domains(certificate: &serde_json::Value) -> Result<BTreeSet<Strin
 
 /// The certificate names the Ingress annotation attaches, in order.
 fn attached_certificates(ingress: &serde_json::Value) -> Vec<String> {
+    annotation_names(ingress, MANAGED_CERTIFICATES_ANNOTATION)
+}
+
+/// The comma-separated names in the Ingress annotation `key`, in order.
+fn annotation_names(ingress: &serde_json::Value, key: &str) -> Vec<String> {
     ingress
         .pointer("/metadata/annotations")
-        .and_then(|annotations| annotations.get(MANAGED_CERTIFICATES_ANNOTATION))
+        .and_then(|annotations| annotations.get(key))
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .split(',')
@@ -212,6 +221,67 @@ fn certificate_status(certificate: &serde_json::Value) -> Option<&str> {
     certificate
         .pointer("/status/certificateStatus")
         .and_then(serde_json::Value::as_str)
+}
+
+/// The Compute Engine certificate behind the `ManagedCertificate` `name`.
+fn compute_certificate<C: Cluster>(cluster: &mut C, name: &str) -> Result<Option<String>> {
+    Ok(cluster
+        .get_json("managedcertificate", name)?
+        .as_ref()
+        .and_then(|certificate| certificate.pointer("/status/certificateName"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string))
+}
+
+/// Refuse, before anything is written, a roll that would push the load
+/// balancer past the target proxy's limit: every certificate it holds now,
+/// wanted or not, plus each of `wanted` it does not hold yet. Past the limit
+/// GKE stops syncing the load balancer at all.
+fn ensure_proxy_capacity<C: Cluster>(cluster: &mut C, wanted: &BTreeSet<String>) -> Result<()> {
+    let Some(ingress) = cluster.get_json("ingress", INGRESS_NAME)? else {
+        return Ok(());
+    };
+    let held = annotation_names(&ingress, PRE_SHARED_CERTIFICATES_ANNOTATION);
+    let mut unwanted = held.clone();
+    let mut added = Vec::new();
+    for name in wanted {
+        match compute_certificate(cluster, name)? {
+            Some(compute) if held.contains(&compute) => unwanted.retain(|entry| *entry != compute),
+            _ => added.push(name.as_str()),
+        }
+    }
+    let total = held.len() + added.len();
+    if total <= TARGET_PROXY_CERTIFICATE_LIMIT {
+        return Ok(());
+    }
+    for name in cluster.list_names("managedcertificate")? {
+        if let Some(compute) = compute_certificate(cluster, &name)? {
+            // The Firm certificate this roll replaces serves until it finishes.
+            let keep = if is_firm_certificate(&name) {
+                "; keep it until its replacement serves"
+            } else {
+                ""
+            };
+            for entry in unwanted.iter_mut().filter(|entry| **entry == compute) {
+                *entry = format!("{compute} ({name}{keep})");
+            }
+        }
+    }
+    let or_none = |names: String| {
+        if names.is_empty() {
+            "none".into()
+        } else {
+            names
+        }
+    };
+    bail!(
+        "{INGRESS_NAME} would hold {total} certificates and a target HTTPS proxy accepts at most \
+         {TARGET_PROXY_CERTIFICATE_LIMIT}. This roll adds {}. Held but not wanted by this build: \
+         {}. Nothing was changed; free a slot first, see docs/dns.md, \"When the load balancer \
+         holds too many certificates\".",
+        or_none(added.join(", ")),
+        or_none(unwanted.join(", "))
+    )
 }
 
 /// Whether the controller reports `certificate` `Active` for exactly
@@ -322,8 +392,8 @@ pub(crate) fn begin_with<C: Cluster>(
     Ok(Roll::Issuing { keep })
 }
 
-/// The rendered annotation line with `keep` attached before the target.
-fn annotation_keeping(rendered: &str, target: &str, keep: &[String]) -> Result<String> {
+/// The rendered annotation's line, key, and certificate names.
+fn rendered_annotation(rendered: &str) -> Result<(&str, &str, Vec<&str>)> {
     let line = rendered
         .lines()
         .find(|line| {
@@ -334,7 +404,12 @@ fn annotation_keeping(rendered: &str, target: &str, keep: &[String]) -> Result<S
     let (key, value) = line
         .split_once(": ")
         .ok_or_else(|| anyhow!("unreadable rendered annotation `{line}`"))?;
-    let mut names: Vec<&str> = value.split(',').map(str::trim).collect();
+    Ok((line, key, value.split(',').map(str::trim).collect()))
+}
+
+/// The rendered annotation line with `keep` attached before the target.
+fn annotation_keeping(rendered: &str, target: &str, keep: &[String]) -> Result<String> {
+    let (line, key, mut names) = rendered_annotation(rendered)?;
     let at = names
         .iter()
         .position(|name| *name == target)
@@ -342,14 +417,6 @@ fn annotation_keeping(rendered: &str, target: &str, keep: &[String]) -> Result<S
     for (offset, name) in keep.iter().enumerate() {
         names.insert(at + offset, name);
     }
-    ensure!(
-        names.len() <= TARGET_PROXY_CERTIFICATE_LIMIT,
-        "cannot keep {} attached beside {target}: {INGRESS_NAME} would attach {} certificates \
-         and a target HTTPS proxy accepts at most {TARGET_PROXY_CERTIFICATE_LIMIT}. Retire a \
-         brand's own certificate first.",
-        keep.join(", "),
-        names.len()
-    );
     Ok(rendered.replacen(line, &format!("{key}: {}", names.join(",")), 1))
 }
 
@@ -361,11 +428,15 @@ fn keep_attached(root: &Path, target: &str, roll: &Roll) -> Result<()> {
     if keep.is_empty() {
         return Ok(());
     }
+    let rendered = rendered_ingress(root)?;
     let path = root.join(INGRESS_FILE);
-    let rendered =
-        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     std::fs::write(&path, annotation_keeping(&rendered, target, keep)?)
         .with_context(|| format!("write {}", path.display()))
+}
+
+fn rendered_ingress(root: &Path) -> Result<String> {
+    let path = root.join(INGRESS_FILE);
+    std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))
 }
 
 /// Wait for the certificate [`begin_with`] requested, then detach the ones
@@ -420,11 +491,19 @@ fn live_cluster(cfg: &ShipConfig) -> KubectlCluster<'_> {
     }
 }
 
-/// [`begin_with`] against `cfg`'s cluster, then keep the serving
-/// certificates in the rendered tree at `root` the ship is about to apply.
+/// Check that every certificate the rendered tree at `root` attaches fits,
+/// then [`begin_with`] against `cfg`'s cluster and keep the serving
+/// certificates in the tree the ship is about to apply.
 pub(crate) fn begin(cfg: &ShipConfig, root: &Path, dry_run: bool) -> Result<Roll> {
     let desired = firm_certificate_hosts(&cfg.public_host, cfg.staging);
-    let roll = begin_with(&mut live_cluster(cfg), &cfg.namespace, &desired, dry_run)?;
+    let cluster = &mut live_cluster(cfg);
+    let wanted = rendered_annotation(&rendered_ingress(root)?)?
+        .2
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    ensure_proxy_capacity(cluster, &wanted)?;
+    let roll = begin_with(cluster, &cfg.namespace, &desired, dry_run)?;
     keep_attached(root, &firm_certificate_name(&desired), &roll)?;
     Ok(roll)
 }
@@ -455,13 +534,6 @@ fn attach_live<C: Cluster>(cluster: &mut C, target: &str) -> Result<()> {
     if names.iter().any(|name| name == target) {
         return Ok(());
     }
-    ensure!(
-        names.len() < TARGET_PROXY_CERTIFICATE_LIMIT,
-        "cannot attach {target}: {INGRESS_NAME} already attaches {} certificates and a target \
-         HTTPS proxy accepts at most {TARGET_PROXY_CERTIFICATE_LIMIT}. Retire a brand's own \
-         certificate first.",
-        names.len()
-    );
     names.push(target.to_string());
     cluster.annotate_ingress(
         INGRESS_NAME,
@@ -479,6 +551,13 @@ pub(crate) fn pre_roll_with<C: Cluster>(
     timeout: Duration,
     dry_run: bool,
 ) -> Result<Roll> {
+    let mut wanted: BTreeSet<String> = cluster
+        .get_json("ingress", INGRESS_NAME)?
+        .iter()
+        .flat_map(attached_certificates)
+        .collect();
+    wanted.insert(firm_certificate_name(desired));
+    ensure_proxy_capacity(cluster, &wanted)?;
     let roll = begin_with(cluster, namespace, desired, dry_run)?;
     if matches!(roll, Roll::Issuing { .. }) && !dry_run {
         attach_live(cluster, &firm_certificate_name(desired))?;
@@ -889,19 +968,62 @@ mod tests {
         );
     }
 
+    /// A cluster whose load balancer holds one certificate per `names`, each
+    /// known to the cluster unless it is a raw `mcrt-` name.
+    fn load_balancer(names: &[String]) -> FakeCluster {
+        let mut fake = FakeCluster::default();
+        let mut attached = Vec::new();
+        for name in names {
+            if name.starts_with("mcrt-") {
+                attached.push(name.clone());
+                continue;
+            }
+            attached.push(format!("mcrt-{name}"));
+            let mut object = certificate(name, &["a.test"]);
+            object["status"]["certificateName"] = format!("mcrt-{name}").into();
+            fake.objects
+                .insert(("managedcertificate".into(), name.clone()), object);
+        }
+        fake.objects.insert(
+            ("ingress".into(), INGRESS_NAME.into()),
+            serde_json::json!({
+                "metadata": {"annotations": {PRE_SHARED_CERTIFICATES_ANNOTATION: attached.join(",")}}
+            }),
+        );
+        fake
+    }
+
+    /// The 26.12.24 failure: the wanted list fits, but the load balancer also
+    /// holds certificates nothing wants, and this build adds one more.
     #[test]
-    fn keeping_refuses_past_the_target_proxy_certificate_limit() {
-        let target = name(&["a.test"]);
-        let full = (1..TARGET_PROXY_CERTIFICATE_LIMIT)
-            .map(|i| format!("cert-{i}"))
-            .chain(std::iter::once(target.clone()))
-            .collect::<Vec<_>>()
-            .join(",");
-        let rendered = format!("    {MANAGED_CERTIFICATES_ANNOTATION}: {full}\n");
-        let error = annotation_keeping(&rendered, &target, &hosts(&["navigator-firm"]))
+    fn the_limit_counts_what_the_load_balancer_holds_and_names_the_unwanted() {
+        let wanted: Vec<String> = (1..=13).map(|i| format!("cert-{i}")).collect();
+        let mut held = wanted.clone();
+        held.push("navigator-web-retired".into());
+        let mut fake = load_balancer(&held);
+        let mut with_new: BTreeSet<String> = wanted.into_iter().collect();
+        with_new.insert("navigator-web-new".into());
+        ensure_proxy_capacity(&mut fake, &with_new).expect("14 held and 1 added fit");
+
+        held.push("mcrt-orphan".into());
+        held.push("navigator-firm-old".into());
+        let mut fake = load_balancer(&held);
+        let error = ensure_proxy_capacity(&mut fake, &with_new)
             .unwrap_err()
             .to_string();
+        assert!(error.contains("would hold 17"), "{error}");
         assert!(error.contains("at most 15"), "{error}");
+        assert!(error.contains("adds navigator-web-new"), "{error}");
+        assert!(
+            error.contains("mcrt-navigator-web-retired (navigator-web-retired), mcrt-orphan"),
+            "{error}"
+        );
+        assert!(
+            error.contains("(navigator-firm-old; keep it until its replacement serves)"),
+            "{error}"
+        );
+        assert!(!error.contains("cert-1"), "{error}");
+        assert!(fake.log.is_empty(), "{:?}", fake.log);
     }
 
     #[test]
@@ -1122,7 +1244,7 @@ mod tests {
     }
 
     #[test]
-    fn attaching_to_the_live_ingress_refuses_a_missing_or_full_list_and_skips_a_duplicate() {
+    fn attaching_to_the_live_ingress_refuses_a_missing_one_and_skips_a_duplicate() {
         let mut missing = FakeCluster::default();
         let error = attach_live(&mut missing, "navigator-firm-next")
             .unwrap_err()
@@ -1133,20 +1255,18 @@ mod tests {
         let mut present = cluster(&target, &["a.test"]);
         attach_live(&mut present, &target).unwrap();
         assert!(present.log.is_empty(), "{:?}", present.log);
+    }
 
-        let full = (0..TARGET_PROXY_CERTIFICATE_LIMIT)
+    #[test]
+    fn a_pre_roll_past_the_certificate_limit_requests_nothing() {
+        let full: Vec<String> = (0..TARGET_PROXY_CERTIFICATE_LIMIT)
             .map(|index| format!("cert-{index}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        let mut fake = FakeCluster::default();
-        fake.objects.insert(
-            ("ingress".into(), INGRESS_NAME.into()),
-            serde_json::json!({
-                "metadata": {"annotations": {MANAGED_CERTIFICATES_ANNOTATION: full}}
-            }),
-        );
-        let error = attach_live(&mut fake, &target).unwrap_err().to_string();
-        assert!(error.contains("at most 15"), "{error}");
+            .collect();
+        let mut fake = load_balancer(&full);
+        let error = pre_roll_with(&mut fake, NAMESPACE, &hosts(&["a.test"]), HOUR, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("would hold 16"), "{error}");
         assert!(fake.log.is_empty(), "{:?}", fake.log);
     }
 
@@ -1305,7 +1425,35 @@ mod tests {
         );
         assert!(kubectl
             .read("log")
-            .starts_with("--context example-context -n navigator get managedcertificate"));
+            .starts_with("--context example-context -n navigator get ingress"));
+    }
+
+    #[test]
+    fn begin_requests_nothing_when_a_new_brand_certificate_exceeds_the_limit() {
+        let kubectl = FakeKubectl::install();
+        let cfg = ship_config();
+        let target = firm_certificate_name(&firm_certificate_hosts(&cfg.public_host, cfg.staging));
+        let held: Vec<String> = (0..TARGET_PROXY_CERTIFICATE_LIMIT)
+            .map(|index| format!("mcrt-{index}"))
+            .collect();
+        kubectl.object(
+            "ingress",
+            INGRESS_NAME,
+            &serde_json::json!({
+                "metadata": {"annotations": {PRE_SHARED_CERTIFICATES_ANNOTATION: held.join(",")}}
+            }),
+        );
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("ingress")).unwrap();
+        std::fs::write(
+            root.path().join(INGRESS_FILE),
+            format!("    {MANAGED_CERTIFICATES_ANNOTATION}: navigator-web-new,{target}\n"),
+        )
+        .unwrap();
+        let error = begin(&cfg, root.path(), false).unwrap_err().to_string();
+        assert!(error.contains("would hold 17"), "{error}");
+        assert!(error.contains("navigator-web-new"), "{error}");
+        assert_eq!(kubectl.read("applied"), "");
     }
 
     #[test]
