@@ -254,6 +254,12 @@ async fn the_board_applies_coverage_after_the_substitute_accepts() {
         let hearing_path = format!("/app/hearings/{}", hearing.id);
         let work_path = format!("{hearing_path}/work");
         let referer = format!("https://www.neonlaw.com{hearing_path}");
+        let read_only_page = get(&fx, &hearing_path, Some(&fx.participating_admin)).await;
+        assert_eq!(read_only_page.status(), StatusCode::OK);
+        let read_only_html = response_text(read_only_page).await;
+        assert!(read_only_html.contains("No objectives recorded."));
+        assert!(!read_only_html.contains("Add objectives"));
+
         let objective = "Resolve the disputed date";
         let objectives = calendar_item_form(
             &fx,
@@ -330,6 +336,16 @@ async fn an_outcome_report_preserves_the_hearing_and_stages_the_next_date_for_re
 
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;
+        store::projects::update_project(
+            &fx.application_store,
+            fx.project_id,
+            &store::projects::UpdateProjectCommand {
+                calendar_timezone: Some("America/Los_Angeles".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         let lawyer = store::persons::find_by_email_ci(&fx.application_store, "lawyer@example.com")
             .await
             .unwrap()
@@ -340,7 +356,7 @@ async fn an_outcome_report_preserves_the_hearing_and_stages_the_next_date_for_re
             "Completed synthetic hearing",
             lawyer.id,
             Some(1),
-            now - chrono::Days::new(1),
+            "2000-01-02T01:00:00Z".parse().unwrap(),
         )
         .await;
 
@@ -371,6 +387,29 @@ async fn an_outcome_report_preserves_the_hearing_and_stages_the_next_date_for_re
         let html = response_text(page).await;
         assert!(html.contains(order));
         assert!(html.contains("Next date stated in court"));
+        let document = scraper::Html::parse_document(&html);
+        let sections = scraper::Selector::parse("section").unwrap();
+        let headings = scraper::Selector::parse("h2").unwrap();
+        let history = document
+            .select(&sections)
+            .find(|section| {
+                section
+                    .select(&headings)
+                    .any(|heading| heading.text().collect::<String>() == "History")
+            })
+            .expect("Hearing history section");
+        let dates = scraper::Selector::parse("dt").unwrap();
+        assert!(history
+            .select(&dates)
+            .any(|date| date.text().collect::<String>() == "January 1, 2000"));
+        let report_link = scraper::Selector::parse("a[href='#hearing-outcome-report']").unwrap();
+        assert!(history
+            .select(&report_link)
+            .any(|link| link.text().collect::<String>() == "View filed report"));
+        let report = scraper::Selector::parse("#hearing-outcome-report").unwrap();
+        assert!(document
+            .select(&report)
+            .any(|section| section.text().collect::<String>().contains(order)));
         assert!(!html.contains(&format!("action=\"{work_path}\"")));
 
         let next_board = get(&fx, "/app/api/lawyer/hearings", Some(&fx.lawyer)).await;
