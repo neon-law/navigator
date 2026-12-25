@@ -143,12 +143,24 @@ gh workflow disable release-deploy.yml --repo <owner>/<repository>
 
 ## Forgejo registries in the fleet bump
 
-`navigator sync --bump <tag> --dry-run` checks the archive and checksum in each Forgejo registry in the selected fleet.
-A missing release is the one write the preview can make. It asks the matching Navigator site to publish using the stored
-Owner session. The preview opens no reviews. A registry hold lists the exact mirror command and the site's reason when
-publication cannot proceed. See [Forgejo deployment][forgejo-publisher] for the publisher projection.
+`navigator sync --bump <tag> --dry-run` reads archive and checksum availability in each Forgejo registry in the selected
+fleet. A missing release holds the preview and shows the exact mirror command. The approved bump and the explicit mirror
+command can publish missing archives through the matching Navigator site's stored Owner session.
+
+See [Forgejo deployment][forgejo-publisher] for the publisher projection.
 
 [forgejo-publisher]: forgejo-deployment.md#releases-come-from-forgejos-own-package-registry
+
+## Fleet release report
+
+Run `navigator release report --tag <tag>` for one Markdown table covering the Project checkouts in `~/Navigator`. Use
+`--json` for the same report as structured data. Held, blocked, pending and unobserved rows make the command exit
+nonzero.
+
+The report reads the private release ledger and local checkout refs. It shows the observed review head, merge revision
+and exact-revision deployment in separate columns. A missing observation appears as unavailable. Integration columns
+describe the local Project manifest. Mirror parity uses the last fetched local refs for a checkout with a configured
+mirror. Run the read-only report during a rollout or after it finishes.
 
 ## Empty repositories in the fleet bump
 

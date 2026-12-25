@@ -534,6 +534,18 @@ async fn bump_approved(
         "staging":fleet.staging.file_name().and_then(|name| name.to_str())}),
     )?;
     ledger.start_scratch()?;
+    for (code, reason) in &skipped {
+        ledger.record_observation(
+            &fleet.root.join(code),
+            &json!({"status":"skipped","reason":reason}),
+        );
+    }
+    for code in excluded {
+        ledger.record_observation(
+            &fleet.root.join(code),
+            &json!({"status":"skipped","reason":"excluded from rollout"}),
+        );
+    }
     ledger.approved_head = approved_head.map(str::to_owned);
     ledger.upstream = upstream;
     if !draft {
@@ -559,6 +571,13 @@ async fn bump_approved(
         }
     }
     let mut attention = synchronize(&fleet).await?;
+    for (code, observation) in &attention {
+        if let Some(dir) = fleet.projects.get(code) {
+            ledger.record_observation(dir, observation);
+        } else if fleet.staging.file_name().and_then(|name| name.to_str()) == Some(code.as_str()) {
+            ledger.record_observation(&fleet.staging, observation);
+        }
+    }
     let staging_code = fleet
         .staging
         .file_name()
@@ -570,7 +589,9 @@ async fn bump_approved(
     }
 
     if !draft {
-        let registries = check_registries(&fleet, tag, BTreeMap::new()).await;
+        let registries =
+            check_registries_with_mode(&fleet, tag, BTreeMap::new(), RegistryMode::PublishMissing)
+                .await;
         if registries.values().any(|row| row["status"] == "held") {
             println!(
                 "{}",
@@ -582,6 +603,11 @@ async fn bump_approved(
     }
 
     if let Some(stage) = verify_staging_delivery(&fleet, tag, draft, &ledger).await? {
+        let reason = stage["reason"]
+            .as_str()
+            .or_else(|| stage["package"].as_str())
+            .unwrap_or("staging delivery is unverified");
+        ledger.record_observation(&fleet.staging, &json!({"status":"held","reason":reason}));
         attention.insert("staging".into(), stage);
         println!("{}", json!({"release":tag,"attention":attention}));
         return Ok(false);
@@ -643,6 +669,7 @@ async fn deliver<'a>(
                 Err(err) => json!({"status":"held","error":format!("{err:#}")}),
             }
         };
+        ledger.record_observation(dir, &row);
         match classify(&row) {
             RowOutcome::Verified => verified += 1,
             RowOutcome::Draft => {
@@ -727,7 +754,18 @@ async fn post_rollout_receipts(
 
 type RegistrySites = BTreeMap<String, BTreeSet<String>>;
 
-async fn registry_readiness(forge: &str, tag: &str, sites: &BTreeSet<String>) -> Value {
+#[derive(Clone, Copy)]
+enum RegistryMode {
+    ReadOnly,
+    PublishMissing,
+}
+
+async fn registry_readiness(
+    forge: &str,
+    tag: &str,
+    sites: &BTreeSet<String>,
+    mode: RegistryMode,
+) -> Value {
     use project_scaffold::forgejo_release::Registry;
 
     let registry = Registry::<String>::new(forge, String::new());
@@ -737,7 +775,10 @@ async fn registry_readiness(forge: &str, tag: &str, sites: &BTreeSet<String>) ->
             Ok(true) => return json!({"status":"available"}),
             Ok(false) => {
                 failures.push("the registry is missing the target archive or checksum".to_owned());
-                for site in sites {
+                for site in sites
+                    .iter()
+                    .filter(|_| matches!(mode, RegistryMode::PublishMissing))
+                {
                     match crate::forgejo_release::publish(site, forge, tag).await {
                         Ok(_) => match registry.is_available(tag).await {
                             Ok(true) => return json!({"status":"available","publisher":site}),
@@ -768,7 +809,16 @@ async fn registry_readiness(forge: &str, tag: &str, sites: &BTreeSet<String>) ->
 async fn check_registries(
     fleet: &Fleet,
     tag: &str,
+    forges: RegistrySites,
+) -> BTreeMap<String, Value> {
+    check_registries_with_mode(fleet, tag, forges, RegistryMode::ReadOnly).await
+}
+
+async fn check_registries_with_mode(
+    fleet: &Fleet,
+    tag: &str,
     mut forges: RegistrySites,
+    mode: RegistryMode,
 ) -> BTreeMap<String, Value> {
     for dir in std::iter::once(&fleet.staging).chain(fleet.projects.values()) {
         let Some(code) = dir.file_name().and_then(|name| name.to_str()) else {
@@ -788,13 +838,12 @@ async fn check_registries(
     }
     let mut rows = BTreeMap::new();
     for (forge, sites) in forges {
-        let row = registry_readiness(&forge, tag, &sites).await;
+        let row = registry_readiness(&forge, tag, &sites, mode).await;
         rows.insert(forge, row);
     }
     rows
 }
 
-/// Verify fleet readiness and publish missing releases without opening reviews.
 fn forgejo_session_holds(
     code: &str,
     projects_by_host: &BTreeMap<String, BTreeSet<String>>,
@@ -1178,6 +1227,7 @@ async fn verify_staging_delivery(
     let (_, inventory) = super::workspace::checkout_remotes(&fleet.staging).await?;
     if draft {
         verify_staging_review(&fleet.staging, tag, inventory, ledger.upstream).await?;
+        ledger.record_observation(&fleet.staging, &json!({"status":"already_current"}));
         return Ok(None);
     }
     let primary = inventory
@@ -1196,6 +1246,7 @@ async fn verify_staging_delivery(
         })));
     }
     let stage = review_checkout(&fleet.staging, tag, Mode::Bump { draft: false }, ledger).await?;
+    ledger.record_observation(&fleet.staging, &stage);
     if stage.get("error").is_some() {
         return Ok(Some(stage));
     }
@@ -1698,7 +1749,13 @@ pub(super) mod tests {
             .expect(1)
             .mount(&forge)
             .await;
-        let row = registry_readiness(&forge.uri(), "26.12.11", &BTreeSet::new()).await;
+        let row = registry_readiness(
+            &forge.uri(),
+            "26.12.11",
+            &BTreeSet::new(),
+            RegistryMode::PublishMissing,
+        )
+        .await;
         assert_eq!(row["status"], "held");
         assert_eq!(row["issue"], "ENG-1500");
         assert_eq!(
@@ -2416,12 +2473,65 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn the_fleet_preview_reports_missing_archives_without_publishing() -> Result<()> {
+        use wiremock::matchers::{method, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let forge = MockServer::start().await;
+        let site = MockServer::start().await;
+        let site_uri = site.uri();
+        let _login = sessions_for(&[&site_uri], 7_200).await;
+        Mock::given(method("GET"))
+            .and(path_regex("^/api/packages/"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&forge)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"uploaded": true})))
+            .expect(0)
+            .mount(&site)
+            .await;
+
+        let temp = tempfile::tempdir()?;
+        let mut fleet = bare_fleet(temp.path());
+        checkout(temp.path(), "canary", &site_uri)?;
+        fleet
+            .forgejo_sessions
+            .insert(forge.uri(), BTreeSet::from(["canary".to_owned()]));
+        let sessions = BTreeMap::from([(site_uri.as_str(), json!({"login":"renew session"}))]);
+        let preview = readiness(
+            &fleet,
+            "26.12.11",
+            ROLLOUT,
+            &sessions,
+            &BTreeMap::new(),
+            Upstream::default(),
+        )
+        .await;
+        let row = &preview["registries"][forge.uri()];
+        assert_eq!(row["status"], "held");
+        assert_eq!(
+            row["reasons"],
+            json!(["the registry is missing the target archive or checksum"])
+        );
+        assert!(row["command"]
+            .as_str()
+            .is_some_and(|command| command.ends_with(&format!("--host {site_uri}"))));
+        site.verify().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_missing_registry_release_is_published_through_a_site_and_rechecked() -> Result<()> {
         use wiremock::matchers::{method, path, path_regex};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let forge = MockServer::start().await;
         let site = MockServer::start().await;
+        let endpoint = forge.uri();
+        let sites = BTreeSet::from([site.uri()]);
+        let check =
+            || registry_readiness(&endpoint, "26.12.11", &sites, RegistryMode::PublishMissing);
         let _login = sessions_for(&[site.uri().as_str()], 7_200).await;
         Mock::given(method("GET"))
             .and(path_regex("^/api/packages/"))
@@ -2441,7 +2551,7 @@ pub(super) mod tests {
             .expect(1)
             .mount(&site)
             .await;
-        let row = registry_readiness(&forge.uri(), "26.12.11", &BTreeSet::from([site.uri()])).await;
+        let row = check().await;
         assert_eq!(row, json!({"status":"available","publisher":site.uri()}));
         site.verify().await;
 
@@ -2458,7 +2568,7 @@ pub(super) mod tests {
             .respond_with(ResponseTemplate::new(404))
             .mount(&forge)
             .await;
-        let row = registry_readiness(&forge.uri(), "26.12.11", &BTreeSet::from([site.uri()])).await;
+        let row = check().await;
         assert_eq!(row["status"], "held");
         assert_eq!(
             row["reasons"][1],
@@ -2478,7 +2588,7 @@ pub(super) mod tests {
             .respond_with(ResponseTemplate::new(403).set_body_string("not an owner"))
             .mount(&site)
             .await;
-        let row = registry_readiness(&forge.uri(), "26.12.11", &BTreeSet::from([site.uri()])).await;
+        let row = check().await;
         assert!(row["reasons"][1]
             .as_str()
             .is_some_and(|reason| reason.starts_with(&format!("{}: ", site.uri()))));
@@ -2499,28 +2609,45 @@ pub(super) mod tests {
                 .mount(&forge)
                 .await;
         }
-        let row = registry_readiness(&forge.uri(), "26.12.11", &BTreeSet::from([site.uri()])).await;
+        let row = check().await;
         assert!(row["reasons"][1]
             .as_str()
             .is_some_and(|reason| reason.contains("verify the published archive and checksum")));
 
-        // An unreadable registry and an unusable origin each hold with their cause.
-        forge.reset().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_registry_or_unusable_origin_is_held_with_its_cause() {
+        use wiremock::matchers::{method, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let forge = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path_regex("^/api/packages/"))
             .respond_with(ResponseTemplate::new(500))
             .mount(&forge)
             .await;
-        let row = registry_readiness(&forge.uri(), "26.12.11", &BTreeSet::new()).await;
+        let row = registry_readiness(
+            &forge.uri(),
+            "26.12.11",
+            &BTreeSet::new(),
+            RegistryMode::PublishMissing,
+        )
+        .await;
         assert!(row["reasons"][0]
             .as_str()
             .is_some_and(|reason| reason.starts_with("read the release registry")));
-        let row =
-            registry_readiness("http://forge.example.test", "26.12.11", &BTreeSet::new()).await;
+        let row = registry_readiness(
+            "http://forge.example.test",
+            "26.12.11",
+            &BTreeSet::new(),
+            RegistryMode::PublishMissing,
+        )
+        .await;
         assert!(row["reasons"][0]
             .as_str()
             .is_some_and(|reason| reason.starts_with("configure the release registry")));
-        Ok(())
     }
 
     #[tokio::test]
