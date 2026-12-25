@@ -510,6 +510,23 @@ async fn resolve_effort(
     Ok((minutes, source))
 }
 
+async fn require_open_project(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+) -> Result<(), DeadlineError> {
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM project WHERE id=$1")
+        .bind(project)
+        .fetch_optional(conn)
+        .await
+        .map_err(crate::postgres::matter::MatterAuthorityError::from)?;
+    if status.as_deref().is_some_and(|status| status != "open") {
+        return Err(DeadlineError::Invalid(
+            "Deadlines can only be opened on an open Project.".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn persist_on(
     conn: &mut sqlx::PgConnection,
     requested_id: Uuid,
@@ -557,20 +574,7 @@ pub(crate) async fn persist_on(
         stored.status
     };
     if status == STATUS_OPEN && old.as_ref().is_none_or(|row| row.status != STATUS_OPEN) {
-        let project_status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM project WHERE id=$1")
-                .bind(project)
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(PgError::from)?;
-        if project_status
-            .as_deref()
-            .is_some_and(|status| status != "open")
-        {
-            return Err(DeadlineError::Invalid(
-                "Deadlines can only be opened on an open Project.".into(),
-            ));
-        }
+        require_open_project(conn, project).await?;
     }
     let (effort, effort_source) = resolve_effort(conn, project, n, old.as_ref(), reviewed).await?;
     // Identical retries do not create another calendar notification revision.

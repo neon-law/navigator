@@ -769,7 +769,8 @@ pub async fn undo_done(
         return Ok(before);
     }
     // The last two state changes, newest first: who made each, the state it left, and when.
-    let steps: Vec<(Uuid, Option<String>, chrono::DateTime<Utc>, Option<String>)> = sqlx::query_as(
+    type UndoStep = (Uuid, Option<String>, DateTime<Utc>, Option<String>);
+    let steps: Vec<UndoStep> = sqlx::query_as(
         "SELECT actor_person_id, before_state->>'state', occurred_at, source FROM project_task_events \
          WHERE project_task_id=$1 AND event_kind='state_changed' ORDER BY occurred_at DESC, id DESC LIMIT 2",
     )

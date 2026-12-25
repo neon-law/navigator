@@ -11150,7 +11150,7 @@ mod tests {
                 Some(server_uri.as_str()),
                 "not-a-matter",
                 store::projects::ClosureReason::PitchDeclined,
-                None
+                None,
                 None,
             )
             .await,
@@ -11189,7 +11189,7 @@ mod tests {
                 Some(server_uri.as_str()),
                 "acme",
                 store::projects::ClosureReason::EngagementCompleted,
-                None
+                None,
                 None,
             )
             .await,
@@ -11235,7 +11235,7 @@ mod tests {
                 Some(server_uri.as_str()),
                 "acme",
                 store::projects::ClosureReason::EngagementCompleted,
-                Some(effective_at)
+                Some(effective_at),
                 None,
             )
             .await,
@@ -12468,7 +12468,7 @@ mod tests {
                 host,
                 "acme",
                 store::projects::ClosureReason::EngagementCompleted,
-                None
+                None,
                 None,
             )
             .await,

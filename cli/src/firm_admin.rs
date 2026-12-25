@@ -367,10 +367,9 @@ impl Site {
                         deadlines.map(crate::commands::DeadlineCloseArg::into_choice),
                     )
                     .await?;
-                    let mut body = serde_json::json!({ "transition": "close", "reason": reason });
-                    if let Some(disposition) = choice {
-                        body["close_deadlines"] = serde_json::json!(disposition);
-                    }
+                    let body = serde_json::json!({
+                        "transition": "close", "reason": reason, "close_deadlines": choice,
+                    });
                     let path = format!("/app/api/projects/{}/lifecycle", project.id);
                     self.send(Method::POST, &path, &body, "close Project")
                         .await?;

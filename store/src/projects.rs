@@ -3977,7 +3977,7 @@ pub async fn active_project_ids(
         .map(|p| p.id)
         .collect();
     if ids.is_empty() {
-        return Ok(Default::default());
+        return Ok(std::collections::HashSet::new());
     }
     let pg = PostgresDb::application()
         .await
