@@ -51,7 +51,7 @@ bump's `deploy.yml` run proves the full KIND integration suite before it tags. B
 
    ```bash
    cargo run -p hudson -- dev worktree-env up --branch <topic>
-   docker run -d --name test-postgres --shm-size=256m -p 127.0.0.1:25432:5432 \
+   docker run -d --name test-postgres --shm-size=1g -p 127.0.0.1:25432:5432 \
      -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=smoke <navigator/postgres image from docs/test-database.md>
    docker exec -i test-postgres psql -U postgres -d smoke -v ON_ERROR_STOP=1 < store/postgres/schema.sql
    set -a; source .devx/env; set +a

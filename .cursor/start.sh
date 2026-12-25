@@ -78,7 +78,7 @@ fi
 if docker inspect test-postgres >/dev/null 2>&1; then
   docker start test-postgres >/dev/null
 else
-  docker run -d --name test-postgres --shm-size=256m -p 127.0.0.1:25432:5432 \
+  docker run -d --name test-postgres --shm-size=1g -p 127.0.0.1:25432:5432 \
     -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=smoke \
     "$postgres_image" postgres -c max_locks_per_transaction=1024 >/dev/null
 fi
