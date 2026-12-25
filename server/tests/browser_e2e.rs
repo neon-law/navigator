@@ -8292,6 +8292,53 @@ async fn nevada_formation_start_offers_personal_and_client_projects() {
 }
 
 #[tokio::test]
+async fn the_compact_sidebar_persists_across_workspace_pages() {
+    let Some(browser) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_lawyer(&browser).await;
+    browser.set_window_size(1280, 900).await.unwrap();
+    browser
+        .goto(&format!("{}/app/inbox", base_url()))
+        .await
+        .unwrap();
+    let toggle = Locator::Css("[data-act='nav-compact']");
+    browser
+        .find(Locator::Css("[data-act='nav-compact']"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    browser
+        .wait()
+        .for_element(Locator::Css("#shell.nav-compact"))
+        .await
+        .unwrap();
+    browser
+        .goto(&format!("{}/app/tasks", base_url()))
+        .await
+        .unwrap();
+    browser
+        .wait()
+        .for_element(Locator::Css("#shell.nav-compact"))
+        .await
+        .unwrap();
+    let button = browser.find(toggle).await.unwrap();
+    assert_eq!(
+        button.attr("aria-pressed").await.unwrap().as_deref(),
+        Some("true")
+    );
+    button.click().await.unwrap();
+    browser
+        .wait()
+        .for_element(Locator::Css("#shell:not(.nav-compact)"))
+        .await
+        .unwrap();
+    browser.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_lawyer_changes_the_sample_project_calendar_invitation_setting() {
     let Some(browser) = new_client_or_skip().await else {
         return;
