@@ -323,10 +323,7 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
                     portal::LlmsTxtLink {
                         title: "Contact".to_string(),
                         path: "/contact".to_string(),
-                        description: format!(
-                            "How to reach {mark}, a practice of {legal_entity}, about a \
-                             data-deletion request."
-                        ),
+                        description: format!("How to reach {mark}, a practice of {legal_entity}."),
                     },
                 ],
                 sections: Vec::new(),
@@ -382,12 +379,11 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
             &locales::lawyers(&views::brand::DEFAULT_BRANDING).meta_description,
         ),
         indexed_page(
-            "Privacy and data removal",
+            "Credit and privacy monitoring",
             "/delete-your-data",
-            "Neon's gateway page naming DeleteYourData.com as \
-             the destination for data-removal and privacy-protection work: data removal \
-             and non-legal privacy protection for $50 a month, with basic form filings such as forming an LLC included. Government fees are separate. Credit monitoring is available as an opt-in. It \
-             does not promise every piece of personal information can be removed.",
+            "Neon's gateway page naming Signals.law as the destination for credit and privacy \
+             monitoring: alerts, plain explanations, and trusted contacts, planned for $50 a \
+             month. Signals is in beta and enrollment is not open yet.",
         ),
     ];
     pages.extend([

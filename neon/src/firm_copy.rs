@@ -22,7 +22,7 @@ pub fn lawyers(branding: &views::brand::Branding) -> PageContent {
     locales::lawyers(branding)
 }
 
-/// `/delete-your-data` — Neon's own gateway to the DeleteYourData.com
+/// `/delete-your-data` — Neon's own gateway to the Signals.law
 /// practice. See `locales/en/neon/gateway-delete-your-data.yaml`.
 pub fn delete_your_data_gateway(branding: &views::brand::Branding) -> PageContent {
     locales::delete_your_data_gateway(branding)
@@ -521,7 +521,7 @@ mod firm_copy_tests {
         assert_catalog(super::lawyers(neon), "Navigator for lawyers");
         assert_catalog(
             super::delete_your_data_gateway(neon),
-            "Privacy and data removal",
+            "Credit and privacy monitoring",
         );
         assert_catalog(super::estate_planning_gateway(neon), "Estate planning");
         assert_catalog(super::divorce_gateway(neon), "Divorce");

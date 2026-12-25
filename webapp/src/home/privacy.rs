@@ -1,8 +1,5 @@
-//! The monthly privacy plan and a decorative cloak crossing the internet.
-use super::sibling_practice::{SiblingPractice, SiblingPractices};
+//! The `DeleteYourData` page: a pointer to Signals over a decorative cloak crossing the internet.
 use super::HomeContent;
-use crate::components::is_external_href;
-use crate::components::pricing::{PricingCard, PricingSection};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -10,62 +7,17 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PrivacyContent {
     pub eyebrow: String,
-    pub price: String,
-    pub price_term: String,
-    pub monthly_label: String,
-    /// Billing details stated under the monthly price.
-    #[serde(default)]
-    pub household_note: String,
-    pub offer_note: String,
-    pub gift_link: String,
-    pub benefits_heading: String,
-    pub record_label: String,
-    pub record_heading: String,
-    pub record_body: String,
-    pub gift_heading: String,
-    pub gift_body: String,
-    pub gift_cta: String,
-    pub gift_card_label: String,
-    pub gift_card_term: String,
-    pub closing_heading: String,
-    pub benefits: Vec<[String; 2]>,
-    /// Sibling-practice cards, each with its destination already resolved
-    /// for this deployment. Empty when none is live.
-    #[serde(default)]
-    pub sibling_practices: Vec<SiblingPractice>,
 }
 
 #[component]
 pub(super) fn PrivacyHome(content: HomeContent, privacy: PrivacyContent) -> Element {
-    let booking_href = content.contact_href.clone();
-    let booking_external = is_external_href(&booking_href);
-    let cards = vec![PricingCard {
-        title: privacy.monthly_label.clone(),
-        price: privacy.price.clone(),
-        cadence: (!privacy.price_term.is_empty()).then(|| privacy.price_term.clone()),
-        blurb: privacy.household_note.clone(),
-        features: Vec::new(),
-        cta_label: content.contact_label.clone(),
-        cta_href: booking_href.clone(),
-        featured_label: Some(privacy.monthly_label.clone()),
-        day_rate: None,
-    }];
     rsx! {
         div { class: "privacy-home",
             section { class: "privacy-hero", "aria-labelledby": "privacy-title",
-                div {
-                    p { class: "privacy-eyebrow", "{privacy.eyebrow}" }
-                    h1 { id: "privacy-title", "{content.heading}" }
-                }
-                div { class: "privacy-offer",
-                    p { "{content.lead}" }
-                    PricingSection { cards, cols_lg: 1 }
-                    div { class: "privacy-actions",
-                        super::HeroCall { content: content.clone() }
-                        a { class: "privacy-link", href: "#gift", "{privacy.gift_link}" }
-                    }
-                    p { class: "privacy-small", "{privacy.offer_note}" }
-                }
+                p { class: "privacy-eyebrow", "{privacy.eyebrow}" }
+                h1 { id: "privacy-title", "{content.heading}" }
+                p { class: "privacy-lead", "{content.lead}" }
+                a { class: "nav-btn nav-btn--primary", href: "{content.contact_href}", "{content.contact_label}" }
             }
             section { class: "privacy-exhibition",
                 div { class: "privacy-scene", "aria-hidden": "true",
@@ -75,54 +27,6 @@ pub(super) fn PrivacyHome(content: HomeContent, privacy: PrivacyContent) -> Elem
                         div { class: "privacy-node privacy-node--{index}" }
                     }
                     Cloak {}
-                }
-            }
-            section { class: "privacy-benefits", "aria-labelledby": "privacy-benefits-title",
-                h2 { id: "privacy-benefits-title", "{privacy.benefits_heading}" }
-                div { class: "privacy-benefits__grid",
-                    for benefit in &privacy.benefits {
-                        article { h3 { "{benefit[0]}" } p { "{benefit[1]}" } }
-                    }
-                }
-            }
-            section { class: "privacy-record", "aria-labelledby": "privacy-record-title",
-                div {
-                    p { class: "privacy-eyebrow", "{privacy.record_label}" }
-                    div { class: "privacy-record__mark", "aria-hidden": "true", span {} span {} span {} }
-                }
-                div {
-                    h2 { id: "privacy-record-title", "{privacy.record_heading}" }
-                    p { "{privacy.record_body}" }
-                }
-            }
-            SiblingPractices { cards: privacy.sibling_practices.clone() }
-            section { id: "gift", class: "privacy-gift", "aria-labelledby": "privacy-gift-title",
-                div { class: "privacy-giftcard", "aria-hidden": "true",
-                    span { "{privacy.gift_card_label}" }
-                    strong { "{privacy.price}" }
-                    small { "{privacy.gift_card_term}" }
-                }
-                div {
-                    p { class: "privacy-eyebrow", "{privacy.gift_link}" }
-                    h2 { id: "privacy-gift-title", "{privacy.gift_heading}" }
-                    p { "{privacy.gift_body}" }
-                    a {
-                        class: "privacy-link",
-                        href: booking_href.clone(),
-                        target: if booking_external { Some("_blank") } else { None },
-                        rel: if booking_external { Some("noopener noreferrer") } else { None },
-                        "{privacy.gift_cta} ↗"
-                    }
-                }
-            }
-            section { class: "privacy-closing",
-                h2 { "{privacy.closing_heading}" }
-                a {
-                    class: "nav-btn nav-btn--primary",
-                    href: booking_href,
-                    target: if booking_external { Some("_blank") } else { None },
-                    rel: if booking_external { Some("noopener noreferrer") } else { None },
-                    "{content.contact_label} ↗"
                 }
             }
         }
@@ -160,26 +64,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_plan_renders_as_a_card_that_books_through_the_contact_link() {
+    fn the_page_links_to_its_destination_and_sells_nothing() {
         let content = HomeContent {
-            contact_href: "https://booking.example.com/privacy".into(),
-            contact_label: "Book a call".into(),
+            contact_href: "https://signals.example.com".into(),
+            contact_label: "Visit".into(),
             ..HomeContent::default()
         };
-        let privacy = PrivacyContent {
-            monthly_label: "Monthly".into(),
-            price: "$20".into(),
-            price_term: "per month".into(),
-            household_note: "Billed each month".into(),
-            ..PrivacyContent::default()
-        };
-        let html = dioxus_ssr::render_element(PrivacyHome(PrivacyHomeProps { content, privacy }));
-        assert!(html.contains("$20"), "{html}");
-        assert!(html.contains("Billed each month"), "{html}");
+        let html = dioxus_ssr::render_element(PrivacyHome(PrivacyHomeProps {
+            content,
+            privacy: PrivacyContent::default(),
+        }));
         assert!(
-            html.contains(r#"href="https://booking.example.com/privacy""#)
-                && html.contains("noopener noreferrer"),
+            html.contains(r#"href="https://signals.example.com""#),
             "{html}"
         );
+        assert_eq!(html.matches("<a ").count(), 1, "{html}");
+        assert!(!html.contains("pricing-card"), "{html}");
     }
 }

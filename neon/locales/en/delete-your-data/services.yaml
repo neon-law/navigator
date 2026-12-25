@@ -1,24 +1,10 @@
-head_title: "{site_name} | Privacy protection"
-meta_description: Data removal, privacy protection, and basic form filings such as an LLC, for $50 a month. Data removal is a non-legal service.
-title: Privacy protection
+head_title: "{site_name} | Now part of Signals"
+meta_description: DeleteYourData is now part of Signals, credit and privacy monitoring from Guieb & Shook P.C., now in beta.
+title: Now part of Signals
 hero_mark: gavel
-tagline: One monthly subscription with Signals.
-hero_lines:
-  - text: Your privacy.
-    accent_words: 0
-  - text: Your choice.
-    accent_words: 0
-hero_lead: Data removal, privacy protection, and basic form filings such as an LLC, for $50 a month. Data removal is a non-legal service. Government fees are separate. Enrollment does not create an attorney-client relationship.
+tagline: DeleteYourData is now part of Signals.
+hero_lead: Credit and privacy monitoring from Guieb & Shook P.C., now in beta.
 hero_cta:
-  href: /
-  label: See the privacy plan
+  href: "https://www.signals.law/"
+  label: Visit Signals.law
 skin: practice
-bands:
-  - kind: statement
-    heading: Monthly privacy protection
-    lead: ""
-    body:
-      - - text: >-
-            $50 a month, as part of Signals, for data removal, privacy protection, and basic form filings such as forming an LLC. Government fees are separate. Gift cards are
-            available. Privacy and credit monitoring require your opt-in.
-            Solana recording is coming soon. Data removal is a non-legal service; enrollment does not create an attorney-client relationship.

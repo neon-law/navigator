@@ -1915,12 +1915,7 @@ fn resolve_firm_contact_content(
     let legal_entity = branding.firm.legal_entity;
     let page_title = "Contact";
     let meta_description = match branding.brand_key {
-        BrandKey::Signals => branding.service_description.to_string(),
-        BrandKey::DeleteYourData => format!(
-            "Reach {firm_name}, a practice of {legal_entity}, about a data-deletion request. \
-             Attorney advertisement. Nothing here is legal advice without a signed retainer for \
-             an active project."
-        ),
+        BrandKey::Signals | BrandKey::DeleteYourData => branding.service_description.to_string(),
         BrandKey::Vesta | BrandKey::Abhaya | BrandKey::Daybridge | BrandKey::Cinch => {
             format!(
                 "Reach {firm_name}, a practice of {legal_entity}, about legal services. \

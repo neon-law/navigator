@@ -41,7 +41,7 @@ Feature: Public routing on the firm's own host
     Examples:
       | host                           | brand                    | title                                      | copy                                  |
       | www.neonlaw.com            | Neon Law                 | Neon Law \| Home                           | Exacting Agentic Lawyering |
-      | www.deleteyourdata.com     | DeleteYourData.com       | DeleteYourData.com \| Home                  | Your Life. Less Exposed.               |
+      | www.deleteyourdata.com     | DeleteYourData.com       | DeleteYourData.com \| Home                  | DeleteYourData is now part of Signals. |
       | www.vestaestateplanning.com | Vesta Estate Planning    | Vesta Estate Planning \| Home    | Your life is part of a larger story.   |
       | www.abhayaimmigration.com   | Abhaya Immigration       | Abhaya Immigration \| Home       | Your next chapter, without fear.       |
       | www.cinchcompliance.com     | Cinch Compliance         | Cinch Compliance \| Home          | One project gets you ready for all four |

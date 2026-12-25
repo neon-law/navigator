@@ -730,7 +730,6 @@ mod control_contract {
         ("firm_show.rs", 2),
         ("graph_views.rs", 3),
         ("home/company.rs", 5),
-        ("home/privacy.rs", 2),
         ("home/sibling_practice.rs", 1),
         ("lawyer_project_notations.rs", 2),
         ("letter_detail.rs", 2),

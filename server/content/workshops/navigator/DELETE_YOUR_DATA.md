@@ -8,7 +8,7 @@ description: Privacy through business separation, estate planning, deletion righ
 
 ![DeleteYourData trash-bin logo](/public/brand/delete-your-data/logo.svg)
 
-A 20-minute Portland BSides follow-up centered on autonomy. 60 content slides average about 20 seconds each, followed by
+A 20-minute Portland BSides follow-up centered on autonomy. 55 content slides average about 20 seconds each, followed by
 a CTF key slide. Keep the three-slide opening to about 90 seconds, use the factory section to explain the working
 approach, and move quickly through transition slides. Existing illustrations recur where adjacent slides develop one
 idea. The opening slide also carries the original recording link. Presenter notes and sources stay below the divider.
@@ -22,7 +22,7 @@ sections retain their October 21, 2026 review and need a current delivery check.
 - V. Death and digital control
 - VI. State removal rights
 - VII. Data hygiene
-- VIII. Delete Your Data: what we cover
+- VIII. Signals: what we plan to cover
 
 ## I. The original talk
 
@@ -772,56 +772,28 @@ removed information returns. Update the private inventory when you add an accoun
 One exposed address. One unused account. One successor instruction. Reduce what gets published, request what can be
 removed, and prepare the next person to act. Autonomy is the through-line.
 
-## VIII. Delete Your Data: what we cover
+## VIII. Signals: what we plan to cover
 
-### Delete Your Data services
+### Delete Your Data is now part of Signals
 
 ![Delete Your Data trash-bin logo](/public/brand/delete-your-data/logo.svg)
 
 ---
 
-Delete Your Data helps you request removal of personal information. Privacy, credit, and dark web monitoring help you
-watch for signals that call for follow-up. Choose the monitoring you want to activate.
+Signals is credit and privacy monitoring from Guieb & Shook P.C., now in beta. We plan to offer alerts about changes to
+your credit file and about your personal information in known data breaches, with a plain explanation of each alert.
 
-Monitoring helps identify issues; it does not prevent every misuse or data breach. Data removal is a non-legal service.
-Legal advice and representation require a separate engagement.
+No service can detect every change or prevent identity theft. Signals does not repair credit or dispute items on a
+report. Monitoring and explanations are not legal advice.
 
-### A death check you choose
+### A trusted contact you choose
 
 ![An older adult and trusted contact arrange a check-in over tea](img/delete-your-data/art-27.png)
 
 ---
 
-If you have an estate plan with us, we agree on the actions to take after your death: who to notify, which claims to
-help initiate, and which accounts to close. An optional death check helps set that agreed plan in motion while your
-subscription is active.
-
-Your instructions, the fiduciary's authority, provider requirements, and the written engagement determine the work. The
-subscription does not itself appoint an executor or trustee.
-
-### Help starting a company
-
-![Two founders open a neighborhood workshop](img/delete-your-data/art-28.png)
-
----
-
-The plan includes basic form-filing help, such as forming a company. Government filing fees are excluded. We identify
-the requested filing and confirm the applicable scope before proceeding.
-
-Describe the services we actually include. Custom legal advice, representation, and additional work need their own
-agreed scope; do not promise every service another provider offers.
-
-### Find unclaimed property
-
-![An archivist returns a keepsake box](img/delete-your-data/unclaimed-property-ghibli.png)
-
----
-
-We monitor official unclaimed-property websites and help you file claims for property that may belong to you. We help
-you identify the relevant program, gather the required documents, and submit the claim.
-
-The agency determines ownership and whether to approve the claim. Claims for someone who has died require the proper
-authority and supporting records. Claim assistance does not guarantee recovery.
+We plan to let you name someone you trust to be notified too. You decide what they see, and you can remove them at any
+time.
 
 ### Save the removal request
 
@@ -829,71 +801,20 @@ authority and supporting records. Claim assistance does not guarantee recovery.
 
 ---
 
-Save the removal request, the version sent, its destination, the submission date, and any acknowledgement or response.
-Keep supporting documents and any lawyer-review record in approved private storage.
+When you ask a company to delete your information, save the request, the version sent, its destination, the submission
+date, and any acknowledgement or response. Keep supporting documents in private storage.
 
-This record lets us reconstruct what was requested and what the recipient said it did. Follow-up starts from that
-record, including when the same information appears again.
+This record shows what you requested and what the recipient said it did. Follow-up starts from that record, including
+when the same information appears again.
 
-### Record the lawyer review
-
-![A lawyer reviews a document and records a separate abstract seal](img/delete-your-data/art-30.png)
-
----
-
-The review record should identify the lawyer, the version reviewed, the time, and the scope of review. An optional
-Solana attestation can link a document hash to that record while keeping the request and personal information private.
-
-Solana recording is an on-request service; the automated backend is not yet shipped. Public metadata can still reveal
-connections, so review what will be recorded with the person first.
-
-If a later breach raises a legal issue, the retained documents and attestation can help establish the chronology and
-which version was reviewed. They do not alone prove delivery, a duty to delete, noncompliance, causation, damages, or a
-right to sue. A lawyer assesses the actual claim and the supporting evidence.
-
-### Coming soon: private legal questions
-
-![A person consults a lawyer through a secure booth](img/delete-your-data/art-31.png)
-
----
-
-We plan to add protected screens in the web app where you can use LLMs to explore legal questions within an agreed legal
-engagement. The planned service uses token-based pricing, with rates and any subscription inclusions disclosed before
-use.
-
-These screens are intended to support confidential requests for legal advice. Attorney-client privilege depends on the
-relationship, purpose, participants, and handling of the communication; a screen or model response alone does not
-establish privilege. The service needs appropriate access controls, provider terms, retention settings, and lawyer
-supervision before launch. This feature is coming soon, not available through the current subscription.
-
-Sources:
-
-- [California State Bar guidance on generative models][portal-ai-guidance]
-
-[portal-ai-guidance]:
-  <https://www.calbar.ca.gov/Portals/0/documents/ethics/Generative-AI-Practical-Guidance.pdf>
-
-### $50/month, filing fees separate
+### Planned price: $50 a month
 
 ![A legal service counter separates a coin jar from filing papers](img/delete-your-data/art-32.png)
 
 ---
 
-Delete Your Data is part of Signals, at $50 per month. Filing fees are separate.
-
-Review the enrollment terms for the services currently included. The planned legal-question portal has token-based
-pricing, with its rates and any included usage disclosed before use.
-
-### More services, clear scope
-
-![Caretakers inspect new rooms in a growing village workshop](img/delete-your-data/art-33.png)
-
----
-
-We plan to add more services over time. The enrollment terms identify the services currently included, the price, and
-any excluded fees. Government filing fees are separate.
-
-Check the current offer before enrolling. Announce a new service when its scope, availability, and price are confirmed.
+Signals is planned at $50 a month. Joining the beta list takes no payment and does not start monitoring. Enrollment is
+not open yet.
 
 ### Thanks for attending! BSidesPDX CTF key #1
 

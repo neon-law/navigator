@@ -1180,7 +1180,7 @@ mod tests {
                 "V. Death and digital control",
                 "VI. State removal rights",
                 "VII. Data hygiene",
-                "VIII. Delete Your Data: what we cover",
+                "VIII. Signals: what we plan to cover",
             ]
         );
         for section in &talk.sections {

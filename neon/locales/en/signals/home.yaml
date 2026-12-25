@@ -1,12 +1,19 @@
 head_title: "{site_name} | Credit and privacy"
-meta_description: Join the Signals beta for credit and privacy monitoring.
+meta_description: Join the Signals beta for credit and privacy alerts, plain explanations, and trusted contacts.
 heading: A calm watch over your credit and privacy
 tagline: by Guieb & Shook P.C.
 lead: Signals is in beta. Join the list and we’ll write when you can enroll.
-price: "Planned price: $50 a month for a limited scope of services. Joining the beta list takes no payment."
+plan_heading: What we plan to include
+plan:
+  - [Alerts, "Choose what to watch. We’ll notify you when our monitoring finds a change to your credit file or your personal information in a known data breach."]
+  - [Plain explanations, "Each alert will say what changed, what it may mean, and where to find official information."]
+  - [Trusted contacts, "Name someone you trust to be notified too. You decide what they see, and you can remove them at any time."]
+price: "Planned price: $50 a month. Joining the beta list takes no payment and does not start monitoring."
+limits_heading: Good to know
+limits: No service can detect every change or prevent identity theft. Signals does not repair credit or dispute items on your report. Monitoring and explanations are not legal advice, and joining does not create an attorney-client relationship.
 contact_label: Join the beta
 beta_heading: Join the beta
-beta_lead: Leave your email for updates about beta access. Signing up does not start credit monitoring.
+beta_lead: Leave your email for updates about beta access.
 beta_disclosure: By signing up, you agree to receive emails about the Signals beta. Read our Privacy Policy.
 beta_receipt: Thank you for your interest in Signals. We’ll use the email address you provided to follow up.
 family_body: Has someone died? Ask about death certificates and estate paperwork.
