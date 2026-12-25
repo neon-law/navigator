@@ -1931,5 +1931,9 @@ async fn project_open_names_the_approved_domain_rule_until_the_domain_matches() 
         .post("/app/api/projects", fixture.lawyer, open)
         .await;
     assert_eq!(opened.status(), StatusCode::CREATED);
-    assert_eq!(json(opened).await["code"], "sample-matter");
+    let opened = json(opened).await;
+    assert_eq!(opened["code"], "sample-matter");
+    assert!(opened["client_signature_warning"]
+        .as_str()
+        .is_some_and(|warning| warning.contains("verify the client's personal email")));
 }

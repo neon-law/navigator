@@ -486,7 +486,7 @@ pub async fn project_notation_new_post(
         None => (None, Role::Client),
     };
 
-    match create_project_notation(
+    let started = match create_project_notation(
         &state.application_store,
         state.questionnaire_runtime.as_ref(),
         &state.storage,
@@ -500,20 +500,37 @@ pub async fn project_notation_new_post(
     )
     .await
     {
-        Ok(ProjectNotationStart::Created(id)) => {
-            Redirect::to(&format!("/app/lawyer/notations/{id}/step")).into_response()
-        }
-        Ok(ProjectNotationStart::Existing(id)) => {
-            let mut response =
-                Redirect::to(&format!("/app/lawyer/notations/{id}/step")).into_response();
+        Ok(started) => started,
+        Err(e) => return e.into_lawyer_response(),
+    };
+    let id = started.notation_id();
+    let mut response = Redirect::to(&format!("/app/lawyer/notations/{id}/step")).into_response();
+    if matches!(started, ProjectNotationStart::Existing(_)) {
+        response.headers_mut().insert(
+            "x-navigator-notation-existing",
+            axum::http::HeaderValue::from_static("true"),
+        );
+    } else if body
+        .source
+        .as_deref()
+        .and_then(rules::frontmatter::extract)
+        .and_then(|frontmatter| rules::frontmatter::field(frontmatter, "kind"))
+        .is_some_and(|kind| store::projects::template_opens_a_matter(Some(&kind)))
+    {
+        if let Some(warning) = crate::signature_flow::client_signature_warning(
+            &state.application_store,
+            project_id,
+            &body.client_email,
+        )
+        .await
+        {
             response.headers_mut().insert(
-                "x-navigator-notation-existing",
-                axum::http::HeaderValue::from_static("true"),
+                "x-navigator-client-signature-warning",
+                axum::http::HeaderValue::from_static(warning),
             );
-            response
         }
-        Err(e) => e.into_lawyer_response(),
     }
+    response
 }
 
 /// Resolve the client Person by email, creating a `client`-role Person on

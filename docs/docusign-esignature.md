@@ -239,18 +239,22 @@ navigator project envelope register "$envelope_id" --host "$host" --project "$pr
   --draft drafts/onboarding__letter.md
 ```
 
-The Project's client DRI must be among the signers. Navigator links the envelope to the Draft's Notation and records the
-provider's signer status and timestamps on the matter. Refresh known envelopes from the Firm's DocuSign account with
-`navigator project envelope status <code> --json --host <host>`. `navigator project status <code>` reads the saved
-status. A pending envelope keeps a pitch pending. On completion, Navigator files the signed PDF and Certificate of
-Completion with their DocuSign envelope ID and records the provider's completion date. A verified Connect completion
-updates the linked envelope, and rerunning the command refreshes it directly from DocuSign.
+New registration requires the Project's client DRI's primary signing address and, when the Draft has a Firm signer, the
+Project's signing lawyer. A refusal names the roles that need review. An Admin can verify the client's corrected address
+with `navigator site person set-email <person-id> --email <address> --attest`. Navigator links an accepted envelope to
+the Draft's Notation and records the provider's signer status and timestamps. Refresh known envelopes from the Firm's
+account with `navigator project envelope status <code> --json --host <host>`. `navigator project status <code>` reads
+the saved status. A pending envelope keeps a pitch pending. On completion, Navigator files the signed PDF and
+Certificate of Completion with their DocuSign envelope ID and records the provider's completion date. A verified Connect
+completion updates the linked envelope, and rerunning the command refreshes it directly from DocuSign.
 
 ## Void an envelope
 
-Void an envelope that is out for signature, for example after a pitch is declined. DocuSign emails the reason to every
-recipient. A held draft moves to DocuSign's recycle bin. Repeating a void reads the provider's current status. Completed
-and declined envelopes return `envelope_closed`.
+Before approving a void, use `navigator project envelope read` to review the provider state and the signers it affects.
+DocuSign emails the reason to each recipient when it voids an envelope out for signature. A held draft moves to
+DocuSign's recycle bin. Navigator records the acknowledged result and preserves signer evidence on a verified Project
+Envelope. A retry reads the provider state and reuses a recorded void while the provider catches up. Completed and
+declined envelopes return `envelope_closed`.
 
 ```bash
 navigator project envelope void "$envelope_id_or_link" --reason "Engagement declined" --host "$host"

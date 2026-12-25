@@ -773,6 +773,22 @@ pub async fn edit(
     Box::pin(crate::postgres::people::edit(&pg, db, id, input)).await
 }
 
+/// Update a Person and record an Admin's attestation in the same transaction as a primary email change.
+pub(crate) async fn edit_with_email_attestation(
+    id: Uuid,
+    input: &PersonEdit,
+    attested_by: Option<Uuid>,
+) -> Result<Option<Person>, PersonError> {
+    let pg = postgres_authority().await?;
+    Box::pin(crate::postgres::people::edit_with_email_attestation(
+        &pg,
+        id,
+        input,
+        attested_by,
+    ))
+    .await
+}
+
 /// Set a person's authority tier. Returns `None` when the person no
 /// longer exists.
 ///

@@ -9,6 +9,84 @@ use uuid::Uuid;
 use crate::api::ApiError;
 use crate::signature::{ExternalEnvelope, SignatureProvider, SignatureRequestId};
 
+/// New adoption uses the current signing mailboxes. Historical observations
+/// stay readable independently of later Person corrections.
+pub(crate) async fn require_current_signers(
+    db: &store::application_store::ApplicationStore,
+    project: Uuid,
+    client: Uuid,
+    provider: &dyn SignatureProvider,
+    envelope: &ExternalEnvelope,
+    draft: (&str, &str),
+) -> Result<(), ApiError> {
+    use crate::retainer_walk::WorkflowDriveError;
+    use crate::signature::SignatureError;
+    use crate::signature_flow::{
+        require_onboarding_mailbox, resolve_firm_recipient, signer_set_for_template,
+    };
+
+    let client =
+        store::persons::find_by_id(db, client)
+            .await?
+            .ok_or(ApiError::EnvelopeAdoption(
+                "The Project's client DRI is missing",
+            ))?;
+    let matches_mailbox = |email: &str| {
+        envelope
+            .signers
+            .iter()
+            .any(|signer| signer.email.eq_ignore_ascii_case(email))
+    };
+    let mut mismatches = Vec::new();
+    match require_onboarding_mailbox(
+        db,
+        project,
+        &client.email,
+        provider.delivers_live_signatures(),
+    )
+    .await
+    {
+        Ok(()) if matches_mailbox(&client.email) => {}
+        Ok(()) | Err(WorkflowDriveError::Signature(SignatureError::ClientIdentity)) => {
+            mismatches.push("client");
+        }
+        Err(error) => return Err(error.into()),
+    }
+
+    let (code, source) = draft;
+    let signers = signer_set_for_template(code, source).map_err(|_| {
+        ApiError::EnvelopeAdoption("The Project Draft's signer roles cannot be read")
+    })?;
+    let firm_order = signers
+        .declared("firm")
+        .filter(|_| {
+            signers.explicit
+                || rules::signature_placeholders(source)
+                    .iter()
+                    .any(|placeholder| {
+                        placeholder.signer == "firm" && placeholder.field == "signature"
+                    })
+        })
+        .map(|role| role.routing_order);
+    match resolve_firm_recipient(db, project, provider, firm_order).await {
+        Ok(Some(recipient))
+            if recipient.email.eq_ignore_ascii_case(&client.email)
+                || !matches_mailbox(&recipient.email) =>
+        {
+            mismatches.push("firm");
+        }
+        Err(WorkflowDriveError::Signature(SignatureError::FirmSigner)) => {
+            mismatches.push("firm");
+        }
+        Ok(_) => {}
+        Err(error) => return Err(error.into()),
+    }
+    if mismatches.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::EnvelopeSignerMismatch(mismatches))
+}
+
 fn evidence_key(notation_id: Uuid) -> String {
     format!("notations/{notation_id}/docusign-envelope.json")
 }

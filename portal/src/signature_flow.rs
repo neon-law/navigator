@@ -590,7 +590,20 @@ async fn check_onboarding_recipient(
     Ok(())
 }
 
-async fn require_onboarding_mailbox(
+/// Warn early about a known placeholder while preserving draft and Project creation.
+pub(crate) async fn client_signature_warning(
+    db: &store::application_store::ApplicationStore,
+    project_id: Uuid,
+    email: &str,
+) -> Option<&'static str> {
+    matches!(
+        require_onboarding_mailbox(db, project_id, email, true).await,
+        Err(WorkflowDriveError::Signature(SignatureError::ClientIdentity))
+    )
+    .then_some("Before requesting signature, verify the client's personal email and ask an Admin to correct the Person record.")
+}
+
+pub(crate) async fn require_onboarding_mailbox(
     db: &store::application_store::ApplicationStore,
     project_id: Uuid,
     email: &str,
@@ -735,7 +748,7 @@ fn firm_routing_order(set: &rules::SignerSet, no_fields: bool, firm_field: bool)
         .map(|signer| signer.routing_order)
 }
 
-async fn resolve_firm_recipient(
+pub(crate) async fn resolve_firm_recipient(
     db: &store::application_store::ApplicationStore,
     project_id: Uuid,
     provider: &dyn SignatureProvider,

@@ -4941,6 +4941,7 @@ struct CreatedProjectResponse {
     code: String,
     status: String,
     entity_id: Uuid,
+    client_signature_warning: Option<String>,
 }
 
 /// Which entity `projects_create` resolves the matter against, decided once
@@ -5334,6 +5335,9 @@ pub(crate) async fn projects_create_with_checkout(
         let body = send_for_body(request, &token, "POST /app/api/projects", &action).await?;
         let created: CreatedProjectResponse =
             serde_json::from_str(&body).context("parse POST /app/api/projects")?;
+        if let Some(warning) = created.client_signature_warning.as_deref() {
+            eprintln!("{warning}");
+        }
         println!(
             "{} {} (code={}, status={}, entity_id={})",
             palette::dim(format!("created project {}", created.id)),
@@ -5564,6 +5568,12 @@ pub async fn notation_create(
             .trim_end_matches("/step")
             .parse()
             .context("parse the notation id from the create redirect")?;
+        if let Some(warning) = resp.headers()
+            .get("x-navigator-client-signature-warning")
+            .and_then(|value| value.to_str().ok())
+        {
+            eprintln!("{warning}");
+        }
         if resp.headers().contains_key("x-navigator-notation-existing") {
             println!("notation {notation_id} already exists; the requested email and prefill were not applied");
             return Ok(());
@@ -11516,6 +11526,7 @@ mod tests {
                 "code": "acme-formation",
                 "status": "open",
                 "entity_id": entity_id,
+                "client_signature_warning": "Verify the client contact before signature.",
             })))
             .expect(1)
             .mount(&server)
@@ -18858,7 +18869,12 @@ mod tests {
         /// The create door's redirect for `notation`, already existing or new.
         async fn redirect(server: &MockServer, notation: Uuid, existing: bool) {
             let step = format!("/app/lawyer/notations/{notation}/step");
-            let mut response = ResponseTemplate::new(303).insert_header("location", step.as_str());
+            let mut response = ResponseTemplate::new(303)
+                .insert_header("location", step.as_str())
+                .insert_header(
+                    "x-navigator-client-signature-warning",
+                    "Verify the client contact before signature.",
+                );
             if existing {
                 response = response.insert_header("x-navigator-notation-existing", "1");
             }

@@ -435,6 +435,25 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
         StatusCode::UNPROCESSABLE_ENTITY
     );
     let (sent, draft) = (Uuid::now_v7(), Uuid::now_v7());
+    let partial_signers = json!({"signers": [
+        {"name":"Synthetic Client","email":"client@example.com","status":"completed","routingOrder":"1",
+         "signedDateTime":"2026-01-02T03:00:00Z"},
+        {"name":"Synthetic Lawyer","email":"firm@example.com","status":"sent","routingOrder":"2"}
+    ]});
+    let recorded: portal::signature::ExternalEnvelope = serde_json::from_value(json!({
+        "envelopeId": sent, "status": "sent", "signers": partial_signers["signers"]
+    }))
+    .unwrap();
+    store::project_envelopes::observe(
+        &fx.pg,
+        firm,
+        account,
+        fx.project,
+        chrono::Utc::now(),
+        &recorded,
+    )
+    .await
+    .unwrap();
     for (id, status) in [(sent, "sent"), (draft, "created")] {
         let base = format!("/v2.1/accounts/{account}/envelopes/{id}");
         Mock::given(method("GET"))
@@ -447,7 +466,14 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
             .mount(&http)
             .await;
         for (suffix, body) in [
-            ("recipients", json!({"signers": []})),
+            (
+                "recipients",
+                if id == sent {
+                    partial_signers.clone()
+                } else {
+                    json!({"signers": []})
+                },
+            ),
             ("custom_fields", json!({"textCustomFields": []})),
             ("documents", json!({"envelopeDocuments": []})),
         ] {
@@ -461,7 +487,7 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
     Mock::given(method("GET"))
         .and(path(format!("/v2.1/accounts/{account}/envelopes/{sent}")))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"envelopeId":sent,"status":"voided"})),
+            ResponseTemplate::new(200).set_body_json(json!({"envelopeId":sent,"status":"sent"})),
         )
         .expect(1)
         .mount(&http)
@@ -485,6 +511,31 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
     let response = void(sent, "Pitch declined").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["status"], "voided");
+    let envelopes = store::project_envelopes::for_project(&fx.pg, fx.project)
+        .await
+        .unwrap();
+    let voided = &envelopes[0];
+    assert_eq!(voided.status, "voided");
+    assert_eq!(voided.voided_reason.as_deref(), Some("Pitch declined"));
+    assert_eq!(voided.signers, recorded.signers);
+    let status = fx
+        .get(
+            &format!("/app/api/projects/{}/status", fx.project),
+            Some(Role::Lawyer),
+            Some(fx.lawyer),
+        )
+        .await;
+    assert_eq!(status.status(), StatusCode::OK);
+    let status = json(status).await;
+    let entries = status["envelopes"].as_array().unwrap();
+    let stored = entries
+        .iter()
+        .find(|entry| entry["envelope"]["envelopeId"] == sent.to_string())
+        .unwrap();
+    assert_eq!(stored["envelope"]["status"], "voided");
+    assert_eq!(stored["envelope"]["signers"][0]["status"], "completed");
+
+    // An acknowledged void remains terminal if a repeated provider read is stale.
     let replay = void(sent, "Pitch declined").await;
     assert_eq!(replay.status(), StatusCode::OK);
     assert_eq!(json(replay).await["status"], "voided");
@@ -492,9 +543,82 @@ async fn a_firm_lawyer_reads_an_unrecorded_envelope_by_id_and_learns_its_match()
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["status"], "deleted");
 
-    let writes: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM signature)+(SELECT count(*) FROM project_envelope)+(SELECT count(*) FROM asset)+(SELECT count(*) FROM notation)")
+    let writes: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM signature)+(SELECT count(*) FROM asset)+(SELECT count(*) FROM notation)")
         .fetch_one(pool).await.unwrap();
     assert_eq!(writes, 0);
+    // A stale background observation cannot erase the acknowledged void.
+    store::project_envelopes::observe(
+        &fx.pg,
+        firm,
+        account,
+        fx.project,
+        chrono::Utc::now(),
+        &recorded,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        store::project_envelopes::for_project(&fx.pg, fx.project)
+            .await
+            .unwrap(),
+        envelopes
+    );
+
+    // A bare envelope ID also records the result when its provider evidence
+    // resolves the authorized Project without a previous Project Envelope.
+    sqlx::query(
+        "UPDATE person_project_role SET is_client_dri=true WHERE project_id=$1 AND person_id=$2",
+    )
+    .bind(fx.project)
+    .bind(signer)
+    .execute(pool)
+    .await
+    .unwrap();
+    let unrecorded_envelope = Uuid::now_v7();
+    let base = format!("/v2.1/accounts/{account}/envelopes/{unrecorded_envelope}");
+    for (suffix, body) in [
+        (
+            "",
+            json!({"envelopeId":unrecorded_envelope,"status":"sent"}),
+        ),
+        ("/recipients", partial_signers),
+        ("/custom_fields", json!({"textCustomFields":[]})),
+        (
+            "/documents",
+            json!({"envelopeDocuments":[{"name":"substitution.pdf"}]}),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("{base}{suffix}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&http)
+            .await;
+    }
+    Mock::given(method("PUT"))
+        .and(path(base))
+        .and(body_json(
+            json!({"status":"voided","voidedReason":"Pitch declined"}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"envelopeId":unrecorded_envelope})),
+        )
+        .expect(1)
+        .mount(&http)
+        .await;
+    assert_eq!(
+        void(unrecorded_envelope, "Pitch declined").await.status(),
+        StatusCode::OK
+    );
+    let saved = store::project_envelopes::for_project(&fx.pg, fx.project)
+        .await
+        .unwrap();
+    assert_eq!(saved.len(), 2);
+    assert!(
+        saved
+            .iter()
+            .any(|envelope| envelope.envelope_id == unrecorded_envelope
+                && envelope.status == "voided")
+    );
 }
 
 /// A Signature Packet's draft lands in the Firm account unsent, with each
@@ -784,7 +908,10 @@ async fn mount_adoptable(
     for (suffix, body) in [
         (
             "/recipients",
-            json!({"signers":[{"name":"Synthetic Client","email":"fixture-client@example.test","status":"sent","routingOrder":"1"}]}),
+            json!({"signers":[
+                {"name":"Synthetic Client","email":"fixture-client@example.test","status":"sent","routingOrder":"1"},
+                {"name":"Synthetic Lawyer","email":"firm@example.test","status":"sent","routingOrder":"2"}
+            ]}),
         ),
         ("/custom_fields", json!({"textCustomFields":[]})),
         (
@@ -795,6 +922,7 @@ async fn mount_adoptable(
         Mock::given(method("GET"))
             .and(path(format!("{prefix}{suffix}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .with_priority(2)
             .mount(http)
             .await;
     }
@@ -814,7 +942,7 @@ async fn a_replacement_envelope_is_adopted_after_a_delete_or_void() {
         account.to_string(),
         "local-test",
         "firm@example.test",
-        "Test Firm",
+        "Synthetic Signing Lawyer",
     );
     let Some(fx) = Fixture::new(Some(Arc::new(FixtureConnection(provider)))).await else {
         return;
@@ -871,6 +999,43 @@ async fn a_replacement_envelope_is_adopted_after_a_delete_or_void() {
             .await
             .unwrap()
     };
+
+    // A linked alias is not the verified signing mailbox and an unrelated
+    // recipient cannot countersign for the Firm.
+    sqlx::query(
+        "INSERT INTO person_mailbox(id, person_id) VALUES ('former-signer@example.test', $1)",
+    )
+    .bind(fx.client)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mismatched = Uuid::now_v7();
+    mount_adoptable(&http, account, mismatched, ("sent", 2), "sent").await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v2.1/accounts/{account}/envelopes/{mismatched}/recipients")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"signers": [
+            {"name":"Synthetic Client","email":"former-signer@example.test","status":"sent","routingOrder":"1"},
+            {"name":"Synthetic Other","email":"wrong-firm@example.test","status":"sent","routingOrder":"2"}
+        ]})))
+        .with_priority(1)
+        .mount(&http)
+        .await;
+    let refusal = adopt(mismatched).await;
+    assert_eq!(refusal.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let refusal = json(refusal).await;
+    assert_eq!(refusal["error"], "envelope_signer_mismatch");
+    assert_eq!(refusal["mismatches"], json!(["client", "firm"]));
+    assert!(http
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+    let writes: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM signature) + (SELECT count(*) FROM notation) + (SELECT count(*) FROM project_envelope)")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(writes, 0);
 
     // The first envelope is adopted, then its draft is deleted in DocuSign.
     let (first, second, third) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
@@ -933,6 +1098,20 @@ async fn a_replacement_envelope_is_adopted_after_a_delete_or_void() {
     assert_eq!(notation_of(third).await, notation);
     assert!(!superseded(notation).await);
     assert_eq!(supersede().await.status(), StatusCode::CONFLICT);
+
+    // A later address correction does not erase the provider's recorded signers.
+    sqlx::query("UPDATE person SET email='new-client@example.test' WHERE id=$1")
+        .bind(fx.client)
+        .execute(pool)
+        .await
+        .unwrap();
+    let route = format!("/app/api/projects/{}/envelopes/{third}", fx.project);
+    let response = fx.get(&route, Some(Role::Lawyer), Some(fx.lawyer)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json(response).await["signers"][0]["email"],
+        "fixture-client@example.test"
+    );
 }
 
 async fn post_json(

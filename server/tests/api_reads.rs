@@ -1,5 +1,5 @@
 #![allow(clippy::doc_markdown)]
-//! PostgreSQL-backed matter reads and Person merge boundaries mounted by the portal:
+//! PostgreSQL-backed matter reads and People command boundaries mounted by the portal:
 //! `GET /app/api/projects`, `/app/api/projects/{id}`,
 //! `/app/api/projects/{id}/{participants,notations}`, `/app/api/notations/{id}`,
 //! `/app/api/playbooks`, `/app/api/playbooks/{id}`, `/app/api/contract-reviews/{id}`.
@@ -3041,6 +3041,43 @@ async fn contract_review_read_is_gated() {
             get(&fx, &path, None).await.status(),
             StatusCode::UNAUTHORIZED
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn people_primary_email_attestation_requires_an_admin_session() {
+    store::test_support::with_postgres(async {
+        let fx = build_fixture().await;
+        let person = store::persons::find_by_email_ci(&fx.application_store, "client@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        let path = format!("/app/api/people/{}/primary-email", person.id);
+        for (auth, status, error) in [
+            (None, StatusCode::UNAUTHORIZED, "unauthenticated"),
+            (Some(fx.lawyer.as_str()), StatusCode::FORBIDDEN, "forbidden"),
+        ] {
+            let mut request =
+                Request::patch(path.as_str()).header("content-type", "application/json");
+            if let Some(auth) = auth {
+                request = request.header("authorization", auth);
+            }
+            let response = fx
+                .app
+                .clone()
+                .oneshot(
+                    request
+                        .body(Body::from(r#"{"email":"attested-client@example.test"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], error);
+        }
     })
     .await;
 }
