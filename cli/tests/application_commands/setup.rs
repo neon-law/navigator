@@ -1559,13 +1559,15 @@ async fn the_deployments_letterhead_frames_a_preview_or_stops_it() {
     let env = [(DOOR, uri.as_str()), ("PATH", bin.as_str())];
     let ran = navigator_in(dir.path(), &args, &env).await;
     ran.succeeded();
-    for _ in 0..200 {
-        if opened.is_file() {
+    // The opener creates its file before it writes the path, so wait for the text.
+    let mut shown = String::new();
+    for _ in 0..1000 {
+        shown = std::fs::read_to_string(&opened).unwrap_or_default();
+        if shown.ends_with('\n') {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    let shown = std::fs::read_to_string(&opened).unwrap();
     assert!(shown.contains("demand.pdf"), "{shown}");
     let ran = navigator_in(dir.path(), &args, &env).await;
     ran.refused(2, "render failed");
