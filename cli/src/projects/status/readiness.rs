@@ -127,11 +127,16 @@ async fn read_report(base: &str, token: &str) -> Result<Value> {
             let label = reason.replace('_', " ");
             *blockers.entry(format!("{field} {label}")).or_insert(0) += 1;
         }
-        if let Some(missing) = row["calendar"]["project_calendar"]["missing"].as_str() {
+        if let Some(reason) = calendar_gap(row).filter(|_| {
+            row["calendar"].get("error").is_none() && row["status"].get("error").is_none()
+        }) {
             complete = false;
-            *blockers
-                .entry(format!("Project calendar {missing}"))
-                .or_insert(0) += 1;
+            let label = if reason == "calendar_access_unverified" {
+                "Project calendar access unverified".to_owned()
+            } else {
+                format!("Project calendar {reason}")
+            };
+            *blockers.entry(label).or_insert(0) += 1;
         }
     }
     week.sort_by_key(|(day, row)| {
@@ -172,6 +177,7 @@ async fn calendar_access_gaps(base: &str, token: &str, rows: &mut [Value]) -> Ve
         Value::Null
     };
     rows.iter_mut()
+        .filter(|row| row["status"].get("error").is_none())
         .filter_map(|row| {
             // Personal access checks availability. Deadline sync requires the shared Project Calendar.
             if missing_shared_calendar_owner(row) {
@@ -244,6 +250,7 @@ async fn read_project(
         agreements.map(|agreements| engagement_envelopes(&status, &project.code, agreements));
     row["status"] = json!({
         "onboarding": status["onboarding"],
+        "missing": status["missing"],
         "agreements": agreements.map(|all| all.iter().filter(|row| row.project == project.code).collect::<Vec<_>>()),
         "engagement_envelopes": envelopes,
     });
@@ -368,28 +375,32 @@ fn engagement_envelopes<'a>(
 }
 
 fn next_deadline(project: &Value) -> String {
-    let deadline = &project["deadlines"][0];
+    deadline_summary(&project["deadlines"][0]).unwrap_or_else(|| {
+        if project["deadlines"].is_array() {
+            "None recorded".into()
+        } else {
+            "Unavailable".into()
+        }
+    })
+}
+
+fn deadline_summary(deadline: &Value) -> Option<String> {
     let when = if deadline["due_on"].is_object() {
         &deadline["due_local"]
     } else {
         &deadline["due_at"]
     };
-    if let Some(due) = when.as_str() {
-        format!(
-            "{}{} • {}",
-            if deadline["overdue"] == true {
-                "Overdue "
-            } else {
-                ""
-            },
-            due,
-            deadline["title"].as_str().unwrap_or("Deadline")
-        )
-    } else if project["deadlines"].is_array() {
-        "None recorded".into()
-    } else {
-        "Unavailable".into()
-    }
+    let due = when.as_str()?;
+    Some(format!(
+        "{}{} • {}",
+        if deadline["overdue"] == true {
+            "Overdue "
+        } else {
+            ""
+        },
+        due,
+        deadline["title"].as_str().unwrap_or("Deadline")
+    ))
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -600,6 +611,41 @@ fn project_table(
     table
 }
 
+fn print_project_work(report: &Value) {
+    let projects = report["projects"].as_array().into_iter().flatten();
+    let deadlines = projects.clone().flat_map(|project| {
+        let code = project["code"].as_str().unwrap_or_default();
+        project["deadlines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(deadline_summary)
+            .map(move |deadline| format!("  {code} · {deadline}"))
+    });
+    print_rows("Open Deadlines by Project", deadlines);
+    let actions = projects.flat_map(|project| {
+        let code = project["code"].as_str().unwrap_or_default();
+        let owners = owner_summary(&project["lawyer_dris"]);
+        project["status"]["missing"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(move |action| format!("  {code} · {owners} · {action}"))
+    });
+    print_rows("Project readiness actions", actions);
+}
+
+fn print_rows(title: &str, lines: impl Iterator<Item = String>) {
+    let mut lines = lines.peekable();
+    if lines.peek().is_some() {
+        println!("\n{title}");
+        for line in lines {
+            println!("{line}");
+        }
+    }
+}
+
 fn print(report: &Value, group: bool) {
     if let Some(as_of) = report["as_of"].as_str() {
         println!("Readiness as of {as_of}");
@@ -614,6 +660,7 @@ fn print(report: &Value, group: bool) {
     } else {
         println!("{}", project_table(&mut projects, &mut exceptions));
     }
+    print_project_work(report);
     println!("\nDeadlines in the next seven days");
     for due in report["week_deadlines"].as_array().into_iter().flatten() {
         println!(
@@ -813,7 +860,8 @@ mod tests {
             ),
             (
                 format!("/app/api/projects/{open}/status"),
-                json!({"onboarding": {"status": "pitch"}, "lawyer_dris": ["Synthetic Lawyer"]}),
+                json!({"onboarding": {"status": "pitch"}, "lawyer_dris": ["Synthetic Lawyer"],
+                    "missing": ["Verify execution of the onboarding letter."]}),
             ),
             (format!("/app/api/projects/{open}/billing"), json!({})),
             (
@@ -830,7 +878,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/app/api/calendars/access/report"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "project_calendar": {"readable": false, "missing": "unrecorded"}
+                "project_calendar": {"readable": false}
             })))
             .expect(2)
             .mount(&server)
@@ -844,7 +892,13 @@ mod tests {
         for _ in 0..2 {
             let report = read_report(&server.uri(), "fixture-token").await.unwrap();
             assert_eq!(report["complete"], false);
-            assert_eq!(report["blockers"]["Project calendar unrecorded"], 1);
+            assert_eq!(report["blockers"]["Project calendar access unverified"], 1);
+            assert_eq!(report["calendar_gaps"].as_array().unwrap().len(), 1);
+            assert_eq!(report["calendar_gaps"][0]["project_code"], "sample-open");
+            assert_eq!(
+                report["calendar_gaps"][0]["reason"],
+                "calendar_access_unverified"
+            );
             assert_eq!(report["projects"][0]["code"], "sample-revoked");
             assert!(report["projects"][0]["status"]["error"]
                 .as_str()
@@ -876,6 +930,10 @@ mod tests {
     }
 
     fn assert_project_readiness_evidence(project: &Value, agreement: Uuid, proposed: Uuid) {
+        assert_eq!(
+            project["status"]["missing"],
+            json!(["Verify execution of the onboarding letter."])
+        );
         let owners = &project["lawyer_dris"];
         assert_eq!(owners, &json!(["Synthetic Lawyer"]));
         assert_eq!(owner_summary(owners), "Synthetic Lawyer");
@@ -1101,8 +1159,10 @@ mod tests {
     fn the_table_report_renders_every_section() {
         let project = json!({
             "code": "sample-matter", "practice_area": "estates", "lawyer_dris": ["Synthetic Lawyer"],
-            "deadlines": [], "billing": billing(), "client_update": {"days_since": 1},
-            "status": {"onboarding": {"status": "open"}, "engagement_envelopes": [{"status": "sent"}]},
+            "deadlines": [{"title": "Respond", "overdue": true, "due_at": "2028-06-30T12:00:00Z"}],
+            "billing": billing(), "client_update": {"days_since": 1},
+            "status": {"onboarding": {"status": "open"}, "engagement_envelopes": [{"status": "sent"}],
+                "missing": ["Verify the signed engagement."]},
             "calendar": {"project_calendar": {"readable": true}},
             "draft_index": [{"template": "letter", "current_state": "lawyer_review", "href": "https://example.test"}],
         });
