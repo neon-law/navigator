@@ -46,7 +46,7 @@ pub fn current() -> SiteBrand {
 /// `GET /site-brand.json`.
 pub async fn site_brand() -> Response {
     let mut response = serde_json::to_string(&current())
-        .unwrap_or_else(|_| "{}".to_string())
+        .expect("invariant: the Brand's text fields serialize")
         .into_response();
     let headers = response.headers_mut();
     headers.insert(

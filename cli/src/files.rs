@@ -1,5 +1,7 @@
 //! File operations that name the path they failed on.
 
+use std::fs::File;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
@@ -14,6 +16,19 @@ pub(crate) fn read_to_string(path: &Path) -> Result<String> {
 
 pub(crate) fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     std::fs::write(path, contents.as_ref()).with_context(|| format!("write {}", path.display()))
+}
+
+/// Write `bytes` through `file`, the open handle on `path`.
+pub(crate) fn write_open(mut file: &File, path: &Path, bytes: &[u8]) -> Result<()> {
+    file.write_all(bytes)
+        .with_context(|| format!("write {}", path.display()))
+}
+
+/// [`write_open`], then wait until the bytes reach the disk.
+pub(crate) fn write_durable(file: &File, path: &Path, bytes: &[u8]) -> Result<()> {
+    write_open(file, path, bytes)?;
+    file.sync_all()
+        .with_context(|| format!("flush {}", path.display()))
 }
 
 pub(crate) fn create_dir_all(path: &Path) -> Result<()> {
@@ -100,7 +115,7 @@ pub(crate) fn chmod(path: &Path, mode: u32) {
 mod tests {
     use super::{
         below, create_dir_all, create_parent, list, name, read, read_to_string, remove_dir_all,
-        remove_file, walk, write,
+        remove_file, walk, write, write_durable, write_open,
     };
 
     /// Each failure names its verb and its path, and keeps the system's cause.
@@ -129,6 +144,26 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_open_file_that_takes_no_bytes_or_cannot_flush_names_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        write_durable(&std::fs::File::create(&path).unwrap(), &path, b"text").unwrap();
+        assert_eq!(read(&path).unwrap(), b"text");
+        let read_only = std::fs::File::open(&path).unwrap();
+        for error in [
+            write_open(&read_only, &path, b"more").unwrap_err(),
+            write_durable(&read_only, &path, b"more").unwrap_err(),
+        ] {
+            assert_eq!(error.to_string(), format!("write {}", path.display()));
+        }
+        // A pipe takes the bytes and has no disk to flush them to.
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let writer = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+        let error = write_durable(&writer, &path, b"text").unwrap_err();
+        assert_eq!(error.to_string(), format!("flush {}", path.display()));
     }
 
     #[test]

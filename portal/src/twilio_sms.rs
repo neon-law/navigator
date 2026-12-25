@@ -487,6 +487,41 @@ pub async fn status(
 mod tests {
     use super::*;
 
+    /// Without a registry the lane is off; without a canonical host the
+    /// deployment's public host is the one Twilio signed.
+    #[tokio::test]
+    async fn a_request_resolves_only_through_the_registry_and_the_deployments_host() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (number, token) = ("+12025550181", store::test_support::twilio::auth_token());
+            let host = "texts.example.test";
+            let (mut state, _) = crate::twilio_resolution::registry_state(
+                &db,
+                &pg,
+                "synthetic-texts",
+                number,
+                &token,
+                host,
+            )
+            .await;
+            state.canonical_host = crate::CanonicalHost::new(None);
+            let params = [("To".to_owned(), number.to_owned())];
+            let url = format!("https://{host}/webhook/twilio/sms");
+            let signature = twilio_signature(&token, &url, &params);
+            let ask = async |state: &crate::AppState| {
+                resolve(state, Lane::SmsIngest, number, &params, Some(&signature))
+                    .await
+                    .err()
+                    .map(|refusal| refusal.status())
+            };
+            let _unnamed = crate::test_support::ScopedEnv::unset(&["CANONICAL_HOST"]);
+            let _named = crate::test_support::ScopedEnv::set(&[("NAVIGATOR_PUBLIC_HOST", host)]);
+            assert_eq!(ask(&state).await, None);
+            state.twilio_registry = None;
+            assert_eq!(ask(&state).await, Some(StatusCode::NOT_FOUND));
+        })
+        .await;
+    }
+
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let pairs: Vec<(String, String)> = pairs
             .iter()

@@ -385,20 +385,10 @@ pub async fn resolve_brand_and_enforce_host(
         }
     }
 
-    // `/privacy` and `/terms` publish Guieb & Shook P.C.'s own policy and terms.
-    // Another firm's brand sends a reader to that firm's published page, or
-    // answers 404 where it publishes none, rather than presenting Guieb &
-    // Shook's documents as its own.
-    if let Some(key) = resolved.filter(|key| !key.is_guieb_shook()) {
-        let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
-        if let Some(response) = other_firm_legal_page(branding, req.uri().path()) {
-            return response;
-        }
-    }
     match (resolved, cfg.canonical()) {
         (Some(key), _) => {
-            req.extensions_mut().insert(key);
-            next.run(req).await
+            let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
+            serve_brand(key, key.is_guieb_shook(), branding, req, next).await
         }
         (None, None) => {
             req.extensions_mut().insert(BrandKey::default());
@@ -417,6 +407,28 @@ pub async fn resolve_brand_and_enforce_host(
             }
         }
     }
+}
+
+/// Answer a request on `key`'s own host as that brand. `own` says Guieb & Shook P.C. is the firm behind it.
+///
+/// `/privacy` and `/terms` publish Guieb & Shook P.C.'s own policy and terms.
+/// Another firm's brand sends a reader to that firm's published page, or
+/// answers 404 where it publishes none, rather than presenting Guieb &
+/// Shook's documents as its own.
+async fn serve_brand(
+    key: BrandKey,
+    own: bool,
+    branding: &views::brand::Branding,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    if !own {
+        if let Some(response) = other_firm_legal_page(branding, req.uri().path()) {
+            return response;
+        }
+    }
+    req.extensions_mut().insert(key);
+    next.run(req).await
 }
 
 /// The response for `/privacy` or `/terms` on a brand of another firm: a 302
@@ -486,12 +498,13 @@ mod tests {
         let config = CanonicalHost::new(Some("www.example.test".into()))
             .with_sign_in_origin(Some("https://www.example.test/auth/callback"));
         assert!(!config.is_handoff_host("www.deleteyourdebt.com"));
-        let app = Router::new()
-            .fallback(|| async { StatusCode::NO_CONTENT })
-            .layer(middleware::from_fn_with_state(
-                config,
-                super::resolve_brand_and_enforce_host,
-            ));
+        let app =
+            Router::new()
+                .fallback(StatusCode::NO_CONTENT)
+                .layer(middleware::from_fn_with_state(
+                    config,
+                    super::resolve_brand_and_enforce_host,
+                ));
         for (host, method, path, expected) in [
             ("www.deleteyourdebt.com", Method::GET, "/", StatusCode::OK),
             ("DELETEYOURDEBT.COM:443", Method::GET, "/", StatusCode::OK),
@@ -965,6 +978,37 @@ mod tests {
         assert_eq!(absent.status(), StatusCode::NOT_FOUND);
     }
 
+    /// Another firm's brand never serves Guieb & Shook's own policy: its reader goes to that firm's page.
+    #[tokio::test]
+    async fn another_firms_brand_never_serves_the_firms_own_policy() {
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use axum::{middleware, routing::get, Router};
+        use tower::ServiceExt as _;
+        let other = views::brand::Branding {
+            privacy_url: "https://firm.example.test/privacy",
+            ..views::brand::DEFAULT_BRANDING
+        };
+        for (own, path, status) in [
+            (false, "/privacy", StatusCode::SEE_OTHER),
+            (false, "/about", StatusCode::OK),
+            (true, "/privacy", StatusCode::OK),
+        ] {
+            let app = Router::new()
+                .route(path, get(|| async { "in-app page" }))
+                .layer(middleware::from_fn(move |req, next| async move {
+                    super::serve_brand(BrandKey::GuiebShook, own, &other, req, next).await
+                }));
+            let asked = Request::get(path).body(Body::empty()).unwrap();
+            let answer = app.oneshot(asked).await.unwrap();
+            assert_eq!(answer.status(), status);
+            assert_eq!(
+                answer.headers().contains_key(header::LOCATION),
+                status == StatusCode::SEE_OTHER
+            );
+        }
+    }
+
     /// A request that names no path, as `CONNECT` does, lands on the home page,
     /// and a canonical host that is not a host redirects nobody.
     #[tokio::test]
@@ -979,6 +1023,12 @@ mod tests {
         ] {
             let moved = route(config.clone(), Some(host), "other.example.test:443").await;
             assert_eq!(moved.headers()[header::LOCATION], target, "{host}");
+        }
+        // An address that would outgrow a URI under the longer host is refused, not cut short.
+        let long = format!("/{}", "a".repeat(65_525));
+        for host in [apex, "other.example.test"] {
+            let refused = route(config.clone(), Some(host), &long).await;
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{host}");
         }
         let broken = CanonicalHost::new(Some("not a host".into()));
         let refused = route(broken, Some("other.example.test"), "/about").await;
@@ -1082,10 +1132,16 @@ mod tests {
     async fn a_local_port_opens_its_brand_and_other_hosts_sign_in_on_the_callback_origin() {
         use axum::http::{header, StatusCode};
 
-        let local = CanonicalHost::new(Some("www.example.test".into()))
-            .with_local_ports([(20_630, BrandKey::DeleteYourData)].into_iter().collect());
-        let served = route(local, Some("localhost:20630"), "/").await;
+        let local = CanonicalHost::new(Some("www.example.test".into())).with_local_ports(
+            [(20_630, BrandKey::DeleteYourData), (20_631, BrandKey::Neon)]
+                .into_iter()
+                .collect(),
+        );
+        let served = route(local.clone(), Some("localhost:20630"), "/").await;
         assert_eq!(served.status(), StatusCode::NO_CONTENT);
+        // Another firm's brand keeps the in-app terms while it names no page of its own.
+        let terms = route(local, Some("localhost:20631"), "/terms").await;
+        assert_eq!(terms.status(), StatusCode::NO_CONTENT);
 
         let signing = || {
             CanonicalHost::new(Some("www.example.test".into()))

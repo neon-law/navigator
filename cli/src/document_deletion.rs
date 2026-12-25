@@ -81,35 +81,14 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
 #[must_use]
 pub fn edited_pointers(root: &Path) -> Option<BTreeSet<String>> {
     git(root, &["rev-parse", "--verify", "HEAD"])?;
-    let changed = git(
-        root,
-        &[
-            "diff",
-            "--name-only",
-            "--relative",
-            "HEAD",
-            "--",
-            POINTER_DIRECTORY,
-        ],
-    )?;
-    let untracked = git(
-        root,
-        &[
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "--",
-            POINTER_DIRECTORY,
-        ],
-    )?;
-    Some(
-        changed
-            .lines()
-            .chain(untracked.lines())
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect(),
-    )
+    let changed = ["diff", "--name-only", "--relative", "HEAD"];
+    let untracked = ["ls-files", "--others", "--exclude-standard"];
+    let mut edited = BTreeSet::new();
+    for listing in [&changed[..], &untracked] {
+        let listed = git(root, &[listing, &["--", POINTER_DIRECTORY]].concat())?;
+        edited.extend(listed.lines().map(str::to_string));
+    }
+    Some(edited)
 }
 
 impl RemovedPointers {
@@ -135,8 +114,7 @@ impl RemovedPointers {
         )
         .map(|names| names.lines().map(str::to_string).collect())
         .unwrap_or_default();
-        let mut deleted = BTreeMap::new();
-        if let Some(log) = git(
+        let log = git(
             root,
             &[
                 "log",
@@ -148,17 +126,17 @@ impl RemovedPointers {
                 POINTER_DIRECTORY,
                 DOCUMENT_DIRECTORY,
             ],
-        ) {
-            let mut commit = None;
-            for line in log.lines().filter(|line| !line.is_empty()) {
-                if let Some(sha) = line.strip_prefix('\0') {
-                    commit = Some(sha.to_string());
-                } else if let Some(commit) = &commit {
-                    // Newest first: the first deletion seen is the latest.
-                    deleted
-                        .entry(line.to_string())
-                        .or_insert_with(|| commit.clone());
-                }
+        )
+        .unwrap_or_default();
+        let mut deleted = BTreeMap::new();
+        for entry in log.split('\0') {
+            let mut lines = entry.lines().filter(|line| !line.is_empty());
+            let commit = lines.next().unwrap_or_default();
+            for path in lines {
+                // Newest first: the first deletion seen is the latest.
+                deleted
+                    .entry(path.to_string())
+                    .or_insert_with(|| commit.to_string());
             }
         }
         let actioned = actioned_path(root)
@@ -454,6 +432,17 @@ mod tests {
         assert!(!internal.contains("client will stop"));
         let client = deletion_prompt("d", "s", "memo", "client", 1, "abc1234", purge_on);
         assert!(client.contains("The client will stop seeing it."));
+    }
+
+    /// A checkout whose index Git cannot read cannot say what was edited.
+    #[test]
+    fn an_unreadable_index_names_no_edit() {
+        let root = repo();
+        put(root.path(), "blobs/memo.pdf.yaml");
+        git_in(root.path(), &["add", "."]);
+        git_in(root.path(), &["commit", "--quiet", "-m", "memo"]);
+        std::fs::write(root.path().join(".git/index"), "not an index").unwrap();
+        assert_eq!(edited_pointers(root.path()), None);
     }
 
     #[test]

@@ -656,6 +656,8 @@ mod tests {
                 .await,
             Err(StorageError::S3 { .. })
         ));
+        let unnamed = storage.signed_url("", Duration::from_mins(1)).await;
+        assert!(matches!(unnamed, Err(StorageError::S3 { .. })));
     }
 
     #[tokio::test]

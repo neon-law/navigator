@@ -152,12 +152,8 @@ mod tests {
         let proof = render("Synthetic signed letter page").unwrap();
         let packet = render_claim_packet(&params(), &[proof]).unwrap();
         assert_eq!(crate::passage::page_count(&packet).unwrap(), 4);
-        let page_of = |needle: &str| {
-            crate::locate(&packet, needle, 1)
-                .unwrap_or_else(|error| panic!("{needle}: {error}"))
-                .rects[0]
-                .page_index
-        };
+        let page_of =
+            |needle: &str| crate::locate(&packet, needle, 1).expect(needle).rects[0].page_index;
         assert_eq!(page_of("Synthetic Plan claim form"), 0);
         assert_eq!(page_of("CASE-1"), 0);
         assert_eq!(page_of("Itemized invoice"), 1);

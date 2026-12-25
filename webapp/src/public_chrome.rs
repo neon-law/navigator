@@ -404,6 +404,16 @@ pub(crate) fn marketing_copy(key: &str) -> String {
     .to_string()
 }
 
+/// An association's mark at the deployment's asset origin. One publishing no mark stays empty rather than resolving
+/// to a bare base URL.
+#[cfg(feature = "server")]
+fn logo_href(key: &str) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    views::assets::asset_url(key)
+}
+
 /// The brand's absolute `og:image` URL. The deployment's `NAV_BASE_URL`
 /// resolution wins, as everywhere `views::assets::absolute_url` runs; when
 /// the deployment advertises no origin (dev, tests, an OSS fork), the
@@ -542,15 +552,7 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
                 label: membership.name.to_string(),
                 standing: membership.standing.to_string(),
                 href: membership.href.to_string(),
-                // Resolved here, beside `social_image` above, because this is
-                // where the request already knows the deployment's asset
-                // origin. An association publishing no mark stays empty
-                // rather than resolving to a bare base URL.
-                logo_href: if membership.logo_key.is_empty() {
-                    String::new()
-                } else {
-                    views::assets::asset_url(membership.logo_key)
-                },
+                logo_href: logo_href(membership.logo_key),
             })
             .collect(),
         social: chrome_social(),
@@ -732,6 +734,13 @@ pub(crate) async fn in_public_request<F: std::future::Future>(
 mod tests {
     use super::*;
     use views::brand::JTA_STANDING;
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn an_association_without_a_mark_has_no_logo_address() {
+        assert_eq!(logo_href(""), "");
+        assert!(logo_href("synthetic/mark.svg").ends_with("synthetic/mark.svg"));
+    }
 
     #[cfg(feature = "server")]
     #[tokio::test]
@@ -1327,7 +1336,7 @@ mod tests {
                 .split("site-footer__tagline")
                 .nth(1)
                 .and_then(|rest| rest.split("</p>").next())
-                .unwrap_or_else(|| panic!("{} has no tagline: {html}", key.as_str()));
+                .expect("every Brand's footer has a tagline");
             let key_name = key.as_str();
             assert!(
                 tagline.contains("Everyone deserves access to justice.")
@@ -1372,7 +1381,7 @@ mod tests {
     fn element_text(html: &str, class: &str) -> String {
         let after = html
             .split_once(&format!("class=\"{class}\""))
-            .unwrap_or_else(|| panic!("no element with class {class}: {html}"))
+            .expect("an element carries the class")
             .1;
         let inner = after
             .split_once('>')

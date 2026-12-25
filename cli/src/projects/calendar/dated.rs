@@ -48,11 +48,7 @@ pub(super) async fn run(
             } else {
                 print(&report);
             }
-            if report["complete"] == true {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            crate::commands::passed(report["complete"] == true)
         }
         Err(error) => {
             eprintln!("navigator calendar: {error:#}");
@@ -426,7 +422,8 @@ mod tests {
         "deadlines": [
             {"due_at": "not a time", "title": "Unparsed"},
             {"due_at": "2026-11-24T18:00:00Z", "title": "Filing", "submit_by": "1:00 PM",
-             "project_code": "sample-litigation", "authority_kind": "court_order"},
+             "project_code": "sample-litigation", "authority_kind": "court_order",
+             "description": "Cover email is ready.\nGmail draft ID: synthetic-draft."},
         ]});
         let calendar = json!([{"summary": "Unknown", "start": {}},
                               {"summary": "Offsite", "start": {"date": "2026-11-24"}}]);
@@ -436,6 +433,8 @@ mod tests {
             json!({"2026-11-24": 4})
         );
         assert_eq!(report["coverage"]["calendar"]["unreadable_events"], 1);
+        let drafts = json!(["synthetic-draft"]);
+        assert_eq!(report["entries"][0]["gmail_draft_ids"], drafts);
         assert_eq!(report["entries"].as_array().unwrap().len(), 2);
         append_tasks(
             &mut report,

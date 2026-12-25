@@ -422,6 +422,13 @@ mod tests {
                 .candidates
                 .remove(0)
                 .deadline;
+            assert!(eligible(&deadline));
+            let category = deadline.category.replace("filing".into());
+            assert!(
+                !eligible(&deadline),
+                "a filing date is never an internal task"
+            );
+            deadline.category = category;
             let zone = chrono_tz::America::Los_Angeles;
             // The stored instant is still the evening before in Nevada.
             let date = |day: &str| day.parse::<NaiveDate>().unwrap();
@@ -711,13 +718,9 @@ mod tests {
                 apply(&db, project, deadline, actor, retire).await,
                 Err(DeadlineError::Invalid(_))
             ));
-            assert!(
-                matches!(
-                    apply(&db, project, deadline, actor, decision(Action::Convert)).await,
-                    Err(DeadlineError::Invalid(_))
-                ),
-                "two matching Tasks need an explicit choice"
-            );
+            // Two matching Tasks need an explicit choice.
+            let chosen = apply(&db, project, deadline, actor, decision(Action::Convert)).await;
+            assert!(matches!(chosen, Err(DeadlineError::Invalid(_))));
             let mut unrelated = decision(Action::Convert);
             unrelated.existing_task_id = Some(Uuid::now_v7());
             assert!(matches!(

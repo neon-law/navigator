@@ -205,11 +205,9 @@ mod tests {
 
     #[test]
     fn a_fold_requires_an_explicit_offset() {
-        assert!(
-            matches!(
-                BirthTime::Exact(local(2007, 11, 4, 1, 30)).resolve(),
-                Err(BirthTimeError::AmbiguousCivilTime)
-            ),
+        assert_eq!(
+            BirthTime::Exact(local(2007, 11, 4, 1, 30)).resolve().err(),
+            Some(BirthTimeError::AmbiguousCivilTime),
             "a repeated wall clock must not choose an instant implicitly"
         );
     }
@@ -247,11 +245,9 @@ mod tests {
 
     #[test]
     fn a_gap_is_rejected_without_shifting_the_time() {
-        assert!(
-            matches!(
-                BirthTime::Exact(local(2007, 3, 11, 2, 30)).resolve(),
-                Err(BirthTimeError::NonexistentCivilTime)
-            ),
+        assert_eq!(
+            BirthTime::Exact(local(2007, 3, 11, 2, 30)).resolve().err(),
+            Some(BirthTimeError::NonexistentCivilTime),
             "a skipped wall clock must not become a different wall clock"
         );
     }
@@ -260,11 +256,9 @@ mod tests {
     fn an_offset_must_match_the_zone_at_that_civil_time() {
         let mut input = local(2007, 11, 4, 1, 30);
         input.offset_seconds = Some(0);
-        assert!(
-            matches!(
-                BirthTime::Exact(input).resolve(),
-                Err(BirthTimeError::OffsetMismatch)
-            ),
+        assert_eq!(
+            BirthTime::Exact(input).resolve().err(),
+            Some(BirthTimeError::OffsetMismatch),
             "an arbitrary offset must not bypass the IANA zone"
         );
     }
@@ -330,11 +324,9 @@ mod tests {
             chrono::NaiveTime::from_hms_nano_opt(23, 59, 59, 1_000_000_000)
                 .expect("chrono leap encoding"),
         );
-        assert!(
-            matches!(
-                BirthTime::Exact(input).resolve(),
-                Err(BirthTimeError::UnsupportedLeapSecond)
-            ),
+        assert_eq!(
+            BirthTime::Exact(input).resolve().err(),
+            Some(BirthTimeError::UnsupportedLeapSecond),
             "a leap-second civil clock needs explicit supported conversion semantics"
         );
     }

@@ -90,11 +90,8 @@ async fn listed_tasks(forgejo: &Forgejo, repository: &str, number: u64) -> Resul
 /// Print run `number`'s job logs through the Forgejo API.
 async fn print_from_api(url: &str, repository: &str, number: u64) -> Result<()> {
     let credential = cli::forgejo_release::Credential::operator(url);
-    let forge = cli::projects::forge_forgejo::ForgejoForge::new(
-        url,
-        repository,
-        credential.read()?.into_owned(),
-    )?;
+    let token = credential.read()?.into_owned();
+    let forge = cli::projects::forge_forgejo::ForgejoForge::new(url, repository, token)?;
     let mut logs = Vec::new();
     cli::projects::runs::write_logs(&forge, number, &mut logs).await?;
     std::io::Write::write_all(&mut std::io::stdout(), &logs)?;
@@ -331,17 +328,17 @@ mod tests {
                 run("firm/repo", 4, "http://127.0.0.1:9", context, "navigator").unwrap_err();
             assert!(error.to_string().contains("pass --context"), "{error}");
         }
-        if std::env::var_os("FORGEJO_TOKEN").is_none() {
-            let error = run(
-                "firm/repo",
-                4,
-                "http://127.0.0.1:9",
-                Some("kind"),
-                "navigator",
-            )
-            .unwrap_err();
-            assert!(error.to_string().contains("navigator-release"), "{error}");
-        }
+        let _restore = crate::test_env::RestoreEnv::of(["FORGEJO_TOKEN"]);
+        std::env::remove_var("FORGEJO_TOKEN");
+        let error = run(
+            "firm/repo",
+            4,
+            "http://127.0.0.1:9",
+            Some("kind"),
+            "navigator",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("navigator-release"), "{error}");
     }
 
     /// Whole `logs` invocations. Run 5's log is served by the loopback

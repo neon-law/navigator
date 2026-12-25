@@ -695,6 +695,18 @@ END:VCALENDAR
             run(host.as_deref(), Some("matter"), vec![ics, untimed]).await,
             ExitCode::FAILURE
         );
+        let revised = |name: &str, day: &str| {
+            let file = dir.path().join(name);
+            let body = format!("UID:known\nSEQUENCE:1\nDTSTART;VALUE=DATE:{day}");
+            std::fs::write(&file, event(&body)).unwrap();
+            file
+        };
+        let revisions = vec![revised("a.ics", "20261212"), revised("b.ics", "20261213")];
+        assert_eq!(
+            run(host.as_deref(), Some("matter"), revisions).await,
+            ExitCode::FAILURE,
+            "two answers for one invitation are left to the lawyer"
+        );
         let empty = dir.path().join("empty.eml");
         std::fs::write(
             &empty,

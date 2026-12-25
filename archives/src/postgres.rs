@@ -553,8 +553,9 @@ pub async fn export_generation_with(
     )
     .await
     .with_context(|| format!("publish {}", generation.manifest_key))?;
+    let tables = generation.tables.len();
     tracing::info!(
-        tables = generation.tables.len(),
+        tables,
         cutoff_at = %generation.cutoff_at,
         manifest = %generation.manifest_key,
         "PostgreSQL generation published"
@@ -1188,11 +1189,12 @@ pub(crate) mod tests {
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use sqlx::postgres::{PgConnectOptions, PgSslMode};
 
+    type Setting<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
+
     fn failed(outcome: Option<PostgresExport>) -> String {
-        match outcome {
-            Some(PostgresExport::Failed { error }) => error,
-            other => panic!("expected a failed export, got {other:?}"),
-        }
+        let outcome = serde_json::to_value(outcome).unwrap();
+        assert_eq!(outcome["status"], "failed");
+        outcome["error"].as_str().unwrap().to_owned()
     }
 
     #[tokio::test]
@@ -1201,15 +1203,18 @@ pub(crate) mod tests {
         let storage = FsStorage::new(root.path()).await.unwrap();
         let coverage = r#"{"navigator":{"relations":[]},"forgejo":{"relations":[]}}"#;
         let settings = |pairs: Vec<(&'static str, String)>| {
-            move |key: &str| {
+            let setting = move |key: &str| {
                 pairs
                     .iter()
                     .find(|(name, _)| *name == key)
                     .map(|(_, value)| value.clone())
-            }
+            };
+            Box::new(setting) as Setting
         };
-        assert!(failed(export_configured(|_| None, &storage, None).await)
-            .contains("NAVIGATOR_POSTGRES_HOST"));
+        assert!(
+            failed(export_configured(settings(vec![]), &storage, None).await)
+                .contains("NAVIGATOR_POSTGRES_HOST")
+        );
         assert!(failed(
             export_configured(
                 settings(vec![("NAVIGATOR_POSTGRES_HOST", " ".into())]),
@@ -1344,7 +1349,7 @@ pub(crate) mod tests {
                         _ => "synthetic".to_owned(),
                     })
                 };
-                export_configured(setting, &storage, None).await
+                export_configured(Box::new(setting) as Setting, &storage, None).await
             };
             let unreviewed = r#"{"navigator":{"relations":[]},"forgejo":{"relations":[]}}"#;
             // Without its own login the archive reads as the runtime does.
@@ -1354,9 +1359,13 @@ pub(crate) mod tests {
             forgejo.remove().await;
             assert!(matches!(refused, Some(PostgresExport::Failed { .. })));
             assert!(published.is_empty());
-            let Some(PostgresExport::Paired(generation)) = paired else {
-                panic!("the reviewed export must publish");
-            };
+            let paired = serde_json::to_value(paired).unwrap();
+            assert_eq!(
+                paired["status"], "paired",
+                "the reviewed export must publish"
+            );
+            let generation: crate::coverage::PairedManifest =
+                serde_json::from_value(paired).unwrap();
             let tables = |name: &str| {
                 let database = generation.databases.iter().find(|db| db.database == name);
                 let tables = database.unwrap().tables.iter();
@@ -1390,7 +1399,7 @@ pub(crate) mod tests {
         .await;
     }
 
-    fn test_server() -> PgConnectOptions {
+    pub(crate) fn test_server() -> PgConnectOptions {
         PgConnectOptions::new()
             .host("127.0.0.1")
             .port(store::test_support::postgres_test_port())
@@ -1440,13 +1449,6 @@ pub(crate) mod tests {
         let schema = arrow::array::RecordBatchReader::schema(&reader);
         let batches: Vec<RecordBatch> = reader.map(Result::unwrap).collect();
         arrow::compute::concat_batches(&schema, &batches).unwrap()
-    }
-
-    fn list(field: &iceberg::spec::NestedField) -> &iceberg::spec::ListType {
-        match field.field_type.as_ref() {
-            iceberg::spec::Type::List(list) => list,
-            other => panic!("{} must be an Iceberg list, got {other}", field.name),
-        }
     }
 
     async fn object(storage: &dyn StorageService, key: &str) -> Vec<u8> {
@@ -1763,10 +1765,9 @@ pub(crate) mod tests {
         assert_eq!(iceberg_type("raw"), "binary");
         assert_eq!(iceberg_type("big"), "long");
         assert_eq!(iceberg_type("doc"), "string");
-        let tags = iceberg_schema.field_by_name("tags").unwrap();
-        let list = list(tags);
-        assert_eq!(list.element_field.field_type.to_string(), "string");
-        assert!(!list.element_field.required, "array elements may be null");
+        let element = iceberg_schema.field_by_name("tags.element").unwrap();
+        assert_eq!(element.field_type.to_string(), "string");
+        assert!(!element.required, "array elements may be null");
 
         let old_ids: std::collections::BTreeMap<_, _> = metadata
             .current_schema()
@@ -1776,7 +1777,7 @@ pub(crate) mod tests {
             .map(|field| (field.name.as_str(), field.id))
             .collect();
         let old_last_column_id = metadata.last_column_id();
-        let old_tag_element_id = list.element_field.id;
+        let old_tag_element_id = element.id;
         sqlx::raw_sql(
             "ALTER TABLE archive_type_probe RENAME COLUMN note TO caption;
              ALTER TABLE archive_type_probe DROP COLUMN small;
@@ -1802,8 +1803,7 @@ pub(crate) mod tests {
         for field in next_batch.schema().fields() {
             assert!(
                 field.metadata().get(PARQUET_FIELD_ID_KEY).is_some(),
-                "physical ID missing for {}",
-                field.name()
+                "physical ID missing for {field:?}"
             );
         }
         let next_promoted = crate::author_iceberg_for_prefix(
@@ -1847,9 +1847,7 @@ pub(crate) mod tests {
         );
         let new_status_id = evolved.field_by_name("status").unwrap().id;
         assert!(new_status_id > old_last_column_id);
-        let new_tag_element_id = self::list(evolved.field_by_name("tags").unwrap())
-            .element_field
-            .id;
+        let new_tag_element_id = evolved.field_by_name("tags.element").unwrap().id;
         assert_eq!(new_tag_element_id, old_tag_element_id);
         assert_eq!(
             next_batch
@@ -1863,20 +1861,11 @@ pub(crate) mod tests {
                 .unwrap(),
             new_status_id
         );
-        let arrow_tag_element_id = match next_batch
-            .schema()
-            .field_with_name("tags")
-            .unwrap()
-            .data_type()
-        {
-            DataType::List(element) => element
-                .metadata()
-                .get(PARQUET_FIELD_ID_KEY)
-                .unwrap()
-                .parse::<i32>()
-                .unwrap(),
-            other => panic!("tags must remain a list, got {other}"),
-        };
+        let tags = next_batch.column_by_name("tags").unwrap();
+        let (element, ..) = tags.as_list::<i32>().clone().into_parts();
+        let arrow_tag_element_id = element.metadata()[PARQUET_FIELD_ID_KEY]
+            .parse::<i32>()
+            .unwrap();
         assert_eq!(arrow_tag_element_id, old_tag_element_id);
         let status_id = evolved.field_by_name("status").unwrap().id;
         assert!(status_id > old_ids.values().copied().max().unwrap());
@@ -1993,7 +1982,8 @@ pub(crate) mod tests {
                 .stream()
                 .try_collect()
                 .await
-                .unwrap_or_else(|error| panic!("read snapshot {snapshot_id}: {error:#}"));
+                .context(format!("read snapshot {snapshot_id}"))
+                .unwrap();
             assert_eq!(
                 batches
                     .iter()

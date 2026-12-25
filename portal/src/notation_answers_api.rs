@@ -6,6 +6,7 @@ use store::notations::Notation;
 use uuid::Uuid;
 use workflows::notation_session::{
     localize_prompt_for_state, questionnaire_questions_for_review, NotationSessionError,
+    QuestionDescriptor,
 };
 
 #[derive(Deserialize)]
@@ -81,25 +82,17 @@ async fn append_notation_answers(
         .iter()
         .map(|(id, question)| (*id, question.code.clone()))
         .collect();
-    let route_questions: BTreeMap<_, _> =
-        match questionnaire_questions_for_review(db, &state.storage, notation.id, &answers, &codes)
-            .await
-        {
-            Ok(questions) => questions
-                .into_iter()
-                .map(|question| (question.code, question.prompt))
-                .collect(),
-            Err(
-                NotationSessionError::QuestionnaireAuthorityMissing
-                | NotationSessionError::TemplateBody(
-                    store::templates::TemplateBodyError::MissingBody(_),
-                ),
-            ) => {
-                report.question_routes_unavailable.push(notation.id);
-                BTreeMap::new()
-            }
-            Err(error) => return Err(db_error(&error)),
-        };
+    let routes =
+        questionnaire_questions_for_review(db, &state.storage, notation.id, &answers, &codes).await;
+    let routes = published_routes(routes)?;
+    if routes.is_none() {
+        report.question_routes_unavailable.push(notation.id);
+    }
+    let route_questions: BTreeMap<_, _> = routes
+        .into_iter()
+        .flatten()
+        .map(|question| (question.code, question.prompt))
+        .collect();
 
     // The transcript is oldest first. Later edits replace the display row for that question.
     let mut rows = BTreeMap::new();
@@ -124,24 +117,60 @@ async fn append_notation_answers(
             },
         );
     }
-    for (code, prompt) in route_questions {
-        rows.entry(code.clone()).or_insert_with(|| Row {
-            notation_id: notation.id,
-            notation: template.title.clone(),
-            prompt,
-            question_code: code,
-            answer: None,
-            source: None,
-            answered_at: None,
-        });
-    }
+    let unanswered: Vec<_> = route_questions
+        .into_iter()
+        .filter(|(code, _)| !rows.contains_key(code))
+        .map(|(code, prompt)| {
+            let row = Row {
+                notation_id: notation.id,
+                notation: template.title.clone(),
+                prompt,
+                question_code: code.clone(),
+                answer: None,
+                source: None,
+                answered_at: None,
+            };
+            (code, row)
+        })
+        .collect();
+    rows.extend(unanswered);
     report.rows.extend(rows.into_values());
     Ok(())
+}
+
+/// The questions a Template asks, or `None` when it has no questionnaire to
+/// read and only its saved answers can be listed.
+fn published_routes(
+    routes: Result<Vec<QuestionDescriptor>, NotationSessionError>,
+) -> Result<Option<Vec<QuestionDescriptor>>, ApiError> {
+    use store::templates::TemplateBodyError::MissingBody;
+    match routes {
+        Ok(questions) => Ok(Some(questions)),
+        Err(
+            NotationSessionError::QuestionnaireAuthorityMissing
+            | NotationSessionError::TemplateBody(MissingBody(_)),
+        ) => Ok(None),
+        Err(error) => Err(ApiError::Db(error.to_string())),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a Template without a questionnaire is reported; any other failure fails the report.
+    #[test]
+    fn a_missing_questionnaire_is_not_confused_with_a_failed_read() {
+        let missing = NotationSessionError::QuestionnaireAuthorityMissing;
+        assert!(published_routes(Err(missing)).unwrap().is_none());
+        let unread = NotationSessionError::QuestionnaireStorageRequired;
+        assert!(matches!(
+            published_routes(Err(unread)),
+            Err(ApiError::Db(_))
+        ));
+        let empty = published_routes(Ok(Vec::new())).unwrap();
+        assert!(empty.is_some_and(|questions| questions.is_empty()));
+    }
 
     /// An answer saved without its state is listed under its Question's own
     /// code, and no failed read leaves an answer out of the report.
@@ -197,6 +226,16 @@ mod tests {
             })
             .await;
             assert_eq!(unreported, [""; 0]);
+
+            // An answer to a Question that is gone fails the report instead of leaving it out.
+            sqlx::raw_sql(
+                "BEGIN; SET LOCAL session_replication_role=replica;
+                 UPDATE answer SET question_id=gen_random_uuid(); COMMIT",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert!(matches!(read(state).await, Err(ApiError::Db(_))));
         })
         .await;
     }

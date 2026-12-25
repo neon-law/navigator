@@ -887,18 +887,16 @@ mod tests {
             EphemerisError::UnsupportedSpkType { spk_type: 9, .. }
         ));
         let error = file.evaluate(3, 99, 0.0).unwrap_err();
-        match error {
+        let empty_pair = matches!(
+            error,
             EphemerisError::OutsideCoverage {
-                coverage_start,
-                coverage_end,
+                coverage_start: f64::INFINITY,
+                coverage_end: f64::NEG_INFINITY,
                 naif_id: 3,
                 ..
-            } => {
-                assert!(coverage_start.is_infinite() && coverage_start.is_sign_positive());
-                assert!(coverage_end.is_infinite() && coverage_end.is_sign_negative());
             }
-            other => panic!("empty pair coverage was {other:?}"),
-        }
+        );
+        assert!(empty_pair, "empty pair coverage was {error:?}");
 
         let mut bytes = file.raw_bytes_for_test();
         assert!(matches!(

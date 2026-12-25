@@ -332,4 +332,24 @@ mod tests {
         assert!(StepStatus::Seam.label().starts_with("External seam"));
         assert!(StepStatus::Human.label().contains("no worker automation"));
     }
+
+    #[test]
+    fn every_status_has_its_own_label() {
+        let labels = [
+            StepStatus::Implemented,
+            StepStatus::Seam,
+            StepStatus::Human,
+            StepStatus::Scaffolded,
+        ]
+        .map(StepStatus::label);
+        assert_eq!(
+            labels,
+            [
+                "Implemented",
+                "External seam (Navigator MCP/Gemini)",
+                "Human step — no worker automation",
+                "Scaffolded — deferred",
+            ]
+        );
+    }
 }

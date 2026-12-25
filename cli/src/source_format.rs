@@ -133,6 +133,17 @@ fn plan(root: &Path, include: &dyn Fn(&Path) -> bool) -> Result<(PathBuf, Vec<Re
 
 impl Rewrite {
     fn write(&self, path: &Path) -> Result<()> {
+        self.write_with(path, &|staged, path| staged.persist(path).map(drop))
+    }
+
+    fn write_with(
+        &self,
+        path: &Path,
+        replace: &dyn Fn(
+            tempfile::NamedTempFile,
+            &Path,
+        ) -> std::result::Result<(), tempfile::PersistError>,
+    ) -> Result<()> {
         let directory = path.parent().context("the file has no parent")?;
         let mut staged = tempfile::NamedTempFile::new_in(directory)?;
         staged.write_all(self.after.as_bytes())?;
@@ -144,9 +155,9 @@ impl Rewrite {
             "{} changed while formatting; rerun navigator format",
             path.display()
         );
-        staged
-            .persist(path)
-            .with_context(|| format!("replace {}", path.display()))?;
+        // The refusal's staged file is removed here, not when the caller drops the error.
+        let replaced = replace(staged, path).map_err(|refused| refused.error);
+        replaced.with_context(|| format!("replace {}", path.display()))?;
         Ok(())
     }
 }
@@ -595,6 +606,30 @@ mod tests {
         let error = rewrite.write(&manifest).unwrap_err().to_string();
         assert!(error.contains("changed while formatting"), "{error}");
         assert_eq!(std::fs::read(&manifest).unwrap(), b"later: edit\n");
+    }
+
+    /// A replacement that the filesystem refuses is reported, and leaves the file as it was with no staged copy.
+    #[test]
+    fn a_refused_replacement_keeps_the_file_and_leaves_nothing_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = root.path().join("navigator.yaml");
+        std::fs::write(&manifest, "earlier: text\n").unwrap();
+        let rewrite = super::Rewrite {
+            path: "navigator.yaml".into(),
+            before: "earlier: text\n".into(),
+            after: "formatted: text\n".into(),
+        };
+        let refuse = |file, _: &std::path::Path| {
+            Err(tempfile::PersistError {
+                error: std::io::ErrorKind::ReadOnlyFilesystem.into(),
+                file,
+            })
+        };
+        let error = rewrite.write_with(&manifest, &refuse).unwrap_err();
+        assert!(error.to_string().starts_with("replace "), "{error}");
+        assert!(format!("{error:#}").contains("read-only"), "{error:#}");
+        assert_eq!(std::fs::read(&manifest).unwrap(), b"earlier: text\n");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     /// A word longer than the line limit stays whole, and a `body` that is

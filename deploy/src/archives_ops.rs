@@ -221,8 +221,8 @@ async fn execute(command: ArchivesCmd) -> Result<ExitCode> {
             let config: Config = read(&config).await?;
             let receipt = read_local(&receipt).await?;
             config.validate()?;
-            write(&out, &operations::verify::sealed(&receipt, &config).await?).await?;
-            Ok(ExitCode::SUCCESS)
+            let sealed = operations::verify::sealed(&receipt, &config).await;
+            write_verified(&out, sealed.map_err(Into::into)).await
         }
         ArchivesCmd::VerifyCloud {
             config,
@@ -232,9 +232,8 @@ async fn execute(command: ArchivesCmd) -> Result<ExitCode> {
         } => {
             let config: Config = read(&config).await?;
             let previous = read(&report).await?;
-            let report = verify_cloud_report(&config, &previous, destination).await?;
-            write(&out, &report).await?;
-            Ok(ExitCode::SUCCESS)
+            let verified = verify_cloud_report(&config, &previous, destination).await;
+            write_verified(&out, verified).await
         }
         ArchivesCmd::ReceiptsWorker { settings, coverage } => {
             receipts_worker(&settings, &coverage).await
@@ -247,12 +246,8 @@ async fn execute(command: ArchivesCmd) -> Result<ExitCode> {
             verifier,
             out,
         } => {
-            let config = read(&config).await?;
-            write(
-                &out,
-                &operations::provisioning_plan(&config, &writer, &verifier)?,
-            )
-            .await?;
+            let plan = operations::provisioning_plan(&read(&config).await?, &writer, &verifier)?;
+            write(&out, &plan).await?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -338,12 +333,23 @@ async fn print_receipt(verification: &PathBuf) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Write a verification that succeeded; a refused one declares nothing.
+async fn write_verified(
+    out: &PathBuf,
+    verification: Result<operations::verify::Verification>,
+) -> Result<ExitCode> {
+    write(out, &verification?).await?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The deployment environment whose scheduled receipts this process answers for.
+fn environment() -> Result<&'static str> {
+    let staging = store::config::staging_from(crate::process_env)?;
+    Ok(if staging { "staging" } else { "production" })
+}
+
 async fn freshness(max_age_hours: i64) -> Result<ExitCode> {
-    let environment = if store::config::staging_from(|key| std::env::var(key).ok())? {
-        "staging"
-    } else {
-        "production"
-    };
+    let environment = environment()?;
     let pg = store::postgres::PostgresDb::application().await?;
     let now = chrono::Utc::now();
     let cutoff = store::archive_receipts::latest_scheduled_cutoff(&pg, environment, now).await?;
@@ -376,10 +382,20 @@ async fn receipts_worker(settings: &PathBuf, coverage: &PathBuf) -> Result<ExitC
         return Ok(ExitCode::SUCCESS);
     };
     let outcome = capture_and_verify(&pg, &claim, settings, coverage).await;
+    record_outcome(&pg, claim.id, outcome).await
+}
+
+/// Record what one claimed attempt came to, and exit by whether its receipt is verified.
+async fn record_outcome(
+    pg: &store::postgres::PostgresDb,
+    claim: uuid::Uuid,
+    outcome: std::result::Result<store::archive_receipts::VerifiedFacts, &'static str>,
+) -> Result<ExitCode> {
+    use store::archive_receipts as receipts;
     let now = chrono::Utc::now();
     let receipt = match outcome {
-        Ok(facts) => receipts::record_verified(&pg, claim.id, &facts, now).await?,
-        Err(code) => receipts::record_failed(&pg, claim.id, code, now).await?,
+        Ok(facts) => receipts::record_verified(pg, claim, &facts, now).await?,
+        Err(code) => receipts::record_failed(pg, claim, code, now).await?,
     };
     eprintln!(
         "hudson: archive receipt {} {} attempt {} is {}",
@@ -482,7 +498,14 @@ async fn verify_cloud_report(
         &prepared.inventory_sha256,
         &previous.local.inventory_sha256,
     )
-    .await?;
+    .await;
+    report.map_err(anyhow::Error::from).and_then(unpromoted)
+}
+
+/// A verification reads; one that claims to have moved the catalog is refused.
+fn unpromoted(
+    report: operations::verify::Verification,
+) -> Result<operations::verify::Verification> {
     ensure!(
         !report.catalog_promoted,
         "verification cannot promote a catalog"
@@ -684,17 +707,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_verification_that_claims_a_promotion_is_refused() {
+        let report = |promoted: bool| {
+            serde_json::from_value::<operations::verify::Verification>(serde_json::json!({
+                "inventory_uri": "file:///synthetic/inventory.json",
+                "inventory_sha256": "a".repeat(64),
+                "objects": 1,
+                "query_counts": [],
+                "bucket_policy_checked": false,
+                "writer_authorization_review_required": true,
+                "catalog_promoted": promoted,
+                "restore_scope": {
+                    "capture_kind": "registered_navigator",
+                    "cutoff_at": "2026-01-01T00:00:00Z",
+                    "snapshot": "synthetic",
+                    "target_writes_authorized": false,
+                    "activation_accepted": false,
+                    "provider_effect_recovery_accepted": false
+                },
+                "payloads": {
+                    "copied": 0, "referenced": 0, "references_exhaustive": true,
+                    "missing_recovery_dependencies": []
+                }
+            }))
+            .unwrap()
+        };
+        assert_eq!(unpromoted(report(false)).unwrap().objects, 1);
+        let refused = unpromoted(report(true)).unwrap_err();
+        assert_eq!(refused.to_string(), "verification cannot promote a catalog");
+    }
+
     #[tokio::test]
     async fn freshness_requires_a_recent_cutoff_from_each_scheduled_source() {
         use store::archive_receipts::{self as receipts, VerificationScope, VerifiedFacts};
         store::test_support::with_postgres(async {
             let pg = store::postgres::PostgresDb::application().await.unwrap();
-            let environment = if store::config::staging_from(|key| std::env::var(key).ok()).unwrap()
-            {
-                "staging"
-            } else {
-                "production"
-            };
+            let environment = environment().unwrap();
             let freshness = || run(ArchivesCmd::Freshness { max_age_hours: 13 });
             assert_eq!(freshness().await, ExitCode::FAILURE);
 
@@ -721,9 +770,8 @@ mod tests {
                     rows: 1,
                     verification_scope: VerificationScope::SealedLocal,
                 };
-                receipts::record_verified(&pg, claimed.id, &facts, now)
-                    .await
-                    .unwrap();
+                let recorded = record_outcome(&pg, claimed.id, Ok(facts)).await.unwrap();
+                assert_eq!(recorded, ExitCode::SUCCESS);
                 assert_eq!(freshness().await, expected);
             }
         })
@@ -901,6 +949,61 @@ mod tests {
             // Nothing is left to claim: the worker succeeds and the failed receipt stands.
             assert_eq!(run(worker()).await, ExitCode::SUCCESS);
             assert_eq!(state().await.state, State::Failed);
+        })
+        .await;
+    }
+
+    /// Settings that bind to both databases reach the capture, which its unset Navigator reader refuses.
+    #[tokio::test]
+    async fn bound_settings_reach_the_capture_and_its_failure_is_recorded() {
+        use sqlx::Connection as _;
+        use store::archive_receipts as receipts;
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            // The server holds one `forgejo` database. The archive tests take it in turn under this lock, which
+            // PostgreSQL scopes to the database it is taken in.
+            let shared = std::env::var("NAVIGATOR_TEST_POSTGRES_DATABASE");
+            let server = pg.pool().connect_options().as_ref().clone();
+            let server = server.database(shared.as_deref().unwrap_or("smoke"));
+            let mut owner = sqlx::PgConnection::connect_with(&server).await.unwrap();
+            for statement in [
+                "SELECT pg_advisory_lock(hashtext('synthetic-forgejo'))",
+                "DROP DATABASE IF EXISTS forgejo WITH (FORCE)",
+                "CREATE DATABASE forgejo",
+            ] {
+                sqlx::raw_sql(statement).execute(&mut owner).await.unwrap();
+            }
+            let previous = crate::test_env::RestoreEnv::of([
+                "NAVIGATOR_ARCHIVE_POSTGRES_USER",
+                "NAVIGATOR_ARCHIVE_FORGEJO_USER",
+                "NAVIGATOR_ARCHIVE_FORGEJO_PASSWORD",
+            ]);
+            std::env::remove_var("NAVIGATOR_ARCHIVE_POSTGRES_USER");
+            std::env::set_var("NAVIGATOR_ARCHIVE_FORGEJO_USER", "postgres");
+            std::env::set_var("NAVIGATOR_ARCHIVE_FORGEJO_PASSWORD", "synthetic");
+            let (dir, _, config) = configured();
+            std::fs::create_dir(&config.local_root).unwrap();
+            let settings = dir.path().join("settings.json");
+            let bound = serde_json::json!({
+                "local_root": config.local_root, "destinations": config.destinations,
+                "source_project_number": null,
+            });
+            std::fs::write(&settings, bound.to_string()).unwrap();
+            let coverage = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../k8s/postgres/archive/coverage.json");
+            let now = chrono::Utc::now();
+            receipts::request_scheduled(&pg, "staging", "26.12.13", now)
+                .await
+                .unwrap();
+            let claim = receipts::claim_next(&pg, now).await.unwrap().unwrap();
+            let outcome = capture_and_verify(&pg, &claim, &settings, &coverage).await;
+            drop(previous);
+            sqlx::raw_sql("DROP DATABASE forgejo WITH (FORCE)")
+                .execute(&mut owner)
+                .await
+                .unwrap();
+            owner.close().await.unwrap();
+            assert_eq!(outcome.unwrap_err(), "capture_failed");
         })
         .await;
     }

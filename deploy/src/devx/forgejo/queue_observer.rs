@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, LocalBoxFuture};
 use serde::Deserialize;
 use telemetry::forgejo_queue::{QueueMetrics, Snapshot};
 
@@ -121,9 +121,7 @@ fn run_with(
         let mut receipts = JobReceipts::new(Utc::now());
         let mut interval = tokio::time::interval(INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        tokio::select! {
-            stopped = stop => stopped,
-            () = async {
+        let watching: LocalBoxFuture<'_, Result<()>> = Box::pin(async {
                 loop {
                     interval.tick().await;
                     match read_snapshot(&forgejo, repository, expected_id, Utc::now()).await {
@@ -139,8 +137,11 @@ fn run_with(
                         }
                     }
                 }
-            } => Ok(()),
-        }
+        });
+        let (ended, _) = futures::future::select(stop, watching)
+            .await
+            .factor_first();
+        ended
     })
 }
 
@@ -163,6 +164,11 @@ mod tests {
             .mount(server)
             .await;
         Mock::given(method("GET"))
+            .and(path("/api/v1/repos/example/synthetic/actions/tasks"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"workflow_runs": []})))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
             .and(path(RUN_PATH))
             .and(query_param("status", "waiting"))
             .and(query_param("limit", "20"))
@@ -181,6 +187,19 @@ mod tests {
             )
             .mount(server)
             .await;
+    }
+
+    /// Ctrl-C resolves the stop the observer waits on.
+    #[tokio::test]
+    async fn an_interrupt_is_the_stop_signal() {
+        let mut stop = Box::pin(stop_signal());
+        assert!(futures::poll!(&mut stop).is_pending());
+        let interrupted = std::process::Command::new("kill")
+            .args(["-INT", &std::process::id().to_string()])
+            .status()
+            .unwrap();
+        assert!(interrupted.success());
+        stop.await.unwrap();
     }
 
     #[tokio::test]
@@ -235,12 +254,25 @@ mod tests {
     }
 
     /// The whole command: the first observation reads the repository's queue
-    /// and its finished jobs, and a stop ends it cleanly.
+    /// and its finished jobs, a refused job list included, and a stop ends it cleanly.
     #[test]
     fn the_observer_reads_the_queue_once_an_interval_until_it_is_stopped() {
+        for jobs in [200, 503] {
+            observe_once(jobs);
+        }
+    }
+
+    fn observe_once(jobs: u16) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let server = runtime.block_on(async {
             let server = MockServer::start().await;
+            Mock::given(path("/api/v1/repos/example/synthetic/actions/tasks"))
+                .respond_with(
+                    ResponseTemplate::new(jobs).set_body_json(json!({"workflow_runs": []})),
+                )
+                .with_priority(1)
+                .mount(&server)
+                .await;
             api(&server, json!([]), json!([])).await;
             server
         });

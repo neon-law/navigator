@@ -161,9 +161,8 @@ pub fn feature_collection_json(
         provenance,
         features,
     };
-    serde_json::to_string(&collection).map_err(|error| EphemerisError::Serialization {
-        problem: error.to_string(),
-    })
+    Ok(serde_json::to_string(&collection)
+        .expect("invariant: plain structs of strings, numbers and lists always serialize"))
 }
 
 #[derive(Serialize)]

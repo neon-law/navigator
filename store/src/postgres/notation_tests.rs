@@ -829,6 +829,26 @@ async fn native_notation_query_shapes_preserve_project_person_and_template_isola
 }
 
 #[tokio::test]
+async fn a_render_records_the_letterhead_it_used() {
+    crate::test_support::with_postgres(async {
+        let pg = crate::postgres::PostgresDb::application().await.unwrap();
+        let db = crate::application_store::ApplicationStore::uninitialized();
+        let (_, id, _) = workflow_fixture(&pg).await;
+        crate::notations::record_render(&db, id, None, Some("sample-revision"))
+            .await
+            .unwrap();
+        let letterhead: Option<String> =
+            sqlx::query_scalar("SELECT rendered_letterhead_revision FROM notation WHERE id=$1")
+                .bind(id)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+        assert_eq!(letterhead.as_deref(), Some("sample-revision"));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn retired_notation_keeps_history_and_releases_its_template_for_replacement() {
     use crate::answers::{self, NewAnswer};
     use crate::notation_machine_state::operations;
@@ -883,6 +903,14 @@ async fn retired_notation_keeps_history_and_releases_its_template_for_replacemen
         operations::admit(&pg, operation, id, &"a".repeat(64))
             .await
             .unwrap();
+        for (notation, fingerprint) in [(id, "b"), (project, "a")] {
+            let fingerprint = fingerprint.repeat(64);
+            let reused = operations::admit(&pg, operation, notation, &fingerprint);
+            assert!(matches!(
+                reused.await,
+                Err(operations::OperationError::Conflict)
+            ));
+        }
         assert!(matches!(
             notations::retire_draft(&db, id).await,
             Err(NotationError::RetirementRefused)

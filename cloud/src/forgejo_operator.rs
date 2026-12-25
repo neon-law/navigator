@@ -411,24 +411,25 @@ mod tests {
             format!("fixture.{payload}.fixture"),
         )
         .unwrap();
-        let run = |key: &str| match key {
-            NAVIGATOR_FORGEJO_ROOT_URL_ENV => Some(forge.into()),
-            NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV => Some("navigator-operator".into()),
-            NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV => Some(root.path().display().to_string()),
-            FORGEJO_IDENTITY_DIR => {
-                Some(root.path().join("unavailable-legacy").display().to_string())
-            }
-            _ => None,
-        };
-        assert!(ForgejoOperator::from_lookup(run).await.unwrap().is_some());
-        let operator = ForgejoOperator::from_lookup(|key| match key {
-            NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV => None,
-            FORGEJO_IDENTITY_DIR => Some(root.path().display().to_string()),
-            _ => run(key),
-        })
-        .await
-        .unwrap();
-        assert!(operator.is_some());
+        let current = root.path().display().to_string();
+        let legacy = root.path().join("unavailable-legacy").display().to_string();
+        // The operator's own directory wins over the shared one, which serves only without it.
+        for directories in [
+            vec![
+                (
+                    NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV,
+                    current.as_str(),
+                ),
+                (FORGEJO_IDENTITY_DIR, legacy.as_str()),
+            ],
+            vec![(FORGEJO_IDENTITY_DIR, current.as_str())],
+        ] {
+            let mut run = directories;
+            run.push((NAVIGATOR_FORGEJO_ROOT_URL_ENV, forge));
+            run.push((NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV, "navigator-operator"));
+            let operator = ForgejoOperator::from_lookup(crate::test_http::lookup(&run)).await;
+            assert!(operator.unwrap().is_some());
+        }
     }
 
     #[tokio::test]

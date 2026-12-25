@@ -251,17 +251,6 @@ mod tests {
         assert!(!enabled(|_| None).unwrap());
         assert!(!enabled(|_| Some("true".into())).unwrap());
         assert!(!enabled(|_| Some("yes".into())).unwrap());
-        let bot = || std::sync::Arc::new(crate::CapturingSlackBot::new());
-        assert!(Context::from_lookup(bot(), |_| None).is_ok());
-        let configured = |key: &str| match key {
-            "BILLING_EXPORT_TABLE" => Some("project.dataset.export".to_owned()),
-            "BIGQUERY_PROJECT" => Some("synthetic-project".to_owned()),
-            _ => None,
-        };
-        assert!(matches!(
-            Context::from_lookup(bot(), configured),
-            Err(SettingsError::Missing("SLACK_OPS_CHANNEL_ID"))
-        ));
     }
 
     #[tokio::test]
@@ -291,20 +280,21 @@ mod tests {
     /// a missing Google identity as a failed query.
     #[tokio::test]
     async fn a_configured_digest_reads_with_the_runtime_identity() {
-        let lookup = |channel: Option<&'static str>| {
-            move |key: &str| match key {
-                "BILLING_EXPORT_TABLE" => Some("project.dataset.export".to_owned()),
-                "BIGQUERY_PROJECT" => Some("synthetic-project".to_owned()),
-                crate::notify::OPS_CHANNEL_ENV => channel.map(str::to_owned),
-                _ => None,
-            }
-        };
+        let settings = [
+            ("BILLING_EXPORT_TABLE", "project.dataset.export"),
+            ("BIGQUERY_PROJECT", "synthetic-project"),
+            (crate::notify::OPS_CHANNEL_ENV, "C0OPS"),
+        ];
         let bot = std::sync::Arc::new(crate::CapturingSlackBot::new());
+        let context = |count| {
+            Context::from_lookup(bot.clone(), crate::test_lookup::lookup(&settings[..count]))
+        };
+        assert!(context(0).unwrap().config.query.is_none());
         assert!(matches!(
-            Context::from_lookup(bot.clone(), lookup(None)),
+            context(2),
             Err(SettingsError::Missing(crate::notify::OPS_CHANNEL_ENV))
         ));
-        let context = Context::from_lookup(bot.clone(), lookup(Some("C0OPS"))).unwrap();
+        let context = context(3).unwrap();
         context
             .email
             .send(crate::OutboundEmail::new(

@@ -217,11 +217,8 @@ mod tests {
                 crate::SessionData::fresh("synthetic-client", store::persons::Role::Client);
             client.person_id = Some(person);
             let state = crate::expense_forms::tests::api_state(db.clone()).await;
-            let ask = |session: &crate::SessionData| {
-                let command = Refresh {
-                    all: true,
-                    dry_run: true,
-                };
+            let ask_with = |session: &crate::SessionData, dry_run: bool| {
+                let command = Refresh { all: true, dry_run };
                 refresh(
                     State(state.clone()),
                     LawyerSession(session.clone()),
@@ -229,6 +226,7 @@ mod tests {
                     Json(command),
                 )
             };
+            let ask = |session| ask_with(session, true);
             let read = |session: &crate::SessionData| {
                 list(
                     State(state.clone()),
@@ -239,6 +237,8 @@ mod tests {
             };
             assert!(matches!(ask(&client).await, Err(ApiError::NotFound)));
             assert_eq!(ask(&session).await.unwrap().status(), StatusCode::OK);
+            let requested = ask_with(&session, false).await.unwrap();
+            assert_eq!(requested.status(), StatusCode::ACCEPTED);
             assert_eq!(read(&client).await.unwrap().status(), StatusCode::OK);
             store::test_support::hide_table(&pg, "document_index").await;
             let (unasked, unread) = (ask(&session).await, read(&client).await);

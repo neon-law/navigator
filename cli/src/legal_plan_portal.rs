@@ -566,6 +566,8 @@ mod tests {
         assert!(autofill_account(&binding, &empty, "https://portal.example.test/", None).is_err());
     }
 
+    fn no_browser(_: &str) {}
+
     #[test]
     fn a_rotated_password_needs_replace_and_the_lawyers_confirmation() {
         let dir = tempfile::tempdir().unwrap();
@@ -573,7 +575,6 @@ mod tests {
             path: dir.path().join("portals.json"),
         };
         let vault = Memory::default();
-        let open = |_: &str| {};
         let mut first = Script(vec!["synthetic-1".into(), "synthetic-1".into()], false);
         run(
             Uuid::nil(),
@@ -582,7 +583,7 @@ mod tests {
             &bindings,
             &vault,
             &mut first,
-            &open,
+            &no_browser,
         )
         .unwrap();
         let refused = run(
@@ -592,7 +593,7 @@ mod tests {
             &bindings,
             &vault,
             &mut first,
-            &open,
+            &no_browser,
         );
         assert!(refused.unwrap_err().to_string().contains("--replace"));
         let mut declined = Script(Vec::new(), false);
@@ -603,7 +604,7 @@ mod tests {
             &bindings,
             &vault,
             &mut declined,
-            &open
+            &no_browser
         )
         .is_err());
         let mut typo = Script(vec!["synthetic-2".into(), "synthetic-3".into()], true);
@@ -614,7 +615,7 @@ mod tests {
             &bindings,
             &vault,
             &mut typo,
-            &open
+            &no_browser
         )
         .is_err());
         assert_eq!(vault.0.borrow().values().next().unwrap(), "synthetic-1");
@@ -626,7 +627,7 @@ mod tests {
             &bindings,
             &vault,
             &mut rotated,
-            &open,
+            &no_browser,
         )
         .unwrap();
         assert_eq!(replaced["replaced"], true);
@@ -649,6 +650,38 @@ mod tests {
             lawyer.write_all(typed.as_bytes()).unwrap();
             assert_eq!(confirm_on(&tty, "Replace? ").unwrap(), confirmed);
         }
+    }
+
+    /// Neither question reads a pipe when no terminal controls the command,
+    /// and the binding file falls back to the working directory.
+    #[test]
+    fn a_command_without_a_terminal_or_a_home_asks_nothing() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_command_without_a_terminal_or_a_home_asks_nothing"
+        )) {
+            return;
+        }
+        rustix::process::setsid().unwrap();
+        for error in [
+            Terminal.secret("Password: ").unwrap_err(),
+            Terminal.confirm("Replace? ").unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("no terminal"), "{error}");
+        }
+        // Once a terminal controls the command, the replacement is confirmed on it.
+        let pty = nix::pty::openpty(None, None).unwrap();
+        rustix::process::ioctl_tiocsctty(&pty.slave).unwrap();
+        // Closing this end hangs up the terminal and ends the process it controls, so it stays open until the exit.
+        let mut lawyer = std::mem::ManuallyDrop::new(std::fs::File::from(pty.master));
+        std::io::Write::write_all(&mut *lawyer, b"yes\n").unwrap();
+        assert!(Terminal.confirm("Replace? ").unwrap());
+        std::env::remove_var("NAVIGATOR_PLAN_PORTALS_FILE");
+        std::env::remove_var("HOME");
+        assert_eq!(
+            Bindings::default_location().path,
+            PathBuf::from("./.navigator-plan-portals.json")
+        );
     }
 
     #[test]
@@ -686,7 +719,6 @@ mod tests {
         };
         let vault = Memory::default();
         let mut prompt = Script(Vec::new(), false);
-        let open = |_: &str| {};
         let status = run(
             Uuid::nil(),
             &plan(),
@@ -694,7 +726,7 @@ mod tests {
             &bindings,
             &vault,
             &mut prompt,
-            &open,
+            &no_browser,
         )
         .unwrap();
         assert_eq!(status["enrolled"], false);
@@ -705,7 +737,7 @@ mod tests {
             &bindings,
             &vault,
             &mut prompt,
-            &open,
+            &no_browser,
         );
         assert!(opened.unwrap_err().to_string().contains("portal enroll"));
         let empty = run(
@@ -715,7 +747,7 @@ mod tests {
             &bindings,
             &vault,
             &mut prompt,
-            &open,
+            &no_browser,
         );
         assert!(empty.unwrap_err().to_string().contains("username"));
         let no_portal = Plan {
@@ -729,7 +761,7 @@ mod tests {
             &bindings,
             &vault,
             &mut prompt,
-            &open,
+            &no_browser,
         );
         assert!(missing_origin
             .unwrap_err()

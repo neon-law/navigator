@@ -483,4 +483,11 @@ mod tests {
             assert!(F120BodyStateGrounding.lint(&file(contents)).is_empty());
         }
     }
+
+    #[test]
+    fn a_template_that_ends_at_its_closing_fence_has_no_body_to_ground() {
+        let source = template(&["person__client"], "");
+        let source = file(source.trim_end());
+        assert!(F120BodyStateGrounding.lint(&source).is_empty());
+    }
 }

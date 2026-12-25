@@ -431,20 +431,7 @@ pub fn review_opening_questions(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn answers(fields: &[(&str, &str)]) -> Answers {
-        fields
-            .iter()
-            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-            .collect()
-    }
-
-    fn reason(result: Result<impl std::fmt::Debug, FieldMapError>) -> &'static str {
-        match result.unwrap_err() {
-            FieldMapError::InvalidAnswer { reason, .. } => reason,
-            other => panic!("unexpected error {other:?}"),
-        }
-    }
+    use crate::irs::tests::{answers, reason};
 
     #[test]
     fn family_forms_are_recognized_and_carry_reviewed_layouts() {

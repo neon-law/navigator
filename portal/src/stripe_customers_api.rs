@@ -79,9 +79,20 @@ pub(crate) async fn sync_linked(store: &ApplicationStore, person: Uuid) {
         return;
     }
     let kms = crate::integrations::runtime_kms_from_env().await;
+    sync_accounts(store, &pg, kms.as_ref(), &accounts, person).await;
+}
+
+/// Sync `person` to each account and count the ones left for reconciliation.
+async fn sync_accounts(
+    store: &ApplicationStore,
+    pg: &PostgresDb,
+    kms: &dyn cloud::RuntimeKms,
+    accounts: &[(Uuid, String)],
+    person: Uuid,
+) -> usize {
     let mut failed = 0;
     for (firm, account) in accounts {
-        if sync_account(store, &pg, kms.as_ref(), firm, &account, person)
+        if sync_account(store, pg, kms, *firm, account, person)
             .await
             .is_err()
         {
@@ -91,6 +102,7 @@ pub(crate) async fn sync_linked(store: &ApplicationStore, person: Uuid) {
     if failed != 0 {
         tracing::warn!(failed, "Stripe Customer identity needs reconciliation");
     }
+    failed
 }
 
 async fn sync_account(
@@ -462,14 +474,20 @@ pub(crate) mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            sync_account(&db, &pg, kms.as_ref(), firm, "acct_operating", client.id)
-                .await
-                .unwrap();
+            let linked = [(firm, "acct_operating".to_string())];
+            assert_eq!(
+                sync_accounts(&db, &pg, kms.as_ref(), &linked, client.id).await,
+                0
+            );
+            let route = json!([{"firm": firm, "state": "NV", "account": "acct_trust"}]).to_string();
+            let routed =
+                crate::test_support::ScopedEnv::set(&[("NAVIGATOR_STRIPE_TRUST_ROUTES", &route)]);
             // Another account under the same key is refused, and an unlinked Person has nothing to push.
             assert!(matches!(
                 sync_account(&db, &pg, kms.as_ref(), firm, "acct_other", client.id).await,
                 Err(InvoiceGenerationError::StripeUnavailable)
             ));
+            drop(routed);
             // The environment's KMS cannot open this key; the edit stays saved and is reported for reconciliation.
             sync_linked(&db, client.id).await;
             sync_linked(&db, admin).await;
@@ -551,8 +569,13 @@ pub(crate) mod tests {
                 .await;
             store::test_support::hide_table(&pg, "stripe_customer").await;
             let unread = run(session.clone()).await;
-            // A saved Person edit survives an unreadable Customer mapping.
+            // A saved Person edit survives an unreadable Customer mapping, or none at all.
             sync_linked(&db, admin).await;
+            let away = Box::pin(async {
+                sync_linked(&db, admin).await;
+                true
+            });
+            assert!(store::faulty_postgres::refused_while_unavailable(&pg, away).await);
             store::test_support::restore_table(&pg, "stripe_customer").await;
             assert!(matches!(unread, Err(ApiError::Db(_))));
             assert!(run(session.clone()).await.is_ok());
@@ -592,7 +615,25 @@ pub(crate) mod tests {
             assert_eq!(unreported, [""; 0]);
             let away = Box::pin(async { report(state.clone()).await.is_err() });
             assert!(store::faulty_postgres::refused_while_unavailable(&pg, away).await);
+            let unconfigured = Box::pin(async {
+                matches!(report(state.clone()).await, Err(ApiError::Db(message))
+                    if message.contains("reconciliation unavailable"))
+            });
+            assert!(store::faulty_postgres::refused_while_unconfigured(&pg, unconfigured).await);
+            let cut_off = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                Box::pin(async {
+                    matches!(report(state.clone()).await, Err(ApiError::Db(message))
+                        if message.contains("reconciliation unavailable"))
+                })
+            })
+            .await;
+            assert!(cut_off.contains(&true));
             std::env::remove_var("NAVIGATOR_STRIPE_TRUST_ROUTES");
+            // A production deployment never reads Stripe with a test key.
+            let calls = server.received_requests().await.unwrap().len();
+            let _production = crate::test_support::ScopedEnv::unset(&["NAVIGATOR_STAGING"]);
+            assert!(matches!(run(session.clone()).await, Err(ApiError::Db(_))));
+            assert_eq!(server.received_requests().await.unwrap().len(), calls);
         })
         .await;
     }

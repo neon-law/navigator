@@ -95,13 +95,13 @@ async fn show_source(source: &str) -> Result<String, String> {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("unknown Clause version `{source}`"))?;
-        return serde_yaml::to_string(&serde_json::json!({
+        let shown = serde_yaml::to_string(&serde_json::json!({
             "retired_at": clause.retired_at,
             "kind": clause.kind,
             "inputs": clause.inputs,
             "body": clause.body,
-        }))
-        .map_err(|error| error.to_string());
+        }));
+        return Ok(shown.expect("invariant: a JSON object of plain fields renders as YAML"));
     }
     rules::clauses::show(source)
 }

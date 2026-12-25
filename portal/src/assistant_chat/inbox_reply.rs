@@ -193,5 +193,8 @@ mod tests {
         assert!(text.contains("[The firm, "));
         assert!(!text.contains("stalling"), "{text}");
         assert!(text.contains("Say it moved to Monday."));
+        let instructions = String::new();
+        let email = prompt("email", &messages, &DraftRequest { instructions });
+        assert!(email.starts_with("Channel: email"));
     }
 }

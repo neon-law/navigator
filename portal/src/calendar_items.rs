@@ -438,16 +438,12 @@ mod tests {
         // The all-day row sends no time.
         assert_eq!(MoveForm::read(b"date=2026-12-08&time=").unwrap().time, None);
         for bad in [
-            &b"time=09:30"[..],
-            b"date=12/8/2026",
-            b"date=2026-12-08&time=9.30",
-            b"date=2026-12-08&minutes=5",
+            "time=09:30",
+            "date=12/8/2026",
+            "date=2026-12-08&time=9.30",
+            "date=2026-12-08&minutes=5",
         ] {
-            assert!(
-                MoveForm::read(bad).is_err(),
-                "{}",
-                String::from_utf8_lossy(bad)
-            );
+            assert!(MoveForm::read(bad.as_bytes()).is_err(), "{bad}");
         }
     }
 

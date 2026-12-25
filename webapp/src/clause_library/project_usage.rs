@@ -249,12 +249,80 @@ mod tests {
                 .map(|pin| pin.template.as_str())
                 .collect();
             assert_eq!(pins, ["synthetic-firm", "synthetic-shared"]);
+            // A shared Template that pins no clause and matches no seeded text adds nothing.
+            let plain = store::assets::ingest_content(&db, &storage, b"Text.\n", "text/markdown")
+                .await
+                .unwrap();
+            sqlx::query("UPDATE template SET asset_id = $2 WHERE id = $1")
+                .bind(runs[1])
+                .bind(plain)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(usage().await.unwrap().versions[&2].notations.len(), 1);
             assert!(read.versions[&2].templates.is_empty());
             for table in ["notation", "template"] {
                 hide_table(&pg, table).await;
                 assert!(usage().await.is_err());
                 restore_table(&pg, table).await;
             }
+        })
+        .await;
+    }
+
+    /// A matter's own Template counts by itself, an open matter's retainer that pins only an arbitration clause is
+    /// listed apart, and a reader with no matter sees nothing.
+    #[tokio::test]
+    async fn a_matters_own_template_counts_and_an_arbitration_only_retainer_is_listed_apart() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "clause-owned").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Owned clause matter").await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let storage: Arc<dyn cloud::StorageService> =
+                Arc::new(store::test_support::MemoryStorage::default());
+            for (code, kind, source) in [
+                ("synthetic-letter", None, "governing_law@2"),
+                (
+                    "synthetic-retainer",
+                    Some("onboarding"),
+                    "engagement_arbitration@1",
+                ),
+            ] {
+                let text = format!(
+                    "---\ntitle: Letter\nclause_sources:\n  scope:\n    source: {source}\n---\n\nText.\n"
+                );
+                let asset =
+                    store::assets::ingest_content(&db, &storage, text.as_bytes(), "text/markdown")
+                        .await
+                        .unwrap();
+                let template =
+                    seed_unpinned_project_template(&db, matter.id, code, code, "person", kind)
+                        .await
+                        .id;
+                sqlx::query("UPDATE template SET asset_id = $2 WHERE id = $1")
+                    .bind(template)
+                    .bind(asset)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                let run = store::notations::NewNotation::new(template, lawyer, matter.id, "BEGIN");
+                store::notations::create(&db, &run).await.unwrap();
+            }
+            let stranger = store::test_support::dri_person(&db).await;
+            let usage = |person, role| read(&db, &storage, Some(person), role, "governing_law");
+            let owned = usage(lawyer, store::persons::Role::Admin).await.unwrap();
+            assert_eq!(owned.versions[&2].templates[0].template, "synthetic-letter");
+            assert_eq!(owned.versions[&2].notations.len(), 1);
+            assert_eq!(owned.arbitration_only[0].template, "synthetic-retainer");
+            let none = usage(stranger, store::persons::Role::Lawyer).await;
+            assert_eq!(none.unwrap(), ProjectClauseUsage::default());
         })
         .await;
     }

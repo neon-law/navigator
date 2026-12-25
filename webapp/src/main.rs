@@ -241,6 +241,19 @@ fn private_matter_page_root(path: &str, has_root: bool) -> bool {
 mod tests {
     use super::{inbox_root, intake_review_root, private_matter_page_root, InboxRoot};
 
+    /// A native build has nothing to launch.
+    #[test]
+    fn a_native_build_starts_nothing() {
+        super::main();
+    }
+
+    #[test]
+    fn a_contact_page_resumes_only_at_a_contacts_own_address() {
+        let contact = format!("/app/contacts/{}", uuid::Uuid::nil());
+        assert!(super::workspace_root(&contact, true).is_some());
+        assert!(super::workspace_root("/app/contacts/someone", true).is_none());
+    }
+
     #[test]
     fn authenticated_server_rendered_pages_do_not_mount_the_demo() {
         for path in [

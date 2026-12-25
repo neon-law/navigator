@@ -283,13 +283,10 @@ mod tests {
                 "https://elsewhere.example.test",
             )
             .await;
+            let status = foreign.status();
             assert!(
-                matches!(
-                    foreign.status(),
-                    StatusCode::SERVICE_UNAVAILABLE | StatusCode::UNPROCESSABLE_ENTITY
-                ),
-                "{}",
-                foreign.status()
+                matches!(status.as_u16(), 503 | 422),
+                "a foreign forge is refused: {status}"
             );
         })
         .await;

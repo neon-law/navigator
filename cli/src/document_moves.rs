@@ -485,6 +485,16 @@ mod tests {
         assert_eq!(target, root.join("blobs/memo.docx.yaml"));
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1, "no reslug for an unchanged slug");
+
+        // A pointer that cannot be written stops the move before the site is asked.
+        let _locked = crate::files::Locked::new(&root.join("blobs"));
+        assert!(follow(root, &client(&server), &planned).await.is_err());
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "a move that kept its slug has nothing to undo"
+        );
     }
 
     /// A pointer that cannot leave its folder moves the live row back.

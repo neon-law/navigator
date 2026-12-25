@@ -367,6 +367,20 @@ mod server {
             assert_eq!(overview.outline[1].detail, "1 open");
         }
 
+        /// A subsection wrapped over two source lines has no one line to link to, and the rest are still listed.
+        #[test]
+        fn a_wrapped_subsection_is_left_out_of_the_outline() {
+            let text = "---\nkind: pleading\n---\n\n# I. First Cause of Action\n\n> **A. Facts.** Facts wrapped\n> over two lines.\n\n## B. Relief\n\nSynthetic.";
+            let draft = Draft {
+                name: "drafts/complaint.md",
+                text,
+                source_href: None,
+            };
+            let mut overview = DraftOverview::default();
+            derive(&draft, &BTreeSet::new(), &mut overview);
+            assert_eq!(overview.outline.len(), 2, "{:?}", overview.outline);
+        }
+
         fn finding(marker: Marker) -> Finding {
             Finding { line: 1, marker }
         }
@@ -557,7 +571,10 @@ mod server {
                 let published = |revision: &str, bytes: &[u8]| {
                     Some(store::template_source::PublishedDraftTree {
                         revision: revision.into(),
-                        files: vec![("drafts/synthetic-complaint.md".into(), bytes.to_vec())],
+                        files: vec![
+                            ("..".into(), Vec::new()),
+                            ("drafts/synthetic-complaint.md".into(), bytes.to_vec()),
+                        ],
                     })
                 };
                 let read = |tree| summarize(&db, &storage, &project, tree, DraftOverview::default());

@@ -59,24 +59,24 @@ impl ReconcileArgs {
 }
 
 pub fn run(operation: Operation) -> Result<()> {
+    crate::postgres_ops::command_runtime()
+        .context("build operator runtime")?
+        .block_on(reconcile(operation))
+}
+
+async fn reconcile(operation: Operation) -> Result<()> {
     let Operation::ReconcileClientView(args) = operation;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("build operator runtime")?;
-    runtime.block_on(async {
-        crate::application_store()
-            .await
-            .context("verify PostgreSQL application authority")?;
-        let pg = store::postgres::PostgresDb::application()
-            .await
-            .context("connect to admitted PostgreSQL")?;
-        reconciliation::reconcile(&pg, args.request())
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-        println!("Project Slack reconciliation recorded; no provider request made");
-        Ok(())
-    })
+    crate::application_store()
+        .await
+        .context("verify PostgreSQL application authority")?;
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .context("connect to admitted PostgreSQL")?;
+    reconciliation::reconcile(&pg, args.request())
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    println!("Project Slack reconciliation recorded; no provider request made");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -148,17 +148,73 @@ mod tests {
         }
     }
 
-    /// `run` builds its own runtime, so it runs off the async worker while
-    /// the fixture's database stays in scope.
-    #[tokio::test(flavor = "multi_thread")]
+    #[test]
+    fn a_decision_is_refused_when_the_application_database_is_not_configured() {
+        let parsed = Command::try_parse_from(argv()).unwrap();
+        assert!(run(parsed.operation).is_err());
+    }
+
+    #[tokio::test]
     async fn a_decision_is_refused_without_the_current_active_ownership_epoch() {
         store::test_support::with_postgres(async {
             let parsed = Command::try_parse_from(argv()).unwrap();
-            let error = tokio::task::block_in_place(|| run(parsed.operation)).unwrap_err();
+            let error = reconcile(parsed.operation).await.unwrap_err();
             assert_eq!(
                 error.to_string(),
                 "Project Slack reconciliation requires the current active ownership epoch"
             );
+        })
+        .await;
+    }
+
+    /// A Firm administrator's decision under the current epoch is recorded once and settles the handover.
+    #[tokio::test]
+    async fn an_administrators_decision_under_the_current_epoch_is_recorded() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "synthetic-slack-firm").await;
+            let project = store::test_support::seed_project_on_firm(
+                &db,
+                Some(firm),
+                "Synthetic Slack Project",
+            )
+            .await
+            .id;
+            for sql in [
+                "UPDATE project SET brand='synthetic-slack-firm' WHERE id=$1",
+                "UPDATE project_slack_handover SET native_active=true,\
+                 client_view_disposition='unresolved' WHERE project_id=$1",
+            ] {
+                sqlx::query(sql)
+                    .bind(project)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+            }
+            let epoch: Uuid = sqlx::query_scalar(
+                "SELECT ownership_epoch FROM project_slack_handover WHERE project_id=$1",
+            )
+            .bind(project)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let decision = Operation::ReconcileClientView(ReconcileArgs {
+                operation: Uuid::now_v7(),
+                project,
+                ownership_epoch: epoch,
+                actor_person: admin,
+                evidence_reference: Uuid::now_v7(),
+                decision: DecisionArg::VerifiedNotPosted,
+            });
+            reconcile(decision).await.unwrap();
+            let disposition: String = sqlx::query_scalar(
+                "SELECT client_view_disposition FROM project_slack_handover WHERE project_id=$1",
+            )
+            .bind(project)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(disposition, "not_posted");
         })
         .await;
     }

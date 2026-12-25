@@ -575,7 +575,7 @@ async fn portal_command(
         &portal::Bindings::default_location(),
         &portal::Keychain,
         &mut portal::Terminal,
-        &|url| crate::login::open_in_browser(url),
+        &crate::login::open_in_browser,
     )
 }
 
@@ -1488,6 +1488,14 @@ mod tests {
         .await
         .unwrap_err();
         assert!(refused.to_string().contains("legal plan list refused: 404"));
+        let absent = LegalPlansCmd::Payments {
+            action: super::payments::Action::Match {
+                input: "/nonexistent/remittance.json".into(),
+                write: false,
+            },
+        };
+        let unread = firm_command(&server.uri(), "token", &firm.to_string(), absent).await;
+        assert!(unread.unwrap_err().to_string().starts_with("read "));
         assert_eq!(finish("legal-plans", Err(refused)), ExitCode::FAILURE);
     }
 
@@ -2062,13 +2070,14 @@ mod dispatch_tests {
             .and(path(format!("/app/api/firms/{firm}/legal-plan-billable")))
             .and(header("authorization", "Bearer test-token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(&report))
-            .expect(2)
+            .expect(3)
             .mount(&server)
             .await;
-        for json in [false, true] {
+        for (json, missing_terms) in [(false, false), (true, false), (false, true)] {
             let mut args = vec!["navigator", "legal-plans"];
             args.extend(["--firm", "synthetic", "billable"]);
             args.extend(json.then_some("--json"));
+            args.extend(missing_terms.then_some("--missing-terms"));
             assert!(Cli::try_parse_from(args).is_ok());
             assert_eq!(
                 run(
@@ -2076,7 +2085,7 @@ mod dispatch_tests {
                     Some(server.uri()),
                     LegalPlansCmd::Billable {
                         json,
-                        missing_terms: false
+                        missing_terms
                     }
                 )
                 .await,
@@ -2153,6 +2162,8 @@ mod dispatch_tests {
                 {"status": "missing_terms", "missing_terms": ["cap"]}
             ])
         );
+        let totals = filter_missing_terms(json!({"plans": {"Totals Only": {"matters": null}}}));
+        assert_eq!(totals, json!({"plans": {"Totals Only": {"matters": null}}}));
     }
 
     #[test]

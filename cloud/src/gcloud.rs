@@ -112,21 +112,12 @@ mod tests {
             err.to_string().contains("reauthentication required"),
             "got {err}"
         );
-    }
-
-    /// `access_token` is the whole contract of the fallback, and both of its
-    /// outcomes are legitimate depending on the machine: CI and a logged-in
-    /// operator get a token, a bare developer box does not. What must never
-    /// happen is the ambiguous middle — a blank token reported as success,
-    /// which would be selected as the credential and then 401 every request
-    /// with no explanation.
-    ///
-    /// Deliberately no `set_var` here: mutating the environment leaks across
-    /// nextest's shared process.
-    #[test]
-    fn a_gcloud_fetch_either_yields_a_real_token_or_explains_itself() {
-        let token_or_reason = access_token().unwrap_or_else(|error| format!("{error:#}"));
-        assert!(!token_or_reason.trim().is_empty());
+        // A fetch that dies partway is an error too, not a lost request.
+        let broken = GcloudTokenSource {
+            fetch: || panic!("synthetic fetch failure"),
+        };
+        let err = broken.token().await.unwrap_err();
+        assert!(err.to_string().contains("join gcloud token task"), "{err}");
     }
 
     /// The provider hands the storage client the `gcloud`-backed source and
@@ -138,19 +129,10 @@ mod tests {
         assert!(format!("{source:?}").starts_with("GcloudTokenSource"));
     }
 
-    /// `probe` is what decides whether the fallback is offered at all, so it
-    /// must agree with `access_token` rather than reporting its own opinion.
-    #[test]
-    fn probe_agrees_with_access_token() {
-        assert_eq!(
-            probe().is_ok(),
-            access_token().is_ok(),
-            "probe must not advertise a fallback that access_token cannot honor"
-        );
-    }
-
-    /// A refused login and a blank token are both failures, each saying what `gcloud` did. The fake command is the
-    /// only one on this test process's `PATH`.
+    /// `access_token` is the whole contract of the fallback. A missing command, a refused login and a blank token are
+    /// failures, each saying what `gcloud` did; a blank token reported as success would be selected as the credential
+    /// and then 401 every request. `probe` decides whether the fallback is offered, so it always agrees. The fake
+    /// command is the only one on this test process's `PATH`.
     #[cfg(unix)]
     #[test]
     fn a_refused_or_blank_gcloud_answer_is_never_a_token() {
@@ -160,18 +142,27 @@ mod tests {
         let answer = |script: &str| {
             std::fs::write(&command, format!("#!/bin/sh\n{script}\n")).unwrap();
             std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
-            access_token()
+            (access_token(), probe())
         };
         let path = std::env::var_os("PATH");
         std::env::set_var("PATH", dir.path());
+        let missing = (access_token(), probe());
         let refused = answer("echo 'login expired' >&2; exit 1");
         let blank = answer("echo");
         let minted = answer("echo synthetic");
         if let Some(path) = path {
             std::env::set_var("PATH", path);
         }
-        assert!(refused.unwrap_err().to_string().contains("login expired"));
-        assert!(blank.unwrap_err().to_string().contains("printed nothing"));
-        assert!(minted.is_ok_and(|value| value == "synthetic"));
+        for (token, probed) in [&missing, &refused, &blank, &minted] {
+            assert_eq!(token.is_ok(), probed.is_ok());
+        }
+        for ((token, _), reason) in [
+            (missing, "run `gcloud auth print-access-token`"),
+            (refused, "login expired"),
+            (blank, "printed nothing"),
+        ] {
+            assert!(token.unwrap_err().to_string().contains(reason));
+        }
+        assert!(minted.0.is_ok_and(|value| value == "synthetic"));
     }
 }

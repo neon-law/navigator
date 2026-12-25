@@ -254,8 +254,10 @@ mod tests {
             decode_to_mono_pcm16(missing),
             Err(AudioError::Io { .. })
         ));
-        let silent = pcm_wav(1, 0, |_| Vec::new());
-        assert!(decode_to_mono_pcm16(silent.path()).is_err());
+        let quiet = |frames| pcm_wav(1, frames, |_| vec![0]);
+        let decoded = decode_to_mono_pcm16(quiet(4).path()).unwrap();
+        assert_eq!(decoded.samples, [0; 4]);
+        assert!(decode_to_mono_pcm16(quiet(0).path()).is_err());
     }
 
     #[test]
@@ -272,6 +274,101 @@ mod tests {
             matches!(err, AudioError::Decode(_) | AudioError::NoTrack),
             "expected a decode/no-track error, got {err:?}"
         );
+    }
+
+    /// One Matroska element: its id, an eight-byte size, and its payload.
+    fn element(id: &[u8], payload: &[u8]) -> Vec<u8> {
+        let size = (1_u64 << 56) | payload.len() as u64;
+        [id, &size.to_be_bytes(), payload].concat()
+    }
+
+    /// A Matroska recording with captions on track 1 and `codec` audio on track 2, holding `packets` as
+    /// `(track, bytes)`.
+    fn captioned(codec: &str, packets: &[(u8, &[u8])]) -> tempfile::NamedTempFile {
+        let track = |number: u8, kind: u8, codec: &str, audio: &[u8]| {
+            let fields = [
+                element(&[0xD7], &[number]),
+                element(&[0x73, 0xC5], &[number]),
+                element(&[0x83], &[kind]),
+                element(&[0x86], codec.as_bytes()),
+                audio.to_vec(),
+            ];
+            element(&[0xAE], &fields.concat())
+        };
+        let sound = [
+            element(&[0xB5], &8000_f64.to_be_bytes()),
+            element(&[0x9F], &[1]),
+            element(&[0x62, 0x64], &[16]),
+        ];
+        let sound = element(&[0xE1], &sound.concat());
+        let tracks = [track(1, 17, "S_TEXT/UTF8", &[]), track(2, 2, codec, &sound)];
+        let blocks = packets.iter().map(|(track, bytes)| {
+            let head = [0x80 | track, 0, 0, 0x80];
+            element(&[0xA3], &[&head, *bytes].concat())
+        });
+        let cluster = [element(&[0xE7], &[0]), blocks.collect::<Vec<_>>().concat()];
+        let info = [
+            element(&[0x2A, 0xD7, 0xB1], &[0x0F, 0x42, 0x40]),
+            element(&[0x4D, 0x80], b"synthetic"),
+            element(&[0x57, 0x41], b"synthetic"),
+        ];
+        let segment = [
+            element(&[0x15, 0x49, 0xA9, 0x66], &info.concat()),
+            element(&[0x16, 0x54, 0xAE, 0x6B], &tracks.concat()),
+            element(&[0x1F, 0x43, 0xB6, 0x75], &cluster.concat()),
+        ];
+        let file = [
+            element(
+                &[0x1A, 0x45, 0xDF, 0xA3],
+                &element(&[0x42, 0x82], b"matroska"),
+            ),
+            element(&[0x18, 0x53, 0x80, 0x67], &segment.concat()),
+        ];
+        let mut tmp = tempfile::Builder::new().suffix(".mkv").tempfile().unwrap();
+        tmp.write_all(&file.concat()).unwrap();
+        tmp.flush().unwrap();
+        tmp
+    }
+
+    #[test]
+    fn captions_beside_the_recording_are_not_decoded_as_sound() {
+        let file = captioned(
+            "A_PCM/INT/LIT",
+            &[
+                (1, b"Synthetic caption"),
+                (2, &[232, 3, 24, 252]),
+                (1, b"x"),
+            ],
+        );
+        let decoded = decode_to_mono_pcm16(file.path()).unwrap();
+        assert_eq!(decoded.samples, [1000, -1000]);
+        assert_eq!(decoded.sample_rate, 8000);
+    }
+
+    /// One packet the decoder cannot read is skipped; a recording it cannot read at all, or one the container
+    /// places on no track, is an error.
+    #[test]
+    fn an_unreadable_packet_is_skipped_and_an_unreadable_recording_is_refused() {
+        const MP3: &str = "A_MPEG/L3";
+        let decode = |codec, packet: (u8, &[u8])| {
+            decode_to_mono_pcm16(captioned(codec, &[packet]).path()).unwrap_err()
+        };
+        let short_frame = decode(MP3, (2, &[0xFF, 0xFB, 0x90, 0x00]));
+        assert!(matches!(short_frame, AudioError::Empty));
+        let no_frame = decode(MP3, (2, &[0; 64]));
+        assert!(matches!(no_frame, AudioError::Decode(_)));
+        let stray = decode("A_PCM/INT/LIT", (9, &[1, 0]));
+        assert!(matches!(stray, AudioError::Decode(_)));
+    }
+
+    #[test]
+    fn a_recording_that_states_no_sample_rate_is_refused() {
+        let wav = pcm_wav(1, 100, |_| vec![1]);
+        let mut bytes = std::fs::read(wav.path()).unwrap();
+        bytes[24..28].fill(0);
+        std::fs::write(wav.path(), &bytes).unwrap();
+        let refused = decode_to_mono_pcm16(wav.path()).unwrap_err();
+        assert!(matches!(refused, AudioError::NoSampleRate));
     }
 
     /// A recording cut off mid-file keeps the audio that arrived.

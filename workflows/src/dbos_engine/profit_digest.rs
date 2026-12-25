@@ -541,7 +541,7 @@ pub async fn schedule(workflow: ProfitDigestWorkflow, clock: Clock, stop: Cancel
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{
         configured, contingent_matters, render, usd, workflow_id, Context, FirmProfit,
         ProfitSource, Totals,
@@ -713,7 +713,7 @@ mod tests {
         assert_eq!(workflow_id(late), "ProfitDigest-2026-11-07");
     }
 
-    struct NoFirms;
+    pub(in crate::dbos_engine) struct NoFirms;
 
     #[async_trait::async_trait]
     impl ProfitSource for NoFirms {

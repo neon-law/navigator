@@ -134,6 +134,25 @@ pub fn PrivateChartSection(view: ChartSectionView) -> Element {
     }
 }
 
+/// Where the calculation stands, under the form.
+fn status_line(status: state::Status, saved: bool) -> Element {
+    match status {
+        state::Status::Calculating => rsx! {
+            p { role: "status", "Calculating…" }
+        },
+        state::Status::Complete => rsx! {
+            p { role: "status", "Calculation complete." }
+        },
+        state::Status::Refused(message) => rsx! {
+            p { role: "alert", "{message}" }
+        },
+        state::Status::Idle if saved => rsx! {},
+        state::Status::Idle => rsx! {
+            p { "Clear or leave this page to discard its inputs and result." }
+        },
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 #[component]
 fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
@@ -417,21 +436,7 @@ fn PrivateChartForm(target: ChartTarget, csrf_token: String) -> Element {
                         if saved { "Clear result" } else { "Clear inputs and result" }
                     }
                 }
-                match status {
-                    state::Status::Calculating => rsx! {
-                        p { role: "status", "Calculating…" }
-                    },
-                    state::Status::Complete => rsx! {
-                        p { role: "status", "Calculation complete." }
-                    },
-                    state::Status::Refused(message) => rsx! {
-                        p { role: "alert", "{message}" }
-                    },
-                    state::Status::Idle if saved => rsx! {},
-                    state::Status::Idle => rsx! {
-                        p { "Clear or leave this page to discard its inputs and result." }
-                    },
-                }
+                {status_line(status, saved)}
                 if let Some(chart) = chart {
                     div { "data-private-result": "true",
                         crate::astrology_chart::calculated::CalculatedAstrologyChart { chart }
@@ -643,6 +648,11 @@ mod tests {
         let mut page = crate::test_events::Mounted::new(dom);
         let selected = page.html().matches("checked=true").count();
         assert!(!page.html().contains("birth-uncertainty"));
+        page.form("submit", 0, "");
+        assert!(
+            page.html().contains("Clear or leave this page"),
+            "an unhydrated form never submits"
+        );
         page.mount(0);
         page.form("input", 18, "approximate");
         assert!(page.html().contains("name=\"birth-uncertainty\""));
@@ -669,15 +679,67 @@ mod tests {
             selected + 1,
             "consent is given"
         );
-        page.form("submit", 0, "");
-        assert!(
-            !page.html().contains("Calculating"),
-            "an unhydrated form never submits"
-        );
         page.click(0);
         let html = page.html();
         assert!(!html.contains("birth-uncertainty"), "{html}");
         assert!(html.contains("Clear or leave this page"), "{html}");
+    }
+
+    /// Submitting either form checks the draft first; a complete one starts a
+    /// calculation, which only a browser can carry out.
+    #[test]
+    fn a_hydrated_form_submits_only_a_draft_with_consent() {
+        const CONSENT: &str = "Explicit consent for personal reflection is required.";
+        let project = VirtualDom::new_with_props(
+            PrivateChartSection,
+            PrivateChartSectionProps { view: available() },
+        );
+        let mut page = crate::test_events::Mounted::new(project);
+        page.mount(0);
+        page.form("submit", 0, "");
+        assert!(page.html().contains(CONSENT));
+
+        let saved = VirtualDom::new_with_props(
+            PersonalChartForm,
+            PersonalChartFormProps {
+                csrf_token: "synthetic".into(),
+                saved: true,
+            },
+        );
+        let mut page = crate::test_events::Mounted::new(saved);
+        page.mount(0);
+        page.form("submit", 0, "");
+        assert!(page.html().contains(CONSENT));
+        page.form("input", 1, "true");
+        page.form("submit", 0, "");
+        let html = page.html();
+        assert!(
+            html.contains("Private calculation requires the browser."),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn each_status_reads_in_words() {
+        use super::state::Status;
+        let line = |status, saved| {
+            let line = status_line(status, saved);
+            dioxus_ssr::render_element(rsx! { {line} })
+        };
+        assert_eq!(
+            line(Status::Calculating, false),
+            r#"<p role="status">Calculating…</p>"#
+        );
+        assert_eq!(
+            line(Status::Complete, false),
+            r#"<p role="status">Calculation complete.</p>"#
+        );
+        assert_eq!(
+            line(Status::Refused("Synthetic refusal."), false),
+            r#"<p role="alert">Synthetic refusal.</p>"#
+        );
+        assert!(!line(Status::Idle, true).contains("<p"));
+        assert!(line(Status::Idle, false).contains("Clear or leave this page"));
     }
 
     #[test]

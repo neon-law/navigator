@@ -41,9 +41,7 @@ pub(in crate::devx) fn archive(
     receipt_path: &Path,
     publish_receipt: bool,
 ) -> Result<()> {
-    archive_from(mirror, object, receipt_path, publish_receipt, &|| {
-        Box::pin(open_archive())
-    })
+    archive_from(mirror, object, receipt_path, publish_receipt, &open_archive)
 }
 
 fn archive_from(
@@ -153,12 +151,8 @@ async fn archive_with_storage(
         sha256_hex(&read.object.bytes) == digest,
         "archive read-back digest mismatch"
     );
-    verify_bundle_bytes(
-        &read.object.bytes,
-        temp.path(),
-        &expected_refs,
-        &expected_head,
-    )?;
+    let bytes = &read.object.bytes;
+    verify_bundle_bytes(bytes, temp.path(), &expected_refs, &expected_head)?;
     let receipt = BundleReceipt {
         format: 1,
         object: object.to_owned(),
@@ -206,12 +200,16 @@ type ArchivePair = (
 );
 
 pub(in crate::devx) fn backfill_closed(host: &str, receipts: &Path) -> Result<()> {
-    backfill_closed_with(host, receipts, &|| Box::pin(open_archive()))
+    backfill_closed_with(host, receipts, &open_archive)
 }
 
-async fn open_archive() -> Result<ArchivePair> {
-    let (writer, reader) = archive_clients().await?;
-    Ok((Box::new(writer), Box::new(reader)))
+fn open_archive() -> BoxFuture<'static, Result<ArchivePair>> {
+    Box::pin(async { archive_clients().await.map(boxed) })
+}
+
+/// The create-only writer and the read-only reader, as storage the archive steps share.
+fn boxed<S: cloud::StorageService + 'static>((writer, reader): (S, S)) -> ArchivePair {
+    (Box::new(writer), Box::new(reader))
 }
 
 fn backfill_closed_with(
@@ -330,7 +328,8 @@ async fn backfill_one(
     let Some(commit) = commits.first().filter(|_| commits.len() == 1) else {
         return "missing-or-ambiguous-close-commit";
     };
-    export_closed_source(url, commit, project.id, receipts, writer, reader).await
+    let exported = export_closed_source(url, commit, project.id, receipts, writer, reader).await;
+    exported.err().unwrap_or("verified")
 }
 
 /// Mirror `url`, confirm its HEAD is the filed close commit, and archive it once: a matching receipt is restored
@@ -342,10 +341,8 @@ async fn export_closed_source(
     receipts: &Path,
     writer: &dyn cloud::StorageService,
     reader: &dyn cloud::StorageService,
-) -> &'static str {
-    let Ok(scratch) = tempfile::tempdir() else {
-        return "workspace-unavailable";
-    };
+) -> Result<(), &'static str> {
+    let scratch = tempfile::tempdir().map_err(|_| "workspace-unavailable")?;
     let mirror = scratch.path().join("mirror");
     let clone = tokio::time::timeout(
         std::time::Duration::from_secs(120),
@@ -358,25 +355,22 @@ async fn export_closed_source(
     )
     .await;
     if !matches!(clone, Ok(Ok(output)) if output.status.success()) {
-        return "clone-failed";
+        return Err("clone-failed");
     }
     if !matches!(text(&mirror, &["rev-parse", "HEAD"]), Ok(head) if verify_close_head(commit, &head))
     {
-        return "close-commit-mismatch";
+        return Err("close-commit-mismatch");
     }
-    let Ok(refs) = ref_hashes(&mirror) else {
-        return "refs-unavailable";
-    };
-    let Ok(head) = text(&mirror, &["rev-parse", "--symbolic-full-name", "HEAD"]) else {
-        return "refs-unavailable";
-    };
+    let refs = ref_hashes(&mirror).map_err(|_| "refs-unavailable")?;
+    let symbolic_head = ["rev-parse", "--symbolic-full-name", "HEAD"];
+    let head = text(&mirror, &symbolic_head).map_err(|_| "refs-unavailable")?;
     let fingerprint = sha256_hex(&[head.as_slice(), refs.as_slice()].concat());
     let object_prefix = format!("closed/{project_id}/{fingerprint}/");
     let key = format!("{object_prefix}{}.bundle", uuid::Uuid::new_v4());
     let receipt = receipts.join(format!("{project_id}-{fingerprint}.json"));
     let result = if receipt.exists() {
         if !receipt_matches_source(&receipt, &object_prefix, &head, &refs) {
-            return "receipt-does-not-match-source";
+            return Err("receipt-does-not-match-source");
         }
         restore_with_storage(&receipt, &scratch.path().join("restored"), reader).await
     } else {
@@ -384,11 +378,7 @@ async fn export_closed_source(
             .await
             .map(|_| ())
     };
-    if result.is_ok() {
-        "verified"
-    } else {
-        "archive-or-restore-failed"
-    }
+    result.map_err(|_| "archive-or-restore-failed")
 }
 
 /// Whether the saved receipt names an object under this source's prefix with its exact refs.
@@ -443,11 +433,19 @@ fn verify_close_head(filed: &str, actual: &[u8]) -> bool {
 }
 
 pub(in crate::devx) fn restore(receipt_path: &Path, output: &Path) -> Result<()> {
+    restore_from(receipt_path, output, archive_storage())
+}
+
+fn restore_from<S: cloud::StorageService>(
+    receipt_path: &Path,
+    output: &Path,
+    storage: impl std::future::Future<Output = Result<S>>,
+) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let storage = archive_storage().await?;
+        let storage = storage.await?;
         restore_with_storage(receipt_path, output, &storage).await
     })
 }
@@ -519,55 +517,23 @@ fn write_receipt(path: &Path, receipt: &BundleReceipt) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use crate::test_storage::MemoryStorage;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn restores_refs_to_relative_output_and_never_overwrites() -> Result<()> {
         let work = tempfile::tempdir_in(".")?;
-        text(work.path(), &["init", "--initial-branch=main", "source"])?;
         let root = work.path().canonicalize()?;
-        let source = root.join("source");
-        text(
-            &source,
-            &[
-                "-c",
-                "user.name=Synthetic",
-                "-c",
-                "user.email=synthetic@example.test",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "Synthetic backup fixture",
-            ],
-        )?;
-        text(&source, &["branch", "feature"])?;
-        text(&source, &["tag", "v1"])?;
-        text(&source, &["update-ref", "refs/pull/1/head", "HEAD"])?;
-        let mirror = root.join("mirror.git");
-        git(
-            work.path(),
-            &[
-                "clone".as_ref(),
-                "--mirror".as_ref(),
-                source.as_os_str(),
-                mirror.as_os_str(),
-            ],
-        )?;
+        let mirror = synthetic_mirror(&root)?;
         let output = work.path().join("backup.bundle");
         let expected_refs = ref_hashes(&mirror)?;
         let expected_head = text(&mirror, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
         create(&mirror, &output)?;
         let proof = tempfile::tempdir_in(&root)?;
-        let restored_from_bytes = verify_bundle_bytes(
-            &std::fs::read(&output)?,
-            proof.path(),
-            &expected_refs,
-            &expected_head,
-        )?;
+        let bytes = std::fs::read(&output)?;
+        let restored_from_bytes =
+            verify_bundle_bytes(&bytes, proof.path(), &expected_refs, &expected_head)?;
         assert_eq!(ref_hashes(&restored_from_bytes)?, expected_refs);
         #[cfg(unix)]
         {
@@ -590,16 +556,15 @@ mod tests {
                 published.as_os_str(),
                 restored.as_os_str(),
             ],
-        )?;
+        )
+        .unwrap();
         let refs = text(&restored, &["for-each-ref", "--format=%(refname)"])?;
         assert_eq!(
             String::from_utf8(refs)?,
-            "refs/heads/feature\nrefs/heads/main\nrefs/pull/1/head\nrefs/tags/v1\n"
+            "refs/heads/feature\nrefs/heads/main\nrefs/pull/9/head\nrefs/tags/v1\n"
         );
-        std::fs::write(
-            mirror.join("shallow"),
-            text(&mirror, &["rev-parse", "main"])?,
-        )?;
+        let main = text(&mirror, &["rev-parse", "main"])?;
+        std::fs::write(mirror.join("shallow"), main)?;
         let shallow_output = work.path().join("shallow.bundle");
         assert!(create(&mirror, &shallow_output).is_err());
         assert!(!shallow_output.exists());
@@ -619,85 +584,6 @@ mod tests {
         Ok(())
     }
 
-    #[derive(Clone, Default)]
-    struct MemoryStorage {
-        bytes: std::sync::Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
-        corrupt_read: bool,
-    }
-
-    #[async_trait::async_trait]
-    impl cloud::StorageService for MemoryStorage {
-        async fn put(
-            &self,
-            _key: &str,
-            _bytes: &[u8],
-            _content_type: &str,
-        ) -> std::result::Result<(), cloud::StorageError> {
-            Err(cloud::StorageError::Unsupported("overwrite put"))
-        }
-        async fn get(
-            &self,
-            key: &str,
-        ) -> std::result::Result<cloud::StoredObject, cloud::StorageError> {
-            let bytes = self
-                .bytes
-                .lock()
-                .expect("lock")
-                .get(key)
-                .cloned()
-                .ok_or_else(|| cloud::StorageError::NotFound(key.into()))?;
-            Ok(cloud::StoredObject {
-                modified: None,
-                key: key.into(),
-                bytes,
-                content_type: BUNDLE_CONTENT_TYPE.into(),
-            })
-        }
-        async fn delete(&self, _key: &str) -> std::result::Result<(), cloud::StorageError> {
-            Err(cloud::StorageError::Unsupported("delete"))
-        }
-        async fn signed_url(
-            &self,
-            _key: &str,
-            _expires_in: std::time::Duration,
-        ) -> std::result::Result<String, cloud::StorageError> {
-            Err(cloud::StorageError::Unsupported("signed_url"))
-        }
-        async fn put_immutable(
-            &self,
-            key: &str,
-            bytes: &[u8],
-            _content_type: &str,
-        ) -> std::result::Result<cloud::ImmutableObject, cloud::StorageError> {
-            let mut slot = self.bytes.lock().expect("lock");
-            if slot.contains_key(key) {
-                return Err(cloud::StorageError::Gcs {
-                    key: key.into(),
-                    message: "precondition failed".into(),
-                });
-            }
-            slot.insert(key.to_owned(), bytes.to_vec());
-            Ok(cloud::ImmutableObject {
-                generation: 23,
-                size_bytes: bytes.len() as u64,
-            })
-        }
-        async fn get_generation(
-            &self,
-            key: &str,
-            generation: u64,
-        ) -> std::result::Result<cloud::VersionedObject, cloud::StorageError> {
-            if generation != 23 {
-                return Err(cloud::StorageError::NotFound(key.into()));
-            }
-            let mut object = self.get(key).await?;
-            if self.corrupt_read && !object.bytes.is_empty() {
-                object.bytes[0] ^= 1;
-            }
-            Ok(cloud::VersionedObject { object, generation })
-        }
-    }
-
     fn synthetic_mirror(root: &Path) -> Result<std::path::PathBuf> {
         text(root, &["init", "--initial-branch=main", "source"])?;
         let source = root.join("source");
@@ -715,7 +601,8 @@ mod tests {
                 "-m",
                 "Synthetic archive fixture",
             ],
-        )?;
+        )
+        .unwrap();
         text(&source, &["branch", "feature"])?;
         text(&source, &["tag", "v1"])?;
         text(&source, &["update-ref", "refs/pull/9/head", "HEAD"])?;
@@ -728,7 +615,8 @@ mod tests {
                 source.as_os_str(),
                 mirror.as_os_str(),
             ],
-        )?;
+        )
+        .unwrap();
         Ok(mirror)
     }
 
@@ -741,7 +629,7 @@ mod tests {
 
         let work = tempfile::tempdir()?;
         let mirror = synthetic_mirror(work.path())?;
-        let storage = MemoryStorage::default();
+        let storage = MemoryStorage::at(23);
         let firm = Uuid::new_v4();
         let fresh = Uuid::new_v4();
         let stale = Uuid::new_v4();
@@ -814,7 +702,7 @@ mod tests {
         let mirror = synthetic_mirror(work.path())?;
         let receipt = work.path().join("archive.receipt");
         let output = work.path().join("restored.git");
-        let storage = MemoryStorage::default();
+        let storage = MemoryStorage::at(23);
         archive_with_storage(&mirror, "opaque-object-key", &receipt, &storage, &storage).await?;
         restore_with_storage(&receipt, &output, &storage).await?;
         assert_eq!(ref_hashes(&mirror)?, ref_hashes(&output)?);
@@ -835,7 +723,7 @@ mod tests {
             status: "closed".to_owned(),
         };
         let receipts = tempfile::tempdir().unwrap();
-        let storage = MemoryStorage::default();
+        let storage = MemoryStorage::at(23);
         for (repository_url, outcome) in [
             (None, "repository-unrecorded"),
             (
@@ -930,7 +818,7 @@ mod tests {
     #[tokio::test]
     async fn restore_refuses_receipts_it_cannot_honor_before_reading_storage() -> Result<()> {
         let work = tempfile::tempdir()?;
-        let storage = MemoryStorage::default();
+        let storage = MemoryStorage::at(23);
         let receipt = work.path().join("archive.receipt");
         let refusal = |output: std::path::PathBuf| {
             let (receipt, storage) = (&receipt, &storage);
@@ -977,8 +865,8 @@ mod tests {
         let mirror = synthetic_mirror(work.path())?;
         let receipt = work.path().join("archive.receipt");
         let storage = MemoryStorage {
-            bytes: std::sync::Arc::default(),
             corrupt_read: true,
+            ..MemoryStorage::at(23)
         };
         assert!(
             archive_with_storage(&mirror, "opaque-object-key", &receipt, &storage, &storage)
@@ -1040,54 +928,6 @@ mod tests {
         let error = publish_mirror_no_clobber(Path::new("source"), Path::new("destination"))
             .expect_err("unsupported platform must not use a weaker rename");
         assert!(error.to_string().contains("unsupported"));
-    }
-
-    struct DivergentStorage {
-        bytes: Vec<u8>,
-        generation: u64,
-    }
-
-    #[async_trait::async_trait]
-    impl cloud::StorageService for DivergentStorage {
-        async fn put(
-            &self,
-            _key: &str,
-            _bytes: &[u8],
-            _content_type: &str,
-        ) -> std::result::Result<(), cloud::StorageError> {
-            Err(cloud::StorageError::Unsupported("overwrite put"))
-        }
-        async fn get(
-            &self,
-            key: &str,
-        ) -> std::result::Result<cloud::StoredObject, cloud::StorageError> {
-            Ok(cloud::StoredObject {
-                modified: None,
-                key: key.into(),
-                bytes: self.bytes.clone(),
-                content_type: BUNDLE_CONTENT_TYPE.into(),
-            })
-        }
-        async fn delete(&self, _key: &str) -> std::result::Result<(), cloud::StorageError> {
-            Err(cloud::StorageError::Unsupported("delete"))
-        }
-        async fn signed_url(
-            &self,
-            _key: &str,
-            _expires_in: std::time::Duration,
-        ) -> std::result::Result<String, cloud::StorageError> {
-            Err(cloud::StorageError::Unsupported("signed_url"))
-        }
-        async fn get_generation(
-            &self,
-            key: &str,
-            _generation: u64,
-        ) -> std::result::Result<cloud::VersionedObject, cloud::StorageError> {
-            Ok(cloud::VersionedObject {
-                object: self.get(key).await?,
-                generation: self.generation,
-            })
-        }
     }
 
     fn saved_receipt(generation: u64, size_bytes: u64, sha256: &str) -> BundleReceipt {
@@ -1197,7 +1037,7 @@ mod tests {
         let receipt = work.path().join("archive.receipt");
         let output = work.path().join("missing/restored.git");
         std::fs::write(&receipt, serde_json::to_vec(&saved_receipt(1, 0, ""))?)?;
-        let storage = MemoryStorage::default();
+        let storage = MemoryStorage::at(23);
         let parent = restore_with_storage(&receipt, &output, &storage)
             .await
             .unwrap_err();
@@ -1219,25 +1059,25 @@ mod tests {
 
         let cases = [
             (
-                DivergentStorage {
-                    bytes: b"abcd".to_vec(),
-                    generation: 9,
+                MemoryStorage {
+                    reported_generation: Some(9),
+                    ..MemoryStorage::holding(["opaque-object-key"], b"abcd")
                 },
                 saved_receipt(5, 4, "00"),
                 "archive generation does not match receipt",
             ),
             (
-                DivergentStorage {
-                    bytes: b"abcd".to_vec(),
-                    generation: 5,
+                MemoryStorage {
+                    reported_generation: Some(5),
+                    ..MemoryStorage::holding(["opaque-object-key"], b"abcd")
                 },
                 saved_receipt(5, 9, "00"),
                 "archive size does not match receipt",
             ),
             (
-                DivergentStorage {
-                    bytes: b"abcd".to_vec(),
-                    generation: 5,
+                MemoryStorage {
+                    reported_generation: Some(5),
+                    ..MemoryStorage::holding(["opaque-object-key"], b"abcd")
                 },
                 saved_receipt(5, 4, "00"),
                 "archive digest does not match receipt",
@@ -1455,7 +1295,7 @@ mod tests {
             .await;
 
         let receipts = tempfile::tempdir().expect("receipts");
-        let storage = MemoryStorage::default();
+        let storage = MemoryStorage::at(23);
         // The owner and repository in the URL must match the project code for the
         // GitHub check to run. docs-fail and two-commits therefore use their own codes.
         fn github(code: &str, id: uuid::Uuid) -> ArchiveProject {
@@ -1611,16 +1451,16 @@ mod tests {
         let head = head.trim();
         let receipts = work.path().join("receipts");
         std::fs::create_dir(&receipts)?;
-        let storage = MemoryStorage::default();
+        let storage = MemoryStorage::at(23);
         let project = uuid::Uuid::now_v7();
 
         let corrupt = MemoryStorage {
-            bytes: std::sync::Arc::default(),
             corrupt_read: true,
+            ..MemoryStorage::at(23)
         };
         assert_eq!(
             export_closed_source(url, head, project, &receipts, &corrupt, &corrupt).await,
-            "archive-or-restore-failed"
+            Err("archive-or-restore-failed")
         );
         let missing = work.path().join("absent.git");
         assert_eq!(
@@ -1633,18 +1473,18 @@ mod tests {
                 &storage
             )
             .await,
-            "clone-failed"
+            Err("clone-failed")
         );
         assert_eq!(
             export_closed_source(url, &"0".repeat(40), project, &receipts, &storage, &storage)
                 .await,
-            "close-commit-mismatch"
+            Err("close-commit-mismatch")
         );
         assert_eq!(std::fs::read_dir(&receipts)?.count(), 0, "nothing archived");
 
         assert_eq!(
             export_closed_source(url, head, project, &receipts, &storage, &storage).await,
-            "verified"
+            Ok(())
         );
         let written: Vec<_> = std::fs::read_dir(&receipts)?.collect::<std::io::Result<_>>()?;
         assert_eq!(written.len(), 1);
@@ -1658,7 +1498,7 @@ mod tests {
 
         assert_eq!(
             export_closed_source(url, head, project, &receipts, &storage, &storage).await,
-            "verified",
+            Ok(()),
             "a rerun restores the existing receipt"
         );
         assert_eq!(
@@ -1672,7 +1512,7 @@ mod tests {
         std::fs::write(&receipt, serde_json::to_vec(&tampered)?)?;
         assert_eq!(
             export_closed_source(url, head, project, &receipts, &storage, &storage).await,
-            "receipt-does-not-match-source"
+            Err("receipt-does-not-match-source")
         );
         Ok(())
     }
@@ -1720,7 +1560,7 @@ mod tests {
         let work = tempfile::tempdir()?;
         let mirror = synthetic_mirror(work.path())?;
         let receipt = work.path().join("archive.receipt");
-        let storage = MemoryStorage::default();
+        let storage = MemoryStorage::at(23);
         let object = "forgejo/firm/project/object.bundle";
         let count = || storage.bytes.lock().expect("lock").len();
 
@@ -1799,13 +1639,7 @@ mod tests {
         let opened = std::cell::Cell::new(0);
         let reviewed = backfill_closed_with(&server.uri(), receipts.path(), &|| {
             opened.set(opened.get() + 1);
-            Box::pin(async {
-                let pair: ArchivePair = (
-                    Box::new(MemoryStorage::default()),
-                    Box::new(MemoryStorage::default()),
-                );
-                Ok(pair)
-            })
+            Box::pin(async { Ok(boxed((MemoryStorage::at(23), MemoryStorage::at(23)))) })
         });
         assert!(reviewed.unwrap_err().to_string().contains("require review"));
         assert_eq!(opened.get(), 1);
@@ -1827,12 +1661,12 @@ mod tests {
         let receipt = work.path().join("archive.receipt");
         let id = uuid::Uuid::now_v7();
         let object = format!("forgejo/{id}/{id}/{id}.bundle");
-        let storage = MemoryStorage::default();
+        let storage = MemoryStorage::at(23);
         let opened = std::cell::Cell::new(0);
         let open = || -> BoxFuture<'static, Result<ArchivePair>> {
             opened.set(opened.get() + 1);
-            let (writer, reader) = (storage.clone(), storage.clone());
-            Box::pin(async move { Ok((Box::new(writer) as _, Box::new(reader) as _)) })
+            let pair = boxed((storage.clone(), storage.clone()));
+            Box::pin(async move { Ok(pair) })
         };
         assert!(archive_from(&mirror, "loose.bundle", &receipt, false, &open).is_err());
         assert_eq!(opened.get(), 0);
@@ -1841,6 +1675,10 @@ mod tests {
         assert!(storage.bytes.lock().expect("lock").contains_key(&object));
         let saved: BundleReceipt = serde_json::from_slice(&std::fs::read(&receipt)?)?;
         assert_eq!(saved.object, object);
+
+        let output = work.path().join("restored.git");
+        restore_from(&receipt, &output, std::future::ready(Ok(storage)))?;
+        assert_eq!(ref_hashes(&output)?, ref_hashes(&mirror)?);
         Ok(())
     }
 }

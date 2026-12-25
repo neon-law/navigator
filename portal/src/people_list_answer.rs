@@ -32,7 +32,7 @@ pub fn assemble(form: &BTreeMap<String, String>) -> String {
             rows.push(object);
         }
     }
-    serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into())
+    serde_json::to_string(&rows).expect("invariant: JSON values serialize")
 }
 
 /// One past the highest row index present in the form keys.

@@ -308,6 +308,16 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
         let blobs = dir.path().join("blobs");
         assert_eq!(super::pointer_slug(dir.path(), &file).unwrap(), None);
+        let gone = blobs.join("gone.pdf.yaml");
+        assert_eq!(super::pointer_slug(dir.path(), &gone).unwrap(), None);
+        // A relative `..` resolves from the folder the command ran in.
+        let climbed = std::path::Path::new("documents/../documents/drafts/memo.md");
+        assert_eq!(
+            super::locate(dir.path(), climbed),
+            std::fs::canonicalize(&file).unwrap()
+        );
+        let error = resolve(std::path::Path::new(""), "acme", climbed, None).unwrap_err();
+        assert!(error.to_string().starts_with("resolve "), "{error}");
         if blobs.is_dir() {
             std::fs::remove_dir_all(&blobs).unwrap();
         }

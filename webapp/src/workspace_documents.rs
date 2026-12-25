@@ -823,6 +823,20 @@ pub fn Documents() -> Element {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_page_waits_for_its_loader_then_lists_what_it_read() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (_, lawyer) = store::test_support::seed_firm_with_new_brand(&db, "page-load").await;
+            let role = crate::people::ViewerRole::Admin;
+            let html =
+                crate::workspace_agenda::server_harness::render_page(Documents, role, lawyer, db)
+                    .await;
+            assert!(html.contains("Every document in the firm"), "{html}");
+        })
+        .await;
+    }
+
     fn doc(folder: &str, name: &str) -> DocRow {
         DocRow {
             id: Uuid::nil().to_string(),

@@ -89,7 +89,8 @@ fn ReviewBody(view: ReviewPage) -> Element {
 
 #[component]
 fn Source(source: SourcePage) -> Element {
-    let rects = serde_json::to_string(&source.rectangles).unwrap_or_else(|_| "[]".into());
+    let rects =
+        serde_json::to_string(&source.rectangles).expect("invariant: rectangles hold only numbers");
     rsx! {
         p { "{source.name} · Page {source.number} · " a { href: "{source.href}", "Open original PDF" } }
         if !source.excerpt.is_empty() {

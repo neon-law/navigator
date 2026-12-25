@@ -633,6 +633,31 @@ pub fn AppShell(
 mod tests {
     use super::*;
 
+    /// A Firm Library that cannot be read is left off the sidebar; the page it frames still loads.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn an_unreadable_library_leaves_the_sidebar_without_one() {
+        use crate::workspace_agenda::server_harness::serve;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (_, lawyer) =
+                store::test_support::seed_firm_with_new_brand(&db, "library-read").await;
+            let role = crate::people::ViewerRole::Lawyer;
+            let read = |role, person| serve(role, person, "", db.clone(), get_firm_library(None));
+            let library = read(role, Some(lawyer)).await.unwrap().unwrap();
+            assert!(library.href.is_none(), "the Firm has no repository yet");
+            let client = crate::people::ViewerRole::Client;
+            assert!(read(client, Some(lawyer)).await.unwrap().is_none());
+            assert!(read(role, None).await.unwrap().is_none());
+            let outside = crate::public_chrome::in_public_request(|_| {}, get_firm_library(None));
+            assert!(outside.await.unwrap().is_none(), "a request without a role");
+            store::test_support::hide_table(&pg, "firm_forgejo_organization").await;
+            assert!(read(role, Some(lawyer)).await.unwrap().is_none());
+            pg.pool().close().await;
+            assert!(read(role, Some(lawyer)).await.unwrap().is_none());
+        })
+        .await;
+    }
+
     #[test]
     fn initials_take_the_first_and_last_words() {
         assert_eq!(initials("Nicholas Shook"), "NS");

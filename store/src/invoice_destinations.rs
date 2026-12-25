@@ -102,7 +102,7 @@ pub async fn record_in_tx(
     approved_by: Uuid,
     reason: &str,
     preview_digest: &str,
-) -> Result<OperatingApproval, DestinationError> {
+) -> Result<OperatingApproval, sqlx::Error> {
     let (id, approved_at): (Uuid, DateTime<Utc>) = sqlx::query_as(
         "INSERT INTO invoice_destination_approval
          (id,firm_id,project_id,destination,reason,preview_digest,approved_by)

@@ -103,7 +103,7 @@ pub fn call(arguments: &Value) -> Result<Value, ToolError> {
 
     let site = public_site_href();
     let templates: Vec<_> = store::seed::public_seeded_templates()
-        .map_err(|error| ToolError::Internal(error.to_string()))?
+        .expect("invariant: the bundled Templates parse; store tests read every one")
         .into_iter()
         .map(|mut template| {
             let preview_url = template

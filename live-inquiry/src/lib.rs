@@ -836,10 +836,13 @@ END: {}
         let provider = FakeTranscriptProvider::with_transcript("One. Two.");
         let mut call = provider.transcribe_file(Path::new("clip.flac"));
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        let std::task::Poll::Ready(segments) = call.as_mut().poll(&mut context) else {
-            panic!("a fixed transcript needs no waiting");
-        };
-        let texts: Vec<_> = segments.unwrap().into_iter().map(|s| s.text).collect();
+        let mut segments = Vec::new();
+        let read = call
+            .as_mut()
+            .poll(&mut context)
+            .map(|found| segments = found.unwrap());
+        assert!(read.is_ready(), "a fixed transcript needs no waiting");
+        let texts: Vec<_> = segments.into_iter().map(|s| s.text).collect();
         assert_eq!(texts, ["One.", "Two."]);
     }
 

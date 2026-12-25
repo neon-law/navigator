@@ -151,3 +151,44 @@ async fn preflight_reads_the_receipt_the_caller_named_and_its_delivery() {
     })
     .await;
 }
+
+#[test]
+fn a_reconciled_resend_needs_a_recorded_operator_authorization() {
+    let delivery = |state: &str, actor: Option<&str>, reason: &str, recorded| {
+        (
+            state.to_owned(),
+            actor.map(str::to_owned),
+            Some(reason.to_owned()),
+            recorded,
+        )
+    };
+    let authorized = "operator_authorized_resend";
+    let admitted = delivery("not_attempted", Some("operator"), authorized, true);
+    assert!(matches!(
+        validate_delivery(Some(&admitted), DeliveryRule::Reconciled),
+        Ok(None)
+    ));
+    for refused in [
+        None,
+        Some(delivery("sending", Some("operator"), authorized, true)),
+        Some(delivery(
+            "not_attempted",
+            Some("operator"),
+            authorized,
+            false,
+        )),
+        Some(delivery("not_attempted", None, authorized, true)),
+        Some(delivery("not_attempted", Some(" "), authorized, true)),
+        Some(delivery("not_attempted", Some("operator"), "other", true)),
+    ] {
+        assert!(matches!(
+            validate_delivery(refused.as_ref(), DeliveryRule::Reconciled),
+            Err(RecoveryError::Quarantined)
+        ));
+    }
+    let confirmed = delivery("confirmed", None, "", false);
+    assert!(matches!(
+        validate_delivery(Some(&confirmed), DeliveryRule::PreserveConfirmed),
+        Ok(None)
+    ));
+}

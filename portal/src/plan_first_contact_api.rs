@@ -509,11 +509,12 @@ mod tests {
             .await;
             assert_eq!(idle["calendar_checked"], true);
 
-            let Some(Outcome::Draft { id, .. }) =
-                prepare(&state, &session, actor, &row).await.unwrap()
-            else {
-                panic!("a direct first contact prepares a draft")
-            };
+            let prepared = prepare(&state, &session, actor, &row).await.unwrap();
+            assert!(matches!(prepared, Some(Outcome::Draft { .. })));
+            let id: Uuid = sqlx::query_scalar("SELECT id FROM plan_first_contact")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
             // A foreign receipt reads as not found.
             assert!(matches!(
                 draft(
@@ -589,6 +590,10 @@ mod tests {
             .await
             .unwrap();
             let mut connected = state.clone();
+            let (now, reviewer) = (Utc::now().fixed_offset(), "reviewer@example.test");
+            let busy =
+                cloud::AttorneyCalendars::free_busy(&BookedCalendar, reviewer, &[], now, now);
+            assert!(busy.await.unwrap().is_empty());
             connected.integration_providers = std::sync::Arc::new(BookedCalendar);
             let mut session = session;
             session.email = Some("saffron-reviewer@example.test".into());

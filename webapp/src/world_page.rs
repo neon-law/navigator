@@ -457,6 +457,17 @@ fn WorldMapSection(aster_asset_href: String) -> Element {
     }
 }
 
+/// The outcomes to show once a submission settles, and whether it failed. A failed one keeps those already `shown`.
+fn after_submit(
+    resolved: Result<Vec<PersonOutcome>, ServerFnError>,
+    shown: Option<Vec<PersonOutcome>>,
+) -> (Option<Vec<PersonOutcome>>, bool) {
+    match resolved {
+        Ok(resolved) => (Some(resolved), false),
+        Err(_) => (shown, true),
+    }
+}
+
 /// The birth-data form: one primary person plus staged additional people,
 /// submitted through the [`resolve_birth_data`] server function. No native
 /// form action — the submit handler keeps birth details out of any URL.
@@ -579,15 +590,10 @@ fn BirthFormSection(country_names: Vec<String>) -> Element {
                         })
                         .collect();
                     spawn(async move {
-                        match resolve_birth_data(entries).await {
-                            Ok(resolved) => {
-                                outcomes.set(Some(resolved));
-                                failed.set(false);
-                            }
-                            Err(_) => {
-                                failed.set(true);
-                            }
-                        }
+                        let resolved = resolve_birth_data(entries).await;
+                        let (shown, refused) = after_submit(resolved, outcomes.take());
+                        outcomes.set(shown);
+                        failed.set(refused);
                         submitting.set(false);
                     });
                 },
@@ -934,6 +940,22 @@ mod tests {
             html.contains("Remove Person 5") && !html.contains("Add another person"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn a_failed_submission_keeps_the_people_already_resolved() {
+        let person = PersonOutcome::Resolved {
+            name: "Synthetic Explorer".into(),
+            city: "London".into(),
+            country: "United Kingdom".into(),
+            latitude: 51.5,
+            longitude: -0.1,
+            reduced_accuracy: false,
+        };
+        let shown = Some(vec![person.clone()]);
+        assert!(after_submit(Ok(vec![person]), None) == (shown.clone(), false));
+        let refused = after_submit(Err(ServerFnError::new("unreachable")), shown.clone());
+        assert!(refused == (shown, true));
     }
 
     /// Server-render `app` the way the SSR port does.

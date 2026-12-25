@@ -762,8 +762,9 @@ mod tests {
     }
 
     fn refuses(plan: &RecoveryPlan) -> bool {
+        let validated = plan.validate_source();
         matches!(
-            plan.validate_source(),
+            validated,
             Err(OriginError::Recovery | OriginError::Identity)
         )
     }
@@ -771,7 +772,7 @@ mod tests {
     #[test]
     fn a_synthetic_fresh_native_plan_validates_and_each_lineage_defect_refuses() {
         let plan = synthetic_plan();
-        plan.validate_source().unwrap();
+        assert!(!refuses(&plan));
 
         let origin_edits: Vec<(&str, Value)> = vec![
             ("creation_operation", serde_json::json!(Uuid::nil())),
@@ -971,6 +972,7 @@ mod tests {
         let plan = synthetic_plan();
         let bytes = serde_json::to_vec(&envelope(&plan)).unwrap();
         assert_eq!(parse(&bytes).unwrap(), plan);
+        super::super::recovery::RecoveryInput::from_archive(Uuid::new_v4(), bytes).unwrap();
         let unpaired = envelope(&plan)["paired"].clone();
         assert_eq!(
             parse(&serde_json::to_vec(&unpaired).unwrap()).unwrap(),
@@ -1197,6 +1199,7 @@ mod tests {
              MATCH FULL NOT VALID"
                 .to_owned(),
             "UPDATE pg_catalog.pg_index SET indisready=false WHERE indrelid='public.project'::regclass".to_owned(),
+            "UPDATE pg_catalog.pg_constraint SET confmatchtype='p' WHERE contype='f'".to_owned(),
             format!("{UNLOCK} INSERT INTO public.database_origin SELECT * FROM public.database_origin"),
             format!("{UNLOCK} UPDATE public.database_origin SET database_name='elsewhere'"),
             format!("{UNLOCK} {recovery}"),
@@ -1221,6 +1224,42 @@ mod tests {
                 .await
                 .unwrap();
             assert!(capture(&mut tx).await.unwrap().is_none());
+            tx.rollback().await.unwrap();
+            let mut tx = pg.pool().begin().await.unwrap();
+            sqlx::raw_sql("DROP TABLE public.database_origin CASCADE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            assert!(capture(&mut tx).await.unwrap().is_none());
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    /// A source from before Assistant Chat archives every turn, and one without AGE has no label allocator.
+    #[tokio::test]
+    async fn a_source_without_chats_or_a_graph_archives_every_turn() {
+        crate::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let mut tx = pg.pool().begin().await.unwrap();
+            sqlx::raw_sql(
+                "DROP TABLE public.assistant_chat CASCADE; \
+                 ALTER TABLE public.assistant_turn DROP COLUMN assistant_chat_id CASCADE; \
+                 DROP EXTENSION age CASCADE; \
+                 SET LOCAL session_replication_role=replica; \
+                 INSERT INTO public.assistant_turn(id,person_id,kind,content) \
+                 VALUES (gen_random_uuid(),gen_random_uuid(),'prompt','Synthetic turn')",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let relations = observed(&mut tx, Observation::ArchiveSource).await.unwrap();
+            let turns = relations.iter().find(|r| r.name == "assistant_turn");
+            assert_eq!(turns.unwrap().rows, 1);
+            let mut allocator = relations[0].clone();
+            allocator.name = "_label_id_seq".into();
+            let registered = registered_age_label_allocator(&mut tx, &allocator).await;
+            assert!(!registered.unwrap());
             tx.rollback().await.unwrap();
         })
         .await;
@@ -1312,6 +1351,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     async fn a_restored_database_opens_only_when_its_completion_is_recorded() {
         use super::super::{recovery, tests as origin};
+        use sqlx::Connection as _;
         let hook = |timing: &str, body: &str| {
             format!(
                 "CREATE FUNCTION synthetic_hook() RETURNS trigger LANGUAGE plpgsql AS \
@@ -1324,12 +1364,18 @@ mod tests {
         let before = "TRIGGER synthetic_hook BEFORE UPDATE ON database_recovery";
         // PostgreSQL marks a half-dropped database this way and refuses to alter it.
         let invalid = "UPDATE pg_database SET datconnlimit=-2 WHERE datname=current_database();";
+        let unreachable =
+            "EXECUTE format('ALTER DATABASE %I SET local_preload_libraries=synthetic_missing', \
+                           current_database());";
         let cases = [
             ("opened", String::new()),
             ("commit", hook(at_commit, "RAISE EXCEPTION 'refused';")),
             ("reopen", hook(at_commit, invalid)),
+            ("unreachable", hook(at_commit, unreachable)),
             ("unsaved", hook(before, "")),
             ("evidence", String::new()),
+            // A client that connected before the seal is still there after it.
+            ("connected", String::new()),
             (
                 "mixed",
                 "INSERT INTO mirror_backfill_run (id,batch_size,status) \
@@ -1364,18 +1410,26 @@ mod tests {
                 evidence.push(b' ');
             }
             bind(&pg, &plan, &evidence).await;
+            let mut client = None;
+            if case == "connected" {
+                let target = pg.pool().connect_options();
+                client = Some(sqlx::PgConnection::connect_with(&target).await.unwrap());
+            }
             let (ended, named) = match pending.verify_and_complete().await {
                 Ok(recovery::CompletedRecovery::Open(native)) => {
                     pg = native.postgres().clone();
-                    ("open", native.database())
+                    // Its marker names the recovery after the creation.
+                    let read = super::super::origin(&pg).await.unwrap().unwrap();
+                    assert_eq!(read.operation, operation);
+                    ("open".to_string(), native.database())
                 }
                 Ok(recovery::CompletedRecovery::CommitUnconfirmed { database, .. }) => {
-                    ("commit unconfirmed", database)
+                    ("commit unconfirmed".to_string(), database)
                 }
                 Ok(recovery::CompletedRecovery::ReopenUnconfirmed { database, .. }) => {
-                    ("reopen unconfirmed", database)
+                    ("reopen unconfirmed".to_string(), database)
                 }
-                Err(_) => ("refused", name.clone()),
+                Err(error) => (format!("refused: {error}"), name.clone()),
             };
             assert_eq!(named, name);
             let connects: bool =
@@ -1384,21 +1438,28 @@ mod tests {
                     .fetch_one(admin.pool())
                     .await
                     .unwrap();
+            if let Some(client) = client {
+                client.close().await.unwrap();
+            }
             origin::cleanup(options.clone(), pg, operation).await;
             outcomes.push((case, ended, connects));
         }
         admin.pool().close().await;
+        let refused = format!("refused: {}", OriginError::Recovery);
         assert_eq!(
             outcomes,
             [
                 ("opened", "open", true),
                 ("commit", "commit unconfirmed", false),
                 ("reopen", "reopen unconfirmed", false),
-                ("unsaved", "refused", false),
-                ("evidence", "refused", false),
-                ("mixed", "refused", false),
-                ("origin", "refused", false),
+                ("unreachable", "reopen unconfirmed", true),
+                ("unsaved", refused.as_str(), false),
+                ("evidence", refused.as_str(), false),
+                ("connected", refused.as_str(), false),
+                ("mixed", refused.as_str(), false),
+                ("origin", refused.as_str(), false),
             ]
+            .map(|(case, ended, connects)| (case, ended.to_string(), connects))
         );
     }
 

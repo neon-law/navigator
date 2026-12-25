@@ -147,11 +147,11 @@ mod tests {
         ));
     }
 
-    /// Slack behind a listener that accepts the request and never answers.
-    struct SilentSlack(std::sync::Arc<cloud::SlackClient>);
+    /// A Firm whose Slack is this client.
+    struct Connected(std::sync::Arc<cloud::SlackClient>);
 
     #[async_trait::async_trait]
-    impl crate::integrations::IntegrationProviders for SilentSlack {
+    impl crate::integrations::IntegrationProviders for Connected {
         async fn slack(
             &self,
             _: &store::application_store::ApplicationStore,
@@ -162,7 +162,13 @@ mod tests {
         }
     }
 
+    /// A Firm that has connected nothing.
+    struct Unconnected;
+
+    impl crate::integrations::IntegrationProviders for Unconnected {}
+
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn a_silent_slack_or_a_failed_read_leaves_the_note_retryable() {
         store::test_support::with_native_application_fixture(|db, pg| async move {
             use store::test_support as fixtures;
@@ -194,7 +200,32 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let silent = format!("http://{}", listener.local_addr().unwrap());
             let mut state = crate::expense_forms::tests::api_state(db.clone()).await;
-            state.integration_providers = std::sync::Arc::new(SilentSlack(std::sync::Arc::new(
+            // A Clerk of the Firm posts no note.
+            let member = async |membership: &'static str| {
+                sqlx::query("UPDATE person_firm_role SET membership=$1 WHERE person_id=$2")
+                    .bind(membership)
+                    .bind(admin)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+            };
+            member("clerk").await;
+            let clerk = authorized_channel(&state, admin, project.id).await;
+            member("admin").await;
+            assert!(matches!(clerk, Err(ApiError::NotFound)));
+            state.integration_providers = std::sync::Arc::new(Unconnected);
+            let asked = SlackNoteRequest {
+                request_id: Uuid::new_v4(),
+                body: "Synthetic note".into(),
+            };
+            let unconnected =
+                post_note_within(READBACK_LIMIT, &state, &session, project.id, &asked).await;
+            assert!(matches!(
+                unconnected,
+                Err(ApiError::CommunicationInvalid(message)) if message.contains("connect")
+            ));
+            // This Slack accepts the request and never answers.
+            state.integration_providers = std::sync::Arc::new(Connected(std::sync::Arc::new(
                 cloud::SlackClient::with_base_url("synthetic", &silent),
             )));
             let late = Duration::from_millis(20);
@@ -228,6 +259,55 @@ mod tests {
                 sent,
                 Err(ApiError::CommunicationInvalid(message)) if message.contains("could not verify")
             ));
+
+            let answering = wiremock::MockServer::start().await;
+            let id = channel.id.as_str();
+            let permalink = "https://example.slack.com/archives/C1/p42000001";
+            for (path, body) in [
+                (
+                    "/conversations.info",
+                    serde_json::json!({"ok": true, "channel": {
+                        "id": id, "name": "sample-note", "is_private": true
+                    }}),
+                ),
+                (
+                    "/conversations.history",
+                    serde_json::json!({"ok": true, "messages": []}),
+                ),
+                (
+                    "/chat.postMessage",
+                    serde_json::json!({"ok": true, "ts": "42.000001"}),
+                ),
+                (
+                    "/chat.getPermalink",
+                    serde_json::json!({"ok": true, "channel": id, "permalink": permalink}),
+                ),
+            ] {
+                wiremock::Mock::given(wiremock::matchers::path(path))
+                    .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+                    .expect(1)
+                    .mount(&answering)
+                    .await;
+            }
+            state.integration_providers = std::sync::Arc::new(Connected(std::sync::Arc::new(
+                cloud::SlackClient::with_base_url("synthetic", answering.uri()),
+            )));
+            // Another request holding this note's key posts nothing.
+            let key = format!("{}/{admin}/{}", project.id, note.request_id);
+            let key = model::documents::sha256_hex(key.as_bytes());
+            let holder = store::project_slack::try_lock_note(&db, &key)
+                .await
+                .unwrap();
+            let busy = post_note_within(READBACK_LIMIT, &state, &session, project.id, &note).await;
+            assert!(matches!(
+                busy,
+                Err(ApiError::CommunicationInvalid(message)) if message.contains("in progress")
+            ));
+            holder.unwrap().finish().await.unwrap();
+            let posted = post_note_within(READBACK_LIMIT, &state, &session, project.id, &note)
+                .await
+                .unwrap();
+            assert_eq!(posted.0.permalink, permalink);
         })
         .await;
     }

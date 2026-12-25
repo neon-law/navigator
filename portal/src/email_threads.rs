@@ -1716,6 +1716,30 @@ mod tests {
         }
     }
 
+    /// The recorder keeps signals only, so a test that reads its signals reads everything a command did.
+    #[tokio::test]
+    async fn the_recorder_keeps_signals_and_nothing_else() {
+        let (recorder, id) = (RecordingRuntime::default(), uuid::Uuid::now_v7());
+        let spec = serde_yaml::from_str("BEGIN: {}").unwrap();
+        recorder
+            .start(MachineKind::Workflow, id, &spec)
+            .await
+            .unwrap();
+        assert!(recorder
+            .current_state(MachineKind::Workflow, id)
+            .await
+            .is_none());
+        assert!(recorder.events(MachineKind::Workflow, id).await.is_empty());
+        let context = workflows::SignalContext {
+            acting_person_id: id,
+        };
+        assert!(recorder
+            .back(MachineKind::Workflow, id, context)
+            .await
+            .is_err());
+        assert!(recorder.signals.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn helpers_fall_back_and_classify_failures() {
         assert_eq!(super::non_empty_or("  ", "fallback"), "fallback");
@@ -3029,9 +3053,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            !spine
-                .iter()
-                .any(|c| c.body.contains("sign the settlement offer")),
+            spine.is_empty(),
             "attacker prose entered the matter's communications spine as a firm communication"
         );
         });
@@ -4050,6 +4072,73 @@ mod tests {
         .await;
         assert_eq!(unreported, [""; 0]);
 
+        // A conversation removed while its message is taken in files nothing on the matter.
+        sqlx::query(
+            "INSERT INTO email_conversation SELECT (jsonb_populate_record(c, \
+             jsonb_build_object('id', $1::uuid, 'token', 'removed'))).* \
+             FROM email_conversation c WHERE token = $2",
+        )
+        .bind(uuid::Uuid::new_v4())
+        .bind(token)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let mut removed = msg.clone();
+        removed.to = "cremoved@parse.neonlaw.com".into();
+        removed.attachments[0].bytes = b"removed".to_vec();
+        let filed = store::assets::for_project(&application_store, project_id)
+            .await
+            .unwrap()
+            .len();
+        let interleaved = store::faulty_postgres::refused_after_interleaving(
+            &pg,
+            "SELECT to_jsonb(c) AS row FROM email_conversation c WHERE c.id = $1",
+            "BEGIN; SET LOCAL session_replication_role=replica; \
+             DELETE FROM email_conversation WHERE token='removed'; COMMIT",
+            &mut |db, _| {
+                let (storage, removed) = (storage.clone(), removed.clone());
+                Box::pin(async move {
+                    let (cap, rt) = (CapturingEmail::new(), RecordingRuntime::default());
+                    let cfg = self::cfg();
+                    thread_inbound(&db, &storage, &cap, &rt, &cfg, &removed, "inbound/gone.eml")
+                        .await
+                        .is_ok()
+                })
+            },
+        )
+        .await;
+        assert!(interleaved);
+        let kept = store::assets::for_project(&application_store, project_id)
+            .await
+            .unwrap();
+        assert_eq!(kept.len(), filed);
+        // Nor does a first contact's.
+        let mut opened = removed.clone();
+        opened.to = "support@parse.neonlaw.com".into();
+        opened.from = "removed.sender@example.com".into();
+        let interleaved = store::faulty_postgres::refused_after_interleaving(
+            &pg,
+            "SELECT to_jsonb(c) AS row FROM email_conversation c WHERE c.id = $1",
+            "BEGIN; SET LOCAL session_replication_role=replica; DELETE FROM email_conversation \
+             WHERE external_email='removed.sender@example.com'; COMMIT",
+            &mut |db, _| {
+                let (storage, opened) = (storage.clone(), opened.clone());
+                Box::pin(async move {
+                    let (cap, rt) = (CapturingEmail::new(), RecordingRuntime::default());
+                    let cfg = self::cfg();
+                    thread_inbound(&db, &storage, &cap, &rt, &cfg, &opened, "inbound/new.eml")
+                        .await
+                        .is_err()
+                })
+            },
+        )
+        .await;
+        assert!(interleaved);
+        let kept = store::assets::for_project(&application_store, project_id)
+            .await
+            .unwrap();
+        assert_eq!(kept.len(), filed);
+
         // The same bytes under the same slug keep the first document.
         let ctx = ThreadCtx {
             application_store: &application_store,
@@ -4251,7 +4340,7 @@ mod tests {
         // No document is filed...
         let docs = store::assets::list_all(&application_store).await.unwrap();
         assert!(
-            docs.iter().all(|d| d.project_id.is_none()),
+            docs.is_empty(),
             "no document filed on a matter without a linked one"
         );
         // ...but lawyers are told it arrived and how to file it.
@@ -4304,6 +4393,19 @@ mod tests {
             cfg: &cfg,
         };
         sync_conversation_to_spine(&ctx, uuid::Uuid::now_v7()).await.unwrap();
+        // A thread whose Notation is gone has no matter to mirror onto.
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let link = async |notation: uuid::Uuid| {
+            let relink = format!(
+                "BEGIN; SET LOCAL session_replication_role=replica; \
+                 UPDATE email_conversation SET notation_id='{notation}' WHERE id='{}'; COMMIT",
+                conversation.id
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(relink)).execute(pg.pool()).await.unwrap();
+        };
+        link(uuid::Uuid::now_v7()).await;
+        sync_conversation_to_spine(&ctx, conversation.id).await.unwrap();
+        link(notation_id).await;
         for _ in 0..2 {
             sync_conversation_to_spine(&ctx, conversation.id).await.unwrap();
         }

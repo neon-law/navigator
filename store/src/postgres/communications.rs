@@ -19,11 +19,6 @@ use sqlx::Row;
 
 use crate::postgres::PostgresDb;
 
-#[cfg(test)]
-tokio::task_local! {
-    static TEST_COMMUNICATIONS_DB: PostgresDb;
-}
-
 /// Why PostgreSQL could not serve a communications call. Carries no row
 /// values.
 #[derive(Debug, thiserror::Error)]
@@ -54,10 +49,6 @@ type Query<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArgume
 /// The pool to serve from, or `None` when no PostgreSQL host is configured.
 pub(crate) fn authority() -> Op<'static, PostgresDb> {
     Box::pin(async {
-        #[cfg(test)]
-        if let Ok(pg) = TEST_COMMUNICATIONS_DB.try_with(Clone::clone) {
-            return Ok(pg);
-        }
         PostgresDb::application()
             .await
             .map_err(|_| CommunicationsAuthorityError::Unavailable)

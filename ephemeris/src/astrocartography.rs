@@ -320,13 +320,17 @@ mod tests {
         EphemerisManifest, LocalBirthTime,
     };
 
+    fn clock(local: &str) -> LocalBirthTime {
+        LocalBirthTime {
+            local: local.parse().unwrap(),
+            zone: chrono_tz::UTC,
+            offset_seconds: None,
+        }
+    }
+
     fn response() -> AstrologyChartResponse {
         let mut request = AstrologyChartRequest::new(
-            BirthTime::Exact(LocalBirthTime {
-                local: "2000-01-01T12:00:00.123456789".parse().unwrap(),
-                zone: chrono_tz::UTC,
-                offset_seconds: None,
-            }),
+            BirthTime::Exact(clock("2000-01-01T12:00:00.123456789")),
             12.0,
             34.0,
         );
@@ -504,7 +508,8 @@ mod tests {
                         (hour.abs() - 180.0).abs() <= VERTEX_TOLERANCE_DEG,
                         "IC must be antipodal to MC"
                     ),
-                    "asc" | "dsc" => {
+                    angle => {
+                        assert!(matches!(angle, "asc" | "dsc"), "unknown angle");
                         let altitude = altitude_deg(
                             point[0],
                             point[1],
@@ -525,7 +530,6 @@ mod tests {
                             crossing_vertices += 1;
                         }
                     }
-                    _ => panic!("unknown angle"),
                 }
             }
             if matches!(line.angle(), "asc" | "dsc") {
@@ -623,10 +627,7 @@ mod tests {
     #[test]
     fn normalized_historical_ut1_and_fractional_epoch_are_preserved() {
         let mut response = response();
-        let BirthTime::Exact(ref mut local) = response.request.birth_time else {
-            panic!("exact fixture")
-        };
-        local.local = "1950-01-01T12:00:00.123456789".parse().unwrap();
+        response.request.birth_time = BirthTime::Exact(clock("1950-01-01T12:00:00.123456789"));
         response.time = response.request.resolve().unwrap();
         response.instant = response.time.instant().unwrap();
         response.provenance.time_scales = response.instant.map(crate::ChartInstant::time_scales);
@@ -675,9 +676,7 @@ mod tests {
     #[test]
     fn unknown_and_approximate_clocks_have_no_exact_geometry() {
         let mut response = response();
-        let BirthTime::Exact(local) = response.request.birth_time.clone() else {
-            panic!("exact fixture")
-        };
+        let local = clock("2000-01-01T12:00:00.123456789");
         for clock in [
             BirthTime::Unknown {
                 date: local.local.date(),
@@ -715,11 +714,11 @@ mod tests {
         ));
         response.positions.as_mut().unwrap()[0].body = "mercury";
         response.positions.as_mut().unwrap()[0].right_ascension_deg = f64::NAN;
-        let result = AstrocartographyGeometry::from_response(&response);
-        assert!(matches!(result, Err(ChartError::InvalidGeometry)));
-        if let Err(error) = result {
-            assert!(!error.to_string().contains("NaN"));
-        }
+        let error = AstrocartographyGeometry::from_response(&response)
+            .err()
+            .expect("a nonfinite direction is refused");
+        assert!(matches!(error, ChartError::InvalidGeometry));
+        assert!(!error.to_string().contains("NaN"));
         response.positions.as_mut().unwrap()[0].right_ascension_deg = 320.0;
         response.positions.as_mut().unwrap().pop();
         assert!(matches!(
@@ -774,14 +773,28 @@ mod tests {
         assert!(geometry.lines().is_empty() && geometry.point_rows().next().is_none());
     }
     #[test]
+    fn a_line_with_a_vertex_off_the_globe_is_refused() {
+        use crate::lines::Point;
+        for point in [Point(0.0, f64::NAN), Point(0.0, 90.5)] {
+            let line = AngularLine {
+                body: LineBody::Sun,
+                angle: Angle::Mc,
+                points: vec![Point(0.0, 0.0), point],
+            };
+            assert!(matches!(
+                GeographicLine::from_line(&line, None, 0.0, 0.0),
+                Err(ChartError::InvalidGeometry)
+            ));
+        }
+    }
+
+    #[test]
     fn mismatched_source_target_is_rejected() {
         let mut response = response();
         response.positions.as_mut().unwrap()[0].source_id = Some(1);
+        let refused = AstrocartographyGeometry::from_response(&response);
         assert!(
-            matches!(
-                AstrocartographyGeometry::from_response(&response),
-                Err(ChartError::InvalidBodySelection)
-            ),
+            matches!(refused, Err(ChartError::InvalidBodySelection)),
             "a selected planet center cannot be relabeled with another SPK target or barycenter"
         );
     }

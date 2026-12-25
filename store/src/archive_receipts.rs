@@ -281,10 +281,11 @@ pub async fn request_scheduled(
     if !valid_release(release) {
         return Err(ReceiptError::InvalidRelease);
     }
+    // Two workers asking at once can meet either unique index, so neither is named.
     sqlx::query(
         "INSERT INTO archive_receipt (id, environment, release, rollout_id, phase, attempt, state, requested_at) \
          VALUES ($1, $2, $3, $4, 'scheduled', 1, 'pending', now()) \
-         ON CONFLICT (rollout_id, phase, attempt) DO NOTHING",
+         ON CONFLICT DO NOTHING",
     )
     .bind(Uuid::now_v7())
     .bind(environment)

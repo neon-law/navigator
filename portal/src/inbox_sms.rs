@@ -256,23 +256,22 @@ mod tests {
     async fn a_missing_account_is_an_actionable_rejection() {
         let mut transport = TwilioSmsTransport::new(None);
         transport.egress = SocialEgressGate::new(|| Ok(()));
-        let TransportOutcome::Rejected { detail } = transport.deliver(&envelope()).await.unwrap()
-        else {
-            panic!("missing account must reject")
-        };
-        assert!(detail.contains("TWILIO_ACCOUNT_SID"));
+        let outcome = transport.deliver(&envelope()).await.unwrap();
+        assert!(
+            matches!(&outcome, TransportOutcome::Rejected { detail } if detail.contains("TWILIO_ACCOUNT_SID")),
+            "{outcome:?}"
+        );
     }
     #[tokio::test]
     async fn fi_history_is_refused_before_any_twilio_configuration_or_http() {
         let mut transport = TwilioSmsTransport::new(None);
-        transport.egress = SocialEgressGate::new(|| Ok(()));
         transport.api_base = "http://127.0.0.1:1".into();
         let mut historical = envelope();
         historical.account = "google_fi:+15555550123".into();
-        let TransportOutcome::Rejected { detail } = transport.deliver(&historical).await.unwrap()
-        else {
-            panic!("Fi source must be read-only")
-        };
-        assert!(detail.contains("read-only"));
+        let outcome = transport.deliver(&historical).await.unwrap();
+        assert!(
+            matches!(&outcome, TransportOutcome::Rejected { detail } if detail.contains("read-only")),
+            "{outcome:?}"
+        );
     }
 }

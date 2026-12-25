@@ -12,6 +12,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use cloud::drive::{ExportDrives, GoogleExportDrives};
+use futures::future::BoxFuture;
 use serde::Deserialize;
 use store::drive_export::{self, DriveExportError, Export, ExportLock, ExportRun, RunStatus};
 use store::postgres::PostgresDb;
@@ -70,30 +71,53 @@ async fn start_with(
     let Some(lock) = drive_export::try_lock(project.id).await? else {
         return Ok(run);
     };
-    // The run that held the lock may have been this one.
+    start_locked(state, scope, project, drive_id, lock, drives).await
+}
+
+/// Start the export this lock admits. The run that held the lock before may
+/// have been this one, so its record is read again.
+async fn start_locked(
+    state: &ApiState,
+    scope: &DriveExportScope,
+    project: Project,
+    drive_id: String,
+    lock: ExportLock,
+    drives: Arc<dyn ExportDrives>,
+) -> Result<ExportRun, ApiError> {
     let run = drive_export::begin(project.id, &scope.run_key, &scope.commit_sha).await?;
     if run.status == RunStatus::Running {
         let run_key = scope.run_key.clone();
         let state = state.clone();
         let work = async move {
             let outcome = export(&state, &project, &drive_id, &lock, drives.as_ref()).await;
-            if let Err(error) = drive_export::finish(project.id, &run_key, outcome).await {
-                tracing::error!(project_id = %project.id, %error, "Drive Export: outcome not recorded");
-            }
+            record(project.id, &run_key, outcome).await;
             drop(lock);
         };
         // A spawned task enters its own database scope.
         let pg = PostgresDb::application()
             .await
             .map_err(DriveExportError::from)?;
-        tokio::spawn(async move {
-            // The run stays open, so the next poll starts it again.
-            if let Err(error) = PostgresDb::with_application_db(pg, work).await {
-                tracing::error!(%error, "Drive Export: not started");
-            }
-        });
+        tokio::spawn(carry_out(pg, Box::pin(work)));
     }
     Ok(run)
+}
+
+/// Run `work` against `pg`. When that database refuses, the run stays open and
+/// the next poll starts it again.
+async fn carry_out(pg: PostgresDb, work: BoxFuture<'static, ()>) {
+    if let Err(error) = PostgresDb::with_application_db(pg, work).await {
+        tracing::error!(%error, "Drive Export: not started");
+    }
+}
+
+async fn record(
+    project_id: Uuid,
+    run_key: &str,
+    outcome: Result<drive_export::ExportReport, DriveExportError>,
+) {
+    if let Err(error) = drive_export::finish(project_id, run_key, outcome).await {
+        tracing::error!(%project_id, %error, "Drive Export: outcome not recorded");
+    }
 }
 
 async fn export(

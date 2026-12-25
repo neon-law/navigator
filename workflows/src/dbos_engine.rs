@@ -944,6 +944,34 @@ mod tests {
         DATABASE_ENV, EXECUTOR_ID_ENV, HOST_ENV, PASSWORD_ENV, PORT_ENV, RELEASE_ENV,
         ROOT_CERT_ENV, SSLMODE_ENV, SYSTEM_SCHEMA, USER_ENV,
     };
+    use crate::test_lookup::lookup;
+
+    /// Point this process at the forge at `origin`, with a projected identity
+    /// for `firm` that lasts as long as the returned directory.
+    pub(super) fn project_forge_identity(firm: uuid::Uuid, origin: &str) -> tempfile::TempDir {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let now = chrono::Utc::now().timestamp();
+        let claims = serde_json::json!({
+            "iat": now, "exp": now + 600,
+            "iss": "fixture", "sub": "synthetic", "aud": "test-forge",
+        });
+        let claims = URL_SAFE_NO_PAD.encode(claims.to_string());
+        let binding = serde_json::json!({
+            "origin": origin, "issuer": "fixture",
+            "subject": "synthetic", "audience": "test-forge",
+        });
+        let identities = tempfile::tempdir().unwrap();
+        let identity = identities.path().join(firm.to_string());
+        std::fs::create_dir(&identity).unwrap();
+        std::fs::write(identity.join("token"), format!("fixture.{claims}.fixture")).unwrap();
+        std::fs::write(identity.join("binding.json"), binding.to_string()).unwrap();
+        std::env::set_var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV, origin);
+        std::env::set_var(
+            cloud::forgejo_organization::FORGEJO_IDENTITY_DIR,
+            identities.path(),
+        );
+        identities
+    }
 
     /// Name a Google identity no token source accepts, so a reader fails
     /// without reaching the network or this machine's own credentials.
@@ -959,38 +987,16 @@ mod tests {
         crate::SlackBotClient::with_base_url("synthetic-token", "http://127.0.0.1:1")
     }
 
-    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let pairs: Vec<(String, String)> = pairs
-            .iter()
-            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-            .collect();
-        move |key| {
-            pairs
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value.clone())
-        }
-    }
-
     #[tokio::test]
     async fn billing_canary_keeps_manual_registration_when_its_timer_is_disabled() {
-        struct UnusedProvider;
-        #[async_trait::async_trait]
-        impl crate::billing_canary::BillingCanaryProvider for UnusedProvider {
-            async fn ensure_contact(
-                &self,
-                _: &billing::ContactRequest,
-            ) -> Result<billing::ContactId, crate::billing_canary::CanaryProviderError>
-            {
-                panic!("an unlaunched schedule must never contact a provider")
-            }
-        }
+        let provider: std::sync::Arc<dyn crate::billing_canary::BillingCanaryProvider> =
+            std::sync::Arc::new(crate::billing_canary::BillingProviderAdapter(
+                std::sync::Arc::new(billing::StubBillingProvider::for_simulated_matters()),
+            ));
+        let email = std::sync::Arc::new(crate::CapturingEmail::new());
         for scheduled in [None, Some(false), Some(true)] {
             let dbos = dbos::DBOS::new(config("postgres://example.invalid/navigator", "test"));
-            let context = super::billing_canary::Context::new(
-                std::sync::Arc::new(UnusedProvider),
-                std::sync::Arc::new(crate::CapturingEmail::new()),
-            );
+            let context = super::billing_canary::Context::new(provider.clone(), email.clone());
             let context = if let Some(enabled) = scheduled {
                 context.with_schedule_enabled(enabled)
             } else {
@@ -1332,6 +1338,7 @@ mod start_tests;
 #[cfg(test)]
 mod schedule_ownership_tests {
     use super::*;
+    use crate::test_lookup::lookup;
 
     #[tokio::test]
     async fn a_manual_start_of_an_unregistered_or_unknown_workflow_starts_nothing() {
@@ -1364,11 +1371,10 @@ mod schedule_ownership_tests {
         application_canary.recipient = "application@example.test".into();
         let linear = linear_backlog::Context::from_lookup(
             Arc::new(crate::CapturingSlackBot::new()),
-            |key| match key {
-                "SLACK_LINEAR_BACKLOG_CHANNEL_ID" => Some("C123".into()),
-                "LINEAR_BACKLOG_READ_KEY" => Some("synthetic".into()),
-                _ => None,
-            },
+            lookup(&[
+                ("SLACK_LINEAR_BACKLOG_CHANNEL_ID", "C123"),
+                ("LINEAR_BACKLOG_READ_KEY", "synthetic"),
+            ]),
         )
         .unwrap()
         .unwrap();
@@ -1555,7 +1561,7 @@ mod schedule_loop_tests {
         let mut loops = Clocked::register(&dbos).spawn(at(), &turns, &stop);
         loops.push(tokio::spawn(linear_backlog::schedule_by(
             stub(&dbos, "LinearBacklog"),
-            || at() + chrono::Duration::hours(1),
+            &|| at() + chrono::Duration::hours(1),
             stop.clone(),
         )));
         loops.push(tokio::spawn(workspace_credit_reconciliation::schedule(
@@ -1741,10 +1747,8 @@ mod schedule_loop_tests {
         R: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
         E: dbos::DurableError,
     {
-        match workflow.run(input).await {
-            Ok(_) => String::new(),
-            Err(error) => error.to_string(),
-        }
+        let ended = workflow.run(input).await;
+        ended.err().expect("the run fails").to_string()
     }
 
     #[tokio::test]
@@ -1793,14 +1797,14 @@ mod schedule_loop_tests {
             let purge = assistant_chat_purge::register(&dbos, pg.clone()).unwrap();
             dbos.launch().await.unwrap();
 
-            assert!(!failure(&beat, ()).await.is_empty());
-            assert!(!failure(&digest, ()).await.is_empty());
+            failure(&beat, ()).await;
+            failure(&digest, ()).await;
             let provider = failure(&canary, ()).await;
             assert!(provider.contains("billing provider contact lookup failed"));
             let mail = failure(&costs, ()).await;
             assert!(mail.contains("operations notice delivery failed"));
-            assert!(!failure(&credit, at().date_naive()).await.is_empty());
-            assert!(!failure(&nag, ()).await.is_empty());
+            failure(&credit, at().date_naive()).await;
+            failure(&nag, ()).await;
             store::test_support::hide_table(&pg, "matter_workspace_turn").await;
             let purged = failure(&purge, assistant_chat_purge::manual_input()).await;
             assert!(purged.contains("could not be purged"));
@@ -1813,25 +1817,18 @@ mod schedule_loop_tests {
     pub(super) struct Quiet;
 
     #[async_trait::async_trait]
-    impl profit_digest::ProfitSource for Quiet {
-        async fn read(
-            &self,
-            _: chrono::NaiveDate,
-        ) -> Result<Vec<profit_digest::FirmProfit>, profit_digest::ProfitDigestError> {
-            Ok(Vec::new())
-        }
-    }
-
-    #[async_trait::async_trait]
     impl ceo_digest::DigestSource for Quiet {
         async fn firms(&self) -> Result<Vec<ceo_digest::FirmRef>, ceo_digest::DigestError> {
-            Ok(Vec::new())
+            Ok(vec![ceo_digest::FirmRef {
+                firm_id: Uuid::nil(),
+                name: "Example Firm".into(),
+            }])
         }
         async fn firm_brief(
             &self,
             _: Uuid,
         ) -> Result<ceo_digest::DigestBrief, ceo_digest::DigestError> {
-            Err(ceo_digest::DigestError::Source)
+            Ok(ceo_digest::DigestBrief::default())
         }
         async fn needs_you(
             &self,
@@ -1853,7 +1850,7 @@ mod schedule_loop_tests {
             &self,
             _: &ceo_digest::DigestBrief,
         ) -> Result<String, ceo_digest::DigestError> {
-            Err(ceo_digest::DigestError::Prose)
+            Ok("Nothing moved this week.".into())
         }
     }
 
@@ -1864,28 +1861,6 @@ mod schedule_loop_tests {
             _: chrono::NaiveDate,
         ) -> Result<Vec<String>, workspace_credit_reconciliation::ReconcileError> {
             Ok(Vec::new())
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl invoice_reconciliation::Source for Quiet {
-        async fn invoices(
-            &self,
-        ) -> Result<Vec<(Uuid, Uuid)>, invoice_reconciliation::ReconcileError> {
-            Ok(Vec::new())
-        }
-        async fn refresh(&self, _: Uuid, _: Uuid) -> bool {
-            false
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl relationship_graph::Source for Quiet {
-        async fn drifted(&self) -> Result<Vec<Uuid>, relationship_graph::DerivationError> {
-            Ok(Vec::new())
-        }
-        async fn derive(&self, _: Uuid) -> String {
-            String::new()
         }
     }
 
@@ -1911,7 +1886,7 @@ mod schedule_loop_tests {
                         crate::billing_digest::DigestConfig::from_env(|_| None),
                     )),
                     profit_digest: Some(profit_digest::Context {
-                        source: Arc::new(Quiet),
+                        source: Arc::new(profit_digest::tests::NoFirms),
                         slack: slack.clone(),
                         channel_id: "C000FIXTURE".into(),
                         base_url: "https://navigator.example.invalid".into(),
@@ -1930,8 +1905,12 @@ mod schedule_loop_tests {
                             notifier.clone(),
                         ),
                     ),
-                    stripe_invoice_reconciliation: Some(Arc::new(Quiet)),
-                    relationship_graph: Some(relationship_graph::Context::new(Arc::new(Quiet))),
+                    stripe_invoice_reconciliation: Some(Arc::new(
+                        invoice_reconciliation::tests::Listed::default(),
+                    )),
+                    relationship_graph: Some(relationship_graph::Context::new(Arc::new(
+                        relationship_graph::tests::Script::default(),
+                    ))),
                     assistant_chat_purge: Some(pg.clone()),
                     daily_time_review: Some(pg.clone()),
                     ..Schedules::default()
@@ -1954,6 +1933,110 @@ mod schedule_loop_tests {
                 .await
                 .unwrap();
             assert!(email.captured().is_empty(), "nothing to bill sends no mail");
+        })
+        .await;
+    }
+
+    /// A Firm with nothing to report and no Owner still gets its version line,
+    /// and a quiet weekday posts no alert.
+    #[tokio::test]
+    async fn a_quiet_firm_sends_no_brief_and_no_alert() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = DBOS::new(config(url.as_str(), "quiet-firm"));
+            let slack = Arc::new(crate::CapturingSlackBot::new());
+            let email = Arc::new(crate::CapturingEmail::new());
+            let digest = ceo_digest::register(
+                &dbos,
+                ceo_digest::Context {
+                    source: Arc::new(Quiet),
+                    prose: Arc::new(Quiet),
+                    email: email.clone(),
+                    slack: slack.clone(),
+                    channel_id: "C000FIXTURE".into(),
+                },
+            )
+            .unwrap();
+            dbos.launch().await.unwrap();
+            let monday = Utc.with_ymd_and_hms(2026, 12, 21, 12, 0, 0).unwrap();
+            let run = |id| dbos::RunOptions {
+                workflow_id: Some(id),
+                ..dbos::RunOptions::default()
+            };
+            let weekly = digest.weekly.run_with((), run("CeoDigest-2026-12-21"));
+            assert_eq!(weekly.await.unwrap().firms[0].emailed, 0);
+            let alert = ceo_digest::alert_workflow_id(monday);
+            let alert = digest.alert.run_with((), run(&alert)).await.unwrap();
+            assert!(!alert.firms[0].posted);
+            dbos.shutdown().await;
+            assert!(email.captured().is_empty());
+            let posted = slack.posted_messages();
+            assert_eq!(posted.len(), 1, "{posted:?}");
+            assert!(posted[0].1.contains("no assumptions recorded"));
+        })
+        .await;
+    }
+
+    /// The first notice posts; Slack refuses the counts that follow it.
+    #[tokio::test]
+    async fn counts_that_slack_refuses_fail_the_digest_after_its_first_notice() {
+        struct OnePost(AtomicUsize);
+        #[async_trait::async_trait]
+        impl crate::Notifier for OnePost {
+            async fn notify(&self, text: String) -> Result<(), crate::notify::NotifyError> {
+                if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Ok(());
+                }
+                Err(crate::notify::NotifyError::Transport(text))
+            }
+        }
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = DBOS::new(config(url.as_str(), "one-post"));
+            let notifier = Arc::new(OnePost(AtomicUsize::new(0)));
+            let digest = dri_digest::register(
+                &dbos,
+                dri_digest::Context::with_source(Arc::new(Readable), notifier.clone(), false),
+            )
+            .unwrap();
+            let canary = billing_canary::register(
+                &dbos,
+                billing_canary::Context::new(
+                    Arc::new(crate::billing_canary::BillingProviderAdapter(Arc::new(
+                        billing::StubBillingProvider::for_simulated_matters(),
+                    ))),
+                    Arc::new(Down),
+                ),
+            )
+            .unwrap();
+            dbos.launch().await.unwrap();
+            let counts = failure(&digest, ()).await;
+            assert!(counts.contains("notify_counts"), "{counts}");
+            assert!(notifier.0.load(Ordering::SeqCst) > 1);
+            let unsent = failure(&canary, ()).await;
+            assert_eq!(
+                unsent,
+                billing_canary::BillingCanaryError::Notify.to_string()
+            );
+
+            // A database that no longer answers fails the readiness probe.
+            let probe = super::ExecutorProbe {
+                dbos: dbos.clone(),
+                stop: CancellationToken::new(),
+            };
+            probe.ping_system_database().await.unwrap();
+            sqlx::query("ALTER TABLE dbos.workflow_status RENAME TO hidden_status")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(probe.ping_system_database().await.is_err());
+            sqlx::query("ALTER TABLE dbos.hidden_status RENAME TO workflow_status")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            dbos.shutdown().await;
         })
         .await;
     }

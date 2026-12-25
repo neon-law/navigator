@@ -549,7 +549,7 @@ fn move_file(root: &Path, from: &Path, to: &Path, dry_run: bool) -> Result<()> {
 pub fn relocate_unpointed(
     root: &Path,
     live: &[(PathBuf, String)],
-    removed: impl Fn(&str) -> bool,
+    removed: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Move>> {
     let documents = root.join(DOCUMENT_DIRECTORY);
     let mut moves = Vec::new();
@@ -863,7 +863,8 @@ mod tests {
             (PathBuf::from("removed.pdf"), "exhibit".into()),
             (PathBuf::from("fresh.pdf"), "exhibit".into()),
         ];
-        let moves = relocate_unpointed(root.path(), &live, |slug| slug == "removed.pdf").unwrap();
+        assert!(documents.join("Client Production/conflict.pdf").exists());
+        let moves = relocate_unpointed(root.path(), &live, &|slug| slug == "removed.pdf").unwrap();
         assert_eq!(moves.len(), 1);
         assert_eq!(
             std::fs::read(documents.join("Client Production/conflict.pdf")).unwrap(),
@@ -880,7 +881,7 @@ mod tests {
             b"fresh.pdf"
         );
         assert!(
-            relocate_unpointed(root.path(), &live, |slug| slug == "removed.pdf")
+            relocate_unpointed(root.path(), &live, &|slug| slug == "removed.pdf")
                 .unwrap()
                 .is_empty()
         );
@@ -969,6 +970,33 @@ mod tests {
             std::fs::read(documents.join("evidence.pdf")).unwrap(),
             b"legacy"
         );
+    }
+
+    /// Bytes whose pointer names their checkout path move there, and one
+    /// unreadable pointer stops the relocation before anything moves.
+    #[test]
+    fn relocation_follows_a_checkout_path_and_stops_at_an_unreadable_pointer() {
+        let root = checkout_with_pointer("evidence.pdf", None);
+        let documents = root.path().join("documents");
+        std::fs::create_dir_all(&documents).unwrap();
+        std::fs::write(documents.join("evidence.pdf"), b"bytes").unwrap();
+        let pointer = root.path().join("blobs/evidence.pdf.yaml");
+        std::fs::write(&pointer, "kind: [").unwrap();
+        assert!(relocate_bytes(root.path(), false).is_err());
+        assert!(documents.join("evidence.pdf").is_file());
+        let own = format!("{}checkout_path: evidence/one.pdf\n", migration_pointer());
+        std::fs::write(&pointer, own).unwrap();
+        let relocation = relocate_bytes(root.path(), false).unwrap();
+        assert_eq!(relocation.moves.len(), 1, "{:?}", relocation.skipped);
+        assert!(root.path().join(&relocation.moves[0].to).is_file());
+        assert!(!documents.join("evidence.pdf").exists());
+    }
+
+    #[test]
+    fn a_checkout_without_documents_has_no_tree_to_migrate() {
+        let root = checkout_with_pointer("evidence.pdf", None);
+        migrate_folder_tree(root.path(), false).unwrap();
+        assert!(!root.path().join("documents").exists());
     }
 
     #[test]
@@ -1159,7 +1187,7 @@ mod tests {
         std::fs::write(documents.join("scan.pdf"), b"flat").unwrap();
         std::fs::write(documents.join("Client Production/scan.pdf"), b"placed").unwrap();
         let live = [("scan.pdf".into(), "exhibit".to_string())];
-        let moves = relocate_unpointed(own.path(), &live, |_| false).unwrap();
+        let moves = relocate_unpointed(own.path(), &live, &|_| false).unwrap();
         assert!(moves.is_empty());
         assert_eq!(std::fs::read(documents.join("scan.pdf")).unwrap(), b"flat");
         let unnamed = std::os::unix::ffi::OsStrExt::from_bytes(&b"a/\xff.pdf"[..]);
@@ -1189,7 +1217,7 @@ mod tests {
             ("onboarding/letter_signed.pdf".into(), "exhibit".to_string()),
             ("evidence/photo.pdf".into(), "exhibit".to_string()),
         ];
-        let moved = relocate_unpointed(root.path(), &live, |_| false).unwrap();
+        let moved = relocate_unpointed(root.path(), &live, &|_| false).unwrap();
         assert!(moved.is_empty());
     }
 }

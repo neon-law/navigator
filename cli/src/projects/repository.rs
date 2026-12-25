@@ -1477,11 +1477,10 @@ fn validate_saved_mail(
         .iter()
         .filter(|p| p.starts_with(root.join(POINTER_DIRECTORY)))
     {
-        let Some(slug) = crate::document_sync::slug_for_pointer(path.strip_prefix(root)?) else {
-            continue;
-        };
+        let slug = crate::document_sync::slug_for_pointer(path.strip_prefix(root)?);
         if slug
-            .extension()
+            .as_deref()
+            .and_then(Path::extension)
             .is_some_and(|ext| ext.eq_ignore_ascii_case("eml"))
         {
             hashes.extend(
@@ -2303,11 +2302,9 @@ fn validate_firm_role_prose(root: &Path, write_fixes: bool, warnings: &mut Vec<F
             paths.push(path);
         }
     }
-    if let Ok(entries) = walkdir(&root.join(".agents/skills")) {
-        for path in entries {
-            if path.extension().and_then(|extension| extension.to_str()) == Some("md") {
-                paths.push(path);
-            }
+    for path in walkdir(&root.join(".agents/skills")).unwrap_or_default() {
+        if path.extension().and_then(|extension| extension.to_str()) == Some("md") {
+            paths.push(path);
         }
     }
     for path in paths {
@@ -3697,7 +3694,7 @@ mod tests {
             rest.ends_with(last)
         };
         assert!(glob("mail", "mail") && !glob("mail", "mails"));
-        assert!(!glob("mcp__*", "gmail") && !glob("a*b*c", "a-c"));
+        assert!(!glob("mcp__*", "gmail") && !glob("a*b*c", "a-c") && glob("a*b*c", "a-b-c"));
         let matches = |tool: &str| denied.iter().any(|rule| glob(rule, tool));
         for blocked in [
             "mcp__claude_ai_Gmail__send_message",
@@ -5304,8 +5301,7 @@ mod tests {
             "Best regards,",
         ] {
             let letter = format!("---\nkind: letter\n---\n{closing}\n\n{name}, Attorneys at Law\n");
-            let rewritten = rewrite_letter_family_prose(&letter, &names)
-                .unwrap_or_else(|| panic!("{closing} routes the name"));
+            let rewritten = rewrite_letter_family_prose(&letter, &names).expect(closing);
             assert!(
                 rewritten.contains("{{firm.legal_name}}, Attorneys at Law"),
                 "{closing}: {rewritten}"

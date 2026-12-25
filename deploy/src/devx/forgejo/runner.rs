@@ -61,9 +61,8 @@ fn resolve_public_ipv4(host: &str) -> Result<Vec<Ipv4Addr>> {
                 .all(|c| c.is_ascii_alphanumeric() || b"-.".contains(&c)),
         "egress host must be a DNS name"
     );
-    let resolved = (host, 443)
-        .to_socket_addrs()
-        .with_context(|| format!("resolve egress host {host}"))?;
+    let looking_up = format!("resolve egress host {host}");
+    let resolved = (host, 443).to_socket_addrs().context(looking_up)?;
     public_answers(host, &mut resolved.into_iter())
 }
 
@@ -400,6 +399,10 @@ pub(in crate::devx) trait Cluster: Send + Sync {
     fn delete_job(&self, name: &str) -> Result<()>;
     fn runner_namespace(&self) -> Result<Value>;
     fn network_policies(&self) -> Result<Value>;
+}
+
+/// What the standing controller reads besides one runner's own objects.
+pub(in crate::devx) trait RunnerFleet: Cluster {
     /// Every Job labelled [`RUNNER_JOB_LABEL`].
     fn runner_jobs(&self) -> Result<Vec<Value>>;
 }
@@ -458,7 +461,9 @@ impl Cluster for Kube {
             "json",
         ])?)?)
     }
+}
 
+impl RunnerFleet for Kube {
     fn runner_jobs(&self) -> Result<Vec<Value>> {
         let listed: Value = serde_json::from_str(&self.output(&[
             "get",
@@ -628,11 +633,8 @@ pub(in crate::devx) fn run(options: &crate::ForgejoRunnerArgs) -> Result<()> {
     validate_namespace(&options.context, &options.runner_namespace)?;
     let ips = egress_destinations(&options.egress_ip, &options.egress_host)?;
     let dns = dns_ipv4(&options.dns_ip)?;
-    let api = RunnerApi::new(
-        &options.url,
-        &options.repository,
-        Credential::operator(&options.url),
-    )?;
+    let credential = Credential::operator(&options.url);
+    let api = RunnerApi::new(&options.url, &options.repository, credential)?;
     let kube = Kube::selected(&options.context, &options.runner_namespace);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1252,9 +1254,6 @@ mod tests {
         fn network_policies(&self) -> Result<Value> {
             Ok(self.policies.clone())
         }
-        fn runner_jobs(&self) -> Result<Vec<Value>> {
-            Ok(Vec::new())
-        }
     }
 
     fn registration() -> Registration {
@@ -1528,7 +1527,7 @@ mod tests {
         std::env::set_var("PATH", format!("{d}:{inherited}"));
 
         let kube = Kube::selected("example-context", "example-runners");
-        let cluster: &dyn Cluster = &kube;
+        let cluster: &dyn RunnerFleet = &kube;
         assert_eq!(cluster.namespace(), "example-runners");
         cluster.create(&json!({"kind": "Job"})).unwrap();
         assert!(cluster.job("forgejo-job-1").unwrap().is_none());

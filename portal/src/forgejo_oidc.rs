@@ -217,8 +217,7 @@ impl ForgejoOidc {
                 && !path.contains('@')
                 && !path.ends_with('/')
         };
-        let issuer_url =
-            Url::parse(&issuer).map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?;
+        let issuer_url = Url::parse(&issuer).map_err(unusable)?;
         if audience.trim().is_empty()
             || !trusted_path(&workflow_path)
             || cd_workflow_path
@@ -240,7 +239,7 @@ impl ForgejoOidc {
             .timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?;
+            .map_err(unusable)?;
         Ok(Self {
             inner: Arc::new(ForgejoOidcInner::Jwks {
                 issuer,
@@ -304,8 +303,7 @@ impl ForgejoOidc {
                 last_kid_refetch,
                 ..
             } => {
-                let header = decode_header(token)
-                    .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?;
+                let header = decode_header(token).map_err(unusable)?;
                 if header.alg != Algorithm::RS256 {
                     return Err(ForgejoOidcError::Invalid(
                         "Forgejo token must use RS256".into(),
@@ -315,7 +313,7 @@ impl ForgejoOidc {
                     .kid
                     .ok_or_else(|| ForgejoOidcError::Invalid("token header has no kid".into()))?;
                 let audience = requested.unwrap_or(audience);
-                let doc = load_jwks(issuer, client, cache, false).await?;
+                let doc = load_jwks(issuer, client, cache, Some(Instant::now())).await?;
                 let claims = decode_claims(token, issuer, audience, &kid, &doc);
                 let claims = if let Ok(claims) = claims {
                     claims
@@ -330,7 +328,7 @@ impl ForgejoOidc {
                         ));
                     }
                     *last_refetch = Some(Instant::now());
-                    let doc = load_jwks(issuer, client, cache, true).await?;
+                    let doc = load_jwks(issuer, client, cache, None).await?;
                     decode_claims(token, issuer, audience, &kid, &doc)?
                 };
                 validate_claim_times(&claims)?;
@@ -493,35 +491,39 @@ fn validate_claim_times(claims: &ForgejoActionsClaims) -> Result<(), ForgejoOidc
     Ok(())
 }
 
+fn unusable(error: impl std::fmt::Display) -> ForgejoOidcError {
+    ForgejoOidcError::Invalid(error.to_string())
+}
+
+/// The issuer's signing keys: cached ones no older than [`JWKS_TTL`] at `cached_at`, or freshly read ones when
+/// `cached_at` is `None`.
 async fn load_jwks(
     issuer: &str,
     client: &reqwest::Client,
     cache: &AsyncMutex<Option<(Instant, JwksDocument)>>,
-    force: bool,
+    cached_at: Option<Instant>,
 ) -> Result<JwksDocument, ForgejoOidcError> {
-    if !force {
+    if let Some(now) = cached_at {
         let guard = cache.lock().await;
         if let Some((fetched_at, doc)) = guard.as_ref() {
-            if fetched_at.elapsed() < JWKS_TTL {
+            if now.saturating_duration_since(*fetched_at) < JWKS_TTL {
                 return Ok(doc.clone());
             }
         }
     }
     let discovery_url = format!("{issuer}/.well-known/openid-configuration");
-    let issuer_url =
-        Url::parse(issuer).map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?;
+    let issuer_url = Url::parse(issuer).map_err(unusable)?;
     let discovery: DiscoveryDocument = client
         .get(&discovery_url)
         .send()
         .await
-        .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?
+        .map_err(unusable)?
         .error_for_status()
-        .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?
+        .map_err(unusable)?
         .json()
         .await
-        .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?;
-    let jwks_url = Url::parse(&discovery.jwks_uri)
-        .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?;
+        .map_err(unusable)?;
+    let jwks_url = Url::parse(&discovery.jwks_uri).map_err(unusable)?;
     if discovery.issuer != issuer
         || !same_origin(&issuer_url, &jwks_url)
         || discovery.jwks_uri != format!("{issuer}/.well-known/keys")
@@ -538,12 +540,12 @@ async fn load_jwks(
         .get(jwks_url)
         .send()
         .await
-        .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?
+        .map_err(unusable)?
         .error_for_status()
-        .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?
+        .map_err(unusable)?
         .json()
         .await
-        .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?;
+        .map_err(unusable)?;
     *cache.lock().await = Some((Instant::now(), doc.clone()));
     Ok(doc)
 }
@@ -573,15 +575,14 @@ fn decode_claims(
         .e
         .as_deref()
         .ok_or_else(|| ForgejoOidcError::Invalid("JWKS key is missing e".into()))?;
-    let key = DecodingKey::from_rsa_components(n, e)
-        .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))?;
+    let key = DecodingKey::from_rsa_components(n, e).map_err(unusable)?;
     let mut validation = Validation::new(Algorithm::RS256);
     validation.set_audience(&[audience]);
     validation.set_issuer(&[issuer]);
     validation.leeway = TOKEN_CLOCK_LEEWAY_SECS;
     decode::<ForgejoActionsClaims>(token, &key, &validation)
         .map(|token| token.claims)
-        .map_err(|error| ForgejoOidcError::Invalid(error.to_string()))
+        .map_err(unusable)
 }
 
 fn allowed_issuer_scheme(url: &Url, allow_local_http: bool) -> bool {
@@ -648,6 +649,19 @@ fn repository_matches_root(repository_url: &str, root: &Url, repository: &str) -
 #[cfg(test)]
 mod tests {
     use super::{forgejo_repository, repository_matches_issuer, ForgejoOidc};
+
+    /// Signing keys past their hour are never trusted, even when the forge cannot be read for new ones.
+    #[tokio::test]
+    async fn expired_signing_keys_are_read_again_or_not_used_at_all() {
+        let fetched = std::time::Instant::now();
+        let keys = || serde_json::from_value(serde_json::json!({"keys": []})).unwrap();
+        let client = reqwest::Client::new();
+        for (now, usable) in [(fetched, true), (fetched + super::JWKS_TTL, false)] {
+            let cache = tokio::sync::Mutex::new(Some((fetched, keys())));
+            let read = super::load_jwks("http://127.0.0.1:1", &client, &cache, Some(now)).await;
+            assert_eq!(read.is_ok(), usable);
+        }
+    }
 
     #[test]
     fn repository_matching_binds_forge_host_root_and_owner_name() {

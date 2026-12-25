@@ -60,6 +60,18 @@ mod cache {
         stargazers_count: u64,
     }
 
+    async fn fetch(url: &str) -> reqwest::Result<Repository> {
+        reqwest::Client::new()
+            .get(url)
+            .header(reqwest::header::USER_AGENT, "neon-law-navigator")
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await
+    }
+
     static CACHE: OnceLock<tokio::sync::Mutex<StarCache>> = OnceLock::new();
 
     pub(super) fn known_stars() -> Option<u64> {
@@ -79,18 +91,8 @@ mod cache {
             tokio::spawn(async move {
                 // Anonymous access uses no deployment credential. Bound the complete
                 // request and body read so a stalled refresh releases its in-flight slot.
-                let result = tokio::time::timeout(Duration::from_secs(2), async {
-                    reqwest::Client::new()
-                        .get("https://api.github.com/repos/neon-law/navigator")
-                        .header(reqwest::header::USER_AGENT, "neon-law-navigator")
-                        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-                        .send()
-                        .await?
-                        .error_for_status()?
-                        .json::<Repository>()
-                        .await
-                })
-                .await;
+                let url = "https://api.github.com/repos/neon-law/navigator";
+                let result = tokio::time::timeout(Duration::from_secs(2), fetch(url)).await;
                 let count = result
                     .ok()
                     .and_then(Result::ok)
@@ -126,6 +128,18 @@ mod cache {
             assert!(
                 serde_json::from_str::<Repository>(r#"{"stargazers_count":"unknown"}"#).is_err()
             );
+        }
+
+        #[tokio::test]
+        async fn a_repository_read_takes_the_count_and_reports_a_refusal() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let count = axum::routing::get(|| async { r#"{"stargazers_count":7}"# });
+            let app = axum::Router::new().route("/repository", count);
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            let read = fetch(&format!("{base}/repository")).await.unwrap();
+            assert_eq!(read.stargazers_count, 7);
+            assert!(fetch(&format!("{base}/missing")).await.is_err());
         }
 
         #[test]

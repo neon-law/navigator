@@ -315,14 +315,16 @@ fn run_wording(dir: &Path, words: &[String], class: Option<u8>, json: bool) -> E
 }
 
 /// Where `id-refresh` keeps this machine's ID Manual copy.
-fn manual_path() -> anyhow::Result<PathBuf> {
-    Ok(super::pinned_gate::cache_root()?.join("navigator/trademark/id-manual.yaml"))
+fn manual_directory() -> anyhow::Result<PathBuf> {
+    Ok(super::pinned_gate::cache_root()?.join("navigator/trademark"))
 }
+
+const MANUAL_FILE: &str = "id-manual.yaml";
 
 /// The dated USPTO export used to validate wording and quote fees.
 pub(crate) fn manual() -> Result<id_manual::Manual, ExitCode> {
     let outcome = (|| -> anyhow::Result<id_manual::Manual> {
-        let path = manual_path()?;
+        let path = manual_directory()?.join(MANUAL_FILE);
         let raw = std::fs::read_to_string(path)?;
         Ok(serde_yaml::from_str(&raw)?)
     })();
@@ -349,14 +351,11 @@ fn run_id_refresh(from: &Path, version_date: NaiveDate) -> ExitCode {
             version_date,
             entries,
         };
-        let path = manual_path()?;
-        let directory = path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("ID Manual cache has no parent directory"))?;
-        std::fs::create_dir_all(directory)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        let directory = manual_directory()?;
+        crate::files::create_dir_all(&directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(&directory)?;
         serde_yaml::to_writer(file.as_file_mut(), &manual)?;
-        file.persist(path)?;
+        file.persist(directory.join(MANUAL_FILE))?;
         Ok(count)
     })();
     match outcome {
@@ -574,16 +573,10 @@ fn run_parse_tsdr(path: &Path) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match serde_yaml::to_string(&application) {
-        Ok(yaml) => {
-            print!("{yaml}");
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("navigator: write YAML: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    let yaml = serde_yaml::to_string(&application)
+        .expect("invariant: an application of strings and dates serializes");
+    print!("{yaml}");
+    ExitCode::SUCCESS
 }
 
 fn run_id_search(query: &str, class: Option<u8>, json: bool) -> ExitCode {

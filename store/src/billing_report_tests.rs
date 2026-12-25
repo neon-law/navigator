@@ -94,7 +94,32 @@ async fn reports_time_by_authenticated_timekeeper_and_project_totals_once() {
             expected_fee
         );
     }
-    check_plan_claim(&pg, project, &fixture, on).await;
+    // Written-off time is no longer eligible for a projected fee.
+    sqlx::raw_sql(
+        "ALTER TABLE time_entry DISABLE TRIGGER USER; \
+         UPDATE time_entry SET billing_status='written_off', written_off_reason='Synthetic'",
+    )
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    let mut report = BillingReport::default();
+    let scope = ProjectScope {
+        responsible: true,
+        project_view: false,
+        claims_firm: project.firm_id,
+    };
+    add_project(&mut report, &pg, &project, fixture.lawyer, on, scope)
+        .await
+        .unwrap();
+    assert!(report.verified_projected_fees.is_empty());
+    sqlx::raw_sql(
+        "UPDATE time_entry SET billing_status='unbilled', written_off_reason=NULL; \
+         ALTER TABLE time_entry ENABLE TRIGGER USER",
+    )
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    check_plan_claim(&pg, project.clone(), &fixture, on).await;
     pg.pool().close().await;
 }
 
@@ -230,6 +255,11 @@ async fn check_reconciled_claim(
         .await
         .unwrap();
     }
+    let packet = crate::claim_packets::read(pg, project.id, firm, claim_id)
+        .await
+        .unwrap();
+    assert_eq!(packet.lines.len(), 2);
+    assert_eq!(packet.attorney_minutes, Some(90));
     for (attorney, responsible, project_view) in [
         (fixture.lawyer, true, false),
         (fixture.outside_lawyer, false, false),
@@ -331,6 +361,30 @@ async fn contingency_without_recovery_still_lists_the_agreement_and_its_tier() {
     assert!(report.outcomes.is_empty());
     assert_eq!(report.projected_fee_cents, None);
     assert_eq!(report.fee_received_cents, None);
+
+    let odds = crate::case_stages::StageDefaultOdds {
+        win_at_trial_bps: 1_000,
+        settle_bps: 5_000,
+        lose_bps: 4_000,
+    };
+    crate::case_stages::set_default_odds(&pg, fixture.intake, Some(odds))
+        .await
+        .unwrap();
+    crate::case_stages::set_stage(&pg, project.id, fixture.lawyer, fixture.intake, None)
+        .await
+        .unwrap();
+    let mut billing = BillingReport::default();
+    let scope = ProjectScope {
+        responsible: true,
+        project_view: false,
+        claims_firm: project.firm_id,
+    };
+    add_project(&mut billing, &pg, &project, fixture.lawyer, on, scope)
+        .await
+        .unwrap();
+    let report = &billing.contingency[0];
+    assert_eq!(report.recovery_basis, "Case Stage default odds");
+    assert_eq!(report.projected_fee_cents, None);
     pg.pool().close().await;
 }
 
@@ -972,6 +1026,29 @@ async fn pending_proposals_are_the_timekeepers_review_action() {
     .await
     .unwrap();
     assert_eq!(shared.project_time.unwrap().len(), 2);
+
+    // A proposal from a source this release does not know stops the report.
+    sqlx::raw_sql(
+        "DO $$ DECLARE c text; BEGIN FOR c IN SELECT conname FROM pg_constraint \
+         WHERE conrelid='time_entry_proposal'::regclass AND contype='c' \
+         LOOP EXECUTE format('ALTER TABLE time_entry_proposal DROP CONSTRAINT %I', c); END LOOP; END $$; \
+         ALTER TABLE time_entry_proposal DISABLE TRIGGER USER; \
+         UPDATE time_entry_proposal SET source_kind='synthetic-source'",
+    )
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    let mut unread = BillingReport::default();
+    let scope = ProjectScope {
+        responsible: true,
+        project_view: false,
+        claims_firm: project.firm_id,
+    };
+    let refused = add_project(&mut unread, &pg, &project, fixture.lawyer, on, scope).await;
+    assert!(matches!(
+        refused,
+        Err(BillingReportError::Database(sqlx::Error::Protocol(_)))
+    ));
     pg.pool().close().await;
 }
 

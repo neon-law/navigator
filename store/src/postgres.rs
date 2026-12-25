@@ -637,16 +637,12 @@ mod tests {
                                 .unwrap_or_else(|_| "smoke".into()),
                         );
                 }
-                "connection" => {}
-                _ => unreachable!(),
+                // "connection" keeps the settings above.
+                _ => {}
             }
             let output = child.output().unwrap();
-            assert!(
-                output.status.success(),
-                "isolated scenario {case}: {}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+            assert!(output.status.success(), "isolated scenario {case}: {said}");
         }
     }
 

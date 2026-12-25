@@ -621,13 +621,12 @@ mod tests {
     /// portal does, recording every request for assertions.
     fn portal_handler(search_body: &'static str, details_body: &'static str) -> MockHandler {
         Arc::new(move |request: &FetchRequest| {
-            let body = if request.url.contains(CASE_SEARCH_PATH) {
-                search_body
-            } else if request.url.contains(CASE_DETAILS_PATH) {
-                details_body
-            } else {
-                panic!("unexpected fetch of {}", request.url);
-            };
+            let search = request.url.contains(CASE_SEARCH_PATH);
+            assert!(
+                search || request.url.contains(CASE_DETAILS_PATH),
+                "unexpected fetch of {request:?}"
+            );
+            let body = [details_body, search_body][usize::from(search)];
             Ok(FetchResponse {
                 status: 200,
                 body: body.as_bytes().to_vec(),

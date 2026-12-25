@@ -252,10 +252,9 @@ pub async fn seed(db: &PostgresDb, library: &[LibraryClause]) -> Result<SeedRepo
     let mut newest = BTreeMap::<&str, i32>::new();
     let mut tx = db.0.begin().await.map_err(query_failed)?;
     for source in library {
-        let inputs = serde_json::to_value(&source.inputs)
-            .map_err(|error| ClauseError::Library(error.to_string()))?;
-        let aliases = serde_json::to_value(&source.aliases)
-            .map_err(|error| ClauseError::Library(error.to_string()))?;
+        let inputs =
+            serde_json::to_value(&source.inputs).expect("invariant: inputs are keyed by strings");
+        let aliases = serde_json::Value::from(source.aliases.clone());
         let digest = body_sha256(&source.body);
         let inserted = sqlx::query(
             "INSERT INTO clause (code, version, kind, inputs, body, body_sha256, retired_at, heading, aliases) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (code, version) DO NOTHING",

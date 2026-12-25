@@ -28,7 +28,7 @@ async fn unreported(
     state.storage = Some(storage.clone());
     super::dispatch_single(&state, Some(principal), name, &arguments(), true, true)
         .await
-        .unwrap_or_else(|error| panic!("{name} succeeds unharmed: {error}"));
+        .expect(name);
     store::faulty_postgres::unreported_failures(pg, &mut |db, _| {
         let mut state = McpState::new(db, Arc::new(workflows::InMemoryRuntime::new()));
         state.storage = Some(storage.clone());

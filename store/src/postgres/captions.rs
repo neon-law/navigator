@@ -13,10 +13,11 @@ fn caption(row: &sqlx::postgres::PgRow) -> Result<MatterCaption, MatterAuthority
     let id = serde_json::from_value(value["id"].take())?;
     let project_id = serde_json::from_value(value["project_id"].take())?;
     let synced_at = serde_json::from_value(value["synced_at"].take())?;
-    if let Some(fields) = value.as_object_mut() {
-        for key in ["id", "project_id", "firm_id", "synced_at"] {
-            fields.remove(key);
-        }
+    let fields = value
+        .as_object_mut()
+        .expect("invariant: writing a key above leaves an object");
+    for key in ["id", "project_id", "firm_id", "synced_at"] {
+        fields.remove(key);
     }
     Ok(MatterCaption {
         id,

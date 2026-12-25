@@ -158,6 +158,12 @@ sqlx.workspace = true
 # theme classes) without standing up a router. Matches the pinned `dioxus`
 # version, and is unconditional here so tests build without `--features server`.
 dioxus-ssr.workspace = true
+# The component tests send events as the serialized payloads a remote renderer posts. This names that feature of
+# the `dioxus-html` that `dioxus` already links.
+dioxus-html = { workspace = true }
+# The page-loader tests match a request against its route the way the portal does, so the loader reads real path
+# parameters.
+tower = { workspace = true }
 # The kernel-gated specimen-fixture test re-pins the Chiron digest to the
 # locally re-fetched kernel (Horizons regenerates solution-equivalent bytes on
 # every request, so the merged manifest's pin can never be reproduced). A

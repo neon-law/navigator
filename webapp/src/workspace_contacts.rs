@@ -647,6 +647,20 @@ pub fn Contacts() -> Element {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_page_waits_for_its_loader_then_lists_what_it_read() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (_, lawyer) = store::test_support::seed_firm_with_new_brand(&db, "page-load").await;
+            let role = crate::people::ViewerRole::Admin;
+            let html =
+                crate::workspace_agenda::server_harness::render_page(Contacts, role, lawyer, db)
+                    .await;
+            assert!(html.contains("No contacts on your matters yet."), "{html}");
+        })
+        .await;
+    }
+
     fn contact(name: &str, side: &str, role: &str) -> ContactCard {
         ContactCard {
             person_id: Some(Uuid::nil()),
@@ -984,6 +998,11 @@ mod tests {
                 Some("+17025550199"),
                 "a legacy phone stands in"
             );
+            let closing = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                Box::pin(async { matter_tab_data(&db, matter.id, &matter.code).await.is_err() })
+            })
+            .await;
+            assert!(closing.contains(&true));
             assert!(data.contacts[2].person_id.is_none());
             assert!(!data.reasons.is_empty());
 

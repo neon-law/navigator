@@ -173,7 +173,7 @@ mod tests {
     fn fixture() -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/trademark/st96-info.xml");
-        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        std::fs::read_to_string(path).expect("tests/fixtures/trademark/st96-info.xml")
     }
 
     fn day(raw: &str) -> NaiveDate {

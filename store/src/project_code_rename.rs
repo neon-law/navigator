@@ -224,7 +224,7 @@ pub(crate) async fn rename_on(
         repository_url.as_deref(),
     );
     let follow_ups_json = serde_json::to_value(&follow_ups)
-        .map_err(|error| RenameCodeError::Db(error.to_string()))?;
+        .expect("invariant: a follow-up has only string field names");
     let job_id: Uuid = sqlx::query_scalar(
         "INSERT INTO project_code_rename (project_id, firm_id, old_code, new_code, follow_ups) \
          VALUES ($1,$2,$3,$4,$5) RETURNING id",

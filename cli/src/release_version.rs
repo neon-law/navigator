@@ -655,4 +655,24 @@ rust-version = \"1.95\"
         );
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
     }
+
+    /// Git that goes away between the two reads is named, not taken as clean.
+    #[test]
+    fn a_worktree_git_cannot_report_on_is_refused() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_worktree_git_cannot_report_on_is_refused"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let once = "echo topic\n/bin/rm \"$0\"";
+        crate::media_transcribe::tests::fake_tool(dir.path(), "git", once);
+        std::env::set_var("PATH", dir.path());
+        let error = super::check_commit_checkout(dir.path()).unwrap_err();
+        assert!(
+            error.starts_with("could not check the release worktree"),
+            "{error}"
+        );
+    }
 }

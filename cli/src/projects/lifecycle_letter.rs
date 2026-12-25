@@ -152,7 +152,8 @@ fn rewritten_manifest(
     // the planned document. Unsupported encodings refuse before any file changes.
     let scalars = Regex::new(
         r#"(?m)(?P<prefix>(?:^|[ \t{,])(?:draft|"draft"|'draft')[ \t]*:[ \t]*)(?P<value>"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,\r\n}\]#]+)"#,
-    )?;
+    )
+    .expect("invariant: the draft scalar pattern is a constant that compiles");
     let updated = scalars
         .replace_all(&manifest.contents, |capture: &Captures<'_>| {
             let raw = &capture["value"];
@@ -214,9 +215,8 @@ pub(super) fn migrate(
     original: &str,
     contents: &str,
 ) -> Result<()> {
-    apply(root, source, target, original, contents, |path| {
-        std::fs::remove_file(path)
-    })
+    let remove = |path: &Path| std::fs::remove_file(path);
+    apply(root, source, target, original, contents, &remove)
 }
 
 fn apply(
@@ -225,7 +225,7 @@ fn apply(
     target: &Path,
     original: &str,
     contents: &str,
-    remove_source: impl FnOnce(&Path) -> std::io::Result<()>,
+    remove_source: &dyn Fn(&Path) -> std::io::Result<()>,
 ) -> Result<()> {
     let relative_source = source
         .strip_prefix(root)?
@@ -267,48 +267,34 @@ fn apply(
         bail!("a migration input changed while staging; review the files and retry");
     }
     persist(output, target)?;
-    let manifest = match manifest {
-        Some((manifest, temporary)) => {
-            if let Err(error) = persist(temporary, &manifest.path) {
-                restore(target, old_target.as_deref())
-                    .context("restore the letter after manifest replacement failed")?;
-                return Err(error);
-            }
-            Some(manifest)
+    let (manifest, temporary) = manifest.unzip();
+    let replaced = manifest
+        .as_ref()
+        .zip(temporary)
+        .map_or(Ok(()), |(manifest, temporary)| {
+            persist(temporary, &manifest.path)
+        });
+    let finished = replaced.and_then(|()| {
+        if source == target {
+            return Ok(());
         }
-        None => None,
-    };
-    if source != target {
-        if let Err(error) = remove_source(source) {
-            if let Some(manifest) = &manifest {
-                restore(&manifest.path, Some(manifest.contents.as_bytes()))
-                    .context("restore manifest after source removal failed")?;
-            }
-            restore(target, old_target.as_deref())
-                .context("restore destination after source removal failed")?;
-            return Err(error).context("remove the migrated source letter");
+        remove_source(source).context("remove the migrated source letter")
+    });
+    if let Err(error) = finished {
+        restore(target, old_target.as_deref())
+            .context("restore destination after the migration failed")?;
+        if let Some(manifest) = &manifest {
+            restore(&manifest.path, Some(manifest.contents.as_bytes()))
+                .context("restore manifest after the migration failed")?;
         }
+        return Err(error);
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::apply;
-
-    /// Every test reaches the migration through this one removal seam.
-    fn migrate_with(
-        root: &std::path::Path,
-        source: &std::path::Path,
-        target: &std::path::Path,
-        original: &str,
-        contents: &str,
-        remove_source: &dyn Fn(&std::path::Path) -> std::io::Result<()>,
-    ) -> anyhow::Result<()> {
-        apply(root, source, target, original, contents, |path| {
-            remove_source(path)
-        })
-    }
+    use super::apply as migrate_with;
 
     #[test]
     fn the_declared_letter_refuses_unsafe_manifests_and_paths() {
@@ -317,6 +303,9 @@ mod tests {
         let error = super::declared(root.path()).unwrap_err();
         assert!(error.to_string().contains("regular file"), "{error:#}");
         std::fs::remove_dir(root.path().join("navigator.yaml")).unwrap();
+        let undrafted = "pages:\n  - slug: engagement\n    kind: engagement_billing_records\n    title: Engagement\n";
+        std::fs::write(root.path().join("navigator.yaml"), undrafted).unwrap();
+        assert_eq!(super::declared(root.path()).unwrap(), None);
         let page = |draft: &str| {
             format!(
                 "pages:\n  - slug: engagement\n    kind: engagement_billing_records\n    title: Engagement\n    draft: '{draft}'\n"
@@ -469,7 +458,7 @@ mod tests {
             &target,
             "Stale snapshot.",
             "Migrated letter.",
-            &|_| panic!("a changed source must never be removed"),
+            &refuse_removal,
         );
         assert!(result.unwrap_err().to_string().contains("input changed"));
         assert_eq!(

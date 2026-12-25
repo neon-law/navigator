@@ -406,12 +406,10 @@ fn fingerprint(root: &Path) -> String {
             .filter_map(std::result::Result::ok)
         {
             entry.path().hash(&mut hasher);
-            if let Ok(metadata) = entry.metadata() {
-                metadata.len().hash(&mut hasher);
-                if let Ok(modified) = metadata.modified() {
-                    modified.hash(&mut hasher);
-                }
-            }
+            let stamp = entry.metadata().ok();
+            stamp
+                .map(|metadata| (metadata.len(), metadata.modified().ok()))
+                .hash(&mut hasher);
         }
     }
     format!("{:016x}", hasher.finish())
@@ -1217,7 +1215,7 @@ mod tests {
         let formatting = findings
             .iter()
             .find(|finding| finding.location == "notes.md" && finding.code == "F001")
-            .unwrap_or_else(|| panic!("no formatting finding in {:?}", findings.len()));
+            .expect("a formatting finding");
         assert!(formatting.warning);
         assert!(formatting.message.contains("navigator project gate"));
         assert_eq!(
@@ -1755,6 +1753,60 @@ mod tests {
         std::fs::write("navigator.yaml", "version: 26.10.6\nproject: acme\n").unwrap();
         let refused = super::serve(port).await.unwrap_err();
         assert!(refused.to_string().contains("names no project.host"));
+    }
+
+    /// The whole command: it prints and opens the loopback page, serves it, and an interrupt stops it cleanly.
+    #[tokio::test]
+    async fn the_preview_opens_its_page_and_an_interrupt_ends_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = checkout("Timeline");
+        std::env::set_current_dir(dir.path()).unwrap();
+        let credentials = dir.path().join("credentials.json");
+        let login = serde_json::json!({"hosts": {
+            "https://h.example.com": {"token": "synthetic", "expires_at": 9_999_999_999_i64}
+        }});
+        std::fs::write(&credentials, login.to_string()).unwrap();
+        let _restore = crate::test_env::RestoreEnv::of(["PATH", "NAVIGATOR_CREDENTIALS_FILE"]);
+        std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", &credentials);
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://forge.example.test/example/acme.git",
+            ],
+        ] {
+            let git = std::process::Command::new("git").args(args).status();
+            assert!(git.unwrap().success());
+        }
+        let bin = tempfile::tempdir().unwrap();
+        let opened = bin.path().join("opened");
+        for opener in ["open", "xdg-open"] {
+            let path = bin.path().join(opener);
+            let script = format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", opened.display());
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        // Installed first, so no interrupt below ends the test process.
+        let mut handled = Box::pin(tokio::signal::ctrl_c());
+        assert!(futures::poll!(&mut handled).is_pending());
+
+        let serving = tokio::spawn(super::run(0));
+        while !serving.is_finished() {
+            if std::fs::read_to_string(&opened)
+                .is_ok_and(|url| url.starts_with("http://127.0.0.1:"))
+            {
+                let interrupt = ["-INT".to_string(), std::process::id().to_string()];
+                let sent = std::process::Command::new("/bin/kill")
+                    .args(interrupt)
+                    .status();
+                assert!(sent.unwrap().success());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(serving.await.unwrap(), std::process::ExitCode::SUCCESS);
     }
 
     /// A finding's own text is shown as text, and its severity is the one the gate gave it.

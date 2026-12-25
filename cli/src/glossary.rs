@@ -304,12 +304,11 @@ mod tests {
         );
         for (at, _) in rendered.match_indices("](") {
             let dest = &rendered[at + 2..];
+            let link = dest.split(')').next().unwrap();
+            let absolute = ["http://", "https://", "mailto:"];
             assert!(
-                dest.starts_with("http://")
-                    || dest.starts_with("https://")
-                    || dest.starts_with("mailto:"),
-                "a relative link cannot resolve from Notion: {}",
-                &dest[..dest.len().min(60)]
+                absolute.iter().any(|scheme| link.starts_with(scheme)),
+                "a relative link cannot resolve from Notion: {link}"
             );
         }
         let version = env!("CARGO_PKG_VERSION");

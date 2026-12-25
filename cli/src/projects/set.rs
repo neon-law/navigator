@@ -1702,10 +1702,21 @@ mod tests {
             },
             ..request(&host)
         };
-        assert_eq!(
-            outcome(dir.path(), fields).await.unwrap(),
-            "live Project repository_url"
-        );
+        let planned = SetRequest {
+            dry_run: true,
+            project_override: Some(CODE),
+            live_fields: LiveFields {
+                repository_url: Some(URL),
+                ..LiveFields::default()
+            },
+            ..request(&host)
+        };
+        for request in [planned, fields] {
+            assert_eq!(
+                outcome(dir.path(), request).await.unwrap(),
+                "live Project repository_url"
+            );
+        }
         assert!(!dir.path().join(super::manifest::FILE).exists());
     }
 
@@ -1938,10 +1949,13 @@ mod tests {
             ..request(&host)
         };
         let bare = tempfile::tempdir().unwrap();
-        assert_eq!(
-            outcome(bare.path(), owned()).await.unwrap(),
-            "live Project Firm and brand"
-        );
+        for dry_run in [true, false] {
+            let request = SetRequest { dry_run, ..owned() };
+            assert_eq!(
+                outcome(bare.path(), request).await.unwrap(),
+                "live Project Firm and brand"
+            );
+        }
         let (dir, path) = checkout(
             &manifest_on("site.example.test")
                 .replace("  lawyer_dri: lawyer@example.com\n", "  lawyer_dri: todo\n")
@@ -2107,6 +2121,17 @@ mod tests {
         let error = outcome(dir.path(), clear).await.unwrap_err();
         assert!(error.contains("slack reference refused (404"), "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        // A one-line `project:` has no map to hold a coordinate.
+        let flat = format!("project: {CODE}\nhost: {host}\n");
+        std::fs::write(&path, &flat).unwrap();
+        let named = SetRequest {
+            supplied: [Some("other@example.com"), None, None, None],
+            ..request(&host)
+        };
+        let error = outcome(dir.path(), named).await.unwrap_err();
+        assert!(error.contains("needs a nested project: map"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), flat);
     }
 
     #[tokio::test]

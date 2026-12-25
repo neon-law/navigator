@@ -31,7 +31,7 @@ async fn a_project_code_rename_reports_and_resumes_the_pending_repository_url() 
         let id = renamed.job.id.to_string();
         let scratch = tempfile::tempdir().unwrap();
         let options = pg.pool().connect_options();
-        let command = |args: &[&str]| {
+        let command_for = |id: &str, args: &[&str]| {
             let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hudson"));
             command
                 .env_clear()
@@ -46,10 +46,11 @@ async fn a_project_code_rename_reports_and_resumes_the_pending_repository_url() 
                 .env("NAVIGATOR_POSTGRES_USER", options.get_username())
                 .env("NAVIGATOR_POSTGRES_PASSWORD", "synthetic")
                 .env("NAVIGATOR_POSTGRES_SSLMODE", "disable")
-                .args(["ops", "forgejo", "apply-project-code-rename", "--job", &id])
+                .args(["ops", "forgejo", "apply-project-code-rename", "--job", id])
                 .args(args);
             command
         };
+        let command = |args: &[&str]| command_for(&id, args);
         let pending = stdout(&command(&[]).output().await.unwrap());
         assert!(pending.contains("pending repository_url"));
         assert!(pending.contains("pending project_folder_root"));
@@ -79,6 +80,18 @@ async fn a_project_code_rename_reports_and_resumes_the_pending_repository_url() 
             project.repository_url.as_deref(),
             Some("https://forge.example.test/synthetic/synthetic-revised-project.git")
         );
+
+        // A Project with no Firm owes no Forgejo rename, and one with no recorded URL owes no URL repair.
+        let bare =
+            store::test_support::seed_project_on_firm(&db, None, "Synthetic Bare Project").await;
+        let renamed = project_code_rename::rename_project_code(&db, bare.id, "synthetic-bare-code")
+            .await
+            .unwrap();
+        let id = renamed.job.id.to_string();
+        let applied = stdout(&command_for(&id, &["--apply"]).output().await.unwrap());
+        assert!(!applied.contains("forgejo_repository"), "{applied}");
+        assert!(!applied.contains("repository_url"), "{applied}");
+        assert!(applied.contains("pending project_folder_root"), "{applied}");
     })
     .await;
 }

@@ -1200,6 +1200,10 @@ mod tests {
         assert_eq!(report["complete"], false);
         assert_eq!(report["project"], Value::Null);
         assert!(report["personal"]["error"].is_string(), "{report}");
+        let report = search_window(Some(&uri), Some("sample"), window("01"), window("02"))
+            .await
+            .unwrap();
+        assert!(report["project"]["error"].is_string(), "{report}");
         reply(&server, "/app/api/calendars/events", 200, json!([])).await;
         assert_eq!(personal(&["--host", &uri]).await, ExitCode::SUCCESS);
     }

@@ -10,6 +10,9 @@ use clap::Subcommand;
 use ephemeris::{EphemerisFile, EphemerisManifest};
 use sha2::{Digest, Sha256};
 
+use crate::ephemeris_release::Promotion;
+use crate::ephemeris_tables::{TableOperation, TableResult};
+
 const MAX_CATALOGUE_BYTES: usize = 65_536;
 pub(crate) const MAX_REPORT_BYTES: usize = 65_536;
 const MANIFEST_NAME: &str = "source-manifest.json";
@@ -84,9 +87,16 @@ pub(crate) enum EphemerisCmd {
     },
 }
 
-pub(crate) async fn run(action: EphemerisCmd) -> ExitCode {
-    use crate::ephemeris_tables::{TableOperation, TableResult};
+/// Only a bundle that verified in full moves the latest-validated pointer.
+fn commit_verified(promotion: Promotion, verified: Result<TableResult>) -> Result<TableResult> {
+    let TableResult::Verified(reference) = verified? else {
+        anyhow::bail!("promotion requires a verified existing bundle");
+    };
+    promotion.commit(reference)?;
+    Ok(TableResult::Ready)
+}
 
+pub(crate) async fn run(action: EphemerisCmd) -> ExitCode {
     let promoting = matches!(&action, EphemerisCmd::Promote { .. });
     let result = match action {
         EphemerisCmd::Download { host, dir } => {
@@ -147,26 +157,19 @@ pub(crate) async fn run(action: EphemerisCmd) -> ExitCode {
             async {
                 let (base, token) = crate::remote::resolve(host.as_deref())?;
                 let manifest = catalogue(&base, &token).await?;
-                let promotion = crate::ephemeris_release::Promotion::begin(
-                    &release_dir,
-                    bundle,
-                    expect_current,
-                )?;
+                let promotion = Promotion::begin(&release_dir, bundle, expect_current)?;
+                let bundle_path = promotion.bundle_path();
                 let verified = crate::ephemeris_tables::publish(
                     &source_dir,
                     &manifest,
                     from,
                     to_exclusive,
-                    &promotion.bundle_path(),
+                    &bundle_path,
                     iceberg,
                     TableOperation::Verify(duckdb_bin.as_deref()),
                 )
-                .await?;
-                let TableResult::Verified(reference) = verified else {
-                    anyhow::bail!("promotion requires a verified existing bundle");
-                };
-                promotion.commit(reference)?;
-                Ok(TableResult::Ready)
+                .await;
+                commit_verified(promotion, verified)
             }
             .await
         }
@@ -178,8 +181,6 @@ pub(crate) fn report_result(
     result: Result<crate::ephemeris_tables::TableResult>,
     promoting: bool,
 ) -> ExitCode {
-    use crate::ephemeris_tables::TableResult;
-
     match result {
         Ok(TableResult::Measured(report)) => match serde_json::to_string(&report) {
             Ok(json) if json.len() <= MAX_REPORT_BYTES => {
@@ -457,7 +458,7 @@ mod tests {
 
     #[test]
     fn only_a_ready_bundle_reports_success_and_a_bare_verification_does_not() {
-        use crate::ephemeris_tables::{TableResult, VerifiedBundle};
+        use crate::ephemeris_tables::VerifiedBundle;
         assert_eq!(
             report_result(Ok(TableResult::Ready), true),
             ExitCode::SUCCESS
@@ -484,6 +485,47 @@ mod tests {
             report_result(Err(anyhow::anyhow!("refused")), false),
             ExitCode::FAILURE
         );
+    }
+
+    #[test]
+    fn only_a_verified_bundle_moves_the_release_pointer() {
+        use crate::ephemeris_tables::{digest, VerifiedBundle, MANIFEST, SOURCE};
+        let root = tempfile::tempdir().unwrap();
+        let bundle = root.path().join("candidate");
+        std::fs::create_dir(&bundle).unwrap();
+        std::fs::write(bundle.join(MANIFEST), b"derived").unwrap();
+        std::fs::write(bundle.join(SOURCE), b"source").unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let verified = |derived: &[u8]| {
+            Ok(TableResult::Verified(VerifiedBundle {
+                snapshot_id: digest(b"synthetic"),
+                from: day,
+                to_exclusive: day.succ_opt().unwrap(),
+                derived_sha256: digest(derived),
+                source_sha256: digest(b"source"),
+                iceberg_sha256: None,
+                duckdb_sha256: None,
+            }))
+        };
+        let latest = root.path().join("latest-validated.json");
+        for (result, reason) in [
+            (Err(anyhow::anyhow!("unverified")), "unverified"),
+            (
+                Ok(TableResult::Ready),
+                "requires a verified existing bundle",
+            ),
+            (verified(b"changed"), "verified bundle receipt changed"),
+        ] {
+            let promotion =
+                Promotion::begin(root.path(), "candidate".into(), "absent".into()).unwrap();
+            let error = commit_verified(promotion, result).err().expect(reason);
+            assert!(error.to_string().contains(reason), "{error}");
+            assert!(!latest.exists());
+        }
+        let promotion = Promotion::begin(root.path(), "candidate".into(), "absent".into()).unwrap();
+        let ready = commit_verified(promotion, verified(b"derived")).unwrap();
+        assert!(matches!(ready, TableResult::Ready));
+        assert!(latest.is_file());
     }
 
     #[tokio::test]
@@ -648,6 +690,12 @@ mod tests {
         assert!(acquire_manifest(&client().unwrap(), &manifest, &link)
             .await
             .is_err());
+        // The filesystem refuses to look up a name longer than it stores.
+        let unreadable = parent.path().join("x".repeat(300));
+        let error = acquire_manifest(&client().unwrap(), &manifest, &unreadable)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "inspect bundle destination");
         assert!(std::fs::symlink_metadata(link)
             .unwrap()
             .file_type()

@@ -155,6 +155,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hearing_at_the_end_of_representable_time_overlaps_nothing() {
+        let lawyer = Uuid::new_v4();
+        let unbounded = || Row {
+            starts_at: DateTime::<Utc>::MAX_UTC.fixed_offset(),
+            ..row("2030-01-02T10:00:00-08:00", lawyer)
+        };
+        let ordinary = row("2030-01-02T10:00:00-08:00", lawyer);
+        let rows = board(
+            vec![unbounded(), ordinary, unbounded()],
+            SchedulingPolicy::default(),
+        );
+        assert!(rows.iter().all(|row| row.flags.is_empty()));
+    }
+
+    #[test]
     fn each_flag_and_appearance_mode_reads_in_plain_words() {
         assert_eq!(
             [
@@ -175,6 +190,10 @@ mod tests {
         };
         assert_eq!(mode(serde_json::json!({"mode":"in_person"})), "In person");
         assert_eq!(mode(serde_json::json!({})), "Unknown");
+        assert_eq!(
+            [Mode::RemoteApproved, Mode::RemoteRequested].map(Mode::label),
+            ["Remote approved", "Remote requested"]
+        );
     }
 
     fn row(start: &str, lawyer: Uuid) -> Row {

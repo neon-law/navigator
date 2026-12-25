@@ -55,6 +55,26 @@ fn inventory_flags_all_four_layers() {
     assert_eq!(json[3]["layer"], "release");
 }
 
+/// A person's own copy of a shipped skill is listed beside the copy that
+/// sync would install, so the collision shows before the first sync.
+#[test]
+fn a_personal_copy_of_a_shipped_skill_is_listed_with_the_embedded_one() {
+    let (name, _) = project_scaffold::WORKSPACE_SKILLS[0];
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    write(
+        home.path(),
+        &format!(".claude/skills/{name}/SKILL.md"),
+        SKILL,
+    );
+    let rows = inventory(root.path(), home.path()).unwrap();
+    let layers: Vec<_> = rows.iter().map(|row| row.layer).collect();
+    assert_eq!(layers.len(), 2);
+    assert!(layers.contains(&Layer::Release) && layers.contains(&Layer::UserLevel));
+    assert!(rows.iter().any(|row| row.flags.contains("embedded")));
+    assert!(rows.iter().all(|row| row.name == name));
+}
+
 #[test]
 fn the_text_listing_names_every_layer_and_a_move_names_its_destination() {
     let root = tempfile::tempdir().unwrap();
@@ -102,6 +122,42 @@ fn pending(root: &Path, destination: Destination, reviewed: &Snapshot) -> String
         .save(root)
         .unwrap();
     marker
+}
+
+/// A local copy with no Claude link has only its folder to remove, and a
+/// preview of a release promotion leaves the local text in place.
+#[test]
+fn a_move_finishes_without_a_link_and_a_preview_promotes_nothing() {
+    let reviewed = "# Reviewed demo\n";
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, ".agents/skills/demo/SKILL.md", SKILL);
+    let firm = Destination::Firm("sample".into());
+    pending(root, firm, &Snapshot::single(reviewed));
+    write(root, ".firm/sample/skills/demo/SKILL.md", reviewed);
+    let firms = BTreeMap::from([("test-checkout".into(), "sample".into())]);
+    let preserve = BTreeSet::new();
+    // The first pass links the Firm layer, and the next one finishes.
+    for _ in 0..2 {
+        materialize(root, &[], &firms, &preserve, false).unwrap();
+    }
+    assert!(!root.join(".agents/skills/demo").exists());
+    assert!(Ledger::load(root).unwrap().0.is_empty());
+
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, ".agents/skills/demo/SKILL.md", SKILL);
+    pending(root, Destination::Release, &Snapshot::single(reviewed));
+    let release = [("demo", reviewed)];
+    materialize(root, &release, &BTreeMap::new(), &preserve, true).unwrap();
+    let kept = || fs::read_to_string(root.join(".agents/skills/demo/SKILL.md")).unwrap();
+    assert_eq!(kept(), SKILL);
+    // A folder that cannot be written stops the promotion with the text intact.
+    let locked = crate::files::Locked::with_mode(&root.join(".agents/skills/demo"), 0o500);
+    let refused = materialize(root, &release, &BTreeMap::new(), &preserve, false);
+    drop(locked);
+    assert!(refused.is_err());
+    assert_eq!(kept(), SKILL);
 }
 
 #[test]
@@ -296,6 +352,10 @@ async fn the_list_command_prints_a_filtered_workspace_inventory() {
         .await,
         ExitCode::SUCCESS
     );
+    // Neither a home nor a workspace root that holds a file in place of a
+    // skill's folder can be inventoried.
+    write(root.path(), "home/.claude/skills/demo/SKILL.md/x", "");
+    assert!(inventory(root.path(), &root.path().join("home")).is_err());
     // A workspace root that is a file cannot be inventoried.
     let _file = crate::test_paths::Override::new(
         &crate::test_paths::WORKSPACE,

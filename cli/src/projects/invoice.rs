@@ -1312,18 +1312,25 @@ mod tests {
 
     #[tokio::test]
     async fn invoice_run_prints_the_site_answer_and_a_refusal() {
-        if let Err(error) = crate::projects::project_target(None, None) {
-            assert!(
-                error
-                    .to_string()
-                    .contains("run in a Project checkout or provide --project"),
-                "{error}"
-            );
-            assert_eq!(
-                run(None, None, false, InvoiceCmd::List).await,
-                ExitCode::FAILURE
-            );
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::invoice_run_prints_the_site_answer_and_a_refusal"
+        )) {
+            return;
         }
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(elsewhere.path()).unwrap();
+        let error = crate::projects::project_target(None, None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("run in a Project checkout or provide --project"),
+            "{error}"
+        );
+        assert_eq!(
+            run(None, None, false, InvoiceCmd::List).await,
+            ExitCode::FAILURE
+        );
 
         let server = wiremock::MockServer::start().await;
         let project_id = Uuid::now_v7();

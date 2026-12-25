@@ -33,7 +33,7 @@ pub async fn call(arguments: &Value) -> Result<Value, ToolError> {
         })
         .collect();
     Ok(json!({
-        "content": [{ "type": "text", "text": serde_json::to_string_pretty(&entries).map_err(|_| ToolError::Internal("serialize Project Skills".into()))? }],
+        "content": [{ "type": "text", "text": format!("{:#}", json!(entries)) }],
         "structuredContent": { "skills": entries, "count": entries.len() }
     }))
 }

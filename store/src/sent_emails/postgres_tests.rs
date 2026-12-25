@@ -126,6 +126,8 @@ async fn an_unexported_old_row_cannot_be_deleted_even_by_the_purge_setting() {
     assert!(refused.to_string().contains("append-only"), "{refused}");
     drop(tx);
     assert!(purge(&pg, Utc::now()).await.unwrap().is_empty());
+    let day = old.date_naive();
+    assert_eq!(purge_day(&pg, day).await.unwrap(), DayPurge::NotExported);
     assert_eq!(count(&pg).await, 1);
     pg.0.close().await;
 }

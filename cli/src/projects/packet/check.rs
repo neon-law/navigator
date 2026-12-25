@@ -245,19 +245,17 @@ fn findings(
         }
     }
 
-    if profile.page_count_corner {
-        if let Some(page) = first {
-            let total = inspection.pages.len().to_string();
-            let token = Regex::new(&format!(r"\b{total}\b")).expect("valid pattern");
-            let in_corner = page
-                .top(0.15)
-                .filter(|line| line.x < page.width / 3.0)
-                .any(|line| token.is_match(&line.text));
-            if !in_corner {
-                found.push(Finding::open(format!(
-                    "the total page count ({total}) is not in the upper-left corner of page 1"
-                )));
-            }
+    if let Some(page) = first.filter(|_| profile.page_count_corner) {
+        let total = inspection.pages.len().to_string();
+        let token = Regex::new(&format!(r"\b{total}\b")).expect("valid pattern");
+        let in_corner = page
+            .top(0.15)
+            .filter(|line| line.x < page.width / 3.0)
+            .any(|line| token.is_match(&line.text));
+        if !in_corner {
+            found.push(Finding::open(format!(
+                "the total page count ({total}) is not in the upper-left corner of page 1"
+            )));
         }
     }
     if profile.black_and_white && !inspection.colour_pages.is_empty() {
@@ -418,11 +416,7 @@ pub fn run(folder: &Path, json: bool) -> ExitCode {
                 }
                 println!("{} paper(s), {open} open finding(s)", reports.len());
             }
-            Ok(if open == 0 {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            })
+            Ok(crate::commands::passed(open == 0))
         })(),
     )
 }

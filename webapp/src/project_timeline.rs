@@ -218,14 +218,15 @@ pub(crate) async fn matter_activity<'a>(
             .await
             .map_err(|e| e.to_string())?;
         for sig in signatures {
-            if let Some(at) = sig.signed_at {
-                let title = notations
-                    .iter()
-                    .find(|n| n.id == sig.notation_id)
-                    .and_then(|n| templates.iter().find(|t| t.id == n.template_id))
-                    .map_or("Notation", |template| template.title.as_str());
-                events.push(activity(&at, title, "Notation signed", zone));
-            }
+            let at = sig
+                .signed_at
+                .expect("invariant: the query reads signed rows only");
+            let title = notations
+                .iter()
+                .find(|n| n.id == sig.notation_id)
+                .and_then(|n| templates.iter().find(|t| t.id == n.template_id))
+                .map_or("Notation", |template| template.title.as_str());
+            events.push(activity(&at, title, "Notation signed", zone));
         }
     }
     Ok(())
@@ -549,6 +550,29 @@ pub(crate) mod tests {
                 assert!(refused.is_err());
                 store::test_support::restore_table(&pg, table).await;
             }
+            let read = || async {
+                let clock = store::projects::FIRM_CLOCK;
+                let mut events = Vec::new();
+                super::matter_activity(&db, project.id, &mut events, &[], &[], std::iter::once(&communication), clock)
+                    .await
+                    .map(|()| events)
+            };
+            let closing = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                Box::pin(async { read().await.is_err() })
+            }).await;
+            assert!(closing.contains(&true));
+            // An event or a signature that carries no time is not placed on the Timeline.
+            let timed = read().await.unwrap().len();
+            sqlx::raw_sql(
+                "UPDATE signature SET signed_at = NULL; \
+                 UPDATE project_calendar_event_backup SET ics = regexp_replace(ics, 'DTSTART[^\r\n]*[\r\n]*', '')",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert!(read().await.unwrap().len() < timed);
+            pg.pool().close().await;
+            assert!(read().await.is_err());
         })
         .await;
     }

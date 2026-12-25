@@ -57,11 +57,12 @@ pub(crate) fn plan(host: &str, deployment_public_host: &str) -> Result<HostPlan>
     }
     let zone = key
         .apex()
-        .map_or_else(|| registrable_domain(registered), str::to_owned);
+        .map_or(registrable_domain(registered), str::to_owned);
     let label = registered
         .strip_suffix(&zone)
         .and_then(|rest| rest.strip_suffix('.'))
-        .map_or_else(|| "@".to_owned(), str::to_owned);
+        .unwrap_or("@")
+        .to_owned();
     Ok(HostPlan {
         key,
         host: registered,
@@ -182,13 +183,14 @@ fn run_with<R: CommandRunner>(
         ..dns::DnsSetupConfig::default()
     };
     let desired = dns::desired_records(&plan.zone, &config);
-    tokio::runtime::Builder::new_current_thread()
+    let records = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("build tokio runtime")?
-        .block_on(super::dns_setup_zone(
-            provider, &plan.zone, &config, &desired, apply,
-        ))?;
+        .block_on(async {
+            super::dns_setup_zone(provider, &plan.zone, &config, &desired, apply).await
+        });
+    records?;
 
     // 2. Certificate and 3. sign-in, both read-only.
     let branding = plan.key.resolve_branding(&views::brand::DEFAULT_BRANDING);
@@ -245,7 +247,7 @@ fn run_with<R: CommandRunner>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use dns::tests::FakeProvider;
 
     use super::super::brand_readiness::{CommandOutcome, CommandRunner};
     use super::super::dns;
@@ -259,76 +261,6 @@ mod tests {
         assert_eq!(registrable_domain("a.b.example.org"), "example.org");
         assert_eq!(registrable_domain("example.org"), "example.org");
         assert_eq!(registrable_domain("localhost"), "localhost");
-    }
-
-    /// A DNS zone holding `existing`, recording every write it is asked for.
-    #[derive(Default)]
-    struct FakeZone {
-        existing: Vec<dns::ExistingRecord>,
-        writes: Mutex<Vec<String>>,
-    }
-
-    #[async_trait::async_trait]
-    impl dns::DnsProvider for FakeZone {
-        async fn list_records(
-            &self,
-            _zone: &str,
-        ) -> std::result::Result<Vec<dns::ExistingRecord>, dns::DnsError> {
-            Ok(self.existing.clone())
-        }
-
-        async fn create_record(
-            &self,
-            zone: &str,
-            record: &dns::DesiredRecord,
-        ) -> std::result::Result<u64, dns::DnsError> {
-            self.writes.lock().expect("writes lock").push(format!(
-                "create:{zone}:{}:{}:{}",
-                record.record_type.as_str(),
-                record.name,
-                record.content
-            ));
-            Ok(1)
-        }
-
-        async fn update_record(
-            &self,
-            zone: &str,
-            record_id: u64,
-            record: &dns::DesiredRecord,
-        ) -> std::result::Result<(), dns::DnsError> {
-            self.writes.lock().expect("writes lock").push(format!(
-                "update:{zone}:{record_id}:{}:{}",
-                record.name, record.content
-            ));
-            Ok(())
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl dns::CertificateProvider for FakeZone {
-        async fn latest_certificate(
-            &self,
-            _zone: &str,
-        ) -> std::result::Result<Option<dns::ApexCertificate>, dns::DnsError> {
-            unreachable!("host setup never reconciles an apex certificate")
-        }
-
-        async fn order_letsencrypt(
-            &self,
-            _zone: &str,
-            _auto_renew: bool,
-        ) -> std::result::Result<dns::ApexCertificate, dns::DnsError> {
-            unreachable!("host setup never orders an apex certificate")
-        }
-
-        async fn issue_letsencrypt(
-            &self,
-            _zone: &str,
-            _certificate_id: u64,
-        ) -> std::result::Result<dns::ApexCertificateState, dns::DnsError> {
-            unreachable!("host setup never issues an apex certificate")
-        }
     }
 
     /// Answers the TLS check, then the sign-in check, in that order.
@@ -402,7 +334,7 @@ mod tests {
 
     #[test]
     fn apply_writes_the_label_record_and_succeeds_once_tls_and_sign_in_are_ready() {
-        let zone = FakeZone::default();
+        let zone = FakeProvider::default();
         let mut runner = Scripted::new(vec![
             branded_home("Vesta Estate Planning"),
             detour("www.vestaestateplanning.com"),
@@ -417,10 +349,18 @@ mod tests {
             5,
         )
         .expect("a host whose TLS and sign-in both pass is ready");
-        assert_eq!(
-            *zone.writes.lock().unwrap(),
-            vec!["create:vestaestateplanning.com:A:www:192.0.2.10".to_owned()]
-        );
+        let created = zone.creates.lock().unwrap();
+        let created: Vec<_> = created
+            .iter()
+            .map(|record| {
+                (
+                    record.record_type,
+                    record.name.as_str(),
+                    record.content.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(created, [(dns::RecordType::A, "www", "192.0.2.10")]);
         assert_eq!(
             runner.urls,
             vec![
@@ -432,7 +372,7 @@ mod tests {
 
     #[test]
     fn preview_writes_nothing_and_an_unissued_certificate_is_not_ready() {
-        let zone = FakeZone::default();
+        let zone = FakeProvider::default();
         let mut runner = Scripted::new(vec![
             CommandOutcome {
                 exit_code: Some(60),
@@ -455,14 +395,14 @@ mod tests {
             .to_string()
             .contains("www.vestaestateplanning.com is not ready yet"));
         assert!(
-            zone.writes.lock().unwrap().is_empty(),
+            zone.creates.lock().unwrap().is_empty() && zone.updates.lock().unwrap().is_empty(),
             "a preview never writes to the zone"
         );
     }
 
     #[test]
     fn a_sign_in_without_the_detour_is_not_ready_even_with_a_valid_certificate() {
-        let zone = FakeZone {
+        let zone = FakeProvider {
             existing: vec![dns::ExistingRecord {
                 id: 9,
                 record_type: dns::RecordType::A,
@@ -470,7 +410,7 @@ mod tests {
                 content: "192.0.2.30".into(),
                 priority: None,
             }],
-            ..FakeZone::default()
+            ..FakeProvider::default()
         };
         let mut runner = Scripted::new(vec![
             branded_home("Guieb & Shook"),
@@ -488,14 +428,14 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("not ready yet"));
         assert!(
-            zone.writes.lock().unwrap().is_empty(),
+            zone.creates.lock().unwrap().is_empty() && zone.updates.lock().unwrap().is_empty(),
             "a record already pointing at the gateway is left unchanged"
         );
     }
 
     #[test]
     fn a_refused_host_touches_neither_dns_nor_the_network() {
-        let zone = FakeZone::default();
+        let zone = FakeProvider::default();
         let mut runner = Scripted::new(Vec::new());
         let err = run_with(
             &zone,
@@ -510,7 +450,7 @@ mod tests {
         assert!(err
             .to_string()
             .contains("outside the Navigator release inventory"));
-        assert!(zone.writes.lock().unwrap().is_empty());
+        assert!(zone.creates.lock().unwrap().is_empty() && zone.updates.lock().unwrap().is_empty());
         assert!(runner.urls.is_empty());
     }
 

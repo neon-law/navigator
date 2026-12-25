@@ -251,11 +251,10 @@ mod tests {
         ClaudeVertexRouter::new(adapter, "synthetic-project", "global", "claude-test")
     }
 
-    async fn glossary(name: String, arguments: Value) -> Value {
-        match name.as_str() {
-            "glossary_show" => mcp::tools::glossary_show::call(&arguments).await.unwrap(),
-            other => panic!("unexpected tool {other}"),
-        }
+    async fn glossary(name: String, arguments: Value, offered: bool) -> Value {
+        assert!(offered);
+        assert_eq!(name, "glossary_show");
+        mcp::tools::glossary_show::call(&arguments).await.unwrap()
     }
 
     #[tokio::test]
@@ -284,7 +283,7 @@ mod tests {
             vec![Turn::User("create a work in progress".into())],
             &mcp::tools::assistant_catalog(),
             6,
-            |name, _, _| async move { panic!("unexpected tool {name}") },
+            glossary,
         )
         .await
         .unwrap();
@@ -325,10 +324,7 @@ mod tests {
             vec![Turn::User("What is a Matter?".into())],
             &mcp::tools::assistant_catalog(),
             6,
-            |name, arguments, offered| {
-                assert!(offered);
-                glossary(name, arguments)
-            },
+            glossary,
         )
         .await
         .unwrap();

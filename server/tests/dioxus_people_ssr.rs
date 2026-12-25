@@ -508,6 +508,13 @@ async fn contact_profile_links_shared_projects_and_hides_unshared_project_names(
                 .await
                 .unwrap();
         }
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        sqlx::query("UPDATE person SET profile_image_url = $2 WHERE id = $1")
+            .bind(contact)
+            .bind("https://images.example.test/contact.png")
+            .execute(pg.pool())
+            .await
+            .unwrap();
         let url = format!("/app/contacts/{contact}");
         let (status, html) = render_directory_page(
             &db,
@@ -520,6 +527,7 @@ async fn contact_profile_links_shared_projects_and_hides_unshared_project_names(
         .await;
         assert_eq!(status, StatusCode::OK);
         assert!(html.contains("mailto:contact@example.test"));
+        assert!(html.contains(&format!("{url}/avatar")));
         assert!(html.contains(&format!("/app/projects/{}", visible.code)));
         assert!(!html.contains(&hidden.code));
         assert!(!html.contains("Unshared Synthetic Project"));
@@ -535,6 +543,29 @@ async fn contact_profile_links_shared_projects_and_hides_unshared_project_names(
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(html.contains("Contact unavailable"));
         assert!(!html.contains("contact@example.test"));
+    })
+    .await;
+}
+
+/// An Admin of the matter's Firm who is not on the matter reads the page of facts and participants, never the matter.
+#[tokio::test]
+async fn an_admin_who_is_not_on_the_matter_reads_the_unassigned_page() {
+    store::test_support::with_native_application_fixture(|db, _| async move {
+        let (firm, admin) =
+            store::test_support::seed_firm_with_new_brand(&db, "unassigned-admin").await;
+        let matter =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic Matter").await;
+        let (status, html) = render_directory_page(
+            &db,
+            "/app/projects/{code}",
+            &format!("/app/projects/{}", matter.code),
+            webapp::matter_surface::ProjectDetail,
+            webapp::people::ViewerRole::Admin,
+            Some(admin),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains("admin-unassigned-project"), "{html}");
     })
     .await;
 }

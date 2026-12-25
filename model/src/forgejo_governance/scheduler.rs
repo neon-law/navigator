@@ -251,7 +251,7 @@ mod tests {
     struct Server {
         forgejo: Forgejo,
         state: Arc<Mutex<Fixture>>,
-        task: tokio::task::JoinHandle<()>,
+        task: tokio::task::JoinHandle<std::io::Result<()>>,
     }
 
     impl Drop for Server {
@@ -358,10 +358,8 @@ mod tests {
                 })
                 .into_response();
         }
-        if path.ends_with("/repos/example/sample") {
-            return (StatusCode::OK, Json(state.repo.clone())).into_response();
-        }
-        (StatusCode::NOT_FOUND, Json(Value::Null)).into_response()
+        assert!(path.ends_with("/repos/example/sample"), "unexpected {path}");
+        (StatusCode::OK, Json(state.repo.clone())).into_response()
     }
 
     async fn handler(
@@ -387,9 +385,9 @@ mod tests {
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
-        });
+        let task = tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+            listener, router,
+        )));
         Server {
             forgejo: Forgejo::new(&origin, "synthetic-token").unwrap(),
             state,

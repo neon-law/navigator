@@ -81,6 +81,16 @@ pub enum ContactsError {
     NotVerified,
 }
 
+impl From<crate::delegation::DelegationError> for ContactsError {
+    fn from(error: crate::delegation::DelegationError) -> Self {
+        use crate::delegation::DelegationError;
+        match error {
+            DelegationError::MissingConfig(missing) => Self::MissingConfig(missing),
+            DelegationError::Authentication => Self::Authentication,
+        }
+    }
+}
+
 /// One member's contact book, limited to the contacts Navigator manages.
 #[async_trait]
 pub trait ContactBook: Send + Sync {
@@ -120,18 +130,11 @@ impl GoogleContactBooks {
     where
         F: Fn(&str) -> Option<String>,
     {
-        match crate::delegation::WorkspaceDelegation::from_lookup(get) {
-            Ok(delegation) => Ok(Self {
-                service_account: delegation.service_account,
-                base_url: PEOPLE_BASE_URL.to_string(),
-            }),
-            Err(crate::delegation::DelegationError::MissingConfig(missing)) => {
-                Err(ContactsError::MissingConfig(missing))
-            }
-            Err(crate::delegation::DelegationError::Authentication) => {
-                Err(ContactsError::Authentication)
-            }
-        }
+        let delegation = crate::delegation::WorkspaceDelegation::from_lookup(get)?;
+        Ok(Self {
+            service_account: delegation.service_account,
+            base_url: PEOPLE_BASE_URL.to_string(),
+        })
     }
 }
 
@@ -142,10 +145,7 @@ impl ContactBooks for GoogleContactBooks {
             service_account: self.service_account.clone(),
             delegated_user: member_email.to_string(),
         };
-        let token_source = delegation
-            .token_source(&[CONTACTS_SCOPE])
-            .await
-            .map_err(|_| ContactsError::Authentication)?;
+        let token_source = delegation.token_source(&[CONTACTS_SCOPE]).await?;
         Ok(Arc::new(GoogleContactBook::from_parts(
             token_source,
             &self.base_url,
@@ -536,9 +536,11 @@ mod tests {
     use wiremock::matchers::{body_partial_json, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    use crate::test_http::lookup;
+
     use super::{
-        ContactBook, ContactPhone, ContactsError, GoogleContactBook, GoogleContactBooks,
-        ManagedContact, MANAGED_KEY, UPDATE_FIELDS,
+        ContactBook, ContactBooks, ContactPhone, ContactsError, GoogleContactBook,
+        GoogleContactBooks, ManagedContact, MANAGED_KEY, UPDATE_FIELDS,
     };
 
     #[derive(Debug)]
@@ -569,10 +571,10 @@ mod tests {
 
     #[test]
     fn missing_configuration_names_every_key() {
-        let Err(ContactsError::MissingConfig(missing)) = GoogleContactBooks::from_lookup(|_| None)
-        else {
-            panic!("no configuration is refused");
-        };
+        let refused = GoogleContactBooks::from_lookup(lookup(&[]));
+        let missing = refused.err().expect("no configuration is refused");
+        assert!(matches!(missing, ContactsError::MissingConfig(_)));
+        let missing = missing.to_string();
         assert!(missing.contains("NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER"));
         assert!(missing.contains("NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT"));
     }
@@ -719,15 +721,32 @@ mod tests {
 
     #[test]
     fn complete_configuration_targets_the_people_api() {
-        let books = GoogleContactBooks::from_lookup(|key| match key {
-            "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER" => Some("operator@example.com".into()),
-            "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT" => {
-                Some("contacts@example.iam.gserviceaccount.com".into())
-            }
-            _ => None,
-        })
-        .unwrap();
+        let books = configured_books();
         assert_eq!(books.base_url, super::PEOPLE_BASE_URL);
+    }
+
+    fn configured_books() -> GoogleContactBooks {
+        GoogleContactBooks::from_lookup(lookup(&[
+            (
+                "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER",
+                "operator@example.com",
+            ),
+            (
+                "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT",
+                "contacts@example.iam.gserviceaccount.com",
+            ),
+        ]))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_book_needs_a_runtime_identity() {
+        let key = "GOOGLE_APPLICATION_CREDENTIALS_JSON";
+        let saved = std::env::var(key).ok();
+        std::env::set_var(key, "not a credential");
+        let refused = configured_books().book("lawyer@example.test").await;
+        crate::test_http::restore_env(key, saved);
+        assert!(matches!(refused.err(), Some(ContactsError::Authentication)));
     }
 
     /// A write is confirmed only by reading it back: an unreadable listing, a

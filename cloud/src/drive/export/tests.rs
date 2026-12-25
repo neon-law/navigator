@@ -311,3 +311,65 @@ async fn an_id_is_reserved_through_the_drive() {
         .await;
     assert_eq!(drive(&server).allocate_id().await.unwrap(), "reserved");
 }
+
+/// Google can accept a session and then refuse the bytes, or answer with a page instead of JSON.
+#[tokio::test]
+async fn a_refused_or_unreadable_answer_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/upload/files"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("location", format!("{}/session", server.uri()).as_str()),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/session"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let refused = drive(&server)
+        .create_file(
+            at("reserved", Uuid::new_v4()),
+            "text/plain",
+            b"abc".to_vec(),
+        )
+        .await;
+    assert!(matches!(refused, Err(DriveError::Api { status: 503, .. })));
+
+    Mock::given(method("GET"))
+        .and(path("/files"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+        .mount(&server)
+        .await;
+    let unreadable = drive(&server).list_project(Uuid::new_v4()).await;
+    assert!(matches!(unreadable, Err(DriveError::Response { .. })));
+}
+
+/// The deployment's Drive account opens any export drive except the one ingest reads.
+#[tokio::test]
+async fn an_export_drive_opens_apart_from_the_projects_drive() {
+    let prefix = DriveWorkspace::NeonLaw.env_prefix();
+    for (suffix, value) in [
+        ("PROJECTS_DRIVE_ID", "projects-drive"),
+        ("DELEGATED_USER", "lawyer@example.test"),
+        (
+            "SERVICE_ACCOUNT",
+            "example-drive@example-project.iam.gserviceaccount.com",
+        ),
+    ] {
+        std::env::set_var(format!("{prefix}_{suffix}"), value);
+    }
+    let _identity = crate::delegation::tests::runtime_identity().await;
+    assert!(GoogleExportDrives.open(DRIVE).await.is_ok());
+    assert!(matches!(
+        GoogleExportDrives.open("projects-drive").await.err(),
+        Some(DriveError::TreeBoundary)
+    ));
+    std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS_JSON", "not a credential");
+    assert!(matches!(
+        GoogleExportDrives.open(DRIVE).await.err(),
+        Some(DriveError::Authentication)
+    ));
+}

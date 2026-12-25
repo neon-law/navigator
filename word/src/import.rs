@@ -320,12 +320,10 @@ fn align(template: &str, baseline: &[SourceBlock], edited: &[EditedBlock]) -> Ve
         }
         // Where an unmatched insert belongs: after the run's last rewritten
         // block, or before the next surviving block for a pure insert.
-        let anchor = match baseline.get(b) {
-            Some(next) if run_b == b => next.source.start,
-            _ => match baseline.get(run_b..b).and_then(<[SourceBlock]>::last) {
-                Some(last) => insert_position(template, last.source.end),
-                None => template.len(),
-            },
+        let anchor = if run_b == b {
+            baseline[b].source.start
+        } else {
+            insert_position(template, baseline[b - 1].source.end)
         };
         push_run_hunks(
             template,
@@ -1070,7 +1068,7 @@ fn comment_text(body: &str) -> String {
 mod tests {
     use super::{
         apply_import, body_offset, diff_report, dry_run_import, plan_import, Hunk, HunkKind,
-        ImportError, ImportPlan,
+        ImportError, ImportPlan, ReviewComment,
     };
     use crate::provenance::{template_hash, Provenance};
     use crate::render::{render_notation, RenderOptions};
@@ -1466,26 +1464,33 @@ mod tests {
             concat!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
                 "<w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
-                "<w:comment w:id=\"7\" w:author=\"Nicholas Shook\">",
+                "<w:comment w:id=\"7\" w:author=\"Sample Lawyer\">",
                 "<w:p><w:r><w:t>Fee is wrong</w:t></w:r></w:p></w:comment>",
                 "<w:comment w:id=\"8\" w:author=\"Nick\"><w:p><w:r><w:t>Confirm the retainer</w:t></w:r></w:p></w:comment>",
                 "</w:comments>",
             ),
         );
         let error = plan_import(TEMPLATE, TEMPLATE.as_bytes(), &docx).unwrap_err();
-        let ImportError::Comments { comments, .. } = &error else {
-            panic!("expected a comment refusal, got: {error}")
-        };
-        assert_eq!(comments.len(), 2);
-        assert_eq!(comments[0].author, "Nicholas Shook");
-        assert_eq!(comments[0].text, "Fee is wrong");
+        let comments = vec![
+            ReviewComment {
+                author: "Sample Lawyer".into(),
+                text: "Fee is wrong".into(),
+                anchor: "Fees are due on the first of each month.".into(),
+            },
+            // Comment 8 is unreferenced in the body, so it anchors nowhere.
+            ReviewComment {
+                author: "Nick".into(),
+                text: "Confirm the retainer".into(),
+                anchor: String::new(),
+            },
+        ];
         assert_eq!(
-            comments[0].anchor,
-            "Fees are due on the first of each month."
+            error,
+            ImportError::Comments {
+                list: super::list_comments(&comments),
+                comments,
+            }
         );
-        assert_eq!(comments[1].text, "Confirm the retainer");
-        // Comment 8 is unreferenced in the body, so it anchors nowhere.
-        assert_eq!(comments[1].anchor, "");
         let message = error.to_string();
         assert!(message.contains("Fee is wrong"), "{message}");
         assert!(
@@ -1722,13 +1727,11 @@ mod tests {
                 old: "Gone\nline".into(),
             },
         };
-        assert!(replaced
-            .summary()
-            .starts_with("replaced \"old text\" with \"word word"));
+        let summary = replaced.summary();
         assert!(
-            replaced.summary().ends_with("…\""),
-            "{}",
-            replaced.summary()
+            summary.starts_with("replaced \"old text\" with \"word word")
+                && summary.ends_with("…\""),
+            "{summary}"
         );
         assert_eq!(inserted.summary(), "inserted \"Added line\"");
         assert_eq!(deleted.summary(), "deleted \"Gone line\"");
@@ -1885,5 +1888,24 @@ mod tests {
         std::io::Write::write_all(&mut archive, &[0xff, 0xfe, 0x00]).unwrap();
         let docx = archive.finish().unwrap().into_inner();
         assert!(super::read_comments(&docx, &std::collections::HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn an_unsigned_comment_and_a_rewritten_rule_print_only_their_text() {
+        let comment = ReviewComment {
+            author: String::new(),
+            text: "Confirm the fee".into(),
+            anchor: String::new(),
+        };
+        assert_eq!(comment.to_string(), "\"Confirm the fee\"");
+        let template = "Before.\n\n---\n";
+        let rule = crate::source_blocks(template).remove(1);
+        assert_eq!(rule.kind, super::SourceBlockKind::Rule);
+        let edited = super::EditedBlock::Paragraph(super::EditedParagraph {
+            text: "Now prose.".into(),
+            markdown: "Now prose.".into(),
+            comment_refs: Vec::new(),
+        });
+        assert_eq!(super::rewrite(template, &rule, &edited), "Now prose.");
     }
 }

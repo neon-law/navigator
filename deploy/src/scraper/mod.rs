@@ -322,7 +322,7 @@ async fn scrape_notices(
 
     let mut ledger = DownloadLedger::load(deps.ledger_path.clone())?;
     let mut run_state = RunState::load(&deps.run_state_path)?;
-    crate::scraper::fs::ensure_dir(&deps.downloads_dir).map_err(|source| ScraperError::Io {
+    std::fs::create_dir_all(&deps.downloads_dir).map_err(|source| ScraperError::Io {
         path: deps.downloads_dir.clone(),
         source,
     })?;

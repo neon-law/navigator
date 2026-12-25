@@ -1245,7 +1245,7 @@ impl ForgeService for GitHubForge {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{
         FakeForge, ForgeError, ForgeService, GitHubForge, GITHUB_API_BASE_ENV, GITHUB_TOKEN_ENV,
         NAVIGATOR_GITHUB_APP_ID_ENV, NAVIGATOR_GITHUB_APP_PRIVATE_KEY_ENV,
@@ -1269,7 +1269,7 @@ mod tests {
         move |key| map.get(key).cloned()
     }
 
-    fn generate_github_app_keypair() -> (TempDir, Vec<u8>, Vec<u8>) {
+    pub(crate) fn generate_github_app_keypair() -> (TempDir, Vec<u8>, Vec<u8>) {
         let temp = tempfile::tempdir().expect("temporary directory for ephemeral test key");
         let private_key_path = temp.path().join("github-app-private.pem");
         let public_key_path = temp.path().join("github-app-public.pem");
@@ -1949,10 +1949,7 @@ mod tests {
         let saved = std::env::var(key).ok();
         std::env::set_var(key, " ");
         let error = GitHubForge::from_env().unwrap_err();
-        match saved {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
+        crate::test_http::restore_env(key, saved);
         assert!(error.to_string().contains(key), "{error}");
     }
 
@@ -2373,6 +2370,7 @@ mod tests {
     async fn unreadable_github_answers_name_the_read_that_failed() {
         let server = MockServer::start().await;
         let repository = "/repos/an-organization/acme";
+        let url = "https://github.com/an-organization/acme";
         Mock::given(method("GET"))
             .and(path(repository))
             .respond_with(ResponseTemplate::new(200).set_body_string("<html>proxy</html>"))
@@ -2382,7 +2380,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path(repository))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "html_url": token_forge("https://api.example.test").canonical_git_url("acme").trim_end_matches(".git"),
+                "html_url": url,
                 "name": "acme", "private": true, "default_branch": "main"
             })))
             .mount(&server)
@@ -2400,8 +2398,6 @@ mod tests {
             let text = result.unwrap_err().to_string();
             text.replace("forge API returned an invalid response while ", "")
         };
-        let url = forge.canonical_git_url("acme");
-        let url = url.trim_end_matches(".git");
         assert_eq!(
             [
                 action(forge.find_repository("acme").await.map(drop)),

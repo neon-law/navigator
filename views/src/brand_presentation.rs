@@ -621,18 +621,20 @@ fn webfont_css(face: &Typeface) -> Option<String> {
     webfont_css_at(face, "")
 }
 
+/// Where a page or an email on `origin` fetches the face file `key`, which resolves to `path`.
+fn face_asset_url(origin: &str, key: &str, path: &str) -> String {
+    if !origin.is_empty() && path.starts_with("https://") {
+        // The same bucket route is mounted on each serving Brand.
+        crate::assets::absolute_url_at(origin, &format!("/assets/{key}"))
+    } else {
+        crate::assets::absolute_url_at(origin, path)
+    }
+}
+
 /// Render the catalogued webfont with absolute URLs for email or relative URLs for a page.
 #[must_use]
 pub fn webfont_css_at(face: &Typeface, origin: &str) -> Option<String> {
-    let asset = |key: &str| {
-        let path = crate::assets::asset_url(key);
-        if !origin.is_empty() && path.starts_with("https://") {
-            // The same bucket route is mounted on each serving Brand.
-            crate::assets::absolute_url_at(origin, &format!("/assets/{key}"))
-        } else {
-            crate::assets::absolute_url_at(origin, &path)
-        }
-    };
+    let asset = |key: &str| face_asset_url(origin, key, &crate::assets::asset_url(key));
     let bucket_face = |family: &str, dir: &str, stem: &str| {
         font_face_css(
             family,
@@ -800,10 +802,7 @@ pub fn derive_scheme(hex: &str) -> Option<DerivedScheme> {
     } else {
         black
     };
-    if contrast_ratio(rgb, on_primary) < 4.5 {
-        return None;
-    }
-    Some(DerivedScheme {
+    (contrast_ratio(rgb, on_primary) >= 4.5).then(|| DerivedScheme {
         primary: to_hex(rgb),
         primary_hover: to_hex(darken(rgb, 0.15)),
         primary_active: to_hex(darken(rgb, 0.30)),
@@ -1146,6 +1145,21 @@ mod tests {
         assert!((contrast_ratio(white, white) - 1.0).abs() < 0.01);
     }
 
+    #[test]
+    fn a_face_file_on_an_asset_host_is_fetched_from_the_serving_origin() {
+        let url = |origin, path| super::face_asset_url(origin, "fonts/a.woff2", path);
+        let bucket = "https://assets.example/fonts/a.woff2";
+        assert_eq!(
+            url("https://brand.example", bucket),
+            "https://brand.example/assets/fonts/a.woff2"
+        );
+        assert_eq!(url("", bucket), bucket);
+        assert_eq!(
+            url("https://brand.example", "/public/fonts/a.woff2"),
+            "https://brand.example/public/fonts/a.woff2"
+        );
+    }
+
     /// ENG-586: every compiled palette's own primary hex — the values
     /// `store::seed::compiled_brand_presentation` migrates into the three
     /// house `brand` rows — clears `derive_scheme`'s own gate, proving the
@@ -1154,8 +1168,8 @@ mod tests {
     #[test]
     fn derive_scheme_accepts_every_compiled_primary() {
         for hex in ["#007c91", "#b91c1c", "#5c5100"] {
-            let scheme = derive_scheme(hex).unwrap_or_else(|| panic!("{hex} must clear the gate"));
-            assert_eq!(scheme.primary, hex);
+            let primary = derive_scheme(hex).map(|scheme| scheme.primary);
+            assert_eq!(primary.as_deref(), Some(hex), "{hex} must clear the gate");
         }
     }
 
@@ -1209,9 +1223,9 @@ mod tests {
         let hex = hex.trim_start_matches('#');
         assert_eq!(hex.len(), 6, "not a 6-digit hex: {hex}");
         let channel = |offset: usize| {
-            let raw = u8::from_str_radix(&hex[offset..offset + 2], 16)
-                .unwrap_or_else(|_| panic!("not hex: {hex}"));
-            let c = f64::from(raw) / 255.0;
+            let raw = u8::from_str_radix(&hex[offset..offset + 2], 16);
+            assert!(raw.is_ok(), "not hex: {hex}");
+            let c = f64::from(raw.unwrap()) / 255.0;
             if c <= 0.039_28 {
                 c / 12.92
             } else {

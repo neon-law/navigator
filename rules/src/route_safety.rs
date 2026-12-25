@@ -321,4 +321,20 @@ mod tests {
         let routed = "---\nquestionnaire:\n  BEGIN:\n    _: person__client\n  person__client:\n    _: END\n  END: {}\n---\nDear {{person__client.name}} and {{unclosed\n";
         assert!(findings(&file(routed), "N120").is_empty());
     }
+
+    #[test]
+    fn a_walk_that_cannot_finish_is_never_a_missing_route() {
+        let definition = |yaml: &str| serde_yaml::from_str::<super::Definition>(yaml).unwrap();
+        // A route may name a state the questionnaire does not declare.
+        let dangling = definition("questionnaire:\n  BEGIN: {_: custom_text__gone}\n  END: {}\n");
+        assert!(!super::missing_route(&dangling, "person__client", &[]));
+        // END asks nothing, so a guard that names it is never answered.
+        let guarded = definition("questionnaire:\n  BEGIN: {_: END}\n  END: {}\n");
+        assert!(super::missing_route(&guarded, "person__client", &[]));
+        assert!(!super::missing_route(
+            &guarded,
+            "person__client",
+            &[("END", true)]
+        ));
+    }
 }

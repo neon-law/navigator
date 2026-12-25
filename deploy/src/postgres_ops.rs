@@ -84,40 +84,58 @@ pub fn run(command: PostgresCmd) -> ExitCode {
             }
         }
         PostgresCmd::Ready { json } => crate::postgres_admission::run(json),
-        PostgresCmd::Health => run_health(),
+        PostgresCmd::Health => run_on(command_runtime(), health()),
         PostgresCmd::ActivateDbos {
             environment,
             operator_writers_held: true,
             acknowledge_discard: true,
-        } => activate_dbos(&environment),
+        } => run_on(command_runtime(), activate_dbos(&environment)),
         PostgresCmd::ActivateDbos { .. } => ExitCode::from(UNAVAILABLE),
-        PostgresCmd::Graph(command) => run_graph(&command),
+        PostgresCmd::Graph(command) => run_on(command_runtime(), graph(&command)),
     }
 }
 
-fn run_health() -> ExitCode {
-    let result = tokio::runtime::Builder::new_current_thread()
+/// Run one command's work on a runtime of its own. The work is separate so a
+/// test awaits it on the runtime that owns the fixture's connections.
+pub(crate) fn run_on(
+    runtime: std::io::Result<tokio::runtime::Runtime>,
+    work: impl std::future::Future<Output = ExitCode>,
+) -> ExitCode {
+    match runtime {
+        Ok(runtime) => runtime.block_on(work),
+        Err(error) => {
+            eprintln!("hudson: could not start the PostgreSQL command runtime: {error}");
+            ExitCode::from(UNAVAILABLE)
+        }
+    }
+}
+
+pub(crate) fn command_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .ok()
-        .and_then(|runtime| {
-            runtime.block_on(async {
-                tokio::time::timeout(Duration::from_secs(5), health_snapshot())
-                    .await
-                    .ok()
-            })
-        });
-    match result {
-        Some(Ok(report)) => {
+}
+
+async fn health() -> ExitCode {
+    report_health(Box::pin(health_snapshot())).await
+}
+
+async fn report_health(
+    snapshot: std::pin::Pin<
+        Box<dyn std::future::Future<Output = anyhow::Result<serde_json::Value>>>,
+    >,
+) -> ExitCode {
+    match tokio::time::timeout(Duration::from_secs(5), snapshot).await {
+        Ok(Ok(report)) => {
             println!("{report}");
             ExitCode::SUCCESS
         }
-        Some(Err(error)) => {
+        Ok(Err(error)) => {
             eprintln!("hudson: PostgreSQL health unavailable: {error}");
             ExitCode::from(UNAVAILABLE)
         }
-        None => {
-            eprintln!("hudson: PostgreSQL health check could not start or timed out");
+        Err(_) => {
+            eprintln!("hudson: PostgreSQL health check timed out");
             ExitCode::from(UNAVAILABLE)
         }
     }
@@ -145,24 +163,17 @@ async fn health_snapshot() -> anyhow::Result<serde_json::Value> {
     Ok(report)
 }
 
-fn activate_dbos(environment: &str) -> ExitCode {
-    let result =
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .context("start DBOS activation runtime")
-            .and_then(|runtime| {
-                runtime.block_on(async {
-                    let postgres = PostgresDb::application()
-                        .await
-                        .map_err(|_| anyhow::anyhow!("admitted PostgreSQL unavailable"))?;
-                    Ok(store::durable_object_handover::activate_without_capture(
-                        &postgres,
-                        environment,
-                    )
-                    .await?)
-                })
-            });
+async fn activate_dbos(environment: &str) -> ExitCode {
+    let result = async {
+        let postgres = PostgresDb::application()
+            .await
+            .map_err(|_| anyhow::anyhow!("admitted PostgreSQL unavailable"))?;
+        anyhow::Ok(
+            store::durable_object_handover::activate_without_capture(&postgres, environment)
+                .await?,
+        )
+    }
+    .await;
     match result {
         Ok(projects) => {
             println!(
@@ -178,20 +189,15 @@ fn activate_dbos(environment: &str) -> ExitCode {
     }
 }
 
-fn run_graph(command: &GraphCmd) -> ExitCode {
-    let result = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("start PostgreSQL graph runtime")
-        .and_then(|runtime| {
-            runtime.block_on(async {
-                let pg = PostgresDb::from_env().await?;
-                if matches!(command, GraphCmd::Rebuild) {
-                    store::postgres_graph::project_graph(&pg).await?;
-                }
-                Ok(store::postgres_graph::validate_graph(&pg).await?)
-            })
-        });
+async fn graph(command: &GraphCmd) -> ExitCode {
+    let result = async {
+        let pg = PostgresDb::from_env().await?;
+        if matches!(command, GraphCmd::Rebuild) {
+            store::postgres_graph::project_graph(&pg).await?;
+        }
+        anyhow::Ok(store::postgres_graph::validate_graph(&pg).await?)
+    }
+    .await;
     match result {
         Ok(validation) => {
             println!(
@@ -325,20 +331,23 @@ mod tests {
                 .fetch_one(&mut *waiting)
                 .await
                 .unwrap();
+            let is_waiting = |snapshot: &serde_json::Value| {
+                let waits = snapshot["waiting_on_locks"].as_array().unwrap();
+                waits.iter().any(|wait| wait["pid"] == waiting_pid)
+            };
+            let mut snapshot = health_snapshot().await.unwrap();
+            assert!(!is_waiting(&snapshot));
             let waiter = tokio::spawn(async move {
                 sqlx::query("SELECT pg_advisory_xact_lock(1) /* synthetic health query */")
                     .execute(&mut *waiting)
                     .await
             });
             let report = tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    let snapshot = health_snapshot().await?;
-                    let waits = snapshot["waiting_on_locks"].as_array().unwrap();
-                    if waits.iter().any(|wait| wait["pid"] == waiting_pid) {
-                        return Ok::<_, anyhow::Error>(snapshot);
-                    }
+                while !is_waiting(&snapshot) {
                     tokio::time::sleep(Duration::from_millis(20)).await;
+                    snapshot = health_snapshot().await?;
                 }
+                Ok::<_, anyhow::Error>(snapshot)
             })
             .await;
             blocker.rollback().await.unwrap();
@@ -358,55 +367,41 @@ mod tests {
         .await;
     }
 
-    /// Each command builds its own runtime, so it runs off the async worker
-    /// while the fixture's database stays in scope.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn commands_read_the_admitted_database_and_report_its_graph() {
         store::test_support::with_postgres(async {
-            let command = |command| tokio::task::block_in_place(|| run(command));
-            assert_eq!(command(PostgresCmd::Health), ExitCode::SUCCESS);
-            assert_eq!(
-                command(PostgresCmd::Ready { json: true }),
-                ExitCode::SUCCESS
-            );
-            assert_eq!(
-                command(PostgresCmd::Ready { json: false }),
-                ExitCode::SUCCESS
-            );
-            assert_eq!(
-                command(PostgresCmd::Graph(GraphCmd::Rebuild)),
-                ExitCode::SUCCESS
-            );
-            assert_eq!(
-                command(PostgresCmd::Graph(GraphCmd::Parity)),
-                ExitCode::SUCCESS
-            );
+            assert_eq!(health().await, ExitCode::SUCCESS);
+            assert_eq!(graph(&GraphCmd::Rebuild).await, ExitCode::SUCCESS);
+            assert_eq!(graph(&GraphCmd::Parity).await, ExitCode::SUCCESS);
             let pg = PostgresDb::from_env().await.unwrap();
             sqlx::query("INSERT INTO person (name,email,role) VALUES ('Synthetic','graph-drift@example.test','client')")
                 .execute(pg.pool())
                 .await
                 .unwrap();
-            assert_eq!(
-                command(PostgresCmd::Graph(GraphCmd::Parity)),
-                ExitCode::from(DRIFT)
-            );
-            assert_eq!(
-                command(PostgresCmd::ActivateDbos {
-                    environment: "staging".to_owned(),
-                    operator_writers_held: true,
-                    acknowledge_discard: true,
-                }),
-                ExitCode::from(UNAVAILABLE)
-            );
+            assert_eq!(graph(&GraphCmd::Parity).await, ExitCode::from(DRIFT));
+            assert_eq!(activate_dbos("staging").await, ExitCode::from(UNAVAILABLE));
         })
         .await;
     }
 
     #[test]
+    fn a_command_whose_runtime_cannot_start_is_unavailable() {
+        let work = std::future::ready(ExitCode::SUCCESS);
+        let refused = run_on(Err(std::io::Error::other("no threads")), work);
+        assert_eq!(refused, ExitCode::from(UNAVAILABLE));
+    }
+
+    /// A health query that never answers is reported after five seconds.
+    #[tokio::test(start_paused = true)]
+    async fn a_health_check_that_never_answers_times_out() {
+        let waited = report_health(Box::pin(std::future::pending())).await;
+        assert_eq!(waited, ExitCode::from(UNAVAILABLE));
+    }
+
+    #[test]
     fn postgres_commands_fail_closed_when_postgres_is_unconfigured() {
-        if std::env::var_os("NAVIGATOR_POSTGRES_HOST").is_some() {
-            return;
-        }
+        let _restore = crate::test_env::RestoreEnv::of(["NAVIGATOR_POSTGRES_HOST"]);
+        std::env::remove_var("NAVIGATOR_POSTGRES_HOST");
         assert_eq!(
             run(PostgresCmd::Ready { json: false }),
             ExitCode::from(UNAVAILABLE)
@@ -436,19 +431,10 @@ mod tests {
 
     /// A database whose earlier workflow history was captured is activated
     /// once; a second activation finds the recorded owner.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn a_captured_database_activates_dbos_ownership() {
         store::test_support::with_captured_postgres(async {
-            let activate = || {
-                tokio::task::block_in_place(|| {
-                    run(PostgresCmd::ActivateDbos {
-                        environment: "synthetic".to_owned(),
-                        operator_writers_held: true,
-                        acknowledge_discard: true,
-                    })
-                })
-            };
-            assert_eq!(activate(), ExitCode::SUCCESS);
+            assert_eq!(activate_dbos("synthetic").await, ExitCode::SUCCESS);
             let pg = PostgresDb::from_env().await.unwrap();
             store::durable_object_handover::verify_runtime_ownership(&pg)
                 .await

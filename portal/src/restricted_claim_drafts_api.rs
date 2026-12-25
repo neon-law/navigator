@@ -110,10 +110,9 @@ pub(super) async fn prepare(
         Ok::<_, &'static str>((bytes, missing))
     })
     .await;
-    let (pdf, missing) = match rendered {
-        Ok(Ok(draft)) => draft,
-        Ok(Err(code)) => return Ok(refusal(StatusCode::UNPROCESSABLE_ENTITY, code)),
-        Err(_) => return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+    let (pdf, missing) = match rendered_draft(rendered) {
+        Ok(draft) => draft,
+        Err(refused) => return Ok(refused),
     };
     Ok(
         match drafts::file(&db, kms.as_ref(), actor, request, member, &pdf, &missing).await {
@@ -121,6 +120,17 @@ pub(super) async fn prepare(
             Err(error) => store_error(&error),
         },
     )
+}
+
+type Filled = Result<(Vec<u8>, Vec<String>), &'static str>;
+
+/// The filled form and the fields it lacks, or the refusal a failed or stopped render answers.
+fn rendered_draft(
+    rendered: Result<Filled, tokio::task::JoinError>,
+) -> Result<(Vec<u8>, Vec<String>), Response> {
+    rendered
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?
+        .map_err(|code| refusal(StatusCode::UNPROCESSABLE_ENTITY, code))
 }
 
 pub(super) async fn download(
@@ -326,6 +336,16 @@ mod tests {
             fields(serde_json::json!([consultation, unknown])),
             Err("claim_mapping_invalid")
         );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_render_is_unavailable_and_a_failed_one_names_its_code() {
+        let stopped = tokio::spawn(std::future::pending());
+        stopped.abort();
+        let stopped = rendered_draft(stopped.await).unwrap_err();
+        assert_eq!(stopped.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let failed = rendered_draft(Ok(Err("claim_blank_invalid"))).unwrap_err();
+        assert_eq!(failed.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]

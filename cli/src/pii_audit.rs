@@ -173,23 +173,24 @@ struct Patterns {
 }
 
 impl Patterns {
-    fn new() -> Result<Self> {
-        Ok(Self {
-            candidate: Regex::new(
+    fn new() -> Self {
+        let pattern = |pattern| Regex::new(pattern).expect("invariant: the fixed patterns compile");
+        Self {
+            candidate: pattern(
                 r"\b[A-Z][a-z'’]+(?:\s+[A-Z]\.)?\s+[A-Z][a-zA-Z'’-]+|@|\d(?:[\s().-]*\d){6,}",
-            )?,
-            string: Regex::new(r#""((?:[^"\\]|\\.){3,})""#)?,
-            comment: Regex::new(r"(?://|#|--)\s?(.*)$")?,
-            reserved: Regex::new(
+            ),
+            string: pattern(r#""((?:[^"\\]|\\.){3,})""#),
+            comment: pattern(r"(?://|#|--)\s?(.*)$"),
+            reserved: pattern(
                 r"(?i)@(?:[a-z0-9-]+\.)*(?:example|test|invalid|localhost)(?:\.[a-z]+)?$|@example\.(?:com|org|net)$",
-            )?,
-            fictional_phone: Regex::new(r"(?:^|\D)555(?:\D|$)|555\D?01\d\d")?,
-            phone: Regex::new(
+            ),
+            fictional_phone: pattern(r"(?:^|\D)555(?:\D|$)|555\D?01\d\d"),
+            phone: pattern(
                 r"^(?:\+?1[\s.-]?)?\(?[2-9]\d{2}\)?[\s.-]\d{3}[\s.-]\d{4}$|^\+\d[\d\s().-]{8,}\d$",
-            )?,
-            tax_id: Regex::new(r"^\d{3}-\d{2}-\d{4}$|^\d{3} \d{2} \d{4}$")?,
-            name: Regex::new(r"^[A-Z][a-zA-Z'’.-]*$")?,
-        })
+            ),
+            tax_id: pattern(r"^\d{3}-\d{2}-\d{4}$|^\d{3} \d{2} \d{4}$"),
+            name: pattern(r"^[A-Z][a-zA-Z'’.-]*$"),
+        }
     }
 
     fn plausible(&self, entity: &str, value: &str) -> bool {
@@ -388,7 +389,7 @@ pub async fn audit_tree(root: &Path, analyzer: &str) -> Result<Vec<Finding>> {
     let allow = Allowlist::parse(
         &std::fs::read_to_string(root.join(ALLOWLIST)).context("read PII allowlist")?,
     )?;
-    let patterns = Patterns::new()?;
+    let patterns = Patterns::new();
     let (client, base) = connect(analyzer, &ENTITIES).await?;
     scan_repository(root, &client, &base, &allow, &patterns).await
 }

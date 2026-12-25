@@ -505,13 +505,10 @@ pub async fn ics(host: Option<&str>, project: Option<&str>) -> ExitCode {
         let rows = rows
             .as_array()
             .ok_or_else(|| anyhow!("deadline list is not an array"))?;
-        let uid_host = reqwest::Url::parse(&base)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_string))
-            .unwrap_or_else(|| "navigator".into());
+        let site = reqwest::Url::parse(&base)?;
         ics::render(
             &ics::Calendar {
-                host: &uid_host,
+                host: site.host_str().unwrap_or("navigator"),
                 base_url: &base,
                 project_code: &code,
             },
@@ -1561,7 +1558,7 @@ mod tests {
         for verb in ["complete", "cancel", "reopen"] {
             let row = post_transition(&server.uri(), "a-token", project_id, id, verb)
                 .await
-                .unwrap_or_else(|error| panic!("{verb}: {error:#}"));
+                .expect(verb);
             assert_eq!(row["status"], verb);
         }
     }
@@ -2108,9 +2105,7 @@ mod tests {
         let (server, _login, door) = matter().await;
         let id = Uuid::new_v4();
         let (document, owner) = (Uuid::new_v4(), Uuid::new_v4());
-        Mock::given(method("PATCH"))
-            .and(path(format!("{door}/{id}")))
-            .and(body_json(json!({
+        let named = json!({
                 "title": "Reply",
                 "due_at": "2026-11-09T17:00:00-08:00",
                 "authority_kind": "rule",
@@ -2125,12 +2120,22 @@ mod tests {
                 "client_lead_days": null,
                 "reminder_minutes": null,
                 "description": "Moved by stipulation",
-            })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": id})))
-            .mount(&server)
-            .await;
+        });
+        let mut kept = named.clone();
+        for unnamed in ["category", "reminder_minutes"] {
+            kept.as_object_mut().unwrap().remove(unnamed);
+        }
+        for body in [named, kept] {
+            Mock::given(method("PATCH"))
+                .and(path(format!("{door}/{id}")))
+                .and(body_json(body))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": id})))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
         let host = server.uri();
-        let update = |category: &str, reminders: &str| {
+        let update = |category: Option<&str>, reminders: Option<&str>| {
             super::update(
                 Some(&host),
                 Some(CODE),
@@ -2150,17 +2155,21 @@ mod tests {
                 Some(document),
                 Some(owner.to_string()),
                 Some("client".into()),
-                Some(category.into()),
+                category.map(str::to_owned),
                 Some(5),
                 Some(2),
-                Some(reminders.into()),
+                reminders.map(str::to_owned),
                 None,
                 None,
             )
         };
-        assert_eq!(update("", "default").await, ExitCode::SUCCESS);
-        assert_eq!(update("nonsense", "default").await, ExitCode::FAILURE);
-        assert_eq!(update("", "sometimes").await, ExitCode::FAILURE);
+        assert_eq!(update(Some(""), Some("default")).await, ExitCode::SUCCESS);
+        assert_eq!(update(None, None).await, ExitCode::SUCCESS);
+        assert_eq!(
+            update(Some("nonsense"), Some("default")).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(update(Some(""), Some("sometimes")).await, ExitCode::FAILURE);
     }
 
     #[test]
@@ -3171,11 +3180,27 @@ mod tests {
     /// filter means open rows.
     #[tokio::test]
     async fn a_list_without_a_project_or_status_reads_every_open_row() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_list_without_a_project_or_status_reads_every_open_row"
+        )) {
+            return;
+        }
         let server = inventory_site(serde_json::json!({"projects": [], "deadlines": []})).await;
         let _login = test_login::signed_in(&server.uri()).await;
         let mut every = options(Some(server.uri()), true);
         every.status = Vec::new();
         assert_eq!(super::list(every).await, std::process::ExitCode::SUCCESS);
+        // In a checkout the list is that Project's, which this site lacks.
+        let checkout = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(checkout.path()).unwrap();
+        std::fs::write(
+            "navigator.yaml",
+            "project:\n  host: site.example.test\n  name: elsewhere\n",
+        )
+        .unwrap();
+        let narrowed = super::list(options(Some(server.uri()), true)).await;
+        assert_eq!(narrowed, std::process::ExitCode::FAILURE);
         let mut unreadable = options(Some(server.uri()), true);
         unreadable.due_by = Some("tomorrow".into());
         let error = super::cross_matter_list(unreadable).await.unwrap_err();

@@ -722,6 +722,19 @@ async fn firm_scoped_lookups_and_creates_see_only_firm_members() {
             super::create_with_origin(&pg, &person("Unvouched Client"), Some((firm, member.id))).await,
             Err(PersonError::WriteReturnedNothing)
         ));
+        let (origin, admin) =
+            crate::test_support::seed_firm_with_new_brand(&application_store, "sample-origin").await;
+        let vouched =
+            super::create_with_origin(&pg, &person("Vouched Client"), Some((origin, admin)))
+                .await
+                .unwrap();
+        let recorded: Option<Uuid> =
+            sqlx::query_scalar("SELECT originating_firm_id FROM person WHERE id=$1")
+                .bind(vouched.id)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+        assert_eq!(recorded, Some(origin));
     })
     .await;
 }

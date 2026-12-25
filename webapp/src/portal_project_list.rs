@@ -214,6 +214,30 @@ mod tests {
         }
     }
 
+    /// Matters that cannot be read are an error, never an empty list.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn an_unreadable_matter_list_is_not_shown_as_empty() {
+        use crate::workspace_agenda::server_harness::serve_with;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let person = store::test_support::dri_person(&db).await;
+            let read = || {
+                serve_with(
+                    views::brand::BrandKey::Neon,
+                    ViewerRole::Client,
+                    Some(person),
+                    "",
+                    db.clone(),
+                    list_client_projects(),
+                )
+            };
+            assert!(read().await.unwrap().rows.is_empty());
+            store::test_support::hide_table(&pg, "project_list").await;
+            assert!(read().await.is_err());
+        })
+        .await;
+    }
+
     /// The prototype's portal list: the client's matters as rows to open, with open and closed counts.
     #[test]
     fn the_client_sees_their_matters_as_rows_with_the_counts() {

@@ -253,12 +253,8 @@ signed
             .args(args)
             .output()
             .expect("git");
-        assert!(
-            output.status.success(),
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "git {args:?} failed: {stderr}");
         String::from_utf8(output.stdout)
             .expect("utf8")
             .trim()

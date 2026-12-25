@@ -106,5 +106,8 @@ mod tests {
         let folder = Folder::open("", documents.into_iter());
         assert_eq!(folder.directories, ["drafts", "Drafts2"]);
         assert_eq!(folder.files, [("A.pdf", 2), ("b.pdf", 1)]);
+        let inside = Folder::open("drafts", documents.into_iter());
+        assert!(inside.directories.is_empty());
+        assert_eq!(inside.files, [("one.md", 3), ("two.md", 5)]);
     }
 }

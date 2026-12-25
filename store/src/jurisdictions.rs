@@ -243,4 +243,31 @@ pub async fn find_or_create(
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::{create, list_all, list_by_type, NewJurisdiction};
+
+    #[tokio::test]
+    async fn a_type_filter_narrows_the_whole_directory() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            for (name, code, kind) in [("Betaland", "BL", "country"), ("Alphaland", "AP", "state")]
+            {
+                create(&db, &NewJurisdiction::new(name, code, kind))
+                    .await
+                    .unwrap();
+            }
+            let names = |rows: Vec<super::Jurisdiction>| {
+                rows.into_iter().map(|row| row.name).collect::<Vec<_>>()
+            };
+            assert_eq!(
+                names(list_all(&db).await.unwrap()),
+                ["Alphaland", "Betaland"]
+            );
+            assert_eq!(
+                names(list_by_type(&db, "country").await.unwrap()),
+                ["Betaland"]
+            );
+        })
+        .await;
+    }
+}

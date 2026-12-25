@@ -301,7 +301,7 @@ fn declarable_dockets(path: &Path, matter: &Matter) -> Vec<String> {
                 .and_then(|value| serde_yaml::from_value::<Vec<String>>(value).ok())
         })
         .unwrap_or_default();
-    if !matter.case_number.trim().is_empty() && !dockets.iter().any(|d| d == &matter.case_number) {
+    if !matter.case_number.trim().is_empty() && !dockets.contains(&matter.case_number) {
         dockets.push(matter.case_number.clone());
     }
     dockets
@@ -631,16 +631,14 @@ mod tests {
         let alone = orphan.path().join("alone.md");
         let contents = "---\nkind: pleading\njurisdiction: WA\ncaption_title: NOTICE\n---\n";
         std::fs::write(&alone, contents).unwrap();
-        if super::find_manifest(&alone).is_none() {
-            let refused = super::caption_for(&alone, contents).unwrap_err();
-            assert!(refused.contains("no navigator.yaml found"), "{refused}");
-            assert!(super::counsel_name(&alone)
-                .unwrap_err()
-                .contains("no navigator.yaml"));
-            assert!(super::signed_on(&alone)
-                .unwrap_err()
-                .contains("no navigator.yaml"));
-        }
+        let refused = super::caption_for(&alone, contents).unwrap_err();
+        assert!(refused.contains("no navigator.yaml found"), "{refused}");
+        assert!(super::counsel_name(&alone)
+            .unwrap_err()
+            .contains("no navigator.yaml"));
+        assert!(super::signed_on(&alone)
+            .unwrap_err()
+            .contains("no navigator.yaml"));
         let (dir, notice) = washington_tree(NAMED_COUNSEL, "WA");
         let manifest = dir.path().join("navigator.yaml");
         let mut text = std::fs::read_to_string(&manifest).unwrap();
@@ -939,5 +937,20 @@ mod tests {
         let unknown = "brand: no-such-brand\n";
         super::with_office_defaults(&mut matter, unknown, "Nevada");
         assert_eq!(matter.counsel.address, before);
+    }
+
+    /// A matter with gaps names each one, and why no bar number was found.
+    #[test]
+    fn an_incomplete_matter_says_why_its_bar_number_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(super::manifest::FILE);
+        let contents = "project: sample-matter\nmatter:\n  counsel:\n    name: Test Counsel\n";
+        std::fs::write(&file, contents).unwrap();
+        let error = super::read(&file, "NV").unwrap_err();
+        assert!(error.contains("is missing or has a malformed"), "{error}");
+        assert!(
+            error.ends_with("(no Project host for the bar admission lookup)"),
+            "{error}"
+        );
     }
 }

@@ -90,6 +90,22 @@ pub(super) fn checkout(repo: &Path, sha: &str, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The live document check as the report prints it, in a stable order.
+fn live_documents(root: &Path, mut outcome: document_check::Outcome) -> Result<Value> {
+    outcome.fixes.sort();
+    outcome.errors.sort();
+    outcome.warnings.sort();
+    let ignored = push::ignored_pointer_paths(root, &outcome.fixes)?;
+    let status = if outcome.errors.is_empty() && outcome.fixes.is_empty() {
+        "passed"
+    } else {
+        "failed"
+    };
+    Ok(
+        json!({"status":status,"errors":outcome.errors,"repairs":outcome.fixes,"warnings":outcome.warnings,"ignored_pointers":ignored}),
+    )
+}
+
 /// The child owns its temporary checkout and may change its working directory.
 pub(crate) async fn inspect(sha: &str, repair: bool) -> Result<ExitCode> {
     let temp = tempfile::Builder::new()
@@ -113,24 +129,7 @@ pub(crate) async fn inspect(sha: &str, repair: bool) -> Result<ExitCode> {
     }
     let live = document_check::publish_preflight(root).await;
     let live = match live {
-        Ok(mut outcome) => {
-            outcome
-                .fixes
-                .sort_by(|a, b| (&a.path, &a.action).cmp(&(&b.path, &b.action)));
-            outcome
-                .errors
-                .sort_by(|a, b| (&a.location, &a.message).cmp(&(&b.location, &b.message)));
-            outcome
-                .warnings
-                .sort_by(|a, b| (&a.location, &a.message).cmp(&(&b.location, &b.message)));
-            let ignored = push::ignored_pointer_paths(root, &outcome.fixes)?;
-            let status = if outcome.errors.is_empty() && outcome.fixes.is_empty() {
-                "passed"
-            } else {
-                "failed"
-            };
-            json!({"status":status,"errors":outcome.errors,"repairs":outcome.fixes,"warnings":outcome.warnings,"ignored_pointers":ignored})
-        }
+        Ok(outcome) => live_documents(root, outcome)?,
         Err(err) => {
             json!({"status":"unavailable", "detail": format!("{err:#}")})
         }
@@ -210,11 +209,7 @@ fn print_report(report: Result<Value>) -> ExitCode {
     match report {
         Ok(report) => {
             println!("{report}");
-            if report["passed"] == true {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            crate::commands::passed(report["passed"] == true)
         }
         Err(err) => {
             println!("{}", json!({"passed":false, "error":format!("{err:#}")}));
@@ -281,6 +276,31 @@ mod tests {
             super::run(scratch.path(), "no-such-revision"),
             std::process::ExitCode::FAILURE
         );
+    }
+
+    /// The live check passes with nothing to repair, and reports its findings
+    /// by path whatever order the site answered in.
+    #[test]
+    fn a_live_document_report_passes_when_empty_and_sorts_its_findings() {
+        use super::document_check::{CheckFailure, Outcome};
+        let dir = tempfile::tempdir().unwrap();
+        super::git_text(dir.path(), &["init", "--quiet"]).unwrap();
+        let report = |locations: &[&str]| {
+            let finding = |location: &&str| CheckFailure {
+                location: (*location).into(),
+                message: "digest differs".into(),
+            };
+            let outcome = Outcome {
+                errors: locations.iter().map(finding).collect(),
+                fixes: Vec::new(),
+                warnings: Vec::new(),
+            };
+            super::live_documents(dir.path(), outcome).unwrap()
+        };
+        assert_eq!(report(&[])["status"], "passed");
+        let failed = report(&["blobs/b.yaml", "blobs/a.yaml"]);
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["errors"][0]["location"], "blobs/a.yaml");
     }
 
     /// The report passes only when both child inspections do, and a child that

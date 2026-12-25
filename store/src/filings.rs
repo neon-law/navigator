@@ -192,6 +192,12 @@ mod tests {
                 (listed[0].kind.as_str(), listed[0].reference.as_deref()),
                 ("annual_list", Some("NV-0001"))
             );
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            crate::faulty_postgres::discard_inserts(&pg, "filing").await;
+            assert!(matches!(
+                record(&db, &filing("annual_list", "2026-10-03T16:00:00Z")).await,
+                Err(FilingError::WriteReturnedNothing)
+            ));
             assert!(for_notation(&db, uuid::Uuid::now_v7())
                 .await
                 .unwrap()

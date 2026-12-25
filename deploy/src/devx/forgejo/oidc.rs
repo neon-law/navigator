@@ -41,12 +41,12 @@ pub(super) fn client() -> Result<Client> {
 }
 
 fn keep(jar: &mut CookieJar, headers: &HeaderMap) {
-    jar.store(
-        headers
-            .get_all(SET_COOKIE)
-            .iter()
-            .filter_map(|value| value.to_str().ok()),
-    );
+    let cookies: Vec<&str> = headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    jar.store(&cookies);
 }
 
 fn location(response: &Response) -> Result<String> {

@@ -343,20 +343,27 @@ mod tests {
         assert_eq!(outcome.history.len(), 3);
     }
 
+    async fn empty_result(_: String, _: Value, _: bool) -> Value {
+        json!({})
+    }
+
     #[tokio::test]
     async fn the_loop_stops_at_its_step_cap() {
-        let error = run_tool_loop(
-            &Scripted {
-                tool: "glossary_show",
-                answers: usize::MAX,
-            },
-            vec![Turn::User("loop forever".into())],
-            &glossary_tools(),
-            3,
-            |_, _, _| async { json!({}) },
-        )
-        .await
-        .unwrap_err();
+        let ask = |answers| async move {
+            run_tool_loop(
+                &Scripted {
+                    tool: "glossary_show",
+                    answers,
+                },
+                vec![Turn::User("loop forever".into())],
+                &glossary_tools(),
+                3,
+                empty_result,
+            )
+            .await
+        };
+        assert_eq!(ask(2).await.unwrap().text, "done after 2");
+        let error = ask(usize::MAX).await.unwrap_err();
         assert!(matches!(error, ToolLoopError::StepLimit(3)), "{error}");
     }
 
@@ -377,10 +384,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let Turn::Result { content, .. } = &outcome.history[2] else {
-            panic!("the refusal is fed back as the call's result");
-        };
-        assert!(content["error"].as_str().unwrap().contains("not offered"));
+        assert!(
+            matches!(&outcome.history[2], Turn::Result { content, .. } if content["error"] == "not offered"),
+            "the refusal is fed back as the call's result"
+        );
     }
 
     #[tokio::test]
@@ -390,7 +397,7 @@ mod tests {
             vec![Turn::User("hi".into())],
             &glossary_tools(),
             6,
-            |_, _, _| async { json!({}) },
+            empty_result,
         )
         .await
         .unwrap_err();

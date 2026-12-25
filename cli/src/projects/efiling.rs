@@ -662,7 +662,8 @@ struct FilingPreflight {
     findings: Vec<String>,
 }
 
-fn read_filing(file: &Path, submission: NaiveDate) -> Result<FilingPreflight> {
+/// A local PDF within the size limit, and the text of each of its pages.
+fn local_pdf(file: &Path) -> Result<(Vec<u8>, Vec<String>)> {
     let mut bytes = Vec::new();
     std::fs::File::open(file)
         .with_context(|| format!("open {}", file.display()))?
@@ -670,8 +671,12 @@ fn read_filing(file: &Path, submission: NaiveDate) -> Result<FilingPreflight> {
         .read_to_end(&mut bytes)
         .with_context(|| format!("read {}", file.display()))?;
     pdf::validate_pdf(&bytes)?;
-    let pages = pdf_extract::extract_text_from_mem_by_pages(&bytes)
-        .map_err(|error| anyhow!("extract PDF text: {error}"))?;
+    let pages = crate::document_read::pdf_pages(&bytes)?;
+    Ok((bytes, pages))
+}
+
+fn read_filing(file: &Path, submission: NaiveDate) -> Result<FilingPreflight> {
+    let (bytes, pages) = local_pdf(file)?;
     let mut findings = filing_text_findings(&pages, submission);
     let filename = file
         .file_name()
@@ -847,10 +852,8 @@ async fn record_filing(
     .with_context(|| {
         format!("filing {transaction} was recorded; review the Deadline completion before retrying")
     })?;
-    stored
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("the site did not return the recorded transaction"))?
-        .insert("completed_deadline".to_owned(), completion);
+    // Reading its transaction ID above proves the row is an object.
+    stored["completed_deadline"] = completion;
     Ok(stored)
 }
 
@@ -982,15 +985,7 @@ pub fn files(files: &[PathBuf]) -> ExitCode {
 /// One read-back row for a local PDF, or the error that keeps it from being
 /// compared with a portal's file list.
 fn file_row(file: &Path) -> Result<String> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(file)
-        .with_context(|| format!("open {}", file.display()))?
-        .take((pdf::DEFAULT_MAX_PDF_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .with_context(|| format!("read {}", file.display()))?;
-    pdf::validate_pdf(&bytes)?;
-    let pages = pdf_extract::extract_text_from_mem_by_pages(&bytes)
-        .map_err(|error| anyhow!("extract PDF text: {error}"))?;
+    let (bytes, pages) = local_pdf(file)?;
     Ok(format!(
         "{} · {} page(s) · SHA-256 {} · {} bytes",
         file.display(),
@@ -1383,9 +1378,8 @@ async fn pair_file(
         .clone()
         .ok_or_else(|| anyhow!("pass --filed-on YYYY-MM-DD: the date the court deems it filed"))?;
     let bytes = std::fs::read(file).with_context(|| format!("read {}", file.display()))?;
-    if !bytes.starts_with(b"%PDF") {
-        return Err(anyhow!("{} is not a PDF", file.display()));
-    }
+    let shown = file.display();
+    anyhow::ensure!(bytes.starts_with(b"%PDF"), "{shown} is not a PDF");
 
     let at = coordinates(host, project).await?;
     let existing = find_row(&at, &transaction).await?;
@@ -2264,11 +2258,22 @@ Envelope No: 778899\r\nYour envelope has been rejected.\r\nReason: Missing cover
     async fn a_failed_companion_read_does_not_undo_a_recorded_rejection() {
         let (server, _login, files, door) = matter().await;
         let host = server.uri();
-        let stored = json!({"status": "rejected"});
+        let stored = json!({"status": "rejected", "case_number": "24-0001"});
         crate::projects::test_login::answer(&server, "POST", &door, 200, stored).await;
         let email = files.path().join("rejected.eml");
         let kept = record_email(Some(&host), Some(CODE), &email, Overrides::default()).await;
         assert_eq!(kept.unwrap()["status"], "rejected");
+        let rows =
+            json!([{"transaction_id": "EX-9", "case_number": "24-0001", "status": "submitted"}]);
+        crate::projects::test_login::answer(&server, "GET", &door, 200, rows).await;
+        let kept = record_email(Some(&host), Some(CODE), &email, Overrides::default()).await;
+        assert_eq!(kept.unwrap()["status"], "rejected");
+        // Nor is a Deadline completed on a filing the site did not accept.
+        let at = coordinates(Some(&host), Some(CODE)).await.unwrap();
+        let body = json!({"transaction_id": "EX-1", "status": "accepted"});
+        let deadline = Some(Uuid::from_u128(1));
+        let error = record_filing(&at, &body, deadline, true).await.unwrap_err();
+        assert!(error.to_string().contains("did not confirm"), "{error}");
         let request = reqwest::Client::new().get("http://127.0.0.1:1");
         let error = call(request, "list").await.unwrap_err();
         assert_eq!(error.to_string(), "list e-filing transaction");
@@ -2301,6 +2306,9 @@ Envelope No: 778899\r\nYour envelope has been rejected.\r\nReason: Missing cover
         assert!(require_same_portal_scope(Some(&row), &scope("sample court")).is_ok());
         assert!(require_same_portal_scope(Some(&row), &scope("Other Court")).is_err());
         assert!(require_same_portal_scope(None, &scope("Other Court")).is_ok());
+        assert!(require_same_portal_scope(Some(&row), &Overrides::default()).is_ok());
         assert!(verify_portal_transaction("EX-1", Some(" ")).is_err());
+        let unread = crate::document_read::pdf_pages(b"not a PDF").unwrap_err();
+        assert!(unread.to_string().starts_with("extract PDF text: "));
     }
 }

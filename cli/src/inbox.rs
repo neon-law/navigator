@@ -1499,7 +1499,7 @@ mod tests {
                     "message": "00000000-0000-0000-0000-000000000008",
                     "conversation_id": "00000000-0000-0000-0000-000000000002",
                     "from": "stranger@example.com",
-                    "subject": "Hello",
+                    "subject": null,
                     "decision": {"decision": "left_in_inbox", "reason": "no_sender_person"},
                     "applied": false
                 }
@@ -1517,6 +1517,27 @@ mod tests {
         })
         .await;
 
+        assert_eq!(exit, std::process::ExitCode::SUCCESS);
+    }
+
+    /// A scheduled run's log carries neither sender nor subject.
+    #[tokio::test]
+    async fn a_scheduled_assignment_pass_prints_its_decisions() {
+        let row = serde_json::json!([{
+            "message": Uuid::from_u128(7), "conversation_id": Uuid::from_u128(1),
+            "from": "client@example.com", "subject": "Retainer",
+            "decision": {"decision": "assigned", "project_id": Uuid::from_u128(3)},
+            "applied": true
+        }]);
+        let base = serve_once("200 OK", row.to_string()).await;
+        let _credentials = stored_login(&base);
+        let exit = run(InboxAction::AssignMatches {
+            dry_run: false,
+            scheduled: true,
+            explain: false,
+            host: Some(base),
+        })
+        .await;
         assert_eq!(exit, std::process::ExitCode::SUCCESS);
     }
 
@@ -1811,6 +1832,8 @@ mod tests {
              "decision": {"decision": "left_in_inbox", "reason": null}, "applied": false},
             {"message": Uuid::from_u128(7), "from": "f@example.test", "subject": "Filed",
              "decision": {"decision": "already_filed", "project_id": project}, "applied": false},
+            {"message": Uuid::from_u128(8), "from": "g@example.test", "subject": null,
+             "decision": {"decision": "already_filed", "project_id": null}, "applied": false},
             {"message": Uuid::from_u128(6), "from": "e@example.test", "subject": "Yo",
              "decision": {"decision": "deferred"}, "applied": false}
         ]);

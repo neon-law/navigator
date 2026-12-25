@@ -425,9 +425,11 @@ mod tests {
         // The opt-in helper turns a fenced block into syntect-coloured HTML —
         // inline styles in the markup — with no client-side highlighter class.
         use pulldown_cmark::Parser;
-        let events: Vec<super::Event> = Parser::new("```rust\nlet x = 1;\n```\n").collect();
+        let events: Vec<super::Event> =
+            Parser::new("Intro.\n\n```rust\nlet x = 1;\n```\n").collect();
         let mut html = String::new();
         super::html::push_html(&mut html, super::highlight_code_blocks(events).into_iter());
+        assert!(html.starts_with("<p>Intro.</p>"), "{html}");
         assert!(
             html.contains("style=\"color:"),
             "server-highlighted spans: {html}"
@@ -558,19 +560,20 @@ mod tests {
     fn indented_code_highlights_as_plain_text_and_unsafe_links_are_neutralized() {
         use pulldown_cmark::{Event, Parser};
         let events: Vec<Event<'_>> = Parser::new("    let x = 1;\n").collect();
-        let html: String = super::highlight_code_blocks(events)
-            .iter()
-            .filter_map(|event| match event {
-                Event::Html(html) => Some(html.to_string()),
-                _ => None,
-            })
-            .collect();
+        let html = format!("{:?}", super::highlight_code_blocks(events));
         assert!(html.contains("nav-code"), "{html}");
         assert!(html.contains("let x = 1;"), "{html}");
         let document =
             super::render_document("[run](javascript:alert(1)) and [mail](mailto:a@example.com)");
         assert!(document.contains("href=\"#\""), "{document}");
         assert!(document.contains("mailto:a@example.com"), "{document}");
+    }
+
+    #[test]
+    fn a_signing_field_that_names_no_signer_stays_as_written() {
+        let document = super::render_document("{{.signature}} then {{client.signature}}");
+        assert!(document.contains("{{.signature}} then "), "{document}");
+        assert!(document.contains("Client signature"), "{document}");
     }
 
     #[test]

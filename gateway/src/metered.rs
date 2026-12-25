@@ -249,7 +249,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::{MeteredError, MeteredOutcome, MeteredSession, UsageLedger};
-    use crate::{CompletionRequest, CompletionResult, Message, Role, StubModelProvider};
+    use crate::{
+        CompletionRequest, CompletionResult, Message, ModelProvider, Role, StubModelProvider,
+    };
 
     const GRANT: i64 = 500;
 
@@ -397,16 +399,50 @@ mod tests {
         }
     }
 
-    /// `Completed`, unpacked — the assertions all want the fields.
-    fn completed(outcome: MeteredOutcome) -> (CompletionResult, i64, i64) {
-        match outcome {
-            MeteredOutcome::Completed {
-                result,
-                spent_cents,
-                remaining_cents,
-            } => (result, spent_cents, remaining_cents),
-            other => panic!("expected a completed exchange, got {other:?}"),
+    /// `outcome` is one billed reply that leaves these totals on the row.
+    fn assert_billed(outcome: &MeteredOutcome, spent: i64, remaining: i64) {
+        assert!(
+            matches!(outcome, MeteredOutcome::Completed { result, spent_cents, remaining_cents }
+                if (result.messages.len(), *spent_cents, *remaining_cents) == (1, spent, remaining)),
+            "expected a reply billed to {spent} with {remaining} left, got {outcome:?}"
+        );
+    }
+
+    /// A provider whose price does not fit the ledger's signed cents.
+    struct Unpriceable(StubModelProvider);
+
+    #[async_trait]
+    impl ModelProvider for Unpriceable {
+        async fn complete(&self, req: CompletionRequest) -> anyhow::Result<CompletionResult> {
+            self.0.complete(req).await
         }
+
+        fn model_id(&self) -> &str {
+            self.0.model_id()
+        }
+
+        fn rates(&self) -> crate::rates::RateRow {
+            self.0.rates()
+        }
+
+        fn price_cents(&self, _usage: &CompletionResult) -> u64 {
+            u64::MAX
+        }
+    }
+
+    #[tokio::test]
+    async fn a_price_past_the_ledgers_range_is_a_provider_error_and_debits_nothing() {
+        let ledger = FakeLedger::ledger();
+        let provider = Unpriceable(priced_provider(125));
+        assert_eq!(provider.model_id(), provider.0.model_id());
+        assert_eq!(provider.rates(), provider.0.rates());
+        let metered: Arc<dyn UsageLedger> = ledger.clone();
+        let session = MeteredSession::new(Arc::new(provider), metered, subscriber(), "2026-11");
+
+        let error = session.complete(request()).await.unwrap_err();
+
+        assert!(matches!(error, MeteredError::Provider(_)), "{error}");
+        assert_eq!(ledger.state().debits, Vec::<i64>::new());
     }
 
     #[tokio::test]
@@ -439,11 +475,9 @@ mod tests {
         let provider = priced_provider(125);
         let session = session(provider, Arc::clone(&ledger), who);
 
-        let (result, spent, remaining) = completed(session.complete(request()).await.unwrap());
+        let outcome = session.complete(request()).await.unwrap();
 
-        assert_eq!(spent, 125);
-        assert_eq!(remaining, GRANT - 125);
-        assert_eq!(result.messages.len(), 1, "the reply reaches the subscriber");
+        assert_billed(&outcome, 125, GRANT - 125);
         assert_eq!(
             ledger.state().debits,
             vec![125],
@@ -495,10 +529,9 @@ mod tests {
         let ledger = FakeLedger::ledger();
         let session = session(priced_provider(600), Arc::clone(&ledger), who);
 
-        let (_, spent, remaining) = completed(session.complete(request()).await.unwrap());
+        let outcome = session.complete(request()).await.unwrap();
 
-        assert_eq!(spent, 600, "the crossing exchange is billed in full");
-        assert_eq!(remaining, -100);
+        assert_billed(&outcome, 600, -100);
         assert!(ledger.state().overage, "the crossing flags the row");
     }
 
@@ -507,20 +540,15 @@ mod tests {
         let who = subscriber();
         let ledger = FakeLedger::ledger();
         let first = session(priced_provider(500), Arc::clone(&ledger), who);
-        let (_, _, remaining) = completed(first.complete(request()).await.unwrap());
-        assert_eq!(remaining, 0, "zero is not crossed");
+        let outcome = first.complete(request()).await.unwrap();
+        assert_billed(&outcome, GRANT, 0);
 
         // One cent past the empty balance: the crossing exchange still
         // runs, completes, and is billed in full.
         let second = session(priced_provider(501), Arc::clone(&ledger), who);
-        let (_, spent, remaining) = completed(second.complete(request()).await.unwrap());
+        let outcome = second.complete(request()).await.unwrap();
 
-        assert_eq!(
-            spent,
-            GRANT + 501,
-            "the crossing exchange is billed in full"
-        );
-        assert_eq!(remaining, -501);
+        assert_billed(&outcome, GRANT + 501, -501);
         assert!(ledger.state().overage, "the crossing flags the row");
     }
 

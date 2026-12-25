@@ -717,6 +717,20 @@ mod tests {
         assert_eq!(run(set(person)).await, ExitCode::SUCCESS);
         assert_eq!(run(set(other)).await, ExitCode::FAILURE);
         assert_eq!(run(set(missing)).await, ExitCode::FAILURE);
+
+        // A client's address is held to no Firm's approved domain.
+        let client = uuid::Uuid::new_v4();
+        let saved = json!({ "id": client, "email": "new@example.test", "role": "client" });
+        let route = format!("/app/api/people/{client}");
+        answer(&server, "PATCH", &route, 200, saved).await;
+        let firms = async || {
+            let requests = server.received_requests().await.unwrap();
+            let read = |sent: &&wiremock::Request| sent.url.path() == "/app/api/firms";
+            requests.iter().filter(read).count()
+        };
+        let before = firms().await;
+        assert_eq!(run(set(client)).await, ExitCode::SUCCESS);
+        assert_eq!(firms().await, before);
     }
 
     #[tokio::test]

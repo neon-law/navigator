@@ -320,6 +320,29 @@ mod tests {
         assert!(sign_out < mark, "{html}");
     }
 
+    /// Without a mark of its own, a page wears the one its request carries.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_page_without_a_mark_inherits_the_requests() {
+        fn app() -> Element {
+            rsx! {
+                AppNavbar { destinations: vec![AppNavLink::new("Sign out", "/auth/logout")] }
+            }
+        }
+        let mark = crate::app_chrome::AppBrandMark {
+            logo: Some(logo()),
+            ..Default::default()
+        };
+        let html = crate::public_chrome::in_public_request(
+            |extensions| {
+                extensions.insert(mark);
+            },
+            async { ssr(app) },
+        )
+        .await;
+        assert!(html.contains(r#"aria-label="Example Law home""#), "{html}");
+    }
+
     #[test]
     fn renders_no_mark_when_the_deploy_configures_none() {
         fn app() -> Element {

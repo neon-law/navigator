@@ -86,16 +86,14 @@ pub(crate) fn reference_definition(line: &str) -> Option<String> {
 /// nothing after the closer.
 fn is_complete_title(title: &str) -> bool {
     let title = title.trim_end();
-    let Some(opener) = title.chars().next() else {
-        return false;
-    };
-    let closer = match opener {
-        '"' => '"',
-        '\'' => '\'',
-        '(' => ')',
+    let mut characters = title.chars();
+    let closer = match characters.next() {
+        Some('"') => '"',
+        Some('\'') => '\'',
+        Some('(') => ')',
         _ => return false,
     };
-    let body = &title[opener.len_utf8()..];
+    let body = characters.as_str();
     let mut escaped = false;
     for (index, character) in body.char_indices() {
         if escaped {

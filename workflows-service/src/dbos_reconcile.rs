@@ -249,15 +249,6 @@ async fn schedule_by(
 /// fails before reaching PostgreSQL. For route and schedule tests only.
 #[cfg(test)]
 pub(crate) fn unlaunched_workflow() -> ReconcileWorkflow {
-    struct Unused;
-
-    #[async_trait::async_trait]
-    impl ReconcileRunner for Unused {
-        async fn run(&self) -> Result<ReconcileReport, ReconcileDbosError> {
-            Err(ReconcileDbosError::Reconcile)
-        }
-    }
-
     let dbos = DBOS::new(workflows::dbos_engine::config(
         "postgres://localhost/navigator?sslmode=disable",
         "test",
@@ -265,7 +256,7 @@ pub(crate) fn unlaunched_workflow() -> ReconcileWorkflow {
     register(
         &dbos,
         Context::with_runner(
-            Arc::new(Unused),
+            Arc::new(tests::Quiet),
             Arc::new(workflows::CapturingSlackBot::new()),
             "C_FINANCE".to_owned(),
             true,
@@ -353,7 +344,7 @@ mod tests {
         );
     }
 
-    struct Quiet;
+    pub(super) struct Quiet;
 
     #[async_trait::async_trait]
     impl super::ReconcileRunner for Quiet {
@@ -407,10 +398,18 @@ mod tests {
                 Err(ReconcileDbosError::Reconcile)
             }
         }
-        let noon = || Utc.with_ymd_and_hms(2026, 10, 22, 12, 0, 0).unwrap();
-        let stopped = CancellationToken::new();
-        stopped.cancel();
-        super::schedule_by(unlaunched_workflow(), noon, stopped).await;
+        let early: fn() -> chrono::DateTime<Utc> =
+            || Utc.with_ymd_and_hms(2026, 10, 22, 10, 0, 0).unwrap();
+        let noon: fn() -> chrono::DateTime<Utc> =
+            || Utc.with_ymd_and_hms(2026, 10, 22, 12, 0, 0).unwrap();
+        let logs = crate::test_logs::capture();
+        for (clock, refusals) in [(early, 0), (noon, 1)] {
+            let stopped = CancellationToken::new();
+            stopped.cancel();
+            super::schedule_by(unlaunched_workflow(), clock, stopped).await;
+            let refused = "DBOS ReconcileInvoices schedule start failed";
+            assert_eq!(logs.text().matches(refused).count(), refusals);
+        }
 
         store::test_support::with_postgres(async {
             use sqlx::ConnectOptions as _;

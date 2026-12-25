@@ -58,16 +58,18 @@ async fn build(root: &Path) -> Result<bool> {
 }
 
 async fn start(root: &Path, url: &str) -> Result<Child> {
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
+    let target = std::env::var_os("CARGO_TARGET_DIR").unwrap_or(root.join("target").into());
+    let target = PathBuf::from(target);
     let binary = target
         .join("debug")
         .join(format!("neon{}", std::env::consts::EXE_SUFFIX));
-    launch(&binary, root, url).await
+    // First launch may include host executable verification before main starts.
+    launch(&binary, root, url, 600).await
 }
 
-/// Spawn `binary` from `root` and wait until it answers `url`'s readiness probe.
-async fn launch(binary: &Path, root: &Path, url: &str) -> Result<Child> {
+/// Spawn `binary` from `root` and wait until it answers `url`'s readiness probe, sent once a second up to
+/// `probes` times.
+async fn launch(binary: &Path, root: &Path, url: &str, probes: u32) -> Result<Child> {
     let mut child = Command::new(binary)
         .current_dir(root)
         .env("NAVIGATOR_DEV_RELOAD", "1")
@@ -77,8 +79,7 @@ async fn launch(binary: &Path, root: &Path, url: &str) -> Result<Child> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()?;
-    // First launch may include host executable verification before main starts.
-    for _ in 0..600 {
+    for _ in 0..probes {
         if let Some(status) = child.try_wait()? {
             bail!("neon exited during startup: {status}");
         }
@@ -106,11 +107,7 @@ fn revision(root: &Path) -> Result<()> {
 
 /// Best effort: a host without a desktop opener still has the printed URL.
 fn open_url(url: &str) {
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
+    let opener = ["xdg-open", "open"][usize::from(cfg!(target_os = "macos"))];
     let _ = std::process::Command::new(opener)
         .arg(url)
         .stdin(std::process::Stdio::null())
@@ -219,17 +216,36 @@ mod tests {
     async fn a_server_that_exits_during_startup_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let binary = script(dir.path(), "exit 3");
-        let error = launch(&binary, dir.path(), "http://127.0.0.1:9")
+        let error = launch(&binary, dir.path(), "http://127.0.0.1:9", 600)
             .await
             .unwrap_err();
         assert!(
             error.to_string().starts_with("neon exited during startup"),
             "{error:#}"
         );
-        let error = launch(&dir.path().join("absent"), dir.path(), "http://127.0.0.1:9")
+        let error = launch(
+            &dir.path().join("absent"),
+            dir.path(),
+            "http://127.0.0.1:9",
+            600,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "starting neon");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_answers_is_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = script(dir.path(), "exec sleep 30");
+        let unready = wiremock::MockServer::start().await;
+        let error = launch(&binary, dir.path(), &unready.uri(), 1)
             .await
             .unwrap_err();
-        assert_eq!(error.to_string(), "starting neon");
+        assert_eq!(
+            error.to_string(),
+            format!("neon did not become ready at {}", unready.uri())
+        );
     }
 
     #[tokio::test]
@@ -237,13 +253,20 @@ mod tests {
         use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
         let ready = MockServer::start().await;
         Mock::given(matchers::path("/app/readyz"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .mount(&ready)
+            .await;
+        Mock::given(matchers::path("/app/readyz"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&ready)
             .await;
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(".devx")).unwrap();
         let binary = script(dir.path(), "exec sleep 30");
-        let mut child = launch(&binary, dir.path(), &ready.uri()).await.unwrap();
+        let mut child = launch(&binary, dir.path(), &ready.uri(), 600)
+            .await
+            .unwrap();
         assert!(
             child.try_wait().unwrap().is_none(),
             "the server keeps running"
@@ -413,10 +436,9 @@ mod tests {
         std::fs::write(dir.path().join(".devx"), "not a directory").unwrap();
         assert!(revision(dir.path()).is_err());
 
-        let root = super::super::orchestrate::workspace_root().expect("workspace");
-        if root.join(".devx/env").is_file() {
-            return;
-        }
+        std::fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+        std::fs::create_dir(dir.path().join("k8s")).unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
         let message = run().unwrap_err().to_string();
         assert!(message.contains("hudson dev worktree-env up"), "{message}");
         let message = run_opening(true).unwrap_err().to_string();
@@ -424,13 +446,13 @@ mod tests {
     }
 
     async fn eventually(what: &str, done: &dyn Fn() -> bool) {
-        for _ in 0..600 {
-            if done() {
-                return;
+        let waiting = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("timed out waiting until {what}");
+        };
+        let finished = tokio::time::timeout(Duration::from_secs(30), waiting).await;
+        assert!(finished.is_ok(), "timed out waiting until {what}");
     }
 
     fn lines(path: &Path) -> usize {

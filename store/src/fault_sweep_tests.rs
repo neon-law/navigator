@@ -663,7 +663,7 @@ async fn a_clause_removed_while_it_moves_stays_where_the_other_writer_left_it() 
 
 #[tokio::test]
 async fn records_no_one_has_filed_yet_read_as_absent_or_refused() {
-    use crate::notation_machine_state::operations::{admit, OperationError};
+    use crate::notation_machine_state::operations::{self, admit, OperationError};
     with_postgres(async {
         let (db, pg) = open_store().await;
         let nowhere = Uuid::new_v4();
@@ -675,6 +675,33 @@ async fn records_no_one_has_filed_yet_read_as_absent_or_refused() {
         assert!(matches!(admit("a").await, Err(OperationError::Busy)));
         let voice = crate::brand_phone_numbers::unique_voice_number(&pg, "sample-brand").await;
         assert!(voice.unwrap().is_none());
+        crate::test_support::seed_firm_with_new_brand(&db, "sample-voice").await;
+        let number = crate::brand_phone_numbers::NewBrandPhoneNumber {
+            number_e164: "+15555550100".into(),
+            brand_key: "sample-voice".into(),
+            twilio_account_sid: "AC00000000000000000000000000000000".into(),
+            auth_token_secret_ref: Uuid::from_u128(1),
+            channel_kinds: crate::brand_phone_numbers::ChannelKinds::Voice,
+        };
+        crate::brand_phone_numbers::put(&pg, &number).await.unwrap();
+        let voice = crate::brand_phone_numbers::unique_voice_number(&pg, "sample-voice").await;
+        assert_eq!(voice.unwrap().unwrap().number_e164, number.number_e164);
+
+        // A started operation answers its retry with the recorded outcome.
+        let operation = Uuid::new_v4();
+        let retry = || operations::admit(&pg, operation, operation, "a");
+        let started = operations::Admission::Pending { started: true };
+        retry().await.unwrap();
+        operations::mark_started(&pg, operation).await.unwrap();
+        assert_eq!(retry().await.unwrap(), started);
+        let outcome = serde_json::json!({"state": "END"});
+        operations::complete(&pg, operation, &outcome)
+            .await
+            .unwrap();
+        assert_eq!(
+            retry().await.unwrap(),
+            operations::Admission::Completed(outcome)
+        );
 
         let person = matter(&pg).await.lawyer;
         let mint = async |project| {

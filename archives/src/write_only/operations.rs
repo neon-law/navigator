@@ -620,6 +620,13 @@ pub struct Report {
 
 /// Shared CLI operation. DBOS uses the same prepare/destination/upload functions
 /// in separate durable steps and checkpoints their exact receipts between phases.
+/// An upload refused before it began names the inventory it would have sent.
+fn outcome_of(sent: Result<DestinationOutcome>, prepared: &LocalReceipt) -> DestinationOutcome {
+    sent.unwrap_or_else(|_| DestinationOutcome::Refused {
+        inventory_uri: format!("{}/{}", prepared.root_uri, prepared.inventory_key),
+    })
+}
+
 pub async fn execute(request: &Request) -> std::result::Result<Report, crate::write_only::Error> {
     execute_to(request, &adc_target).await
 }
@@ -651,11 +658,8 @@ async fn execute_to(
                 continue;
             };
             let source = &local.inventory_sha256;
-            let outcome = upload(&prepared, &request.config, index, source, open)
-                .await
-                .unwrap_or_else(|_| DestinationOutcome::Refused {
-                    inventory_uri: format!("{}/{}", prepared.root_uri, prepared.inventory_key),
-                });
+            let sent = upload(&prepared, &request.config, index, source, open).await;
+            let outcome = outcome_of(sent, &prepared);
             destinations.push(DestinationReport {
                 destination: index,
                 prepared: Some(prepared),

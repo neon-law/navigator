@@ -434,12 +434,10 @@ mod tests {
         let _absent =
             crate::test_paths::Override::new(&crate::test_paths::CREDENTIALS, credentials);
         assert!(selected(None).await.unwrap().is_none());
-        std::fs::write(
-            dir.path().join("navigator.yaml"),
-            "project:\n  name: matter\n",
-        )
-        .unwrap();
-        sync_project_route_from_manifest(dir.path()).await.unwrap();
+        for manifest in ["project:\n  name: matter\n", "project: matter\n"] {
+            std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+            sync_project_route_from_manifest(dir.path()).await.unwrap();
+        }
         assert!(!dir.path().join("mail").exists());
     }
 }

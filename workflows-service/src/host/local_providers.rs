@@ -104,37 +104,26 @@ impl LocalProviders {
         }
     }
 
-    pub(super) fn canary(
-        &self,
-        get: &impl Fn(&str) -> Option<String>,
-    ) -> Result<workflows::dbos_engine::billing_canary::Context, workflows::flags::SettingsError>
-    {
-        let enabled = workflows::flags::schedule_enabled(
-            workflows::flags::BILLING_CANARY_SCHEDULE_ENABLED_ENV,
-            get,
-        )?;
+    /// The billing canary, started by hand. Retired billing timers stay off.
+    pub(super) fn canary(&self) -> workflows::dbos_engine::billing_canary::Context {
         let mut context = workflows::dbos_engine::billing_canary::Context::new(
             Arc::new(workflows::billing_canary::BillingProviderAdapter(
                 self.billing.clone(),
             )),
             self.email.clone(),
         )
-        .with_schedule_enabled(enabled);
+        .with_schedule_enabled(false);
         context.recipient = "billing-canary@example.test".into();
-        Ok(context)
+        context
     }
 
+    /// Invoice reconciliation, started by hand. Its timer is retired too.
     pub(super) fn reconcile(
         &self,
         application_store: ApplicationStore,
         pg: PostgresDb,
-        get: &impl Fn(&str) -> Option<String>,
-    ) -> anyhow::Result<crate::dbos_reconcile::Context> {
-        let enabled = workflows::flags::schedule_enabled(
-            workflows::flags::RECONCILE_INVOICES_SCHEDULE_ENABLED_ENV,
-            get,
-        )?;
-        Ok(crate::dbos_reconcile::Context::with_provider(
+    ) -> crate::dbos_reconcile::Context {
+        crate::dbos_reconcile::Context::with_provider(
             application_store,
             pg,
             self.billing.clone(),
@@ -142,7 +131,7 @@ impl LocalProviders {
             CHANNEL.into(),
             true,
         )
-        .with_schedule_enabled(enabled))
+        .with_schedule_enabled(false)
     }
 }
 

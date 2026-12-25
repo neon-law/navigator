@@ -459,9 +459,7 @@ fn comment_on_rest_of_line(bytes: &[u8], mut i: usize, line: usize) -> Option<us
 }
 
 fn is_block_scalar_header(bytes: &[u8], i: usize) -> bool {
-    let Ok(rest) = std::str::from_utf8(&bytes[i..]) else {
-        return false;
-    };
+    let rest = std::str::from_utf8(&bytes[i..]).unwrap_or_default();
     let line = rest
         .split('\n')
         .next()
@@ -1406,7 +1404,7 @@ pub fn pin_skill(
         serde_yaml::Value::Sequence(skills),
     );
     let serialized = serde_yaml::to_string(&document)
-        .map_err(|error| format!("serialize navigator.yaml: {error}"))?;
+        .expect("invariant: a parsed YAML document with string entries added serializes");
     Ok((serialized, true))
 }
 
@@ -1708,7 +1706,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../rules/tests/fixtures/pages")
             .join(name);
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+        crate::files::read_to_string(&path).unwrap()
     }
 
     fn pages_codes(name: &str) -> Vec<&'static str> {
@@ -2316,6 +2314,8 @@ mod tests {
     fn pin_skill_updates_the_version_on_an_existing_pin() {
         let yaml = "host: www.neonlaw.com\nproject: acme\n";
         let (once, _) = pin_skill(yaml, "NV", "estates", "1").expect("pin");
+        let (both, changed) = pin_skill(&once, "CA", "probate", "7").expect("second pin");
+        assert!(changed && both.contains("estates") && both.contains("probate"));
         let (updated, changed) = pin_skill(&once, "NV", "estates", "2").expect("re-pin");
         assert!(changed);
         let parsed = parse(&updated).expect("parses");
@@ -2505,6 +2505,12 @@ mod tests {
                 |finding| finding.code == SKILLS_CODE && finding.message.contains("must be a map")
             ));
         assert!(pin_skill("[1]", "NV", "estates", "1").is_err());
+        // A block scalar's header can be the last thing in the file.
+        assert!(super::yaml_comment_lines("note: |").is_empty());
+        assert_eq!(super::yaml_comment_lines("note: | # why"), [1]);
+        // A key with no shape of its own is refused, not passed.
+        let value = serde_yaml::Value::String("value".into());
+        assert_eq!(super::lint_handle(Path::new("n"), "other", &value).len(), 1);
         assert!(pin_skill("skills: nv\n", "NV", "estates", "1").is_err());
         let (rewritten, changed) = pin_skill(
             "host: www.neonlaw.com\nskills:\n  - plain\n",

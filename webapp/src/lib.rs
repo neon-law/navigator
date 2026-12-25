@@ -201,7 +201,11 @@ pub(crate) mod test_text {
     /// A source file of the repository.
     #[track_caller]
     pub(crate) fn read(path: impl AsRef<std::path::Path>) -> String {
-        let path = path.as_ref();
+        read_path(path.as_ref())
+    }
+
+    #[track_caller]
+    fn read_path(path: &std::path::Path) -> String {
         match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(error) => panic!("read {}: {error}", path.display()),
@@ -226,121 +230,13 @@ pub(crate) mod test_text {
 #[cfg(test)]
 pub(crate) mod test_events {
     use dioxus::dioxus_core::{ElementId, Event, Mutation, Mutations};
-    use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
-    use dioxus::html::input_data::{MouseButton, MouseButtonSet};
     use dioxus::html::{
-        AnimationData, CancelData, ClipboardData, CompositionData, DragData, FileData, FocusData,
-        FormValue, HasFileData, HasFormData, HasKeyboardData, HasMouseData, HtmlEventConverter,
-        ImageData, InteractionElementOffset, InteractionLocation, MediaData, ModifiersInteraction,
-        PlatformEventData, PointerData, PointerInteraction, ResizeData, ScrollData, SelectionData,
-        ToggleData, TouchData, TransitionData, VisibleData, WheelData,
+        Code, Location, PlatformEventData, SerializedFormData, SerializedHtmlEventConverter,
+        SerializedKeyboardData, SerializedMouseData,
     };
     use dioxus::prelude::*;
     use std::any::Any;
     use std::rc::Rc;
-
-    /// Trait methods no listener in this crate calls.
-    macro_rules! unread {
-        ($($name:ident($($arg:ty),*) -> $out:ty;)*) => {
-            $(fn $name(&self, $(_: $arg),*) -> $out { unimplemented!() })*
-        };
-    }
-
-    #[derive(Clone)]
-    struct Typed(String);
-
-    impl HasFileData for Typed {
-        unread! { files() -> Vec<FileData>; }
-    }
-
-    impl HasFormData for Typed {
-        fn value(&self) -> String {
-            self.0.clone()
-        }
-        unread! { valid() -> bool; values() -> Vec<(String, FormValue)>; as_any() -> &dyn Any; }
-    }
-
-    #[derive(Clone)]
-    struct Pressed(Key);
-
-    impl ModifiersInteraction for Pressed {
-        unread! { modifiers() -> Modifiers; }
-    }
-
-    impl HasKeyboardData for Pressed {
-        fn key(&self) -> Key {
-            self.0.clone()
-        }
-        unread! {
-            code() -> Code;
-            location() -> Location;
-            is_auto_repeating() -> bool;
-            is_composing() -> bool;
-            as_any() -> &dyn Any;
-        }
-    }
-
-    struct Clicked;
-
-    impl InteractionLocation for Clicked {
-        unread! {
-            client_coordinates() -> ClientPoint;
-            screen_coordinates() -> ScreenPoint;
-            page_coordinates() -> PagePoint;
-        }
-    }
-
-    impl InteractionElementOffset for Clicked {
-        unread! { element_coordinates() -> ElementPoint; }
-    }
-
-    impl ModifiersInteraction for Clicked {
-        unread! { modifiers() -> Modifiers; }
-    }
-
-    impl PointerInteraction for Clicked {
-        unread! { trigger_button() -> Option<MouseButton>; held_buttons() -> MouseButtonSet; }
-    }
-
-    impl HasMouseData for Clicked {
-        unread! { as_any() -> &dyn Any; }
-    }
-
-    struct Converter;
-
-    impl HtmlEventConverter for Converter {
-        fn convert_form_data(&self, event: &PlatformEventData) -> FormData {
-            FormData::new(event.downcast::<Typed>().cloned().expect("form data"))
-        }
-        fn convert_keyboard_data(&self, event: &PlatformEventData) -> KeyboardData {
-            KeyboardData::new(event.downcast::<Pressed>().cloned().expect("key data"))
-        }
-        fn convert_mounted_data(&self, _: &PlatformEventData) -> MountedData {
-            MountedData::from(())
-        }
-        fn convert_mouse_data(&self, _: &PlatformEventData) -> MouseData {
-            MouseData::new(Clicked)
-        }
-        unread! {
-            convert_animation_data(&PlatformEventData) -> AnimationData;
-            convert_cancel_data(&PlatformEventData) -> CancelData;
-            convert_clipboard_data(&PlatformEventData) -> ClipboardData;
-            convert_composition_data(&PlatformEventData) -> CompositionData;
-            convert_drag_data(&PlatformEventData) -> DragData;
-            convert_focus_data(&PlatformEventData) -> FocusData;
-            convert_image_data(&PlatformEventData) -> ImageData;
-            convert_media_data(&PlatformEventData) -> MediaData;
-            convert_pointer_data(&PlatformEventData) -> PointerData;
-            convert_resize_data(&PlatformEventData) -> ResizeData;
-            convert_scroll_data(&PlatformEventData) -> ScrollData;
-            convert_selection_data(&PlatformEventData) -> SelectionData;
-            convert_toggle_data(&PlatformEventData) -> ToggleData;
-            convert_touch_data(&PlatformEventData) -> TouchData;
-            convert_transition_data(&PlatformEventData) -> TransitionData;
-            convert_visible_data(&PlatformEventData) -> VisibleData;
-            convert_wheel_data(&PlatformEventData) -> WheelData;
-        }
-    }
 
     /// A mounted component and the listeners its renders have attached, in
     /// the order they were attached.
@@ -351,7 +247,7 @@ pub(crate) mod test_events {
 
     impl Mounted {
         pub(crate) fn new(mut dom: VirtualDom) -> Self {
-            dioxus::html::set_event_converter(Box::new(Converter));
+            dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
             let edits = dom.rebuild_to_vec();
             let mut mounted = Self {
                 dom,
@@ -389,17 +285,21 @@ pub(crate) mod test_events {
 
         /// Click the `nth` element that listens for clicks.
         pub(crate) fn click(&mut self, nth: usize) {
-            self.fire("click", nth, Box::new(()));
+            self.fire("click", nth, Box::new(SerializedMouseData::default()));
         }
 
         /// Send `value` to the `nth` listener for the form event `name`.
         pub(crate) fn form(&mut self, name: &str, nth: usize, value: &str) {
-            self.fire(name, nth, Box::new(Typed(value.to_owned())));
+            let typed = SerializedFormData::new(value.to_owned(), Vec::new());
+            self.fire(name, nth, Box::new(typed));
         }
 
         /// Press `key` on the `nth` element that listens for key presses.
         pub(crate) fn keydown(&mut self, nth: usize, key: Key) {
-            self.fire("keydown", nth, Box::new(Pressed(key)));
+            let (at, held) = (Location::Standard, Modifiers::empty());
+            let pressed =
+                SerializedKeyboardData::new(key, Code::Unidentified, at, false, held, false);
+            self.fire("keydown", nth, Box::new(pressed));
         }
 
         /// Tell the `nth` mounted-listener its element reached the page.
@@ -426,8 +326,8 @@ pub fn App() -> Element {
     // hydration blob and renders the same tree the server did — the same
     // `matched`-flag pattern the notation draft door uses below.
     let world = use_server_future(world_page::world_page_view)?;
-    if let Some(Ok(view)) = &*world.read() {
-        if view.matched {
+    match &*world.read() {
+        Some(Ok(view)) if view.matched => {
             return rsx! {
                 world_page::WorldPage {
                     chrome: view.chrome.clone(),
@@ -435,11 +335,12 @@ pub fn App() -> Element {
                 }
             };
         }
+        _ => {}
     }
 
     let notation_preview = use_server_future(notation_preview::notation_preview_view)?;
-    if let Some(Ok(view)) = &*notation_preview.read() {
-        if !view.content.title.is_empty() {
+    match &*notation_preview.read() {
+        Some(Ok(view)) if !view.content.title.is_empty() => {
             return rsx! {
                 notation_preview::NotationPreviewPage {
                     chrome: view.chrome.clone(),
@@ -448,6 +349,7 @@ pub fn App() -> Element {
                 }
             };
         }
+        _ => {}
     }
 
     // `navigator notation preview`'s draft door (LAW-29), sharing this one
@@ -457,8 +359,8 @@ pub fn App() -> Element {
     // pool. `matched` is what tells a draft request (including one for an
     // unknown or expired id) apart from every other route sharing this App.
     let notation_draft = use_server_future(notation_draft::notation_draft_view)?;
-    if let Some(Ok(view)) = &*notation_draft.read() {
-        if view.matched {
+    match &*notation_draft.read() {
+        Some(Ok(view)) if view.matched => {
             return rsx! {
                 notation_draft::NotationDraftPage {
                     chrome: view.chrome.clone(),
@@ -467,6 +369,7 @@ pub fn App() -> Element {
                 }
             };
         }
+        _ => {}
     }
 
     rsx! {
@@ -612,6 +515,189 @@ mod tests {
         assert_eq!(
             render(|| workspace_page(refuses), none()),
             r#"<main id="synthetic"><p>Failed to load.</p></main>"#
+        );
+    }
+
+    fn injected<T: Clone + Send + Sync + 'static>(content: T) -> axum::http::Extensions {
+        let mut extensions = axum::http::Extensions::new();
+        extensions.insert(content);
+        extensions
+    }
+
+    /// Each public page mounted on its own route shows what its router injected.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_public_route_entry_shows_the_content_its_router_injected() {
+        const TITLE: &str = "Synthetic heading";
+        let title = || TITLE.to_owned();
+        let page = |entry: fn() -> Element, extensions| {
+            let html = render(entry, extensions);
+            assert!(html.contains(TITLE), "{html}");
+        };
+        page(
+            || rsx! { crate::free_resources::FreeResourcesIndexEntry {} },
+            injected(crate::free_resources::InjectedFreeResourcesIndex(
+                crate::free_resources::FreeResourcesIndexContent {
+                    title: title(),
+                    ..Default::default()
+                },
+            )),
+        );
+        page(
+            || rsx! { crate::free_resources::FreeResourcesJurisdictionEntry {} },
+            injected(crate::free_resources::InjectedFreeResourcesJurisdiction(
+                crate::free_resources::FreeResourcesJurisdictionContent {
+                    jurisdiction_name: title(),
+                    ..Default::default()
+                },
+            )),
+        );
+        page(
+            || rsx! { crate::notation_preview::NotationPreviewEntry {} },
+            injected(crate::notation_preview::InjectedNotationPreview {
+                content: crate::notation_preview::NotationPreviewContent {
+                    title: title(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        );
+        page(
+            || rsx! { crate::start_door::StartDoorEntry {} },
+            injected(crate::start_door::InjectedStartDoor(
+                crate::start_door::StartDoorContent {
+                    service_name: title(),
+                    ..Default::default()
+                },
+            )),
+        );
+        page(
+            || rsx! { crate::contact_page::ContactSentPageEntry {} },
+            injected(crate::contact_page::InjectedContact(
+                crate::contact_page::ContactContent {
+                    receipt: Some(title()),
+                    ..Default::default()
+                },
+            )),
+        );
+        page(
+            || rsx! { crate::blog_post::BlogPostEntry {} },
+            injected(crate::blog_post::InjectedBlogPost(
+                crate::blog_post::BlogPostContent {
+                    title: title(),
+                    ..Default::default()
+                },
+            )),
+        );
+        page(
+            || rsx! { crate::blog_index::BlogIndexPage {} },
+            injected(crate::blog_index::BlogPosts(vec![
+                crate::blog_index::BlogPostSummary {
+                    title: title(),
+                    ..Default::default()
+                },
+            ])),
+        );
+        page(
+            || rsx! { crate::catalog_display::CatalogDisplayEntry {} },
+            injected(crate::catalog_display::InjectedDisplay(
+                crate::catalog_display::DisplayContent {
+                    body_html: title(),
+                    ..Default::default()
+                },
+            )),
+        );
+        page(
+            || rsx! { crate::catalog_certificate_sent::CertificateSentEntry {} },
+            injected(crate::catalog_certificate_sent::InjectedCertificateSent(
+                crate::catalog_certificate_sent::CertificateSentContent {
+                    workshop_title: title(),
+                    ..Default::default()
+                },
+            )),
+        );
+        page(
+            || rsx! { crate::catalog_material::CatalogMaterialEntry {} },
+            injected(crate::catalog_material::InjectedMaterial(
+                crate::catalog_material::MaterialContent {
+                    title: title(),
+                    ..Default::default()
+                },
+            )),
+        );
+        page(
+            || rsx! { crate::notations_about::NotationsAboutEntry {} },
+            injected(crate::notations_about::InjectedNotationsAbout(
+                crate::notations_about::NotationsAboutContent {
+                    kinds: vec![crate::notations_about::KindCatalogEntry {
+                        definition: title(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )),
+        );
+        page(
+            || rsx! { crate::glossary_page::GlossaryPageEntry {} },
+            injected(crate::glossary_page::InjectedGlossary(
+                crate::glossary_page::GlossaryContent {
+                    preamble_html: title(),
+                    ..Default::default()
+                },
+            )),
+        );
+        page(
+            || rsx! { crate::template_gallery::TemplateDetailEntry {} },
+            injected(crate::template_gallery::InjectedTemplateDetail(
+                crate::template_gallery::TemplateDetailContent {
+                    card: crate::template_gallery::TemplateCard {
+                        title: title(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )),
+        );
+    }
+
+    /// A workspace entry shows its page to the role it serves, and says the
+    /// page failed to a caller its loader refuses.
+    #[test]
+    fn a_workspace_route_entry_serves_the_role_its_loader_admits() {
+        use crate::people::ViewerRole;
+        type Page = fn() -> Element;
+        let refused: &[(Page, &str)] = &[
+            (crate::reask::Reask, "Failed to load the flagged answers."),
+            (
+                crate::schedules::LawyerSchedules,
+                "Failed to load schedules.",
+            ),
+            (crate::walker_step::WalkerStep, "Failed to load this step."),
+            (crate::team_home::TeamHome, "Failed to load the team home."),
+            (crate::admin_landing::AdminLandingEntry, "Failed to load."),
+            (
+                crate::admin_people_new::AdminPeopleNew,
+                "Failed to load the form.",
+            ),
+        ];
+        for (entry, failure) in refused {
+            let client = render(*entry, injected(ViewerRole::Client));
+            let owner = render(*entry, injected(ViewerRole::Owner));
+            let shown = [&client, &owner].map(|page| page.contains(failure));
+            assert_eq!(shown, [true, false], "{failure}: {owner}");
+        }
+        let chart = render(
+            crate::personal_chart::PersonalChart,
+            injected(ViewerRole::Client),
+        );
+        assert!(chart.contains("Your astrology chart"), "{chart}");
+        let hidden = render(
+            crate::project_new::LawyerProjectNew,
+            injected(ViewerRole::Client),
+        );
+        assert!(
+            hidden.contains("No matter-open form is available"),
+            "{hidden}"
         );
     }
 

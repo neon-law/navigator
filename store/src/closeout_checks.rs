@@ -432,6 +432,34 @@ mod tests {
             let holds = |id: Uuid| checks[&id].billing_open.contains(&"a disputed invoice".into());
             assert!(holds(disputed) && !checks[&disputed].billing_complete);
             assert!(!holds(other));
+
+            assert!(for_projects(&db, &pg, &[]).await.unwrap().is_empty());
+            let (firm, _) = crate::test_support::seed_firm_with_new_brand(&db, "sample-closeout").await;
+            let (plan, claim) = (Uuid::now_v7(), Uuid::now_v7());
+            sqlx::query(
+                "INSERT INTO legal_plan (id,firm_id,name) VALUES ($1,$2,'ARAG')",
+            )
+            .bind(plan)
+            .bind(firm)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO legal_plan_claim (id,project_id,legal_plan_id,plan_case_number,state)
+                 VALUES ($1,$2,$3,'SAMPLE-1','{\"stage\": \"submitted\"}')",
+            )
+            .bind(claim)
+            .bind(other)
+            .bind(plan)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let checks = for_projects(&db, &pg, &[disputed, other]).await.unwrap();
+            assert_eq!(
+                checks[&other].legal_plan_payment_blockers,
+                [format!("Legal Plan Claim {claim} is awaiting a decision")]
+            );
+            assert!(checks[&disputed].legal_plan_payment_blockers.is_empty());
         })
         .await;
     }

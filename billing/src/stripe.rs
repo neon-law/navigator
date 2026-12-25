@@ -105,18 +105,25 @@ fn due_at_day_end(request: &InvoiceRequest) -> Result<String, BillingError> {
 const API_BASE_VAR: &str = "NAVIGATOR_STRIPE_API_BASE";
 
 fn api_base(live: bool, local: Option<&str>) -> Result<Url, BillingError> {
-    let invalid = || provider_error("Stripe API configuration invalid");
-    match local.filter(|_| !live) {
-        Some(local) => {
-            let url = Url::parse(local).map_err(|_| invalid())?;
-            let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-            if !loopback || url.scheme() != "http" {
-                return Err(invalid());
-            }
-            url.join("v1/").map_err(|_| invalid())
-        }
-        None => Url::parse("https://api.stripe.com/v1/").map_err(|_| invalid()),
-    }
+    let base = match local.filter(|_| !live) {
+        Some(local) => Url::parse(local)
+            .ok()
+            .filter(|url| {
+                let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+                loopback && url.scheme() == "http"
+            })
+            .and_then(|url| url.join("v1/").ok()),
+        None => Url::parse("https://api.stripe.com/v1/").ok(),
+    };
+    base.ok_or_else(|| provider_error("Stripe API configuration invalid"))
+}
+
+fn http_client(builder: reqwest::ClientBuilder) -> Result<Client, BillingError> {
+    builder
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| provider_error("Stripe client unavailable"))
 }
 
 impl<'a> StripeInvoiceClient<'a> {
@@ -133,11 +140,7 @@ impl<'a> StripeInvoiceClient<'a> {
             ));
         }
         Ok(Self {
-            client: Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-                .map_err(|_| provider_error("Stripe client unavailable"))?,
+            client: http_client(Client::builder())?,
             base: api_base(live, std::env::var(API_BASE_VAR).ok().as_deref())?,
             key,
             connected_trust: None,
@@ -680,6 +683,20 @@ impl<'a> StripeInvoiceClient<'a> {
         key: Option<&str>,
         fields: &[(&str, &str)],
     ) -> Result<T, BillingError> {
+        self.send(method, path, key, fields)
+            .await?
+            .json()
+            .await
+            .map_err(|_| provider_error("Stripe response invalid"))
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        key: Option<&str>,
+        fields: &[(&str, &str)],
+    ) -> Result<reqwest::Response, BillingError> {
         let url = self
             .base
             .join(path)
@@ -706,10 +723,7 @@ impl<'a> StripeInvoiceClient<'a> {
         }
         response
             .error_for_status()
-            .map_err(|_| provider_error("Stripe request failed"))?
-            .json()
-            .await
-            .map_err(|_| provider_error("Stripe response invalid"))
+            .map_err(|_| provider_error("Stripe request failed"))
     }
 
     /// [`Self::call`], with Stripe's 404 for an object that no longer exists (a deleted draft) as `None`.
@@ -750,6 +764,16 @@ mod tests {
         assert!(api_base(false, Some("https://stripe.example/")).is_err());
         assert!(StripeInvoiceClient::new("sk_live_synthetic", false).is_err());
         assert!(StripeInvoiceClient::new("rk_test_synthetic", true).is_err());
+    }
+
+    #[test]
+    fn an_http_client_that_cannot_be_built_is_reported_as_unavailable() {
+        let unusable = Client::builder().user_agent("synthetic\nagent");
+        let error = http_client(unusable).unwrap_err();
+        assert!(
+            error.to_string().contains("Stripe client unavailable"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -2395,9 +2419,8 @@ mod one_off_tests {
             .mount(&server)
             .await;
         for id in ["acct_Platform", "not_an_account"] {
-            let Err(error) = client(&server).on_connected_trust(id).await else {
-                panic!("{id} must be refused");
-            };
+            let error = client(&server).on_connected_trust(id).await.err();
+            let error = error.expect("the platform's own account is refused");
             assert!(
                 error
                     .to_string()
@@ -2405,9 +2428,8 @@ mod one_off_tests {
                 "{error}"
             );
         }
-        let Err(error) = client(&server).on_connected_trust("acct_Trust").await else {
-            panic!("an unconfirmed trust account must be refused");
-        };
+        let error = client(&server).on_connected_trust("acct_Trust").await.err();
+        let error = error.expect("an unconfirmed trust account is refused");
         assert!(error.to_string().contains("identity mismatch"), "{error}");
 
         let invalid = MockServer::start().await;
@@ -2789,6 +2811,9 @@ mod one_off_tests {
         let ach = json!({"has_more": false, "data": [{
             "id": "inpay_ach", "amount_paid": 100, "status_transitions": {"paid_at": 1_700_000_000},
             "payment": {"payment_intent": "pi_ach"}, "invoice": "in_ach", "livemode": false,
+            "currency": "usd", "status": "paid"}, {
+            "id": "inpay_credit", "amount_paid": 100, "status_transitions": {"paid_at": 1_700_000_000},
+            "payment": {}, "invoice": "in_ach", "livemode": false,
             "currency": "usd", "status": "paid"}]});
         Mock::given(matchers::path("/v1/invoice_payments"))
             .and(matchers::query_param("invoice", "in_ach"))
@@ -2803,6 +2828,12 @@ mod one_off_tests {
                 .mount(&server)
                 .await;
         }
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/charges"))
+            .and(matchers::query_param("payment_intent", "pi_stalled"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(stalled.clone()))
+            .mount(&server)
+            .await;
         Mock::given(matchers::method("GET"))
             .and(matchers::path("/v1/charges"))
             .and(matchers::query_param("payment_intent", "pi_ach"))
@@ -2846,6 +2877,12 @@ mod one_off_tests {
         assert!(stalled(
             stripe.invoice_payments("in_synthetic").await.map(drop)
         ));
+        assert!(stalled(
+            stripe.payment_charges("pi_stalled").await.map(drop)
+        ));
+        let foreign = stripe.payment_charges("ch_one").await.unwrap_err();
+        assert!(foreign.to_string().contains("invalid payment identity"));
+        // A payment with no intent, such as an applied credit, has no charge.
         let charges = stripe.invoice_charges("in_ach").await.unwrap();
         assert_eq!(charges.len(), 1);
         assert_eq!(charges[0].id, "py_one");
@@ -3335,6 +3372,7 @@ mod one_off_tests {
         let stripe = client(&server);
         for url in [
             format!("{}/invoice/large/pdf", server.uri()),
+            crate::hangs_up_mid_body(),
             "http://127.0.0.1:1/pdf".to_owned(),
         ] {
             let pdf = FinalizedInvoicePdf {

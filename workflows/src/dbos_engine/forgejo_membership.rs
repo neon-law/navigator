@@ -6,7 +6,7 @@ use std::sync::Arc;
 use chrono::{NaiveTime, Utc};
 use dbos::DBOS;
 use serde::{Deserialize, Serialize};
-use store::firms::forgejo_membership::FirmSync;
+use store::firms::forgejo_membership::{FirmSync, TeamSync};
 use uuid::Uuid;
 
 const WORKFLOW: &str = "ForgejoMembership";
@@ -29,6 +29,12 @@ pub fn enabled(lookup: impl Fn(&str) -> Option<String>) -> Result<bool, super::S
 #[derive(Debug, thiserror::Error, Serialize, Deserialize)]
 #[error("Forgejo membership sync failed")]
 struct Failure;
+
+fn log_synced(firm: Uuid, team: &str, sync: &TeamSync) {
+    let (added, removed) = (sync.added.len(), sync.removed.len());
+    let unmatched = sync.unmatched;
+    tracing::info!(%firm, added, removed, unmatched, "Forgejo {team} synced");
+}
 
 type Report = Vec<(Uuid, FirmSync)>;
 type Workflow = dbos::WorkflowRef<(), Report, Failure>;
@@ -63,21 +69,9 @@ fn register_workflow(dbos: &DBOS, source: Arc<dyn Source>) -> dbos::Result<Workf
                 })
                 .await;
                 if let Ok(synced) = synced {
-                    tracing::info!(
-                        %firm,
-                        added = synced.owners.added.len(),
-                        removed = synced.owners.removed.len(),
-                        unmatched = synced.owners.unmatched,
-                        "Forgejo owners synced"
-                    );
+                    log_synced(firm, "owners", &synced.owners);
                     if let Some(members) = &synced.members {
-                        tracing::info!(
-                            %firm,
-                            added = members.added.len(),
-                            removed = members.removed.len(),
-                            unmatched = members.unmatched,
-                            "Forgejo Project team synced"
-                        );
+                        log_synced(firm, "Project team", members);
                     }
                     report.push((firm, synced));
                 } else {
@@ -133,12 +127,11 @@ fn starter(
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::{enabled, register_workflow, FirmSync, Source};
+    use super::{enabled, register_workflow, FirmSync, Source, TeamSync};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
-    use store::firms::forgejo_membership::TeamSync;
     use uuid::Uuid;
 
     struct SyntheticSource {

@@ -319,8 +319,9 @@ async fn run_prompted(
     if imported != ExitCode::SUCCESS {
         return Ok(imported);
     }
-    super::watch::sync_project(host, &code, &super::workspace_root::root()?).await?;
-    Ok(ExitCode::SUCCESS)
+    let root = super::workspace_root::root()?;
+    let synced = super::watch::sync_project(host, &code, &root).await;
+    synced.map(|()| ExitCode::SUCCESS)
 }
 
 /// Record the opened row's ownership and fill a missing Legal Plan on a resumed scaffold.
@@ -1045,6 +1046,65 @@ mod tests {
         );
     }
 
+    /// A provisioned Project's origin and source are in place before its
+    /// workspace checkout is asked for, which needs the listed source.
+    #[tokio::test]
+    async fn a_provisioned_resume_imports_its_source_before_the_workspace_checkout() {
+        use crate::projects::test_login::{answer, site};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_provisioned_resume_imports_its_source_before_the_workspace_checkout"
+        )) {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", home.path());
+        std::env::set_current_dir(home.path()).unwrap();
+        let ended = TerminalPrompter.ask("Project name").unwrap();
+        assert_eq!(ended, None, "a closed input cancels the form");
+
+        let id = uuid::Uuid::from_u128(1);
+        let (server, _login) = site(serde_json::json!([
+            {"id": id, "code": "pitch-acme", "firm_id": uuid::Uuid::from_u128(2), "brand": "neon"}
+        ]))
+        .await;
+        let surfaces = format!("/app/api/project-surfaces/{id}");
+        let handles = serde_json::json!({
+            "code": "pitch-acme", "repository_url": null,
+            "lawyer_dri": ["lawyer@example.test"], "client_dri": ["client@example.com"],
+            "private_slack_channel": null, "private_notion_page": null,
+            "calendar_id": null, "legal_plan": null, "dangling_dri_person_ids": [],
+        });
+        answer(&server, "GET", &surfaces, 200, handles).await;
+        let origin = "https://forge.example.test/firm/pitch-acme.git";
+        let provisioned = serde_json::json!({
+            "code": "pitch-acme", "documents_prefix": "projects/pitch-acme/documents",
+            "drive_folder_id": null, "drive_status": "skipped",
+            "repository_url": origin, "repository_status": "present",
+        });
+        answer(&server, "POST", &surfaces, 200, provisioned).await;
+        let imports = format!("/app/api/projects/{id}/source-imports");
+        let initialized = serde_json::json!({"error": "source_already_initialized"});
+        answer(&server, "POST", &imports, 409, initialized).await;
+        let options = ScaffoldOptions {
+            provision_repository: true,
+            ..resume_options()
+        };
+        let dir = home.path().join("pitch-acme");
+        let host = server.uri();
+        let error = run_inner(Some(&host), &dir, Some("pitch-acme"), options)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:#}").contains("provision"), "{error:#}");
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.iter().any(|r| r.url.path() == imports));
+        assert!(dir.join("README.md").is_file());
+        assert_eq!(
+            git_stdout(&dir, &["remote", "get-url", "origin"]).unwrap(),
+            origin
+        );
+    }
+
     /// ENG-1416 acceptance (A2): the resumed synthetic Project passes the
     /// `navigator project gate` live stage, not just the local tree gates.
     #[tokio::test]
@@ -1206,6 +1266,13 @@ mod tests {
             })
             .mount(&server)
             .await;
+        // A site that refuses the row stops the form before any tree.
+        wiremock::Mock::given(method("POST"))
+            .and(path("/app/api/projects"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
         let created = opened.clone();
         wiremock::Mock::given(method("POST"))
             .and(path("/app/api/projects"))
@@ -1247,6 +1314,12 @@ mod tests {
             provision_repository: true,
             ..resume_options()
         };
+        let mut prompts = scripted(&answers);
+        let unopened = run_prompted(Some(&host), &dir, None, options.clone(), true, &mut prompts)
+            .await
+            .unwrap();
+        assert_ne!(unopened, ExitCode::SUCCESS);
+        assert!(!dir.exists());
         let mut prompts = scripted(&answers);
         let refused = run_prompted(Some(&host), &dir, None, options.clone(), true, &mut prompts)
             .await

@@ -81,10 +81,7 @@ async fn rename(
     }
     let RenameResponse { job } = serde_json::from_str(&body).context("read the rename job")?;
     if parsed.project.as_deref() == Some(job.old_code.as_str()) {
-        let path = dir.join("navigator.yaml");
-        if path.is_file() {
-            write_renamed_manifest(&path, &job.new_code)?;
-        }
+        write_renamed_manifest(&dir.join("navigator.yaml"), &job.new_code)?;
     }
     Ok(job)
 }
@@ -93,7 +90,7 @@ fn write_renamed_manifest(path: &PathBuf, new_code: &str) -> Result<()> {
     let original = std::fs::read_to_string(path).context("read navigator.yaml")?;
     let updated = replace_project_key(&original, "name", new_code)?;
     let recorded = manifest::parse(&updated)
-        .map_err(|error| anyhow::anyhow!(error))?
+        .map_err(anyhow::Error::msg)?
         .project;
     if recorded.as_deref() != Some(new_code) {
         anyhow::bail!("navigator.yaml did not record the renamed code");
@@ -129,5 +126,27 @@ mod tests {
         }
         let error = write_renamed_manifest(&path, "renamed").unwrap_err();
         assert!(error.to_string().starts_with("Y016 (1): "), "{error}");
+
+        // Text that only looks like the project map is not the recorded code.
+        let quoted = format!("note: |\n  project:\n{original}");
+        std::fs::write(&path, &quoted).unwrap();
+        let error = write_renamed_manifest(&path, "renamed").unwrap_err();
+        assert!(error.to_string().contains("did not record"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), quoted);
+
+        std::fs::remove_file(&path).unwrap();
+        crate::projects::repository::emit_scaffold(
+            dir.path(),
+            "sample",
+            "site.example.test",
+            "lawyer@example.test",
+            "client@example.com",
+        )
+        .unwrap();
+        write_renamed_manifest(&path, "renamed").unwrap();
+        assert_eq!(
+            manifest::read(dir.path()).unwrap().project.as_deref(),
+            Some("renamed")
+        );
     }
 }

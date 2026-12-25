@@ -332,7 +332,7 @@ fn leading_zero_bits(digest: &[u8]) -> u32 {
 struct CookieJar(BTreeMap<String, String>);
 
 impl CookieJar {
-    fn store<'a>(&mut self, set_cookie: impl IntoIterator<Item = &'a str>) {
+    fn store(&mut self, set_cookie: &[&str]) {
         for header in set_cookie {
             let pair = header.split(';').next().unwrap_or_default();
             if let Some((name, value)) = pair.split_once('=') {
@@ -887,8 +887,8 @@ mod tests {
     fn the_cookie_jar_keeps_the_latest_value_and_drops_cleared_cookies() {
         let mut jar = CookieJar::default();
         assert_eq!(jar.header(), None);
-        jar.store(["i_like_forgejo=abc; Path=/; HttpOnly", "_csrf=one; Path=/"]);
-        jar.store(["_csrf=two; Path=/", "i_like_forgejo=; Max-Age=0"]);
+        jar.store(&["i_like_forgejo=abc; Path=/; HttpOnly", "_csrf=one; Path=/"]);
+        jar.store(&["_csrf=two; Path=/", "i_like_forgejo=; Max-Age=0"]);
         assert_eq!(jar.header().as_deref(), Some("_csrf=two"));
     }
 
@@ -1162,15 +1162,12 @@ mod tests {
             .env("FORGEJO_CONFIG_DIR", &out)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{stderr}");
         assert!(out.join("oauth2_jwt_secret").is_file());
         (
             std::fs::read_to_string(out.join("app.ini")).unwrap(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
+            stderr,
         )
     }
 
@@ -1231,9 +1228,9 @@ mod tests {
     #[test]
     fn a_cleared_or_malformed_cookie_is_not_sent_back() {
         let mut jar = CookieJar::default();
-        jar.store(["session=one; Path=/", "lang=en", "HttpOnly"]);
+        jar.store(&["session=one; Path=/", "lang=en", "HttpOnly"]);
         assert_eq!(jar.header().as_deref(), Some("lang=en; session=one"));
-        jar.store(["session=; Max-Age=0", "lang=; Max-Age=0"]);
+        jar.store(&["session=; Max-Age=0", "lang=; Max-Age=0"]);
         assert_eq!(jar.header(), None);
     }
 

@@ -126,9 +126,7 @@ pub trait Forge: Send + Sync {
     /// The failed step of each failed job of `run` and the end of its log,
     /// where the forge serves them. A log can carry document file names, so
     /// this goes to the terminal and never into a report.
-    async fn failure_detail(&self, _run: &DeploymentRun) -> Option<String> {
-        None
-    }
+    async fn failure_detail(&self, run: &DeploymentRun) -> Option<String>;
 
     /// What the merge commit's Drive Export did, where the forge is bound to
     /// a Project checkout. It names documents, so it goes to the terminal only.

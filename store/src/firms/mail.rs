@@ -98,6 +98,15 @@ mod tests {
             assert_eq!(mail_provider(other).await.unwrap(), MailProvider::Gmail);
             let missing = set_mail_provider(&app, Role::Owner, None, Uuid::new_v4(), outlook).await;
             assert!(matches!(missing, Err(FirmError::NoSuchFirm(_))));
+            // The Firm is gone by the time its setting is written.
+            sqlx::raw_sql(
+                "CREATE FUNCTION swallow_row() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN RETURN NULL; END $$; CREATE TRIGGER a_swallow_row BEFORE UPDATE \
+                 ON firm FOR EACH ROW EXECUTE FUNCTION swallow_row()",
+            )
+            .execute(pg.pool()).await.unwrap();
+            let gone = set_mail_provider(&app, Role::Owner, None, other, outlook).await;
+            assert!(matches!(gone, Err(FirmError::NoSuchFirm(id)) if id == other));
         }).await;
     }
 }

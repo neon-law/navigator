@@ -4,15 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// Create `path` (and its parents) if it does not exist yet.
-///
-/// # Errors
-///
-/// When the directory cannot be created.
-pub(crate) fn ensure_dir(path: &Path) -> Result<(), std::io::Error> {
-    std::fs::create_dir_all(path)
-}
-
 /// Write `bytes` to `path` atomically: create parents, write beside the
 /// target, rename into place.
 ///
@@ -20,9 +11,7 @@ pub(crate) fn ensure_dir(path: &Path) -> Result<(), std::io::Error> {
 ///
 /// When any step of the write fails.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    std::fs::create_dir_all(path.parent().unwrap_or(path))?;
     let temp = PathBuf::from(format!("{}.tmp-{}", path.display(), uuid::Uuid::now_v7()));
     std::fs::write(&temp, bytes)?;
     std::fs::rename(&temp, path)?;

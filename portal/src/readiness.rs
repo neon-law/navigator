@@ -225,6 +225,21 @@ mod tests {
         }
     }
 
+    /// The sampler keeps answering while the database is away, and logs the
+    /// change to degraded once.
+    #[tokio::test(start_paused = true)]
+    async fn the_sampler_repeats_and_logs_a_lost_database_once() {
+        let logs = crate::test_tracing::capture_text();
+        let dbos = DbosReadiness::default();
+        let mut snapshot = monitor(ApplicationStore::uninitialized(), dbos);
+        for _ in 0..2 {
+            snapshot.changed().await.unwrap();
+            let health = snapshot.borrow_and_update().unwrap();
+            assert_ne!(health.postgres.status, "ok");
+        }
+        assert_eq!(logs.text().matches("readyz: degraded").count(), 1);
+    }
+
     /// The repo-storage check caches its answer process-wide and these tests
     /// retarget `REPO_ROOT_ENV` while it runs; they serialize so one test's
     /// reset cannot answer another test's probe.
@@ -241,7 +256,6 @@ mod tests {
 
         // Both storage cases run here because the setting is process-global;
         // the cache resets between them, as a process restart would.
-        let previous = std::env::var_os(repos::REPO_ROOT_ENV);
         std::env::remove_var(repos::REPO_ROOT_ENV);
         reset_repo_storage();
         let (unconfigured_status, unconfigured_body) = probe(&app).await;
@@ -252,11 +266,9 @@ mod tests {
         let (query_started, started) = tokio::sync::oneshot::channel();
         let sampling = tokio::spawn(async move {
             let health = sample(
-                async move {
-                    query_started.send(()).unwrap();
-                    tokio::time::sleep(Duration::from_secs(6)).await;
-                    Ok(())
-                },
+                futures::FutureExt::then(async move { query_started.send(()).unwrap() }, |()| {
+                    std::future::pending()
+                }),
                 dbos_health("ok"),
             )
             .await;
@@ -271,11 +283,7 @@ mod tests {
         let dbos_stopped = probe(&app).await;
         updates.send_replace(Some(sample(async { Ok(()) }, dbos_health("ok")).await));
         let recovered = probe(&app).await;
-
-        match previous {
-            Some(root) => std::env::set_var(repos::REPO_ROOT_ENV, root),
-            None => std::env::remove_var(repos::REPO_ROOT_ENV),
-        }
+        std::env::remove_var(repos::REPO_ROOT_ENV);
 
         assert_eq!(unconfigured_status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(unconfigured_body.contains("git repo storage: unconfigured ("));
@@ -299,7 +307,6 @@ mod tests {
     async fn an_admitted_repo_storage_check_is_not_reopened_by_a_later_probe() {
         let _serialized = ENV_LOCK.lock().await;
         let root = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os(repos::REPO_ROOT_ENV);
         std::env::set_var(repos::REPO_ROOT_ENV, root.path());
         reset_repo_storage();
         let state = crate::test_support::app_state(ApplicationStore::uninitialized()).await;
@@ -308,11 +315,6 @@ mod tests {
         let (admitted, admitted_body) = probe(&app).await;
         std::env::remove_var(repos::REPO_ROOT_ENV);
         let (sticky, _) = probe(&app).await;
-
-        match previous {
-            Some(root) => std::env::set_var(repos::REPO_ROOT_ENV, root),
-            None => std::env::remove_var(repos::REPO_ROOT_ENV),
-        }
         reset_repo_storage();
 
         assert_eq!(admitted, StatusCode::OK);

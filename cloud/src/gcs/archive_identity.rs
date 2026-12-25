@@ -59,6 +59,26 @@ pub(super) async fn configuration() -> Result<ClientConfig, StorageError> {
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
+    #[derive(Debug)]
+    struct RevokedIdentity;
+
+    #[async_trait::async_trait]
+    impl super::TokenSource for RevokedIdentity {
+        async fn token(
+            &self,
+        ) -> Result<google_cloud_auth::token::Token, google_cloud_auth::error::Error> {
+            Err(google_cloud_auth::error::Error::NoCredentialsFileFound)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_identity_revoked_after_startup_yields_no_token() {
+        use google_cloud_token::TokenSource as _;
+        let provider = super::MetadataProvider(std::sync::Arc::new(RevokedIdentity));
+        let error = provider.token().await.unwrap_err();
+        assert_eq!(error.to_string(), super::unavailable().to_string());
+    }
+
     #[tokio::test]
     async fn metadata_source_ignores_adc_and_never_falls_back() {
         const CHILD: &str = "NAVIGATOR_ARCHIVE_METADATA_CHILD";
@@ -101,15 +121,30 @@ mod tests {
                 403,
                 serde_json::json!({"error":"synthetic metadata denial"}),
             ),
+            (
+                "revoked",
+                403,
+                serde_json::json!({"error":"synthetic metadata denial"}),
+            ),
         ] {
             server.reset().await;
+            if mode == "revoked" {
+                // The first token is already expired, and the server refuses the next.
+                let expired = serde_json::json!({"access_token":"synthetic-metadata-access-token","token_type":"Bearer","expires_in":0});
+                wiremock::Mock::given(wiremock::matchers::method("GET"))
+                    .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(expired))
+                    .up_to_n_times(1)
+                    .with_priority(1)
+                    .mount(&server)
+                    .await;
+            }
             wiremock::Mock::given(wiremock::matchers::method("GET"))
                 .and(wiremock::matchers::path(
                     "/computeMetadata/v1/instance/service-accounts/default/token",
                 ))
                 .and(wiremock::matchers::header("Metadata-Flavor", "Google"))
                 .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(response))
-                .expect(if mode == "denied" { 1 } else { 2 })
+                .expect(if status == 403 { 1 } else { 2 })
                 .mount(&server)
                 .await;
             let result = tokio::process::Command::new(std::env::current_exe().unwrap())
@@ -137,11 +172,8 @@ mod tests {
                 .output()
                 .await
                 .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
+            let failure = String::from_utf8_lossy(&result.stderr);
+            assert!(result.status.success(), "{failure}");
             assert!(!sentinel.exists());
             server.verify().await;
         }

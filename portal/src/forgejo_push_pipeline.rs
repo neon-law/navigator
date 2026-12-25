@@ -304,6 +304,14 @@ impl JjPushPipeline {
         Ok(channel.id)
     }
 
+    /// Slack's own API, or the origin a test names.
+    fn slack_client(&self, token: String) -> cloud::SlackClient {
+        match self.slack_api_base.as_deref() {
+            Some(base) => cloud::SlackClient::with_base_url(token, base),
+            None => cloud::SlackClient::new(token),
+        }
+    }
+
     /// Deliver one Block Kit message to the Project's channel. The
     /// receipt's push time rides the context block; the Forgejo commit
     /// link, when the origin is configured, rides it too — for operators;
@@ -322,10 +330,7 @@ impl JjPushPipeline {
             Some(base) => SlackBotClient::with_base_url(token.clone(), base),
             None => SlackBotClient::new(token.clone()),
         };
-        let service = match self.slack_api_base.as_deref() {
-            Some(base) => cloud::SlackClient::with_base_url(token, base),
-            None => cloud::SlackClient::new(token),
-        };
+        let service = self.slack_client(token);
 
         let (firm_slug, project_code) = repo_coordinates(&receipt.repo_full_name)?;
         let channel_id = self

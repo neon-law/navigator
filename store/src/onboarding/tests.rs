@@ -307,6 +307,45 @@ async fn native_notation_fixture() -> (PostgresDb, Uuid, Uuid) {
     (pg, project, notation)
 }
 
+async fn check_evidence_names_what_is_missing_and_copied(pg: &PostgresDb, project: Uuid) {
+    let unfiled = super::evidence(pg, project).await.unwrap();
+    assert!(unfiled.official && unfiled.verified_by.is_none());
+    assert_eq!(unfiled.missing.len(), 2, "{:?}", unfiled.missing);
+    assert!(unfiled.missing[0].contains("no signed engagement letter PDF is filed"));
+    assert!(unfiled.missing[1].ends_with("_engagement-letter_certificate.pdf."));
+    let root = tempfile::tempdir().unwrap();
+    let storage: Arc<dyn StorageService> =
+        Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
+    for filename in ["letter_signed.pdf", "copy_signed.pdf"] {
+        let upload = IngestArgs {
+            project_id: project,
+            source: "upload",
+            filename,
+            kind: "onboarding",
+            content_type: "application/pdf",
+            description: None,
+            secondary_storage_key: None,
+            visibility: "internal",
+        };
+        let identity = DocumentIdentity {
+            slug: Some(filename),
+            ..DocumentIdentity::default()
+        };
+        file_document(pg, &storage, &upload, &identity, None, b"signed letter")
+            .await
+            .unwrap();
+    }
+    let copied = super::evidence(pg, project).await.unwrap();
+    assert_eq!(copied.signed_pdf.as_deref(), Some("letter_signed.pdf"));
+    assert!(
+        copied.missing[0].ends_with(" Filed onboarding PDFs: letter_signed.pdf, copy_signed.pdf.")
+    );
+    assert_eq!(
+        copied.missing[1..],
+        ["The same onboarding PDF is filed more than once: letter_signed.pdf, copy_signed.pdf. Keep one and delete the rest."]
+    );
+}
+
 #[tokio::test]
 async fn only_completed_docusign_uuids_make_postgres_projects_official() {
     let (pg, project, notation) = native_notation_fixture().await;
@@ -355,6 +394,7 @@ async fn only_completed_docusign_uuids_make_postgres_projects_official() {
             official_projects(&pg, &[project]).await.unwrap(),
             HashSet::from([project])
         );
+        check_evidence_names_what_is_missing_and_copied(&pg, project).await;
 
         sqlx::query("UPDATE signature SET provider_id='invalid-envelope' WHERE id=$1")
             .bind(signatures.id)

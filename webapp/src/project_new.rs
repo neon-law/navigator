@@ -786,6 +786,7 @@ mod tests {
             entity_error: Some("Pick a jurisdiction.".to_string()),
             entity_name: Some("Acme Holdings".to_string()),
             entity_type_id: Some(TYPE_ID.to_string()),
+            jurisdiction_id: Some(String::new()),
             ..ProjectNewQuery::default()
         }));
         assert!(html.contains(">Pick a jurisdiction.<"), "{html}");
@@ -1026,6 +1027,24 @@ mod tests {
             assert_eq!(checked.conflict_hits[0].code, matter.code);
             let blank = load(ViewerRole::Admin, "conflict=%20").await.unwrap();
             assert!(blank.found && blank.conflict_hits.is_empty());
+            for (role, shown) in [
+                (ViewerRole::Admin, "id=\"project-new\""),
+                (
+                    ViewerRole::Client,
+                    "No matter-open form is available at this address.",
+                ),
+            ] {
+                let page = super::LawyerProjectNew;
+                let html = crate::workspace_agenda::server_harness::render_page(
+                    page,
+                    role,
+                    lawyer,
+                    db.clone(),
+                );
+                let html = html.await;
+                assert!(html.contains(shown), "{role:?}: {html}");
+                assert_eq!(html.contains("Conflicts check"), role == ViewerRole::Admin);
+            }
             let pg = store::postgres::PostgresDb::application().await.unwrap();
             for table in ["entity", "person", "entity_type", "jurisdiction"] {
                 store::test_support::hide_table(&pg, table).await;

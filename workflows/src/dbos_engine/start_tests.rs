@@ -14,9 +14,9 @@ use uuid::Uuid;
 use super::forgejo_membership::tests::UnreachableForge;
 use super::schedule_loop_tests::{stub, Quiet};
 use super::{
-    config, forgejo_backup, iceberg_archive, linear_backlog, member_contacts, postgres_backup,
-    project_calendar, project_recovery, purchase_activation, relationship_graph,
-    workspace_credit_reconciliation, Executor, ScheduleStarter, Schedules,
+    config, forgejo_backup, iceberg_archive, invoice_reconciliation, linear_backlog,
+    member_contacts, postgres_backup, project_calendar, project_recovery, purchase_activation,
+    relationship_graph, workspace_credit_reconciliation, Executor, ScheduleStarter, Schedules,
 };
 
 /// One record whose recovery, activation, and calendar work never completes.
@@ -68,8 +68,12 @@ fn schedules(pg: &PostgresDb, target: Uuid) -> Schedules {
             books: Arc::new(cloud::contacts::FakeContactBooks::default()),
         }),
         purchase_activation: Some(purchase_activation::Context::new(Arc::new(Outage(target)))),
-        relationship_graph: Some(relationship_graph::Context::new(Arc::new(Quiet))),
-        stripe_invoice_reconciliation: Some(Arc::new(Quiet)),
+        relationship_graph: Some(relationship_graph::Context::new(Arc::new(
+            relationship_graph::tests::Script::default(),
+        ))),
+        stripe_invoice_reconciliation: Some(Arc::new(
+            invoice_reconciliation::tests::Listed::default(),
+        )),
         workspace_credit_reconciliation: Some(workspace_credit_reconciliation::Context::new(
             Arc::new(Quiet),
             Arc::new(crate::CapturingNotifier::new()),
@@ -205,6 +209,15 @@ async fn a_host_whose_sources_are_down_journals_why_each_run_stopped() {
             assert_eq!(
                 report.stopped,
                 [(target, "synthetic payment outage".to_owned())]
+            );
+            // The daily capture waits in a queue, so it can begin after the monitors.
+            let day = forgejo_backup::slot(now).timestamp();
+            let id = format!("ForgejoRepositoryBackup:staging:{day}");
+            assert!(
+                outcome::<(), forgejo_backup::BackupError>(&executor.dbos, &id)
+                    .await
+                    .is_err(),
+                "a capture that cannot reach its archive ends with an error"
             );
             for family in ["IcebergArchiveFreshness", "ForgejoRepositoryBackupMonitor"] {
                 let hour = now.timestamp().div_euclid(3600) * 3600;

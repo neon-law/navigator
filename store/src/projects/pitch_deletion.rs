@@ -283,6 +283,14 @@ fn delete_failed(error: sqlx::Error) -> ProjectCommandError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_deletion_the_database_cannot_run_is_not_a_retained_record() {
+        assert!(!matches!(
+            delete_failed(sqlx::Error::PoolClosed),
+            ProjectCommandError::Referenced(_)
+        ));
+    }
+
     async fn assert_stale_counts_and_unretired_calendars_refuse(
         pg: &PostgresDb,
         project: Uuid,

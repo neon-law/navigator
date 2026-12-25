@@ -510,6 +510,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_kernel_the_store_does_not_hold_or_a_nonfinite_instant_gives_no_position() {
+        let (store, manifest) = synthetic_source();
+        assert!(matches!(
+            crate::load(&MemoryStore(HashMap::new()), &manifest),
+            Err(crate::EphemerisError::MissingDataDir(_))
+        ));
+        let loaded = crate::load(&store, &manifest).expect("verified synthetic kernels");
+        assert!(matches!(
+            body_position(&loaded.ephemeris, LineBody::MeanNode, TdbSeconds(f64::NAN)),
+            Err(ChartError::CalculationFailed)
+        ));
+    }
+
+    #[test]
     fn historical_civil_clocks_identify_their_ut1_calendar_reading() {
         let provider = provider(1);
         for year in [1900, 1950, 1955, 1965, 1971] {

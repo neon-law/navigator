@@ -432,10 +432,15 @@ mod tests {
                     .unwrap()
                     .len()
             };
-            for (project, expected) in [(m.project, RESULT_LIMIT), (Uuid::now_v7(), 0)] {
-                let found = ask(json!({"kind": "documents", "query": "", "project_id": project}))
-                    .await
-                    .unwrap();
+            for (project, query, expected) in [
+                (m.project, "", RESULT_LIMIT),
+                (m.project, "no such document", 0),
+                (Uuid::now_v7(), "", 0),
+            ] {
+                let found =
+                    ask(json!({"kind": "documents", "query": query, "project_id": project}))
+                        .await
+                        .unwrap();
                 assert_eq!(count(found), expected);
             }
         })

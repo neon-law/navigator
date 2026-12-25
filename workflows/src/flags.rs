@@ -63,35 +63,15 @@ pub fn flag_enabled(name: &'static str, value: Option<&str>) -> Result<bool, Set
     }
 }
 
-/// Resolve an optional automatic timer. Retired billing schedules stay off.
-pub fn schedule_enabled(
-    name: &'static str,
-    get: &impl Fn(&str) -> Option<String>,
-) -> Result<bool, SettingsError> {
-    if matches!(
-        name,
-        BILLING_CANARY_SCHEDULE_ENABLED_ENV | RECONCILE_INVOICES_SCHEDULE_ENABLED_ENV
-    ) {
-        return Ok(false);
-    }
-    flag_enabled(name, get(name).as_deref())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{flag_enabled, SettingsError};
 
     #[test]
-    fn billing_timers_and_selectors_cannot_be_reenabled() {
+    fn billing_selectors_cannot_be_reenabled() {
         for value in [None, Some("true"), Some("false"), Some("invalid")] {
             for selection in store::disabled_billing::DISABLED_BILLING {
                 assert!(!flag_enabled(selection.flag, value).unwrap());
-            }
-            for key in [
-                super::BILLING_CANARY_SCHEDULE_ENABLED_ENV,
-                super::RECONCILE_INVOICES_SCHEDULE_ENABLED_ENV,
-            ] {
-                assert!(!super::schedule_enabled(key, &|_| value.map(str::to_owned)).unwrap());
             }
         }
     }
@@ -107,48 +87,25 @@ mod tests {
             Err(SettingsError::Invalid("FLAG"))
         );
     }
-
-    #[test]
-    fn only_a_live_schedule_follows_its_own_switch() {
-        const LIVE: &str = "NAVIGATOR_DBOS_SYNTHETIC";
-        for (name, value, expected) in [
-            (LIVE, Some("true"), Ok(true)),
-            (LIVE, None, Ok(false)),
-            (LIVE, Some("on"), Err(SettingsError::Invalid(LIVE))),
-            (
-                super::BILLING_CANARY_SCHEDULE_ENABLED_ENV,
-                Some("true"),
-                Ok(false),
-            ),
-        ] {
-            assert_eq!(
-                super::schedule_enabled(name, &|_| value.map(str::to_owned)),
-                expected,
-                "{name} {value:?}"
-            );
-        }
-    }
 }
 
 #[cfg(test)]
 mod daily_cost_tests {
     use super::{daily_cost_export, GCP_COST_EXPORT_TABLE, GCP_COST_READER};
+    use crate::test_lookup::lookup;
 
     #[test]
     fn only_configured_live_production_selects_the_billing_export() {
         let configured =
             |profile: Option<&str>, staging: &str, simulated: &str, reader: Option<&str>| {
-                daily_cost_export(|key| {
-                    match key {
-                        GCP_COST_EXPORT_TABLE => Some("x.sample.billing"),
-                        GCP_COST_READER => reader,
-                        store::config::NAVIGATOR_ENVIRONMENT => profile,
-                        store::config::NAVIGATOR_STAGING => Some(staging),
-                        store::config::NAVIGATOR_SIMULATED_MATTERS => Some(simulated),
-                        _ => None,
-                    }
-                    .map(str::to_owned)
-                })
+                let mut settings = vec![
+                    (GCP_COST_EXPORT_TABLE, "x.sample.billing"),
+                    (store::config::NAVIGATOR_STAGING, staging),
+                    (store::config::NAVIGATOR_SIMULATED_MATTERS, simulated),
+                ];
+                settings.extend(reader.map(|reader| (GCP_COST_READER, reader)));
+                settings.extend(profile.map(|name| (store::config::NAVIGATOR_ENVIRONMENT, name)));
+                daily_cost_export(lookup(&settings))
             };
         let reader = Some(concat!("reader@", "x", ".iam.gserviceaccount.com"));
         assert!(configured(Some("production"), "false", "false", reader)
@@ -166,7 +123,7 @@ mod daily_cost_tests {
         }
         assert!(configured(Some("production"), "false", "false", None).is_err());
         assert!(configured(Some("production"), "false", "false", Some("invalid/reader")).is_err());
-        assert!(daily_cost_export(|_| None).unwrap().is_none());
+        assert!(daily_cost_export(lookup(&[])).unwrap().is_none());
     }
 }
 

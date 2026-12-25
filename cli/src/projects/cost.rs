@@ -265,13 +265,12 @@ where
     };
     std::fs::create_dir_all(&costs).with_context(|| format!("create {}", costs.display()))?;
     // Never replace a filed receipt.
-    let mut out = std::fs::OpenOptions::new()
+    let out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&target)
         .with_context(|| format!("documents/Costs/{name} already exists or cannot be written"))?;
-    std::io::Write::write_all(&mut out, &bytes)
-        .with_context(|| format!("write {}", target.display()))?;
+    crate::files::write_open(&out, &target, &bytes)?;
     Ok(format!("documents/Costs/{name}"))
 }
 
@@ -1754,6 +1753,21 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("no receipt body"), "{error:#}");
+    }
+
+    /// A photographed receipt becomes a PDF only where a browser can print it.
+    #[tokio::test]
+    async fn an_image_receipt_needs_a_browser() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_image_receipt_needs_a_browser"
+        )) {
+            return;
+        }
+        std::env::set_var("CHROME_BINARY", "/nonexistent/navigator-test-chrome");
+        let printed = receipt_pdf(ReceiptFile::Image("png"), b"synthetic".to_vec()).await;
+        let error = format!("{:#}", printed.unwrap_err());
+        assert!(error.contains("CHROME_BINARY"), "{error}");
     }
 
     #[tokio::test]

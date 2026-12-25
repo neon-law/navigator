@@ -407,7 +407,7 @@ mod tests {
             "templates/notations/forms/united_states/nevada/second_judicial_district_court/nv__washoe_fee_waiver_application.md",
             "title: T\ncode: nv__washoe_fee_waiver_application\njurisdiction: NV\norigin_url: https://www.washoecourts.com/Forms/F-6.pdf",
         ));
-        assert!(!v.iter().any(|v| v.message.contains("origin_url")));
+        assert!(v.is_empty(), "{v:?}");
     }
 
     #[test]
@@ -416,7 +416,7 @@ mod tests {
             "templates/notations/forms/united_states/nevada/eighth_judicial_district_court/nv__clark_family_court_cover_sheet.md",
             "title: T\ncode: nv__clark_family_court_cover_sheet\njurisdiction: NV\norigin_url: https://www.clarkcountycourts.us/res/clerk/cover.pdf",
         ));
-        assert!(!v.iter().any(|v| v.message.contains("origin_url")));
+        assert!(v.is_empty(), "{v:?}");
     }
 
     #[test]
@@ -425,7 +425,7 @@ mod tests {
             "templates/notations/forms/united_states/nevada/state_bar/nv__iolta_enrollment.md",
             "title: T\ncode: nv__iolta_enrollment\njurisdiction: NV\norigin_url: https://nvbar.org/wp-content/uploads/form.pdf",
         ));
-        assert!(!v.iter().any(|v| v.message.contains("origin_url")));
+        assert!(v.is_empty(), "{v:?}");
     }
 
     #[test]
@@ -565,5 +565,34 @@ mod tests {
         assert!(F110JurisdictionPath
             .lint(&at("templates", "title: T"))
             .is_empty());
+    }
+
+    #[test]
+    fn only_named_path_segments_count_toward_the_shelf() {
+        assert_eq!(
+            F110JurisdictionPath::segments_under_tree(
+                std::path::Path::new("templates/../notations/x.md"),
+                false
+            ),
+            Some(("templates".to_string(), vec!["notations", "x.md"]))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_form_name_that_is_not_utf_8_has_no_prefix_to_check() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut form = at(
+            "templates/notations/forms/united_states/nevada/state_bar/x.md",
+            "title: T\ncode: nv__iolta\njurisdiction: NV\norigin_url: https://nvbar.org/form.pdf",
+        );
+        form.path
+            .set_file_name(std::ffi::OsString::from_vec(b"\xff\xfe.md".to_vec()));
+        let messages: Vec<_> = F110JurisdictionPath
+            .lint(&form)
+            .into_iter()
+            .map(|v| v.message)
+            .collect();
+        assert_eq!(messages, Vec::<String>::new());
     }
 }

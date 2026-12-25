@@ -77,6 +77,16 @@ impl Matter {
     }
 }
 
+/// A deployment whose Drive account is refused.
+struct Unopened;
+
+#[async_trait::async_trait]
+impl ExportDrives for Unopened {
+    async fn open(&self, _: &str) -> Result<Arc<dyn ExportDrive>, DriveError> {
+        Err(DriveError::Authentication)
+    }
+}
+
 /// PostgreSQL frees a dropped lock when it sees the connection close, which
 /// can be a moment after the drop.
 async fn take_lock(project_id: Uuid) -> ExportLock {
@@ -355,6 +365,51 @@ async fn a_run_is_recorded_once_and_read_back_by_commit() {
         assert_eq!(lost.status, RunStatus::Failed);
     })
     .await;
+}
+
+/// A Project whose export is running deletes its own purged documents, so the
+/// sweep passes it by and takes it on the next turn.
+#[tokio::test]
+async fn the_sweep_leaves_a_running_projects_documents_to_that_run() {
+    with_required_postgres(async {
+        let matter = Matter::new().await;
+        let ids = [
+            matter.file("notice.txt", b"one").await,
+            matter.file("letter.txt", b"two").await,
+        ];
+        matter.export().await.unwrap();
+        request_removal(&matter.db, matter.project.id, &ids)
+            .await
+            .unwrap();
+        let running = take_lock(matter.project.id).await;
+        let sweep = || remove_all_purged(&matter.db, &matter.drive);
+        assert_eq!(sweep().await.unwrap(), 0);
+        assert_eq!(matter.drive.files().len(), 2);
+        drop(running);
+        drop(take_lock(matter.project.id).await);
+        let unopened = remove_all_purged(&matter.db, &Unopened).await;
+        assert_eq!(
+            unopened.unwrap(),
+            0,
+            "a drive that cannot open is tried again"
+        );
+        drop(take_lock(matter.project.id).await);
+        while sweep().await.unwrap() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(matter.drive.files().is_empty());
+    })
+    .await;
+}
+
+#[test]
+fn the_newest_revision_of_a_document_is_the_one_exported() {
+    let older = asset(Some("notice"), "notice.txt", "unclassified");
+    let newer = asset(Some("notice"), "notice.txt", "unclassified");
+    let newest = newer.id;
+    let current = current_documents(vec![older, newer]);
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].1.id, newest);
 }
 
 fn asset(slug: Option<&str>, filename: &str, kind: &str) -> Asset {

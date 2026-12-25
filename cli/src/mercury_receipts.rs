@@ -336,15 +336,18 @@ async fn missing(cli: &Path, since: Option<NaiveDate>) -> Result<()> {
 /// from a loopback server in tests.
 type Fetch<'a> = &'a (dyn Fn(Url) -> BoxFuture<'static, Result<reqwest::Response>> + Sync);
 
-async fn fetch_receipt(url: Url) -> Result<reqwest::Response> {
-    let client = remote::authenticated_client_builder("https://api.mercury.com")?
-        .timeout(Duration::from_secs(30))
-        .build()?;
-    client
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| anyhow::anyhow!("Mercury receipt download failed"))
+fn fetch_receipt(url: Url) -> BoxFuture<'static, Result<reqwest::Response>> {
+    async {
+        let client = remote::authenticated_client_builder("https://api.mercury.com")?
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        client
+            .get(url)
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("Mercury receipt download failed"))
+    }
+    .boxed()
 }
 
 async fn download_matches(
@@ -445,7 +448,7 @@ fn read_pdf(path: &std::path::Path) -> Result<Vec<u8>> {
 }
 
 async fn attach(cli: &Path, input: AttachmentRequest<'_>) -> Result<()> {
-    attach_with(&|url| fetch_receipt(url).boxed(), cli, input).await
+    attach_with(&fetch_receipt, cli, input).await
 }
 
 async fn attach_with(fetch: Fetch<'_>, cli: &Path, input: AttachmentRequest<'_>) -> Result<()> {
@@ -742,11 +745,6 @@ esac"#
         assert!(error.unwrap_err().to_string().contains("too many pages"));
     }
 
-    /// A download no refused receipt may reach.
-    fn unreached(_: Url) -> BoxFuture<'static, Result<reqwest::Response>> {
-        async { Err(anyhow::anyhow!("a refused receipt was downloaded")) }.boxed()
-    }
-
     const STORED: &str = "https://storage.googleapis.com";
 
     /// Mercury's storage on a loopback server: the path of each verified URL
@@ -831,6 +829,7 @@ esac"#
     async fn an_unconfirmed_upload_is_never_reported_as_attached() {
         let dir = tempfile::tempdir().unwrap();
         let id = Uuid::new_v4();
+        let unreached = from_storage("http://127.0.0.1:9".into());
         let other = json!([{"attachmentType":"receipt","fileName":"other.pdf","url":"http://x"}]);
         for status in [0, 1] {
             let cli = fake_mercury(dir.path(), &record(id, "-80", &other), status);
@@ -855,6 +854,7 @@ esac"#
 
     #[tokio::test]
     async fn only_https_mercury_hosts_are_trusted_for_receipt_readback() {
+        let unreached = from_storage("http://127.0.0.1:9".into());
         let named = |url: &str, name: Option<&str>| {
             serde_json::from_value::<Transaction>(record(
                 Uuid::nil(),
@@ -1077,8 +1077,24 @@ esac"#
         let error = format!("{:#}", run(true).await.unwrap_err());
         assert!(error.contains("was not verified"), "{error}");
 
+        // A receipt not filed yet is uploaded, and the site must answer with
+        // the same bytes before the charge is matched.
         receipt_site(&server, project, json!([]), json!([])).await;
         assert!(run(true).await.is_err(), "the upload door is not mounted");
+        let documents = format!("/app/api/projects/{project}/documents");
+        for (sha, reason) in [
+            ("0".repeat(64), "sha256 mismatch"),
+            (digest, "was not verified"),
+        ] {
+            receipt_site(&server, project, json!([]), json!([])).await;
+            let pointer = json!({"kind": "receipt", "visibility": "internal", "current_version": {
+                "version": 1, "asset_id": receipt_id, "created_at": "2026-01-15T16:00:00Z",
+                "sha256": sha, "size_bytes": bytes.len(),
+            }});
+            crate::projects::test_login::answer(&server, "POST", &documents, 201, pointer).await;
+            let error = format!("{:#}", run(true).await.unwrap_err());
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     /// Mercury evidence over the output bound is refused, not decoded.

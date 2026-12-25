@@ -173,10 +173,9 @@ mod tests {
         }
 
         let logged = logs.text();
-        let line = logged
-            .lines()
-            .find(|l| l.contains("api.request"))
-            .unwrap_or_else(|| panic!("expected the api.request event in: {logged}"));
+        let mut lines = logged.lines();
+        let line = lines.find(|l| l.contains("api.request"));
+        let line = line.expect("the api.request event is logged");
 
         assert!(
             line.contains(&format!(
@@ -239,10 +238,9 @@ mod tests {
         }
 
         let logged = logs.text();
-        let line = logged
-            .lines()
-            .find(|l| l.contains("api.request"))
-            .unwrap_or_else(|| panic!("expected the api.request event in: {logged}"));
+        let mut lines = logged.lines();
+        let line = lines.find(|l| l.contains("api.request"));
+        let line = line.expect("the api.request event is logged");
         assert!(
             line.contains("status=403") && line.contains("role=\"client\""),
             "a refusal must be recorded with its status and the tier refused: {line}"

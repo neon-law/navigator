@@ -288,6 +288,14 @@ mod tests {
         assert_eq!(job_state(&waiting).unwrap(), JobState::Pending);
     }
 
+    /// The fixture's credentials never share the application's environment file.
+    #[test]
+    fn the_fixture_environment_stays_beside_its_certificate() {
+        let root = Path::new("/synthetic/checkout");
+        assert_eq!(environment_path(root).parent(), ca_path(root).parent());
+        assert_ne!(environment_path(root), root.join(".devx/env"));
+    }
+
     /// A dual-stack node still names one private IPv4; its IPv6 address is not a second.
     #[test]
     fn an_ipv6_node_address_does_not_change_the_admitted_source() {
@@ -296,7 +304,8 @@ mod tests {
         cfg.namespace = "navigator".into();
         cfg.postgres_port = 21503;
         let node = serde_json::json!({"metadata":{"name":"fixture-owner-control-plane"},
-            "status":{"addresses":[{"type":"InternalIP","address":"fc00::2"},
+            "status":{"addresses":[{"type":"Hostname","address":"fixture-owner-control-plane"},
+                {"type":"InternalIP","address":"fc00::2"},
                 {"type":"InternalIP","address":"192.168.49.2"}]}});
         let container = serde_json::json!({
             "Name":"/fixture-owner-control-plane",

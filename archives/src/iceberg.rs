@@ -1409,6 +1409,15 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(version, 2);
+
+        let mut third = request;
+        third.snapshot_id = 5003;
+        let refused = author_iceberg_for_prefix(&storage.unwritable(), third).await;
+        let refused = refused.err().unwrap().to_string();
+        assert!(
+            refused.starts_with("persist application/person/"),
+            "{refused}"
+        );
     }
 
     /// With no metadata at all — an unpromoted table — read-back resolves

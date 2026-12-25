@@ -169,10 +169,10 @@ fn identity(config: &super::Config, id: &str) -> Result<String> {
         !id.is_empty() && id.len() <= 512,
         "bounded explicit capture identity required"
     );
-    Ok(crate::postgres::sha256_hex(&serde_json::to_vec(&(
-        config.digest()?,
-        id,
-    ))?))
+    let named = serde_json::to_vec(&(config.digest()?, id));
+    Ok(crate::postgres::sha256_hex(
+        &named.expect("invariant: two strings serialize to JSON"),
+    ))
 }
 fn receipt(config: &Config, bundle: &Bundle, generation: u64) -> Result<LocalReceipt> {
     let (tables, rows) = super::cardinality(&bundle.files)?;

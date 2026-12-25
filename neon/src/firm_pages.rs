@@ -1619,42 +1619,43 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     ));
     // The free court-form catalog: the registry's public surface. One
     // branded index, one branded page per jurisdiction the registry
-    // covers, and the unbranded JSON twin of the same rows. Brands with
-    // no `free-resources` catalog mount neither branded page.
+    // covers, and the unbranded JSON twin of the same rows. A mounted bundle
+    // keeps the default Brand's key, so the catalog is always there to mount;
+    // a request for a Brand without one is answered by its branded map.
     let free_courts = dioxus_app::embedded()
         .expect("invariant: the shipped court registry parses; the store's tests are the gate");
-    if let Some(free_copy) = locales::free_resources(branding) {
+    let free_copy = locales::free_resources(branding)
+        .expect("invariant: the default Brand ships the free-resources catalog");
+    routers.push(with_branded(
+        dioxus_app::free_resources_index_router(dioxus_app::free_resources_index_content(
+            &free_copy,
+            &free_courts,
+        )),
+        branded_optional_map(branding, |resolved| {
+            locales::free_resources(resolved).map(|copy| {
+                webapp::free_resources::InjectedFreeResourcesIndex(
+                    dioxus_app::free_resources_index_content(&copy, &free_courts),
+                )
+            })
+        }),
+    ));
+    for group in dioxus_app::jurisdiction_groups(&free_courts) {
+        let path = dioxus_app::free_resources_jurisdiction_path(&dioxus_app::jurisdiction_slug(
+            &group.name,
+        ));
         routers.push(with_branded(
-            dioxus_app::free_resources_index_router(dioxus_app::free_resources_index_content(
-                &free_copy,
-                &free_courts,
-            )),
+            dioxus_app::free_resources_jurisdiction_router(
+                &path,
+                dioxus_app::free_resources_jurisdiction_content(&free_copy, &group),
+            ),
             branded_optional_map(branding, |resolved| {
                 locales::free_resources(resolved).map(|copy| {
-                    webapp::free_resources::InjectedFreeResourcesIndex(
-                        dioxus_app::free_resources_index_content(&copy, &free_courts),
+                    webapp::free_resources::InjectedFreeResourcesJurisdiction(
+                        dioxus_app::free_resources_jurisdiction_content(&copy, &group),
                     )
                 })
             }),
         ));
-        for group in dioxus_app::jurisdiction_groups(&free_courts) {
-            let path = dioxus_app::free_resources_jurisdiction_path(
-                &dioxus_app::jurisdiction_slug(&group.name),
-            );
-            routers.push(with_branded(
-                dioxus_app::free_resources_jurisdiction_router(
-                    &path,
-                    dioxus_app::free_resources_jurisdiction_content(&free_copy, &group),
-                ),
-                branded_optional_map(branding, |resolved| {
-                    locales::free_resources(resolved).map(|copy| {
-                        webapp::free_resources::InjectedFreeResourcesJurisdiction(
-                            dioxus_app::free_resources_jurisdiction_content(&copy, &group),
-                        )
-                    })
-                }),
-            ));
-        }
     }
     routers.push(dioxus_app::free_resources_json_router());
     // The platform page. It carries a commercial offer, so it sits with the
@@ -2024,14 +2025,10 @@ mod home_page_tests {
                         || content.compliance.is_some()
                         || content.signals.is_some()
                         || !content.practices.is_empty());
-            let holding_design = content
-                .bare
-                .as_ref()
-                .is_some_and(|bare| bare.heading != "Coming Soon" && !bare.paragraph.is_empty());
-            let coming_soon = content
-                .bare
-                .as_ref()
-                .is_some_and(|bare| bare.heading == "Coming Soon");
+            // A holding page or Coming Soon notice; a home without one reads as empty here.
+            let bare = content.bare.clone().unwrap_or_default();
+            let holding_design = bare.heading != "Coming Soon" && !bare.paragraph.is_empty();
+            let coming_soon = bare.heading == "Coming Soon";
 
             let key_name = key.as_str();
             assert!(
@@ -2045,13 +2042,31 @@ mod home_page_tests {
 #[cfg(test)]
 mod guieb_shook_home_tests {
     #[tokio::test]
-    async fn a_brand_with_no_public_home_answers_its_services_path_not_found() {
-        let mut request = axum::http::Request::new(axum::body::Body::empty());
-        request
-            .extensions_mut()
-            .insert(views::brand::BrandKey::DeleteYourData);
-        let response = super::retired_services(request).await;
-        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+    async fn a_retired_services_visit_lands_on_the_brands_own_section() {
+        use views::brand::BrandKey;
+        for (key, uri, destination) in [
+            (BrandKey::DeleteYourData, "/services", None),
+            (BrandKey::Daybridge, "/services", Some("/#prices")),
+            (BrandKey::Vesta, "/services", Some("/#prices")),
+            (BrandKey::GuiebShook, "/services", Some("/#practice")),
+            (BrandKey::Abhaya, "/services", Some("/")),
+            (BrandKey::Abhaya, "/services?q=visa", Some("/?q=visa")),
+            (BrandKey::Cinch, "/services", Some("/#included")),
+            (BrandKey::Neon, "/services", Some("/")),
+        ] {
+            let mut request = axum::http::Request::new(axum::body::Body::empty());
+            *request.uri_mut() = uri.parse().unwrap();
+            request.extensions_mut().insert(key);
+            let response = super::retired_services(request).await;
+            let status = match destination {
+                Some(_) => axum::http::StatusCode::MOVED_PERMANENTLY,
+                None => axum::http::StatusCode::NOT_FOUND,
+            };
+            assert_eq!(response.status(), status, "{key:?} {uri}");
+            let location = response.headers().get(axum::http::header::LOCATION);
+            let location = location.map(|value| value.to_str().unwrap());
+            assert_eq!(location, destination, "{key:?} {uri}");
+        }
     }
 
     /// Neon's contact page moved: a visit is redirected, a form post and another Brand's page are served.
@@ -2354,9 +2369,10 @@ mod notation_catalog_tests {
                             &std::collections::BTreeMap::new(),
                             letterhead,
                             None,
-                        )
-                        .unwrap_or_else(|error| panic!("{}: {error}", doc.slug));
-                        assert!(pdf.starts_with(b"%PDF"), "{}", doc.slug);
+                        );
+                        let slug = &doc.slug;
+                        assert!(pdf.is_ok(), "{slug}: {:?}", pdf.err());
+                        assert!(pdf.unwrap().starts_with(b"%PDF"), "{slug}");
                     }
                 });
             }
@@ -2646,11 +2662,9 @@ mod notation_catalog_tests {
             );
         }
         let by_href = |href: &str| {
-            catalog
-                .materials
-                .iter()
-                .find(|m| m.href == href)
-                .unwrap_or_else(|| panic!("no card for {href}"))
+            let card = catalog.materials.iter().find(|m| m.href == href);
+            assert!(card.is_some(), "no card for {href}");
+            card.unwrap()
         };
         assert_eq!(by_href("/notations/onboarding-letter").kind, "onboarding");
         assert_eq!(by_href("/notations/offboarding-letter").kind, "offboarding");

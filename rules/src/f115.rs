@@ -215,13 +215,14 @@ impl Conditional {
             return;
         }
         for (state, covered) in self.covered {
-            let Some(options) = state
+            let options = state
                 .split_once("__")
-                .and_then(|(_, role)| choices.get(role))
-            else {
-                continue;
-            };
-            for option in options.keys().filter(|option| !covered.contains(*option)) {
+                .and_then(|(_, role)| choices.get(role));
+            for option in options
+                .into_iter()
+                .flat_map(BTreeMap::keys)
+                .filter(|option| !covered.contains(*option))
+            {
                 violations.push(violation(file, format!(
                     "Conditional state `{state}` is missing option `{option}`; add a branch or `{{{{else}}}}` fallback"
                 )));
@@ -1138,6 +1139,25 @@ mod tests {
         let body = "{{#if custom_yes_no__ok}}A{{else if person__missing.name}}B{{/if}}";
         let found = F115PathResolution.lint(&file(&tmpl(states, body)));
         assert!(found.iter().any(|v| v.message.contains("person__missing")));
+    }
+
+    /// The entity's records name this signer, so the questionnaire need not.
+    #[test]
+    fn a_signer_named_by_an_entity_role_needs_no_person_question() {
+        let states =
+            "  BEGIN:\n    _: entity__company\n  entity__company:\n    _: END\n  END: {}\n";
+        let template = |binding: &str| {
+            format!(
+                "---\nsigners:\n  - role: manager\n    delivery: emailed\n{binding}questionnaire:\n{states}---\n\n{{{{manager.signature}}}}\n"
+            )
+        };
+        let bound = template("    from: entity_role\n    of: entity__company\n");
+        assert!(F115PathResolution.lint(&file(&bound)).is_empty());
+        let unbound = F115PathResolution.lint(&file(&template("")));
+        assert!(
+            unbound.iter().any(|v| v.message.contains("manager")),
+            "{unbound:?}"
+        );
     }
 }
 

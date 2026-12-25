@@ -112,18 +112,21 @@ fn validate_delivery<'a>(
         }
         return Ok(None);
     }
+    let notice_actor = match rule {
+        DeliveryRule::RetryFailureNotice(actor) => Some(actor),
+        _ => None,
+    };
     match state.map(|state| state.0.as_str()) {
-        Some("confirmed") => match rule {
-            DeliveryRule::PreserveConfirmed => Ok(None),
-            DeliveryRule::RetryFailureNotice(actor) => {
-                let actor = actor.ok_or(RecoveryError::Confirmed)?;
-                if actor.trim().is_empty() {
-                    return Err(RecoveryError::Actor);
-                }
-                Ok(Some(actor))
+        Some("confirmed") => {
+            let Some(actor) = notice_actor else {
+                return Ok(None);
+            };
+            let actor = actor.ok_or(RecoveryError::Confirmed)?;
+            if actor.trim().is_empty() {
+                return Err(RecoveryError::Actor);
             }
-            DeliveryRule::Reconciled => Err(RecoveryError::Quarantined),
-        },
+            Ok(Some(actor))
+        }
         None | Some("not_attempted" | "failed") => Ok(None),
         Some(_) => Err(RecoveryError::Quarantined),
     }

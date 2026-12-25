@@ -366,7 +366,7 @@ mod tests {
         Router::new()
             .route("/auth/login", get(|| async { "navigator sign-in" }))
             // As in production, Navigator's own asset route matches a video's site address before this layer runs.
-            .route("/assets/{*key}", get(|| async { "navigator asset" }))
+            .route("/assets/{*key}", get(StatusCode::IM_A_TEAPOT))
             .route("/testimonials", get(|| async { "published endorsements" }))
             .route("/design", get(|| async { "design gallery" }))
             .layer(axum::middleware::from_fn_with_state(site, serve))
@@ -384,11 +384,7 @@ mod tests {
         path: &str,
         cookie: Option<&str>,
     ) -> (StatusCode, axum::http::HeaderMap, String) {
-        let host = path.parse::<Uri>().unwrap();
         let mut builder = Request::get(path);
-        if let Some(authority) = host.authority() {
-            builder = builder.header(header::HOST, authority.as_str());
-        }
         if let Some(cookie) = cookie {
             builder = builder.header(header::COOKIE, cookie);
         }
@@ -516,6 +512,10 @@ mod tests {
             format!("/assets/{key}"),
             format!("{VIDEO_BUCKET_PREFIX}hero-1.mp4")
         );
+        // A name whose longer bucket address would outgrow a URI is not found.
+        let outgrown = format!("{VIDEO_PREFIX}{}.mp4", "a".repeat(65_500));
+        let (status, _, _) = get_text(&app, &outgrown, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
         for (from, to) in [
             ("/contact/sent", "/contact"),
             ("/team", "/attorneys"),

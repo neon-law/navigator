@@ -310,7 +310,7 @@ fn the_snapshot_id_is_positive_and_names_the_content() {
     assert!(id > 0);
     assert_eq!(id, snapshot_id_for(&digest).unwrap());
     assert_eq!(
-        days_since_epoch(NaiveDate::from_ymd_opt(1970, 1, 2).unwrap()).unwrap(),
+        days_since_epoch(NaiveDate::from_ymd_opt(1970, 1, 2).unwrap()),
         1
     );
 }
@@ -338,7 +338,7 @@ fn identity_helpers_refuse_short_digests_bad_slots_and_foreign_keys() {
     assert!(snapshot_id_for("abc").is_err());
     assert!(snapshot_id_for("zzzzzzzzzzzzzzz").is_err());
     assert_eq!(
-        days_since_epoch(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).unwrap(),
+        days_since_epoch(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()),
         0
     );
     let day = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
@@ -550,6 +550,36 @@ fn slot_on(year: i32, month: u32, day: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(year, month, day, 2, 41, 0).unwrap()
 }
 
+/// Past its slot the day still runs, whatever hour this test itself runs at.
+async fn assert_a_late_start_catches_up(
+    workflow: SentEmailExportWorkflow,
+    options: PgConnectOptions,
+) {
+    let slot = slot_on(2030, 1, 6);
+    let late = slot + chrono::TimeDelta::hours(1);
+    let stop = dbos::CancellationToken::new();
+    let running = tokio::spawn(schedule_from(workflow, move || late, stop.clone()));
+    let journal = PgPool::connect_with(options).await.unwrap();
+    let started = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM dbos.workflow_status WHERE workflow_uuid = $1)",
+        )
+        .bind(workflow_id(slot))
+        .fetch_one(&journal)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), started)
+        .await
+        .unwrap();
+    stop.cancel();
+    running.await.unwrap();
+    journal.close().await;
+}
+
 #[tokio::test]
 async fn the_workflow_records_each_step_and_a_stopped_schedule_returns() {
     let port = store::test_support::postgres_test_port();
@@ -580,6 +610,11 @@ async fn the_workflow_records_each_step_and_a_stopped_schedule_returns() {
         purge: std::sync::Mutex::new(Ok(vec![])),
     });
     let workflow = register(&runtime, source.clone()).unwrap();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().unwrap()));
+    let _logging = tracing::subscriber::set_default(subscriber.finish());
     runtime.launch().await.unwrap();
 
     *source.pending.lock().unwrap() = Err("pending unreadable".into());
@@ -640,10 +675,11 @@ async fn the_workflow_records_each_step_and_a_stopped_schedule_returns() {
 
     let stop = dbos::CancellationToken::new();
     let cancel = stop.clone();
-    let scheduled = workflow.clone();
-    let running = tokio::spawn(async move { schedule(scheduled, stop).await });
+    let running = tokio::spawn(schedule(workflow.clone(), stop));
     cancel.cancel();
     running.await.unwrap();
+
+    assert_a_late_start_catches_up(workflow, options.database(&name)).await;
     runtime.shutdown().await;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP DATABASE {name} WITH (FORCE)"

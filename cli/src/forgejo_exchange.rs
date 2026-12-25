@@ -116,13 +116,10 @@ fn forge_hosts_from_checkout(dir: &std::path::Path) -> Result<BTreeSet<String>> 
     {
         return Ok(hosts);
     }
-    for urls in [
-        crate::projects::lifecycle::git_text(dir, &["remote", "get-url", "--all", "origin"])?,
-        crate::projects::lifecycle::git_text(
-            dir,
-            &["remote", "get-url", "--push", "--all", "origin"],
-        )?,
-    ] {
+    let fetch = ["remote", "get-url", "--all", "origin"];
+    let push = ["remote", "get-url", "--push", "--all", "origin"];
+    for direction in [&fetch[..], &push] {
+        let urls = crate::projects::lifecycle::git_text(dir, direction)?;
         hosts.extend(
             urls.lines()
                 .filter_map(crate::projects::release_review::bump::forgejo_host),
@@ -340,10 +337,9 @@ mod tests {
 
         let mut stored = stored.lock().unwrap().clone();
         // The exchange reads its own clock, which may have ticked past `now`.
-        if let Some(entry) = stored.first_mut() {
-            assert!((now + 600..=now + 602).contains(&entry.3), "{}", entry.3);
-            entry.3 = now + 600;
-        }
+        let expires = &mut stored[0].3;
+        assert!((now + 600..=now + 602).contains(expires), "{expires}");
+        *expires = now + 600;
         assert_eq!(
             stored,
             vec![(
@@ -653,19 +649,21 @@ mod tests {
             let _session = stored_session(base, far);
             run(Some(base), &[]).await
         };
-        let expired = if io::stdin().is_terminal() {
-            None
-        } else {
+        let expired = {
             let _session = stored_session(base, 0);
-            Some(run(Some(base), &[]).await)
+            run(Some(base), &[]).await
         };
         std::env::set_current_dir(previous).unwrap();
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains("no Forgejo origins to exchange"), "{error}");
-        if let Some(expired) = expired {
-            let error = format!("{:#}", expired.unwrap_err());
-            assert!(error.contains("no current Navigator session"), "{error}");
-        }
+        let error = format!("{:#}", expired.unwrap_err());
+        assert!(error.contains("no current Navigator session"), "{error}");
+        // The sign-in a terminal starts refuses a host that serves no Firm
+        // before its browser step; an empty `PATH` holds no browser either way.
+        std::env::set_var("PATH", outside.path());
+        let brand = MockServer::start().await;
+        let refused = super::site_sign_in(&brand.uri()).await.unwrap_err();
+        assert!(refused.to_string().contains("your firm's URL"), "{refused}");
     }
 
     /// An expired session signs in once, through the terminal only; the

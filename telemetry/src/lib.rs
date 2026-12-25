@@ -562,6 +562,8 @@ pub fn init(default_service_name: &str) -> TelemetryGuard {
         .ok()
         .filter(|s| !s.trim().is_empty() && s != "unknown");
 
+    let release_label = release.as_deref().unwrap_or("unknown").to_owned();
+
     // JSON to stdout when exporting so a deployment's log viewer parses each
     // field; human-readable otherwise. Boxed so both arms share one type.
     let fmt_layer = if export_config.as_ref().is_ok_and(Option::is_some) {
@@ -587,7 +589,7 @@ pub fn init(default_service_name: &str) -> TelemetryGuard {
             } else {
                 tracing::info!(
                     service = %service_name,
-                    release = %release.as_deref().unwrap_or("unknown"),
+                    release = %release_label,
                     "telemetry initialized (stdout only)"
                 );
             }
@@ -631,7 +633,7 @@ pub fn init(default_service_name: &str) -> TelemetryGuard {
 
     tracing::info!(
         service = %service_name,
-        release = %release.as_deref().unwrap_or("unknown"),
+        release = %release_label,
         "telemetry initialized (stdout + OTLP)"
     );
 
@@ -677,18 +679,20 @@ where
             return self.inner.format_event(ctx, writer, event);
         };
         let mut line = String::new();
-        self.inner.format_event(
-            ctx,
-            tracing_subscriber::fmt::format::Writer::new(&mut line),
-            event,
-        )?;
-        match serde_json::from_str::<serde_json::Value>(line.trim_end()) {
-            Ok(serde_json::Value::Object(mut fields)) => {
-                fields.insert("release".into(), release.as_str().into());
-                writeln!(writer, "{}", serde_json::Value::Object(fields))
-            }
-            _ => writer.write_str(&line),
+        let buffer = tracing_subscriber::fmt::format::Writer::new(&mut line);
+        self.inner.format_event(ctx, buffer, event)?;
+        writer.write_str(&with_release(line, release))
+    }
+}
+
+/// `line` with a top-level `release` key; a line that is not a JSON object passes through unchanged.
+fn with_release(line: String, release: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(line.trim_end()) {
+        Ok(serde_json::Value::Object(mut fields)) => {
+            fields.insert("release".into(), release.into());
+            format!("{}\n", serde_json::Value::Object(fields))
         }
+        _ => line,
     }
 }
 
@@ -1053,13 +1057,10 @@ pub fn record_funnel_event(event: FunnelEvent<'_>) {
             notation_id,
             project_id,
             channel,
-        } => tracing::info!(
-            target: "funnel",
-            step,
-            notation_id,
-            project_id,
-            channel = channel.as_str(),
-        ),
+        } => {
+            let channel = channel.as_str();
+            tracing::info!(target: "funnel", step, notation_id, project_id, channel);
+        }
     }
 }
 
@@ -1498,11 +1499,12 @@ pub fn record_auth_event(event: AuthEvent<'_>) {
             first_link,
         } => {
             record_auth_sign_in(provider, auth_outcome::SIGNED_IN);
+            let provider = provider.as_str();
             tracing::info!(
                 target: "auth",
                 event = "auth.signed_in",
                 person_id,
-                provider = provider.as_str(),
+                provider,
                 brand,
                 first_link,
             );
@@ -1513,12 +1515,13 @@ pub fn record_auth_event(event: AuthEvent<'_>) {
             reason,
         } => {
             record_auth_sign_in(provider, auth_outcome::REFUSED);
+            let (provider, reason) = (provider.as_str(), reason.as_str());
             tracing::info!(
                 target: "auth",
                 event = "auth.sign_in_refused",
-                provider = provider.as_str(),
+                provider,
                 brand,
-                reason = reason.as_str(),
+                reason,
             );
         }
         AuthEvent::SignInFailed {
@@ -1527,22 +1530,24 @@ pub fn record_auth_event(event: AuthEvent<'_>) {
             error_class,
         } => {
             record_auth_sign_in(provider, auth_outcome::FAILED);
+            let (provider, error_class) = (provider.as_str(), error_class.as_str());
             tracing::warn!(
                 target: "auth",
                 event = "auth.sign_in_failed",
-                provider = provider.as_str(),
+                provider,
                 brand,
-                error_class = error_class.as_str(),
+                error_class,
             );
         }
         AuthEvent::LegacySubjectRelinked { provider } => {
             // No counter: `navigator.auth.sign_in` charts sign-in outcomes,
             // and a convergence is not one of them. The sign-in it rode in on
             // increments that counter on its own.
+            let provider = provider.as_str();
             tracing::info!(
                 target: "auth",
                 event = "auth.legacy_subject_relinked",
-                provider = provider.as_str(),
+                provider,
             );
         }
     }
@@ -1767,14 +1772,58 @@ mod tests {
 
     #[test]
     fn init_without_a_collector_installs_the_subscriber_and_exports_nothing() {
-        if std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").is_some() {
+        if std::env::var_os(BOOT_CHILD).is_some() {
+            let guard = super::init("navigator-synthetic");
+            assert!(tracing::dispatcher::has_been_set());
+            assert!(guard.tracer.is_none() && guard.meter.is_none() && guard.logger.is_none());
+            assert!(super::current_trace_context_headers().is_empty());
+            guard.shutdown();
             return;
         }
-        let guard = super::init("navigator-synthetic");
-        assert!(tracing::dispatcher::has_been_set());
-        assert!(guard.tracer.is_none() && guard.meter.is_none() && guard.logger.is_none());
-        assert!(super::current_trace_context_headers().is_empty());
-        guard.shutdown();
+        let name = "init_without_a_collector_installs_the_subscriber_and_exports_nothing";
+        let stdout = boot(name, &[]);
+        assert!(
+            stdout.contains("telemetry initialized (stdout only)"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("unknown"), "{stdout}");
+        // An incomplete export contract keeps the logs and names what is missing.
+        let endpoint = ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9");
+        let user = ("NAVIGATOR_OPENOBSERVE_USERNAME", "synthetic");
+        let stdout = boot(name, &[endpoint, user]);
+        assert!(
+            stdout.contains("telemetry initialized (stdout only)"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("NAVIGATOR_OPENOBSERVE_PASSWORD"),
+            "{stdout}"
+        );
+    }
+
+    const BOOT_CHILD: &str = "NAVIGATOR_TELEMETRY_TEST_CHILD";
+
+    /// `init` reads the process environment and installs process-wide state, so
+    /// each boot runs in a child process of this test binary. Returns its stdout.
+    fn boot(test: &str, environment: &[(&str, &str)]) -> String {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([test, "--nocapture"])
+            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .env_remove("OTEL_SERVICE_NAME")
+            .env_remove("NAVIGATOR_RELEASE_TAG")
+            .env_remove("NAVIGATOR_OPENOBSERVE_USERNAME")
+            .env_remove("NAVIGATOR_OPENOBSERVE_PASSWORD")
+            .env_remove("NAVIGATOR_OPENOBSERVE_ORGANIZATION")
+            .env_remove("NAVIGATOR_OPENOBSERVE_STREAM")
+            .env_remove("RUST_LOG")
+            .env(BOOT_CHILD, "1")
+            .envs(environment.iter().copied())
+            .output()
+            .expect("child process");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}{stderr}");
+        stdout
     }
 
     /// Every public recorder writes through the process-wide meter, so this
@@ -1825,9 +1874,11 @@ mod tests {
             .map(|metric| (metric.name().to_owned(), format!("{:?}", metric.data())))
             .collect();
         let labelled = |name: &str, values: &[&str]| {
-            let rendered = series
-                .get(name)
-                .unwrap_or_else(|| panic!("{name} was not exported: {:?}", series.keys()));
+            assert!(
+                series.contains_key(name),
+                "{name} was not exported: {series:?}"
+            );
+            let rendered = &series[name];
             for value in values {
                 assert!(rendered.contains(value), "{name} lacks {value}: {rendered}");
             }
@@ -1935,8 +1986,26 @@ mod tests {
         }
 
         fn text(&self) -> String {
+            std::io::Write::flush(&mut self.clone()).expect("flush");
             String::from_utf8(self.0.lock().expect("buf").clone()).expect("capture is UTF-8")
         }
+    }
+
+    /// The debug form of the sum exported as `name`.
+    fn rendered_sum(
+        metrics: &[opentelemetry_sdk::metrics::data::ResourceMetrics],
+        name: &str,
+    ) -> String {
+        use opentelemetry_sdk::metrics::data::{AggregatedMetrics, ResourceMetrics, ScopeMetrics};
+        let metric = metrics
+            .iter()
+            .flat_map(ResourceMetrics::scope_metrics)
+            .flat_map(ScopeMetrics::metrics)
+            .find(|metric| metric.name() == name)
+            .expect(name);
+        let sum = matches!(metric.data(), AggregatedMetrics::U64(_));
+        assert!(sum, "{name} is not a sum");
+        format!("{:?}", metric.data())
     }
 
     fn logged_line(release: Option<&str>) -> serde_json::Value {
@@ -1964,6 +2033,8 @@ mod tests {
     #[test]
     fn a_local_build_has_no_release_key() {
         assert!(logged_line(None).get("release").is_none());
+        // A line that is not a JSON object is still written, without the key.
+        assert_eq!(super::with_release("plain\n".into(), "26.10.1"), "plain\n");
     }
 
     use super::{
@@ -2075,9 +2146,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn a_failed_archives_run_records_its_outcome_and_the_tables_it_wrote() {
         use opentelemetry::metrics::MeterProvider as _;
-        use opentelemetry_sdk::metrics::{
-            data::AggregatedMetrics, InMemoryMetricExporter, SdkMeterProvider,
-        };
+        use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
 
         let exporter = InMemoryMetricExporter::default();
         let provider = SdkMeterProvider::builder()
@@ -2091,19 +2160,7 @@ mod tests {
         let metrics = exporter
             .get_finished_metrics()
             .expect("metric export succeeds");
-        let rendered = |name: &str| {
-            let metric = metrics
-                .iter()
-                .flat_map(opentelemetry_sdk::metrics::data::ResourceMetrics::scope_metrics)
-                .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
-                .find(|metric| metric.name() == name)
-                .unwrap_or_else(|| panic!("{name} is registered"));
-            assert!(
-                matches!(metric.data(), AggregatedMetrics::U64(_)),
-                "{name} is not a sum"
-            );
-            format!("{:?}", metric.data())
-        };
+        let rendered = |name: &str| rendered_sum(&metrics, name);
         let run = rendered(super::ARCHIVES_RUN);
         assert!(run.contains("value: 1") && run.contains("failed"), "{run}");
         let written = rendered(super::ARCHIVES_TABLE_WRITTEN);
@@ -2114,9 +2171,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn a_nightly_run_with_failures_records_degraded_and_each_cause() {
         use opentelemetry::metrics::MeterProvider as _;
-        use opentelemetry_sdk::metrics::{
-            data::AggregatedMetrics, InMemoryMetricExporter, SdkMeterProvider,
-        };
+        use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
 
         let exporter = InMemoryMetricExporter::default();
         let provider = SdkMeterProvider::builder()
@@ -2133,19 +2188,7 @@ mod tests {
         let metrics = exporter
             .get_finished_metrics()
             .expect("metric export succeeds");
-        let rendered = |name: &str| {
-            let metric = metrics
-                .iter()
-                .flat_map(opentelemetry_sdk::metrics::data::ResourceMetrics::scope_metrics)
-                .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
-                .find(|metric| metric.name() == name)
-                .unwrap_or_else(|| panic!("{name} is registered"));
-            assert!(
-                matches!(metric.data(), AggregatedMetrics::U64(_)),
-                "{name} is not a sum"
-            );
-            format!("{:?}", metric.data())
-        };
+        let rendered = |name: &str| rendered_sum(&metrics, name);
         let run = rendered(super::NIGHTLY_PROJECT_UPDATE_RUN);
         assert!(
             run.contains("value: 1") && run.contains("degraded"),
@@ -2298,15 +2341,14 @@ mod tests {
         .expect("complete OpenObserve configuration is valid")
         .expect("an endpoint enables export");
 
-        let OtlpExportConfig::OpenObserve(config) = config else {
-            panic!("complete OpenObserve configuration must use the direct contract");
-        };
-        assert_eq!(config.endpoint, "http://openobserve:5081");
-        assert_eq!(config.organization, "navigator");
-        assert_eq!(config.stream, "default");
         assert_eq!(
-            config.authorization,
-            "Basic cm9vdEBleGFtcGxlLmNvbTpzZWNyZXQ="
+            config,
+            OtlpExportConfig::OpenObserve(super::OpenObserveExportConfig {
+                endpoint: "http://openobserve:5081".into(),
+                organization: "navigator".into(),
+                stream: "default".into(),
+                authorization: "Basic cm9vdEBleGFtcGxlLmNvbTpzZWNyZXQ=".into(),
+            })
         );
         let metadata = config.metadata();
         assert_eq!(
@@ -2484,7 +2526,6 @@ mod tests {
     /// the flush task make progress while shutdown blocks.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn export_providers_build_all_three_signals_offline() {
-        let previous_resource_attributes = std::env::var_os("OTEL_RESOURCE_ATTRIBUTES");
         std::env::set_var(
             "OTEL_RESOURCE_ATTRIBUTES",
             "k8s.pod.name=telemetry-test-pod,service.instance.id=telemetry-test-pod",
@@ -2511,10 +2552,7 @@ mod tests {
         let _ = providers.tracer.shutdown();
         let _ = providers.meter.shutdown();
         let _ = providers.logger.shutdown();
-        match previous_resource_attributes {
-            Some(value) => std::env::set_var("OTEL_RESOURCE_ATTRIBUTES", value),
-            None => std::env::remove_var("OTEL_RESOURCE_ATTRIBUTES"),
-        }
+        std::env::remove_var("OTEL_RESOURCE_ATTRIBUTES");
     }
 
     /// The same three providers build from the plain collector contract.
@@ -2761,13 +2799,10 @@ mod tests {
         }
     }
 
-    /// `init` reads the process environment and installs process-wide state, so
-    /// the exporting boot runs in a child process of this test binary.
     #[test]
     fn init_with_a_collector_exports_all_three_signals_and_stamps_the_release() {
-        const CHILD: &str = "NAVIGATOR_TELEMETRY_TEST_CHILD";
         const NAME: &str = "a line from the exporting process";
-        if std::env::var_os(CHILD).is_some() {
+        if std::env::var_os(BOOT_CHILD).is_some() {
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
             let _entered = runtime.enter();
             let guard = super::init("navigator-default");
@@ -2777,27 +2812,13 @@ mod tests {
             std::mem::forget(guard);
             return;
         }
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "init_with_a_collector_exports_all_three_signals_and_stamps_the_release",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9")
-            .env("OTEL_SERVICE_NAME", "navigator-synthetic")
-            .env("NAVIGATOR_RELEASE_TAG", "26.10.1")
-            .env_remove("NAVIGATOR_OPENOBSERVE_USERNAME")
-            .env_remove("NAVIGATOR_OPENOBSERVE_PASSWORD")
-            .env_remove("NAVIGATOR_OPENOBSERVE_ORGANIZATION")
-            .env_remove("NAVIGATOR_OPENOBSERVE_STREAM")
-            .env_remove("RUST_LOG")
-            .output()
-            .expect("child process");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success(),
-            "{stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
+        let stdout = boot(
+            "init_with_a_collector_exports_all_three_signals_and_stamps_the_release",
+            &[
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9"),
+                ("OTEL_SERVICE_NAME", "navigator-synthetic"),
+                ("NAVIGATOR_RELEASE_TAG", "26.10.1"),
+            ],
         );
         let lines: Vec<serde_json::Value> = stdout
             .lines()

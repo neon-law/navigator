@@ -172,8 +172,41 @@ async fn opening_a_matter_writes_the_project_and_both_dri_rows_together() {
         records::open_on(&pg, &open(&elsewhere)).await,
         Err(ProjectError::FirmBrandChanged)
     ));
-    assert!(records::find_by_code_on(&pg, "elsewhere")
-        .await
-        .unwrap()
-        .is_none());
+    // A connector lawyer opens only for a Firm that seats them.
+    let connected = NewProject {
+        code: "connected".into(),
+        ..input.clone()
+    };
+    let mut connector = open(&connected);
+    connector.connector_firm = Some(firm);
+    assert!(matches!(
+        records::open_on(&pg, &connector).await,
+        Err(ProjectError::FirmScopeChanged)
+    ));
+    for code in ["elsewhere", "connected"] {
+        let found = records::find_by_code_on(&pg, code).await.unwrap();
+        assert!(found.is_none());
+    }
+    sqlx::query(
+        "INSERT INTO person_firm_role (person_id,firm_id,membership) VALUES ($1,$2,'lawyer')",
+    )
+    .bind(lawyer)
+    .bind(firm)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    let seated = NewProject {
+        code: "seated".into(),
+        ..input.clone()
+    };
+    let mut connector = open(&seated);
+    connector.connector_firm = Some(firm);
+    let opened = records::open_on(&pg, &connector).await.unwrap();
+    assert_eq!(opened.firm_id, Some(firm));
+
+    crate::faulty_postgres::discard_inserts(&pg, "project").await;
+    assert!(matches!(
+        records::create_on(&pg, &connected).await,
+        Err(ProjectError::Query(sqlx::Error::RowNotFound))
+    ));
 }

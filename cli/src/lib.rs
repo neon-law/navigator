@@ -61,7 +61,7 @@ mod video_prepare;
 
 pub use commands::{
     append_skill_pin_findings, cli_version, diagnostic_line, display_version, fix_directory,
-    gate_root, navigator_command, published_cli_version, run_gate, run_tracked_files_gate,
+    gate_root, navigator_command, published_cli_version, run_tracked_files_gate,
 };
 
 pub mod assumptions;

@@ -569,9 +569,11 @@ mod tests {
                     .is_err()
             );
             let resumed = admit(&db, id, "tiktok").await.unwrap();
-            let Admission::ReconciliationRequired(publication) = resumed else {
-                panic!("accepted task cannot be sent again")
-            };
+            let publication = for_posts(&db, &[id]).await.unwrap().remove(0);
+            assert_eq!(
+                resumed,
+                Admission::ReconciliationRequired(publication.clone())
+            );
             assert_eq!(
                 publication.provider_task_id.as_deref(),
                 Some("synthetic-task")
@@ -628,10 +630,10 @@ mod tests {
         test_support::with_required_postgres(async {
             let db = ApplicationStore::uninitialized();
             let post_id = post(&db).await;
-            let Admission::Admitted(pending) = admit(&db, post_id, "threads").await.unwrap() else {
-                panic!("fresh provider admission");
-            };
+            let admitted = admit(&db, post_id, "threads").await.unwrap();
+            let pending = for_posts(&db, &[post_id]).await.unwrap().remove(0);
             assert_eq!(pending.last_attempt_at, None);
+            assert_eq!(admitted, Admission::Admitted(pending));
             assert!(super::begin_provider_write(&db, post_id, "threads")
                 .await
                 .unwrap());
@@ -639,11 +641,12 @@ mod tests {
             assert!(!super::begin_provider_write(&db, post_id, "threads")
                 .await
                 .unwrap());
-            let Admission::ReconciliationRequired(in_flight) =
-                admit(&db, post_id, "threads").await.unwrap()
-            else {
-                panic!("a claimed write requires reconciliation");
-            };
+            let replayed = admit(&db, post_id, "threads").await.unwrap();
+            let in_flight = for_posts(&db, &[post_id]).await.unwrap().remove(0);
+            assert_eq!(
+                replayed,
+                Admission::ReconciliationRequired(in_flight.clone())
+            );
             assert_eq!(
                 in_flight.last_error.as_deref(),
                 Some(super::AWAITING_PROVIDER)

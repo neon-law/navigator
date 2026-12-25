@@ -72,32 +72,28 @@ pub(super) fn render(
         );
     }
     sources.push(json!({ "configMap": { "name": CREDENTIALS, "items": items } }));
-    write_yaml(
-        &root.join("forgejo-archive-credentials.yaml"),
-        &json!({
-            "apiVersion": "v1", "kind": "ConfigMap",
-            "metadata": { "name": CREDENTIALS, "namespace": namespace }, "data": data
-        }),
-    )?;
-    write_yaml(
-        &root.join("patches/forgejo-archive-credentials.yaml"),
-        &json!({
-            "apiVersion": "apps/v1", "kind": "Deployment",
-            "metadata": { "name": "navigator-web", "namespace": namespace },
-            "spec": { "template": { "spec": {
-                "volumes": [{ "name": CREDENTIALS, "projected": { "sources": sources } }],
-                "containers": [{
-                    "name": "web",
-                    "env": [
-                        { "name": ENABLED_ENV, "value": "true" },
-                        { "name": UPLOADER_CREDENTIALS, "value": format!("{MOUNT}/writer/credentials.json") },
-                        { "name": VERIFIER_CREDENTIALS, "value": format!("{MOUNT}/verifier/credentials.json") },
-                    ],
-                    "volumeMounts": [{ "name": CREDENTIALS, "mountPath": MOUNT, "readOnly": true }]
-                }]
-            } } }
-        }),
-    )?;
+    let config_map = json!({
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": { "name": CREDENTIALS, "namespace": namespace }, "data": data
+    });
+    write_yaml(&root.join("forgejo-archive-credentials.yaml"), &config_map)?;
+    let web = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": { "name": "navigator-web", "namespace": namespace },
+        "spec": { "template": { "spec": {
+            "volumes": [{ "name": CREDENTIALS, "projected": { "sources": sources } }],
+            "containers": [{
+                "name": "web",
+                "env": [
+                    { "name": ENABLED_ENV, "value": "true" },
+                    { "name": UPLOADER_CREDENTIALS, "value": format!("{MOUNT}/writer/credentials.json") },
+                    { "name": VERIFIER_CREDENTIALS, "value": format!("{MOUNT}/verifier/credentials.json") },
+                ],
+                "volumeMounts": [{ "name": CREDENTIALS, "mountPath": MOUNT, "readOnly": true }]
+            }]
+        } } }
+    });
+    write_yaml(&root.join("patches/forgejo-archive-credentials.yaml"), &web)?;
     let path = root.join("kustomization.yaml");
     let kustomization = fs::read_to_string(&path)?;
     ensure!(

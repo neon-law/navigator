@@ -285,9 +285,8 @@ mod tests {
         )
         .await
         .unwrap();
-        let Published::Posted(ts) = first.clone() else {
-            panic!("the first report posts: {first:?}");
-        };
+        let ts = first.ts().to_owned();
+        assert_eq!(first, Published::Posted(ts.clone()));
         let second = publish(
             &slack,
             &channel.id,

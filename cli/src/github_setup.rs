@@ -2120,9 +2120,7 @@ fn codeowners_team_lines(contents: &str) -> Vec<(String, String, String)> {
             continue;
         }
         let mut fields = line.split_whitespace();
-        let Some(pattern) = fields.next() else {
-            continue;
-        };
+        let pattern = fields.next().unwrap_or_default();
         for owner in fields {
             if let Some((org, team)) = owner.strip_prefix('@').and_then(|h| h.split_once('/')) {
                 lines.push((pattern.to_string(), org.to_string(), team.to_string()));
@@ -2877,17 +2875,13 @@ mod tests {
             None => name.is_empty(),
             Some(b'*') => (0..=name.len()).any(|skip| fnmatch(&pattern[1..], &name[skip..])),
             Some(b'[') => {
-                let close = pattern.iter().position(|&byte| byte == b']');
-                match (close, name.first()) {
-                    (Some(close), Some(&candidate)) => {
-                        let class = &pattern[1..close];
-                        let matched = class.windows(3).any(|window| {
-                            window[1] == b'-' && candidate >= window[0] && candidate <= window[2]
-                        });
-                        matched && fnmatch(&pattern[close + 1..], &name[1..])
-                    }
-                    _ => false,
-                }
+                let close = pattern.iter().position(|&byte| byte == b']').unwrap();
+                name.first().is_some_and(|candidate| {
+                    let matched = pattern[1..close].windows(3).any(|window| {
+                        window[1] == b'-' && (window[0]..=window[2]).contains(candidate)
+                    });
+                    matched && fnmatch(&pattern[close + 1..], &name[1..])
+                })
             }
             Some(&literal) => match name.first() {
                 Some(&candidate) if candidate == literal => fnmatch(&pattern[1..], &name[1..]),
@@ -3430,10 +3424,11 @@ mod tests {
             labels: &TEST_LABELS,
             ..NAVIGATOR_POLICY
         };
-        let labels = vec![Label {
-            name: "two".to_string(),
-            description: Some("old description".to_string()),
-        }];
+        let label = |name: &str, description: &str| Label {
+            name: name.to_string(),
+            description: Some(description.to_string()),
+        };
+        let labels = [label("two", "old description"), label("four", "fourth")];
         let live = vec![Some(live_ruleset()), Some(desired_tag_ruleset())];
         assert_eq!(
             plan(
@@ -3457,9 +3452,6 @@ mod tests {
                 },
                 Action::CreateLabel {
                     name: "three".to_string()
-                },
-                Action::CreateLabel {
-                    name: "four".to_string()
                 },
             ]
         );
@@ -5386,6 +5378,14 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert_eq!(error, "no live id for ruleset unknown");
+        let unknown = Action::UpdateRuleset {
+            name: "kept".into(),
+        };
+        assert!(run(unknown).await.is_err(), "the policy names no such rule");
+        let home = Action::UpdateDeployEnvironment {
+            name: "staging".into(),
+        };
+        assert!(run(home).await.is_err(), "no environment answers here");
         run(Action::CreateLabel { name: "one".into() })
             .await
             .unwrap();
@@ -5444,12 +5444,19 @@ mod tests {
             }
         }
         mount_reads(&server, &live_ruleset(), Vec::new()).await;
-        let home = project_repository::DEFAULT_WORKFLOW_HOME;
-        reconcile(NAVIGATOR_POLICY, &client, true, home)
-            .await
-            .unwrap();
+        let labelled = RepositoryPolicy {
+            labels: &TEST_LABELS,
+            ..NAVIGATOR_POLICY
+        };
+        for policy in [NAVIGATOR_POLICY, labelled] {
+            // The workflow home is governed under any policy.
+            reconcile(policy, &client, true, &client.repository)
+                .await
+                .unwrap();
+        }
         let requests = server.received_requests().await.unwrap();
         assert!(requests.iter().all(|request| request.method == "GET"));
+        assert!(requests.iter().any(|r| r.url.path().ends_with("/labels")));
 
         let actions = plan_with_codeowners(
             NAVIGATOR_POLICY,
@@ -5481,6 +5488,29 @@ mod tests {
         );
     }
 
+    /// With no repository named, the checkout's own `origin` is the target.
+    #[test]
+    fn an_unnamed_repository_comes_from_the_checkout_origin() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_unnamed_repository_comes_from_the_checkout_origin"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let forge = governed(&|_| None).expect("a fresh clone governs the source organizations");
+        let origin = format!("https://{}/{NAVIGATOR_SLUG}.git", forge.host);
+        for args in [
+            &["init", "--quiet"][..],
+            &["remote", "add", "origin", &origin],
+        ] {
+            assert!(Command::new("git").args(args).status().unwrap().success());
+        }
+        let target = RepositoryTarget::resolve_within(None, &forge, None).unwrap();
+        assert_eq!(target.slug, NAVIGATOR_SLUG);
+    }
+
     #[test]
     fn a_checkout_without_an_origin_names_the_failed_read() {
         if crate::test_paths::run_in_subprocess(concat!(
@@ -5495,6 +5525,35 @@ mod tests {
         assert!(
             error.contains("`git remote get-url origin` failed"),
             "{error}"
+        );
+    }
+
+    /// A blank variable counts as unset, and the command reports the first
+    /// GitHub read that fails.
+    #[test]
+    fn the_command_reads_its_token_and_reports_a_refused_read() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_command_reads_its_token_and_reports_a_refused_read"
+        )) {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(MockServer::start());
+        let target = RepositoryTarget {
+            slug: "acme/navigator".to_string(),
+            api_base: format!("{}/", server.uri()),
+            policy: NAVIGATOR_POLICY,
+        };
+        env::set_var(TOKEN_ENV, "  ");
+        let error = run(&target, true, "acme/navigator").unwrap_err();
+        assert_eq!(error.to_string(), format!("missing env var: {TOKEN_ENV}"));
+        env::set_var(TOKEN_ENV, " synthetic-token ");
+        assert!(run(&target, true, "acme/navigator").is_err());
+        let requests = runtime.block_on(server.received_requests()).unwrap();
+        assert_eq!(
+            requests[0].headers["authorization"],
+            "Bearer synthetic-token"
         );
     }
 }

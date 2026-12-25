@@ -184,6 +184,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_entity_is_observed_and_two_subjects_are_refused() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_entity_is_observed_and_two_subjects_are_refused"
+        )) {
+            return;
+        }
         let project = Uuid::from_u128(1);
         let (server, _login) = crate::projects::test_login::site(serde_json::json!([
             {"id": project, "code": "sample-matter"}
@@ -196,7 +202,7 @@ mod tests {
                 "subject": "entity", "subject_id": entity, "project_id": project
             })))
             .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": id})))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
         let args = |person: Option<Uuid>| Add {
@@ -225,6 +231,24 @@ mod tests {
             ..args(Some(entity))
         };
         assert_eq!(add(person).await.unwrap().id, id);
+        // In a checkout the manifest names both the site and the Project.
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = format!("host: {}\nproject: sample-matter\n", server.uri());
+        std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let bound = Add {
+            project: None,
+            host: crate::HostOpt { host: None },
+            ..args(None)
+        };
+        assert_eq!(add(bound).await.unwrap().id, id);
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let refused = add(args(None)).await.err().unwrap().to_string();
+        assert!(refused.contains("refused the observation (HTTP 403"));
         let both = add(args(Some(id))).await.err().unwrap().to_string();
         assert!(both.contains("exactly one of"), "{both}");
     }

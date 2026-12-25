@@ -220,7 +220,7 @@ async fn attempts(
     let siblings = store::notations::list_by_project(application_store, notation.project_id)
         .await
         .unwrap_or_default();
-    for sibling in siblings {
+    for sibling in &siblings {
         if let std::collections::btree_map::Entry::Vacant(entry) = codes.entry(sibling.template_id)
         {
             let code = store::templates::find_by_id(application_store, sibling.template_id)
@@ -230,23 +230,26 @@ async fn attempts(
                 .map(|template| template.code);
             entry.insert(code);
         }
-        if codes[&sibling.template_id].as_deref() == Some(template_code) {
-            let envelope = store::signatures::latest_for_notation(application_store, sibling.id)
-                .await
-                .ok()
-                .flatten()
-                .map(|signature| signature.state);
-            attempts.push((
-                sibling.inserted_at,
-                RunAttempt {
-                    end_state: sibling.end_state(envelope).map(str::to_owned),
-                    notation_id: sibling.id.to_string(),
-                    state: sibling.state,
-                    opened_at: sibling.inserted_at.to_rfc3339(),
-                    superseded_at: sibling.superseded_at.map(|at| at.to_rfc3339()),
-                },
-            ));
-        }
+    }
+    let same_template = |sibling: &store::notations::Notation| {
+        codes[&sibling.template_id].as_deref() == Some(template_code)
+    };
+    for sibling in siblings.into_iter().filter(same_template) {
+        let envelope = store::signatures::latest_for_notation(application_store, sibling.id)
+            .await
+            .ok()
+            .flatten()
+            .map(|signature| signature.state);
+        attempts.push((
+            sibling.inserted_at,
+            RunAttempt {
+                end_state: sibling.end_state(envelope).map(str::to_owned),
+                notation_id: sibling.id.to_string(),
+                state: sibling.state,
+                opened_at: sibling.inserted_at.to_rfc3339(),
+                superseded_at: sibling.superseded_at.map(|at| at.to_rfc3339()),
+            },
+        ));
     }
     attempts.sort_by_key(|attempt| std::cmp::Reverse(attempt.0));
     attempts.into_iter().map(|(_, attempt)| attempt).collect()
@@ -265,16 +268,14 @@ pub(crate) async fn resolve(
         .ok()
         .flatten()
         .ok_or_else(|| (StatusCode::NOT_FOUND, "template not found").into_response())?;
+    let unreadable = |error| {
+        tracing::warn!(%error, %notation_id, "run: workflow spec unreadable");
+        let message = "this Notation's workflow cannot be read";
+        (StatusCode::CONFLICT, message).into_response()
+    };
     let spec = crate::retainer_walk::review_workflow_spec(db, &state.storage, &notation)
         .await
-        .map_err(|error| {
-            tracing::warn!(%error, %notation_id, "run: workflow spec unreadable");
-            (
-                StatusCode::CONFLICT,
-                "this Notation's workflow cannot be read",
-            )
-                .into_response()
-        })?;
+        .map_err(unreadable)?;
     let workflow = spec
         .states
         .iter()
@@ -391,11 +392,11 @@ async fn rerender(
     let template = store::templates::find_by_id(db, notation.template_id)
         .await
         .map_err(|error| internal(error.to_string()))?
-        .ok_or_else(|| conflict("This Notation's Draft is gone"))?;
+        .expect("invariant: notation.template_id references its Template");
     let client = store::persons::find_by_id(db, notation.person_id)
         .await
         .map_err(|error| internal(error.to_string()))?
-        .ok_or_else(|| conflict("This Notation's client is gone"))?;
+        .expect("invariant: notation.person_id references its Person");
     store::notations::supersede(db, notation_id)
         .await
         .map_err(|error| internal(error.to_string()))?;
@@ -441,18 +442,13 @@ async fn rerender(
         other => other,
     };
     let next = match opened {
-        Ok(
-            crate::project_notation::ProjectNotationStart::Created(id)
-            | crate::project_notation::ProjectNotationStart::Existing(id),
-        ) if id != notation_id => id,
+        Ok(started) if started.notation_id() != notation_id => started.notation_id(),
         other => {
             // Nothing new opened: the attempt stays current.
             store::notations::reinstate(db, notation_id)
                 .await
                 .map_err(|error| internal(error.to_string()))?;
-            if let Err(error) = other {
-                tracing::warn!(error = ?error, %notation_id, "rerender: next attempt refused");
-            }
+            tracing::warn!(refusal = ?other.err(), %notation_id, "rerender: next attempt refused");
             return Err(conflict(
                 "The next attempt could not be opened; this attempt is still current",
             ));
@@ -514,12 +510,12 @@ mod tests {
             labels(&stale),
             [("lawyer_review", "Re-render from the published Draft")]
         );
-        let RunAction::Post { action, .. } = &stale[0].1 else {
-            panic!("re-render is a form post");
-        };
         assert_eq!(
-            action,
-            &format!("/app/lawyer/notations/{}/rerender", Uuid::nil())
+            stale[0].1,
+            RunAction::Post {
+                label: "Re-render from the published Draft".into(),
+                action: format!("/app/lawyer/notations/{}/rerender", Uuid::nil()),
+            }
         );
         assert_eq!(
             labels(&next_actions(

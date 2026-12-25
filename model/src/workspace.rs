@@ -676,10 +676,11 @@ mod tests {
                 "drive@example.iam.gserviceaccount.com",
             ),
         ]));
-        let DriveSetup::Configured(drive) = configured else {
-            panic!("a complete setup resolves: {configured:?}");
-        };
-        assert_eq!(drive.projects_root_folder_id, "root-synthetic");
+        assert!(
+            matches!(&configured, DriveSetup::Configured(drive)
+                if drive.projects_root_folder_id == "root-synthetic"),
+            "a complete setup resolves: {configured:?}"
+        );
     }
 
     #[test]

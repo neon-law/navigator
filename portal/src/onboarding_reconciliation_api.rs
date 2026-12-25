@@ -609,6 +609,11 @@ mod tests {
             for (matter, kind, refusal) in [
                 (elsewhere.id, "onboarding", "different Project or client"),
                 (project.id, "pleading", "not an Onboarding agreement"),
+                (
+                    project.id,
+                    "onboarding",
+                    "did not return the completed document",
+                ),
             ] {
                 let envelope = Uuid::now_v7();
                 let notation =

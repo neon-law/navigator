@@ -141,24 +141,22 @@ impl S102LinePacking {
             if !joinable((a_no, a), (b_no, b), non_prose[index], non_prose[index + 1]) {
                 continue;
             }
-            let Some(first_word) = first_word_of(b) else {
+            let a_chars = a.chars().count();
+            let joined = |word: &str| a_chars + 1 + word.chars().count();
+            let Some(first_word) = first_word_of(b).filter(|word| joined(word) <= max) else {
                 continue;
             };
-            let a_chars = a.chars().count();
-            let first_chars = first_word.chars().count();
-            let joined = a_chars + 1 + first_chars;
-            if joined <= max {
-                out.push(Violation {
-                    code: Self::CODE,
-                    path: file.path.clone(),
-                    line: a_no,
-                    range: line_byte_range(&file.contents, a_no),
-                    message: format!(
-                        "Line is {a_chars} characters; could absorb \"{first_word}\" from line \
-                         {b_no} to reach {joined} (max {max})",
-                    ),
-                });
-            }
+            let joined = joined(first_word);
+            out.push(Violation {
+                code: Self::CODE,
+                path: file.path.clone(),
+                line: a_no,
+                range: line_byte_range(&file.contents, a_no),
+                message: format!(
+                    "Line is {a_chars} characters; could absorb \"{first_word}\" from line \
+                     {b_no} to reach {joined} (max {max})",
+                ),
+            });
         }
     }
 
@@ -1472,11 +1470,9 @@ mod tests {
     #[test]
     fn a_block_level_tag_runs_to_the_next_blank_line() {
         for line in ["<div>", "<div class=\"note\">", "</div>", "<table>", "<ul>"] {
-            assert!(
-                matches!(
-                    super::html_block_start(line),
-                    Some(super::HtmlBlockTerminator::Blank)
-                ),
+            assert_eq!(
+                super::html_block_start(line),
+                Some(super::HtmlBlockTerminator::Blank),
                 "{line} did not open a block-level HTML block"
             );
         }
@@ -1555,17 +1551,10 @@ mod tests {
             html_block_start("<div/>"),
             Some(HtmlBlockTerminator::Blank)
         ));
-        let Some(HtmlBlockTerminator::Marker(marker)) = html_block_start("<script>") else {
-            panic!("a raw-text tag ends at its closing tag");
-        };
-        assert!(html_block_ends(
-            HtmlBlockTerminator::Marker(marker),
-            "  </SCRIPT>"
-        ));
-        assert!(!html_block_ends(
-            HtmlBlockTerminator::Marker(marker),
-            "still code"
-        ));
+        let closer = HtmlBlockTerminator::Marker("</script>");
+        assert_eq!(html_block_start("<script>"), Some(closer));
+        assert!(html_block_ends(closer, "  </SCRIPT>"));
+        assert!(!html_block_ends(closer, "still code"));
         assert_eq!(complete_tag("<a title='x > y'>after"), Some(("a", "after")));
         assert_eq!(complete_tag("<a <b>"), None);
         assert_eq!(complete_tag("<a href=\"open"), None);
@@ -1616,5 +1605,16 @@ mod tests {
     fn blank_text_is_not_a_horizontal_rule() {
         assert!(!super::is_horizontal_rule("  "));
         assert!(super::is_horizontal_rule("---  "));
+    }
+
+    #[test]
+    fn a_later_loose_pair_is_fixed_and_a_packed_paragraph_is_left_alone() {
+        let full = "w".repeat(118);
+        assert_eq!(
+            fixed(&format!("{full}\n{full}\nshort\ntail\n")),
+            format!("{full}\n{full}\nshort tail\n")
+        );
+        let packed = file(&format!("{full}\nshort tail\n"));
+        assert!(S102LinePacking::default().rewrap_line(&packed, 1).is_none());
     }
 }

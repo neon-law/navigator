@@ -231,21 +231,32 @@ async fn every_slot_reports_coverage_and_a_coverage_failure_does_not_fail_it() {
             pending: true,
         }],
     };
-    let reported = Queue {
-        coverage: Some(Ok(summary.clone())),
-        ..Queue::default()
+    let complete = CoverageSummary {
+        counts: CoverageCounts {
+            expected: 2,
+            current: 2,
+            ..CoverageCounts::default()
+        },
+        uncovered: Vec::new(),
     };
-    let worker = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
-    let workflow =
-        project_recovery::register(&worker, Context::new(Arc::new(reported))).expect("register");
-    worker.launch().await.expect("launch");
-    project_recovery::fire(&workflow, slot())
-        .await
-        .expect("start");
-    let report = report_of(&worker, &project_recovery::workflow_id(slot())).await;
-    worker.shutdown().await;
-    assert_eq!(report.coverage, Some(summary));
-    assert_eq!(report.coverage_error, None);
+    for (summary, at) in [
+        (summary, slot()),
+        (complete, slot() + chrono::TimeDelta::minutes(30)),
+    ] {
+        let reported = Queue {
+            coverage: Some(Ok(summary.clone())),
+            ..Queue::default()
+        };
+        let worker = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
+        let workflow = project_recovery::register(&worker, Context::new(Arc::new(reported)))
+            .expect("register");
+        worker.launch().await.expect("launch");
+        project_recovery::fire(&workflow, at).await.expect("start");
+        let report = report_of(&worker, &project_recovery::workflow_id(at)).await;
+        worker.shutdown().await;
+        assert_eq!(report.coverage, Some(summary));
+        assert_eq!(report.coverage_error, None);
+    }
 
     let later = slot() + chrono::TimeDelta::minutes(15);
     let failing = Queue {
@@ -400,6 +411,7 @@ async fn the_store_source_drives_a_recorded_generation_to_commit() {
                 Err(RecoveryError::Queue)
             ));
             assert!(source.coverage().await.is_err());
+            assert!(source.archive_soft_deleted().await.is_err());
         })
         .await
         .unwrap();

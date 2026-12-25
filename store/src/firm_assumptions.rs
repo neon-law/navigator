@@ -489,9 +489,7 @@ mod tests {
             ),
         ];
         for (key, kind) in known {
-            let spec = catalog()
-                .get(*key)
-                .unwrap_or_else(|| panic!("the catalog carries {key}"));
+            let spec = catalog().get(*key).expect(key);
             assert_eq!(spec.kind, *kind, "{key} is typed");
             assert!(
                 spec.default.is_null(),
@@ -526,13 +524,12 @@ mod tests {
             ("plan.target_minutes.document_review", json!(true)),
         ] {
             let error = validate(key, &value).expect_err("the write is refused");
-            assert!(
-                matches!(
-                    error,
-                    FirmAssumptionError::UnknownKey(_) | FirmAssumptionError::TypeMismatch
-                ),
-                "{key} refuses with a typed error, not a panic"
-            );
+            let expected = if key == "plan.target_minutes.document_review" {
+                FirmAssumptionError::TypeMismatch
+            } else {
+                FirmAssumptionError::UnknownKey(key.into())
+            };
+            assert_eq!(error.to_string(), expected.to_string());
         }
     }
 

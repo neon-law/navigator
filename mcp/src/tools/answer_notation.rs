@@ -198,7 +198,7 @@ mod tests {
     ) -> Result<Value, ToolError> {
         let person = store::persons::find_by_email_ci(application_store, "principal@example.com")
             .await?
-            .ok_or_else(|| ToolError::Internal("missing seeded lawyer".into()))?;
+            .expect("the fixture seeds the lawyer");
         call_as(
             application_store,
             runtime,
@@ -676,17 +676,14 @@ mod tests {
             )
             .await
             .unwrap_err();
-            match err {
-                ToolError::InvalidArguments(m) => {
-                    assert!(m.contains("nevada"), "{m}");
-                    assert!(m.contains("california"), "{m}");
-                    assert!(m.contains("washington"), "{m}");
-                    // The rejected answer is client content: it is not echoed
-                    // back to the model or into a log line.
-                    assert!(!m.contains("Cayman"), "{m}");
-                }
-                other => panic!("expected InvalidArguments, got {other:?}"),
+            assert!(matches!(err, ToolError::InvalidArguments(_)), "{err:?}");
+            let refusal = err.to_string();
+            for declared in ["nevada", "california", "washington"] {
+                assert!(refusal.contains(declared), "{refusal}");
             }
+            // The rejected answer is client content: it is not echoed back to
+            // the model or into a log line.
+            assert!(!refusal.contains("Cayman"), "{refusal}");
 
             // A declared option is still accepted and still completes the walk.
             let out = call(
@@ -723,12 +720,11 @@ mod tests {
             )
             .await
             .unwrap_err();
-            match err {
-                ToolError::InvalidArguments(m) => {
-                    assert!(m.contains("entity") && m.contains("custom_text__settlement_terms"));
-                }
-                other => panic!("expected InvalidArguments, got {other:?}"),
-            }
+            assert!(
+                matches!(&err, ToolError::InvalidArguments(m)
+                    if m.contains("entity") && m.contains("custom_text__settlement_terms")),
+                "{err:?}"
+            );
         })
         .await;
     }
@@ -752,10 +748,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-            match err {
-                ToolError::NotFound(m) => assert!(m.contains("notation")),
-                other => panic!("expected NotFound, got {other:?}"),
-            }
+            assert!(
+                matches!(&err, ToolError::NotFound(m) if m.contains("notation")),
+                "{err:?}"
+            );
         })
         .await;
     }

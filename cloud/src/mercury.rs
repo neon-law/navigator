@@ -521,20 +521,15 @@ mod tests {
                 .await;
             let mut client = Mercury::new("synthetic-read-token").unwrap();
             client.base = server.uri();
-            assert!(
-                matches!(
-                    client
-                        .transactions_window(
-                            account,
-                            chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
-                            chrono::NaiveDate::from_ymd_opt(2026, 10, 31).unwrap(),
-                            5_000,
-                        )
-                        .await,
-                    Err(MercuryError::Invalid)
-                ),
-                "case {index}"
-            );
+            let page = client
+                .transactions_window(
+                    account,
+                    chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                    chrono::NaiveDate::from_ymd_opt(2026, 10, 31).unwrap(),
+                    5_000,
+                )
+                .await;
+            assert!(matches!(page, Err(MercuryError::Invalid)), "case {index}");
         }
     }
 

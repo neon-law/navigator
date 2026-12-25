@@ -160,5 +160,11 @@ mod tests {
         assert_eq!(bare.id.to_string(), "sample");
         assert_eq!((bare.name.as_str(), bare.description.as_str()), ("", ""));
         assert_eq!(bare.markdown, "# Sample\n");
+        let titled = "---\nname: Sample\nlicense: MIT\ndescription: One line\n---\nname: body\n";
+        let titled = skill("sample", titled);
+        assert_eq!(
+            (titled.name.as_str(), titled.description.as_str()),
+            ("Sample", "One line")
+        );
     }
 }

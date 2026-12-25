@@ -128,11 +128,7 @@ async fn run_open(
         code,
         &project.client_dri,
         &project.code,
-        if kind == ONBOARDING {
-            answers_from
-        } else {
-            None
-        },
+        answers_from.filter(|_| kind == ONBOARDING),
         delivery,
         Some(&published),
     )
@@ -320,11 +316,9 @@ async fn run_offboard(
             );
             return Ok(());
         }
-        let published = if delivered {
-            None
-        } else {
-            Some(require_template_matches_main(root, OFFBOARDING)?)
-        };
+        let published = (!delivered)
+            .then(|| require_template_matches_main(root, OFFBOARDING))
+            .transpose()?;
 
         if !delivered && !has_signed_pointer(root, OFFBOARDING)? {
             if let Some(row) = remote::notation_rows(host, &project.code)
@@ -566,7 +560,7 @@ fn migration_candidates(root: &Path, directory: &str) -> Result<Vec<PathBuf>> {
         let relative = path
             .strip_prefix(root)?
             .to_str()
-            .ok_or_else(|| anyhow!("Draft path is not UTF-8"))?;
+            .context("Draft path is not UTF-8")?;
         letter::checked_path(root, relative)?;
         let contents = std::fs::read_to_string(&path).context("read the engagement Draft")?;
         if !is_unedited_stub(&contents) && is_legacy_letter(&contents) {
@@ -708,12 +702,10 @@ pub(crate) fn published_draft_changed_since(
     code: &str,
     pinned_commit: &str,
 ) -> bool {
-    let Ok(Some(published)) = checkout_draft(root, project, code) else {
-        return false;
-    };
-    let rules::project_blueprints::BlueprintSelection::Selected(directory) =
-        super::repository::blueprint_directory(root)
-    else {
+    let (Ok(Some(published)), rules::project_blueprints::BlueprintSelection::Selected(directory)) = (
+        checkout_draft(root, project, code),
+        super::repository::blueprint_directory(root),
+    ) else {
         return false;
     };
     let directory = directory.as_str();
@@ -1641,7 +1633,6 @@ By: {{client.signature}}
         let errors: Vec<_> = rule_set
             .iter()
             .flat_map(|rule| rule.lint(&source))
-            .filter(|violation| rules::severity_for_code(violation.code) == rules::Severity::Error)
             .collect();
         assert!(errors.is_empty(), "{errors:?}");
     }
@@ -2239,13 +2230,33 @@ By: {{client.signature}}
                 .expect(1)
                 .mount(&server)
                 .await;
+            let step = format!("/app/lawyer/notations/{replacement}/step");
+            let complete = serde_json::json!({"state": "lawyer_review", "complete": true});
+            let review = format!("/app/lawyer/notations/{replacement}/review");
+            let reviewed = serde_json::json!({
+                "state": "lawyer_review", "signature_request_id": null,
+                "reviewer": null, "render": {"source_revision": "abc"}
+            });
+            for (verb, route, body) in [
+                ("GET", &step, complete),
+                ("POST", &step, serde_json::json!({})),
+                ("GET", &review, reviewed),
+            ] {
+                crate::projects::test_login::answer(&server, verb, route, 200, body).await;
+            }
             let root = tempfile::tempdir().unwrap();
             init_project_repository(root.path(), ONBOARDING);
+            let saved = tempfile::tempdir().unwrap();
+            let answers = saved.path().join("answers.yaml");
+            std::fs::write(&answers, "state__venue: NV\n").unwrap();
+            // Saved answers continue the replacement the same command opened.
             assert_eq!(
-                super::onboard(Some(&server.uri()), root.path(), None, None).await,
+                super::onboard(Some(&server.uri()), root.path(), Some(&answers), None).await,
                 ExitCode::SUCCESS,
                 "{signature_state}"
             );
+            let requests = server.received_requests().await.unwrap();
+            assert!(requests.iter().any(|sent| sent.url.path() == step));
         }
     }
 
@@ -2394,42 +2405,30 @@ By: {{client.signature}}
     }
 
     #[test]
-    #[allow(clippy::items_after_statements)]
     fn a_non_utf8_draft_name_and_an_unreadable_draft_directory_are_refused() {
         let root = tempfile::tempdir().expect("temp");
         let drafts = root.path().join("drafts");
         std::fs::create_dir(&drafts).expect("drafts");
-        use std::os::unix::ffi::OsStringExt;
-        let name = std::ffi::OsString::from_vec({
-            let mut bytes = b"letter-".to_vec();
-            bytes.push(0xff);
-            bytes.extend_from_slice(b".md");
-            bytes
+        let name: std::ffi::OsString =
+            std::os::unix::ffi::OsStringExt::from_vec(b"letter-\xff.md".to_vec());
+        let draft = drafts.join(name);
+        let written = std::fs::write(&draft, "---\nkind: offboarding\n---\nAuthored.\n");
+        // macOS filesystems report EILSEQ (92) for names they cannot represent.
+        let refused = written
+            .as_ref()
+            .err()
+            .and_then(std::io::Error::raw_os_error);
+        let unrepresentable = cfg!(target_os = "macos") && refused == Some(92);
+        let _checked = (!unrepresentable).then(|| {
+            written.expect("write non-UTF-8 fixture");
+            let error = template_relative(root.path(), OFFBOARDING).unwrap_err();
+            assert!(error.to_string().contains("non-UTF-8 filename"), "{error}");
+            std::fs::remove_file(draft).expect("remove");
         });
-        // macOS filesystems report EILSEQ for names they cannot represent.
-        const MACOS_EILSEQ: i32 = 92;
-        match std::fs::write(
-            drafts.join(&name),
-            "---\nkind: offboarding\n---\nAuthored.\n",
-        ) {
-            Ok(()) => {
-                let error = template_relative(root.path(), OFFBOARDING).unwrap_err();
-                assert!(error.to_string().contains("non-UTF-8 filename"), "{error}");
-                std::fs::remove_file(drafts.join(name)).expect("remove");
-            }
-            Err(error)
-                if cfg!(target_os = "macos") && error.raw_os_error() == Some(MACOS_EILSEQ) =>
-            {
-                eprintln!("the fixture filesystem rejects non-UTF-8 filenames: {error}");
-            }
-            Err(error) => panic!("write non-UTF-8 fixture: {error}"),
-        }
         std::fs::set_permissions(&drafts, std::os::unix::fs::PermissionsExt::from_mode(0o0))
             .expect("hide");
-        if std::fs::read_dir(&drafts).is_err() {
-            let error = template_relative(root.path(), OFFBOARDING).unwrap_err();
-            assert!(format!("{error:#}").contains("read"), "{error:#}");
-        }
+        let error = template_relative(root.path(), OFFBOARDING).unwrap_err();
+        assert!(format!("{error:#}").contains("read"), "{error:#}");
         std::fs::set_permissions(&drafts, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .expect("restore");
     }

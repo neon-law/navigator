@@ -188,7 +188,7 @@ async fn run_host(
             let local = local_providers
                 .as_ref()
                 .context("trust reconciliation requires a simulated provider")?;
-            Some(local.reconcile(source, postgres.clone(), &lookup)?)
+            Some(local.reconcile(source, postgres.clone()))
         } else {
             None
         };
@@ -198,7 +198,7 @@ async fn run_host(
             let local = local_providers
                 .as_ref()
                 .context("the billing canary requires a simulated provider")?;
-            Some(local.canary(&lookup)?)
+            Some(local.canary())
         } else {
             None
         };

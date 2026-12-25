@@ -252,9 +252,9 @@ fn materialize_selected(
         now_owned.insert(format!("firm:{slug}"));
     }
     for stale in owned.difference(&now_owned) {
-        let Some((kind, name)) = stale.split_once(':') else {
-            continue;
-        };
+        let (kind, name) = stale
+            .split_once(':')
+            .expect("invariant: read_owned keeps only `skill:` and `firm:` entries");
         let dir = skills.join(name);
         let label = format!("{SKILLS}/{name}");
         match kind {
@@ -694,9 +694,7 @@ impl Writer<'_> {
         if self.dry_run {
             return Ok(());
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        crate::files::create_parent(path)?;
         std::fs::write(path, contents).with_context(|| format!("write {}", path.display()))
     }
 
@@ -1036,19 +1034,44 @@ pub(super) async fn sync_selected(
                     .is_some_and(|binding| libraries.get(slug) == Some(&binding.source()))
             })
     });
-    sync_firm_connectors(
+    let firms = &project_firms;
+    report.absorb(link_projects(
+        root,
         &all,
-        &project_firms,
+        firms,
         &project_hosts,
+        &unresolved,
         dry_run,
-        selected.is_some(),
+        selected,
+    )?);
+    Ok(report)
+}
+
+/// Register each Project's Firm connector, then link the skills and rules it reads.
+fn link_projects(
+    root: &Path,
+    checkouts: &[Checkout],
+    project_firms: &BTreeMap<String, String>,
+    project_hosts: &BTreeMap<String, &str>,
+    unresolved: &BTreeSet<String>,
+    dry_run: bool,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<Report> {
+    let mut report = Report::default();
+    let release = selected.is_some();
+    sync_firm_connectors(
+        checkouts,
+        project_firms,
+        project_hosts,
+        dry_run,
+        release,
         &mut report,
     )?;
     report.absorb(materialize_selected(
         root,
         project_scaffold::WORKSPACE_SKILLS,
-        &project_firms,
-        &unresolved,
+        project_firms,
+        unresolved,
         dry_run,
         selected,
     )?);
@@ -1842,6 +1865,23 @@ mod tests {
         let owned = format!("{CODEX_OWNER_PREFIX}sample -->\n");
         std::fs::write(dir.join(CODEX_OVERRIDE), &owned).unwrap();
         assert!(sync(false, None, true).changes.is_empty());
+        // A Project that names its Firm keeps only that Firm's override.
+        for (named, kept) in [("sample", true), ("other", false)] {
+            let mut report = Report::default();
+            let mut io = Writer {
+                dry_run: true,
+                release: false,
+                report: &mut report,
+            };
+            let checkout = Checkout {
+                dir: dir.clone(),
+                code: "matter".into(),
+                host: None,
+                firm: Some(named.into()),
+            };
+            sync_codex_override(&mut io, root.path(), &checkout, None, true).unwrap();
+            assert_eq!(report.changes.is_empty(), kept, "{named}");
+        }
         let mut preview = Report::default();
         let mut io = Writer {
             dry_run: true,
@@ -2048,6 +2088,26 @@ mod tests {
         .await;
         assert_eq!(firms, BTreeMap::from([("unnamed".to_owned(), firm)]));
         assert!(every_host_read);
+
+        // Its library is that Firm's, from the same host's listing.
+        let rules = "https://forge.example.test/sample/rules.git";
+        crate::projects::test_login::answer(
+            &elsewhere,
+            "GET",
+            "/app/api/firm-libraries",
+            200,
+            serde_json::json!([
+                {"slug": "other-firm", "rules_repository_url": null, "repository_url": null},
+                {"firm_id": firm, "slug": "sample-firm", "rules_repository_url": rules,
+                 "repository_url": null}
+            ]),
+        )
+        .await;
+        let mut report = Report::default();
+        let (slugs, ..) =
+            resolve_host_firms(&host, &[&unnamed], &mut report, &mut every_host_read).await;
+        let unnamed = ("unnamed".to_owned(), "sample-firm".to_owned());
+        assert_eq!(slugs, BTreeMap::from([unnamed]), "{:?}", report.missing);
     }
 
     fn project(root: &Path, code: &str, firm: &str) {
@@ -2195,6 +2255,23 @@ mod tests {
         };
         std::fs::write(dir.join("navigator.yaml"), manifest).unwrap();
         std::fs::write(dir.join(".gitignore"), ".claude/skills/\n.claude/rules/\n").unwrap();
+    }
+
+    /// A checkout whose ignore rules Git cannot read gets no connector, and the sync stops before it links skills.
+    #[test]
+    fn a_checkout_git_cannot_read_stops_the_links() {
+        let root = tempfile::tempdir().unwrap();
+        hosted(root.path(), "matter", None);
+        let dir = root.path().join("matter");
+        super::super::lifecycle::git_text(&dir, &["init", "-q"]).unwrap();
+        let firms = BTreeMap::from([("matter".to_owned(), "sample-firm".to_owned())]);
+        let hosts = BTreeMap::from([("matter".to_owned(), "https://site.example.test")]);
+        let none = BTreeSet::new();
+        let all = checkouts(root.path());
+        let _broken = super::super::test_git::break_command(&["check-ignore"]);
+        assert!(link_projects(root.path(), &all, &firms, &hosts, &none, false, None).is_err());
+        assert!(!dir.join(".codex").exists());
+        assert!(!root.path().join(CLAUDE_SKILLS).exists());
     }
 
     #[tokio::test]
@@ -3651,6 +3728,7 @@ mod tests {
         assert!(error.to_string().contains(hint), "{error}");
         let file = dir.path().join("file");
         std::fs::write(&file, b"a file").unwrap();
+        assert!(check(&dir.path().join("absent"), None, true).await.is_ok());
         assert!(check(&file, None, true).await.is_err());
         assert!(check(&file.join("below"), None, true).await.is_err());
     }

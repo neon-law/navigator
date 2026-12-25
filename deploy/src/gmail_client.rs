@@ -114,6 +114,17 @@ async fn store_gcp_client_secret(
 mod gcp_tests {
     use super::*;
 
+    type Written = std::cell::RefCell<Vec<[String; 3]>>;
+
+    /// A Keychain that records each service, account and secret it is asked to hold.
+    fn keychain(written: &Written) -> impl Fn(&str, &str, &str) -> Result<()> + '_ {
+        |service, account, secret| {
+            let entry = [service, account, secret].map(str::to_owned);
+            written.borrow_mut().push(entry);
+            Ok(())
+        }
+    }
+
     #[tokio::test]
     async fn provisioning_refuses_a_malformed_project_or_secret_before_any_fetch() {
         for (project, secret) in [
@@ -171,26 +182,25 @@ printf 'synthetic-secret\n'
             project: "example-mail".into(),
             secret: "shared-client".into(),
         };
+        let written = Written::default();
         let secret = store_gcp_client_secret(
             "test-client",
             fetch_gcp_secret_with(&source, program.as_os_str()),
-            |service, account, bytes| {
-                assert_eq!(service, CLIENT_SECRET_SERVICE);
-                assert_eq!(account, "test-client");
-                assert_eq!(bytes, "synthetic-secret");
-                Ok(())
-            },
+            keychain(&written),
         )
         .await
         .unwrap();
         assert_eq!(secret, "synthetic-secret");
+        let stored = [CLIENT_SECRET_SERVICE, "test-client", "synthetic-secret"].map(str::to_owned);
+        assert_eq!(*written.borrow(), [stored]);
         assert!(store_gcp_client_secret(
             "test-client",
             async { Err(anyhow!("denied")) },
-            |_, _, _| panic!("a failed fetch must not write Keychain")
+            keychain(&written)
         )
         .await
         .is_err());
+        assert_eq!(written.borrow().len(), 1, "a failed fetch writes nothing");
         assert!(store_gcp_client_secret(
             "test-client",
             async { Ok("synthetic".into()) },
@@ -234,31 +244,32 @@ printf 'synthetic-secret\n'
             project: "example-mail".into(),
             secret: "shared-client".into(),
         };
+        let written = Written::default();
         let error = tokio::time::timeout(
             Duration::from_secs(5),
             store_gcp_client_secret(
                 "test-client",
                 fetch_gcp_secret_with_timeout(&source, program.as_os_str(), Duration::from_secs(1)),
-                |_, _, _| panic!("a timed-out lookup must not write Keychain"),
+                keychain(&written),
             ),
         )
         .await
         .expect("lookup must respect its timeout")
         .unwrap_err();
         assert_eq!(error.to_string(), "GCP client secret lookup timed out");
+        assert!(written.borrow().is_empty());
         let pid = std::fs::read_to_string(program.with_extension("pid")).unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
+            let mut alive = true;
+            while alive {
+                tokio::time::sleep(Duration::from_millis(20)).await;
                 let status = tokio::process::Command::new("/bin/kill")
                     .args(["-0", pid.trim()])
                     .stderr(std::process::Stdio::null())
                     .status()
                     .await
                     .unwrap();
-                if !status.success() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                alive = status.success();
             }
         })
         .await

@@ -356,19 +356,18 @@ fn slot(day: NaiveDate) -> DateTime<Utc> {
     New_York
         .from_local_datetime(&day.and_time(nine))
         .single()
-        .map_or_else(
-            || day.and_time(nine).and_utc(),
-            |local| local.with_timezone(&Utc),
-        )
+        .map_or(day.and_time(nine).and_utc(), |local| {
+            local.with_timezone(&Utc)
+        })
 }
 
 pub(super) async fn schedule(workflow: Workflow, stop: CancellationToken) {
-    schedule_by(workflow, Utc::now, stop).await;
+    schedule_by(workflow, &Utc::now, stop).await;
 }
 
 pub(super) async fn schedule_by(
     workflow: Workflow,
-    clock: impl Fn() -> DateTime<Utc>,
+    clock: &(dyn Fn() -> DateTime<Utc> + Sync),
     stop: CancellationToken,
 ) {
     let mut day = clock().with_timezone(&New_York).date_naive();
@@ -389,12 +388,7 @@ pub(super) async fn schedule_by(
             )
             .await
         {
-            Ok(_) => {
-                let Some(next) = day.checked_add_days(Days::new(1)) else {
-                    return;
-                };
-                day = next;
-            }
+            Ok(_) => day = day + Days::new(1),
             Err(error) => {
                 tracing::error!(%error, %day, "DBOS Linear backlog start failed");
                 tokio::select! {
@@ -409,19 +403,20 @@ pub(super) async fn schedule_by(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_lookup::lookup;
+
+    const CONFIGURED: &[(&str, &str)] = &[(CHANNEL, "C012BACKLOG"), (API_KEY, "synthetic")];
 
     #[tokio::test]
     async fn paginates_and_rejects_graphql_partial_data() {
         use wiremock::{matchers::body_partial_json, Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
-        let lookup = |key: &str| match key {
-            CHANNEL => Some("C012BACKLOG".to_owned()),
-            API_KEY => Some("synthetic".to_owned()),
-            _ => None,
-        };
-        let mut context = Context::from_lookup(Arc::new(crate::CapturingSlackBot::new()), lookup)
-            .unwrap()
-            .unwrap();
+        let mut context = Context::from_lookup(
+            Arc::new(crate::CapturingSlackBot::new()),
+            lookup(CONFIGURED),
+        )
+        .unwrap()
+        .unwrap();
         context.endpoint = server.uri();
         let response = |id, next, cursor| {
             serde_json::json!({
@@ -612,24 +607,17 @@ mod tests {
             "http://linear.app/acme/project/one",
             "https://example.test/project/one",
         ] {
-            assert!(
-                matches!(
-                    render(
-                        vec![project_json(
-                            "one",
-                            "Example",
-                            url,
-                            "started",
-                            Some("Purpose"),
-                            None,
-                            None,
-                        )],
-                        Vec::new(),
-                    ),
-                    Err(DigestError::Read)
-                ),
-                "{url}"
+            let project = project_json(
+                "one",
+                "Example",
+                url,
+                "started",
+                Some("Purpose"),
+                None,
+                None,
             );
+            let refused = render(vec![project], Vec::new());
+            assert!(matches!(refused, Err(DigestError::Read)), "{url}");
         }
         let huge = (0..110)
             .map(|index| {
@@ -650,51 +638,17 @@ mod tests {
         assert_eq!(retry().max_attempts, 5);
     }
 
-    #[test]
-    fn delivery_requires_a_channel_and_a_header_safe_key() {
-        let slack = || Arc::new(crate::CapturingSlackBot::new());
-        assert!(Context::from_lookup(slack(), |_| None).unwrap().is_none());
-        assert!(
-            Context::from_lookup(slack(), |key| (key == CHANNEL).then(|| "  ".into()))
-                .unwrap()
-                .is_none()
-        );
-        for channel in ["D012", "c012BACKLOG", "C012 BAD"] {
-            assert!(matches!(
-                Context::from_lookup(slack(), |key| (key == CHANNEL).then(|| channel.into())),
-                Err(super::super::SettingsError::Invalid(CHANNEL))
-            ));
-        }
-        assert!(matches!(
-            Context::from_lookup(slack(), |key| {
-                (key == CHANNEL).then(|| "G012BACKLOG".into())
-            }),
-            Err(super::super::SettingsError::Missing(API_KEY))
-        ));
-        assert!(matches!(
-            Context::from_lookup(slack(), |key| match key {
-                CHANNEL => Some("C012BACKLOG".into()),
-                API_KEY => Some("bad\nkey".into()),
-                _ => None,
-            }),
-            Err(super::super::SettingsError::Invalid(API_KEY))
-        ));
-    }
-
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn linear_pages_reject_transport_cursor_and_partial_payloads() {
         use wiremock::{matchers::body_partial_json, Mock, MockServer, ResponseTemplate};
-        let lookup = |key: &str| match key {
-            CHANNEL => Some("C012BACKLOG".to_owned()),
-            API_KEY => Some("synthetic".to_owned()),
-            _ => None,
-        };
         let context = |server: &MockServer| {
-            let mut context =
-                Context::from_lookup(Arc::new(crate::CapturingSlackBot::new()), lookup)
-                    .unwrap()
-                    .unwrap();
+            let mut context = Context::from_lookup(
+                Arc::new(crate::CapturingSlackBot::new()),
+                lookup(CONFIGURED),
+            )
+            .unwrap()
+            .unwrap();
             context.endpoint = server.uri();
             context
         };
@@ -829,13 +783,34 @@ mod tests {
                     .mount(&server)
                     .await;
             }
-            let bot = crate::CapturingSlackBot::new();
-            let lookup = |key: &str| match key {
-                CHANNEL => Some("C012BACKLOG".to_owned()),
-                API_KEY => Some("synthetic".to_owned()),
-                _ => None,
-            };
-            let mut context = Context::from_lookup(Arc::new(bot.clone()), lookup)
+            // Slack refuses the first post; the step posts on its retry.
+            let slack = MockServer::start().await;
+            for (method, answer, times) in [
+                (
+                    "history",
+                    serde_json::json!({"ok": true, "messages": [], "has_more": false}),
+                    2,
+                ),
+                (
+                    "postMessage",
+                    serde_json::json!({"ok": false, "error": "synthetic"}),
+                    1,
+                ),
+                (
+                    "postMessage",
+                    serde_json::json!({"ok": true, "channel": "C012BACKLOG", "ts": "1.0"}),
+                    1,
+                ),
+            ] {
+                Mock::given(wiremock::matchers::path_regex(method))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                    .up_to_n_times(times)
+                    .expect(times)
+                    .mount(&slack)
+                    .await;
+            }
+            let bot = crate::SlackBotClient::with_base_url("synthetic", slack.uri());
+            let mut context = Context::from_lookup(Arc::new(bot), lookup(CONFIGURED))
                 .unwrap()
                 .unwrap();
             context.endpoint = server.uri();
@@ -855,9 +830,6 @@ mod tests {
                     .await
                     .unwrap();
             }
-            let posted = bot.posted_messages();
-            assert_eq!(posted.len(), 1, "{posted:?}");
-            assert_eq!(posted[0].0, "C012BACKLOG");
             let stop = CancellationToken::new();
             stop.cancel();
             schedule(workflow, stop).await;
@@ -868,30 +840,27 @@ mod tests {
 
     #[test]
     fn a_destination_must_be_a_channel_id_with_its_own_key() {
-        let context = |channel: Option<&'static str>, key: Option<&'static str>| {
-            Context::from_lookup(
-                Arc::new(crate::CapturingSlackBot::new()),
-                move |name| match name {
-                    CHANNEL => channel.map(str::to_owned),
-                    API_KEY => key.map(str::to_owned),
-                    _ => None,
-                },
-            )
+        let context = |settings: &[(&str, &str)]| {
+            Context::from_lookup(Arc::new(crate::CapturingSlackBot::new()), lookup(settings))
         };
-        assert!(context(None, Some("synthetic")).unwrap().is_none());
-        assert!(context(Some(" "), None).unwrap().is_none());
-        for name in ["#backlog", "C01backlog"] {
+        assert!(context(CONFIGURED).unwrap().is_some());
+        for unset in [&[(API_KEY, "synthetic")][..], &[(CHANNEL, "  ")]] {
+            assert!(context(unset).unwrap().is_none());
+        }
+        for channel in ["#backlog", "C01backlog", "D012", "c012BACKLOG", "C012 BAD"] {
             assert!(matches!(
-                context(Some(name), Some("synthetic")),
+                context(&[(CHANNEL, channel), (API_KEY, "synthetic")]),
                 Err(super::super::SettingsError::Invalid(CHANNEL))
             ));
         }
+        for channel in ["C012BACKLOG", "G012BACKLOG"] {
+            assert!(matches!(
+                context(&[(CHANNEL, channel)]),
+                Err(super::super::SettingsError::Missing(API_KEY))
+            ));
+        }
         assert!(matches!(
-            context(Some("C012BACKLOG"), None),
-            Err(super::super::SettingsError::Missing(API_KEY))
-        ));
-        assert!(matches!(
-            context(Some("C012BACKLOG"), Some("line\nbreak")),
+            context(&[(CHANNEL, "C012BACKLOG"), (API_KEY, "line\nbreak")]),
             Err(super::super::SettingsError::Invalid(API_KEY))
         ));
     }
@@ -922,7 +891,9 @@ mod tests {
                 .unwrap()
                 .and_utc();
             let stop = CancellationToken::new();
-            let running = tokio::spawn(schedule_by(workflow, move || evening, stop.clone()));
+            let stopped = stop.clone();
+            let running =
+                tokio::spawn(async move { schedule_by(workflow, &|| evening, stopped).await });
             let first = tokio::time::timeout(Duration::from_secs(30), days.recv())
                 .await
                 .unwrap();

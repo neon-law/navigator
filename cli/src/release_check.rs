@@ -163,7 +163,7 @@ fn rev_parse(repo: &Path, revision: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     let resolved = String::from_utf8(output.stdout)
-        .with_context(|| format!("`{revision}` did not resolve to UTF-8"))?
+        .expect("invariant: Git prints a verified object id in hex")
         .trim()
         .to_string();
     Ok((!resolved.is_empty()).then_some(resolved))
@@ -529,6 +529,11 @@ mod tests {
             .to_string()
             .contains("GITHUB_OUTPUT"));
 
+        std::env::set_var("GITHUB_OUTPUT", dir.path());
+        let error = write_github_output(&outcome).unwrap_err().to_string();
+        assert_eq!(error, format!("open {} for append", dir.path().display()));
+        std::env::remove_var("GITHUB_OUTPUT");
+
         // A releasable version whose output cannot be recorded fails the command.
         let repo = repo_with_tags(&["26.8.20"]);
         let manifest = manifest_at(repo.path(), "26.8.23");
@@ -538,6 +543,20 @@ mod tests {
         assert!(std::fs::read_to_string(&output)
             .unwrap()
             .ends_with("tag=26.8.23\npublishable=true\nprerelease=false\n"));
+    }
+
+    #[test]
+    fn a_missing_git_is_named_by_the_revision_it_could_not_resolve() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_missing_git_is_named_by_the_revision_it_could_not_resolve"
+        )) {
+            return;
+        }
+        let empty = tempfile::tempdir().unwrap();
+        std::env::set_var("PATH", empty.path());
+        let error = tag_points_at_head(empty.path(), "26.8.1").unwrap_err();
+        assert_eq!(error.to_string(), "resolve `HEAD`");
     }
 
     #[test]

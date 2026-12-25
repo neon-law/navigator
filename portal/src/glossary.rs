@@ -450,14 +450,13 @@ mod tests {
         );
         for entry in &content().entries {
             for (at, _) in entry.body_html.match_indices("href=\"") {
-                let href = &entry.body_html[at + 6..];
+                let href: String = entry.body_html[at + 6..].chars().take(80).collect();
+                let slug = &entry.slug;
                 assert!(
                     ["#", "https://", "http://", "mailto:", "/"]
                         .iter()
                         .any(|prefix| href.starts_with(prefix)),
-                    "`{}` renders a relative link that 404s on the site: {}",
-                    entry.slug,
-                    &href[..href.len().min(80)]
+                    "`{slug}` renders a relative link that 404s on the site: {href}"
                 );
             }
         }

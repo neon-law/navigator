@@ -258,23 +258,73 @@ async fn scenario(
 
 #[tokio::test]
 async fn two_account_invoice_lifecycle() -> Result<()> {
-    fn read(name: &str) -> Result<Option<String>> {
-        std::env::var_os(name)
-            .map(|s| {
-                s.into_string()
-                    .map_err(|_| anyhow!("invalid sandbox key encoding"))
-            })
-            .transpose()
-    }
-    let Some((nevada, operating)) = sandbox_keys(read(NEVADA)?, read(OPERATING)?)? else {
+    if !configured_lifecycle(&|name| std::env::var_os(name), &connect).await? {
         eprintln!("skipped Stripe sandbox lifecycle: both account keys are required");
-        return Ok(());
+    }
+    Ok(())
+}
+
+fn connect(key: &str) -> Result<StripeInvoiceClient<'_>> {
+    Ok(StripeInvoiceClient::new(key, false)?)
+}
+
+/// Run the lifecycle against the two accounts `lookup` holds keys for.
+/// `false` when either key is missing.
+async fn configured_lifecycle(
+    lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    connect: &dyn Fn(&str) -> Result<StripeInvoiceClient<'_>>,
+) -> Result<bool> {
+    let read = |name: &str| {
+        lookup(name)
+            .map(std::ffi::OsString::into_string)
+            .transpose()
+            .map_err(|_| anyhow!("invalid sandbox key encoding"))
     };
-    lifecycle(
-        &StripeInvoiceClient::new(&nevada, false)?,
-        &StripeInvoiceClient::new(&operating, false)?,
-    )
-    .await
+    let Some((nevada, operating)) = sandbox_keys(read(NEVADA)?, read(OPERATING)?)? else {
+        return Ok(false);
+    };
+    lifecycle(&connect(&nevada)?, &connect(&operating)?).await?;
+    Ok(true)
+}
+
+/// The configured run, against two accounts simulated in this process.
+#[tokio::test]
+async fn configured_keys_run_the_lifecycle_in_their_own_accounts() {
+    let (nevada, _) = fake_account(open_with_credit()).await;
+    let (operating, _) = fake_account_holding("in_2", settled_by_coupon()).await;
+    let both = |name: &str| {
+        Some(if name == NEVADA {
+            "sk_test_nevada".into()
+        } else {
+            "sk_test_operating".into()
+        })
+    };
+    let ran = configured_lifecycle(&both, &|key| {
+        let server = if key == "sk_test_nevada" {
+            &nevada
+        } else {
+            &operating
+        };
+        let mut client = connect(key)?;
+        client.base = Url::parse(&format!("{}/v1/", server.uri()))?;
+        Ok(client)
+    })
+    .await;
+    assert!(ran.unwrap());
+    for server in [&nevada, &operating] {
+        assert!(calls(server, "POST").await.contains(&"invoices".to_owned()));
+    }
+    let one = |name: &str| both(name).filter(|_| name == NEVADA);
+    assert!(!configured_lifecycle(&one, &connect).await.unwrap());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_key_that_is_not_text_is_refused() {
+    use std::os::unix::ffi::OsStringExt as _;
+    let garbled = |_: &str| Some(std::ffi::OsString::from_vec(vec![0xff]));
+    let error = configured_lifecycle(&garbled, &connect).await.unwrap_err();
+    assert_eq!(error.to_string(), "invalid sandbox key encoding");
 }
 
 /// Each account settles its own invoice and cannot read the other's.

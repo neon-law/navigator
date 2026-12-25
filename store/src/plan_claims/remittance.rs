@@ -526,18 +526,16 @@ mod tests {
             state: ClaimState::new(work),
             payments: vec![super::super::Event::Prepared],
         };
-        let reason = |claim: &Candidate| match decide(&notice, &notice.lines[0], claim) {
-            (Action::Review { reason }, None) => reason,
-            _ => "not left for review",
+        let left = |claim: &Candidate, expected: &str| {
+            let (action, amount) = decide(&notice, &notice.lines[0], claim);
+            assert!(matches!(action, Action::Review { reason } if reason == expected));
+            assert_eq!(amount, None);
         };
-        assert_eq!(reason(&claim), "the claim has no recorded submission");
+        left(&claim, "the claim has no recorded submission");
         claim.state.submitted_on = Some("2026-12-02".parse().unwrap());
-        assert_eq!(
-            reason(&claim),
-            "the payment date precedes the claim's submission"
-        );
+        left(&claim, "the payment date precedes the claim's submission");
         claim.state.submitted_on = Some("2026-12-01".parse().unwrap());
         claim.state.stage = super::super::Stage::Denied;
-        assert_eq!(reason(&claim), "the claim is recorded as denied");
+        left(&claim, "the claim is recorded as denied");
     }
 }

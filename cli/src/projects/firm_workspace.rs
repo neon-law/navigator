@@ -353,6 +353,7 @@ mod tests {
         bind("sample-firm").unwrap();
         assert!(super::project_clauses(&project).is_err());
         drop(broken);
+        assert_eq!(super::clause_checkout(&root, "absent-firm"), None);
         // No library is synced yet: the rules checkout has no origin.
         assert!(super::project_clauses(&project).unwrap().is_empty());
         let url = "https://forge.example.test/sample-firm/library.git";

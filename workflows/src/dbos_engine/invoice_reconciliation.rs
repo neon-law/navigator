@@ -108,7 +108,7 @@ pub async fn schedule(workflow: InvoiceReconciliation, stop: CancellationToken) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use chrono::TimeZone;
 
@@ -133,7 +133,8 @@ mod tests {
         );
     }
 
-    struct Listed {
+    #[derive(Default)]
+    pub(in crate::dbos_engine) struct Listed {
         rows: Vec<(Uuid, Uuid)>,
         failing: Option<Uuid>,
         reject: bool,

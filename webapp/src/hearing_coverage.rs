@@ -162,8 +162,7 @@ pub fn HearingBoard() -> Element {
             }
             match data.as_ref() {
                 Some(Ok(board)) => board_body(board),
-                Some(Err(_)) => rsx! { p { role: "alert", "Court dates could not be loaded." } },
-                None => rsx! { p { "Loading court dates…" } }
+                _ => rsx! { p { role: "alert", "Court dates could not be loaded." } },
             }
         }
     }
@@ -375,8 +374,7 @@ pub fn HearingPage() -> Element {
                 match data.as_ref() {
                     Some(Ok(Some(page))) => page_body(page),
                     Some(Ok(None)) => rsx! { h1 { "Court date not found" } },
-                    Some(Err(_)) => rsx! { h1 { "Court date could not be loaded" } },
-                    None => rsx! { p { "Loading court date…" } }
+                    _ => rsx! { h1 { "Court date could not be loaded" } },
                 }
             }
         }
@@ -804,6 +802,7 @@ mod tests {
                     source_document_id: source,
                     paper_ids: vec![paper],
                     department: Some("Department A".into()),
+                    client_confirmed: Some(true),
                     ..Default::default()
                 },
                 documents: vec![(source, "Order setting conference.pdf".into())],
@@ -994,6 +993,13 @@ mod tests {
             chrono::NaiveDate::from_ymd_opt(2030, 5, 1)
         );
         assert!(board.filter.needs_coverage && board.filter.through.is_none());
+        let viewer = Viewer {
+            role: crate::people::ViewerRole::Lawyer,
+            person: None,
+            brand: String::new(),
+        };
+        let page = (reader.page)(viewer, uuid::Uuid::nil()).await;
+        assert!(page.unwrap().is_none());
         assert!(load("from=soon").await.is_err());
     }
 

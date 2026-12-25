@@ -527,9 +527,9 @@ mod tests {
     #[test]
     fn canonical_files_carry_the_project_coordinates() {
         let files = canonical_files(&source());
-        let read = |relative: &str| match files.iter().find(|(path, _)| path == relative) {
-            Some((_, contents)) => contents.clone(),
-            None => panic!("{relative} missing"),
+        let read = |relative: &str| {
+            let file = files.iter().find(|(path, _)| path == relative);
+            file.expect(relative).1.clone()
         };
         assert_eq!(
             read("README.md"),
@@ -687,7 +687,7 @@ mod tests {
             steps
                 .iter()
                 .find(|step| step["id"].as_str() == Some(id))
-                .unwrap_or_else(|| panic!("no step {id}"))
+                .expect(id)
         };
         assert_eq!(
             step("documents")["run"].as_str(),
@@ -735,7 +735,7 @@ mod tests {
                 let install = steps
                     .iter()
                     .position(|step| step["id"].as_str() == Some("install"))
-                    .unwrap_or_else(|| panic!("{path}: no install step"));
+                    .expect(&path);
                 for step in &steps[install + 1..] {
                     let run = step["run"].as_str().unwrap();
                     assert!(

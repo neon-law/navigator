@@ -19,6 +19,14 @@ fn jurisdiction_zone(label: &str) -> Option<Tz> {
 }
 
 fn court_zone(forum: &str, jurisdiction: Option<&str>) -> Option<Tz> {
+    court_zone_in(&crate::court_seeds::COURT_SEEDS, forum, jurisdiction)
+}
+
+fn court_zone_in(
+    courts: &[crate::courts::Court],
+    forum: &str,
+    jurisdiction: Option<&str>,
+) -> Option<Tz> {
     // A docket can name the courtroom and county instead of using the court's registry label.
     if jurisdiction.is_some_and(|label| {
         let label = label.trim();
@@ -29,7 +37,7 @@ fn court_zone(forum: &str, jurisdiction: Option<&str>) -> Option<Tz> {
     }) {
         return Some(America::Los_Angeles);
     }
-    let mut matches = crate::court_seeds::COURT_SEEDS.iter().filter(|court| {
+    let mut matches = courts.iter().filter(|court| {
         (court.key.eq_ignore_ascii_case(forum.trim())
             || court.name.eq_ignore_ascii_case(forum.trim()))
             && jurisdiction.is_none_or(|label| {
@@ -168,6 +176,21 @@ pub async fn calendar_timezone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_two_courts_share_decides_no_zone() {
+        let court = crate::court_seeds::COURT_SEEDS
+            .iter()
+            .find(|court| court.jurisdiction == "CA")
+            .unwrap();
+        let one = [court.clone()];
+        assert_eq!(
+            court_zone_in(&one, &court.name, None),
+            Some(America::Los_Angeles)
+        );
+        let two = [court.clone(), court.clone()];
+        assert_eq!(court_zone_in(&two, &court.name, None), None);
+    }
 
     #[test]
     fn ambiguous_jurisdictions_need_consistent_specific_venues() {

@@ -291,11 +291,11 @@ pub mod derive {
 
         #[test]
         fn the_estimate_shows_the_day_it_was_recorded() {
-            let MatterProjection::Contingent(mut projection) = worked_example() else {
-                unreachable!()
-            };
-            projection.estimate_recorded_at = Some("2026-11-01T18:30:00Z".parse().unwrap());
-            let view = view(&MatterProjection::Contingent(projection));
+            let mut worked = worked_example();
+            if let MatterProjection::Contingent(projection) = &mut worked {
+                projection.estimate_recorded_at = Some("2026-11-01T18:30:00Z".parse().unwrap());
+            }
+            let view = view(&worked);
             assert_eq!(view.estimated_on.as_deref(), Some("2026-11-01"));
         }
     }

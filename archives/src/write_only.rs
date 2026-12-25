@@ -380,8 +380,8 @@ impl Bundle {
             }
             acknowledged += 1;
         }
-        let descriptor =
-            serde_json::to_vec(&self.inventory).map_err(|_| self.unconfirmed(acknowledged))?;
+        let descriptor = serde_json::to_vec(&self.inventory)
+            .expect("invariant: an inventory's maps all have string keys");
         let created = destination
             .put_immutable(&self.descriptor, &descriptor, "application/json")
             .await

@@ -14,7 +14,6 @@
 //! else, so a compromised workflow cannot read an earlier transcript back.
 
 use std::fs::File;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -143,13 +142,21 @@ pub fn run_logs(
         bucket,
         prefix: prefix.trim_matches('/').to_string(),
     };
+    print_transcript(&target, deployment_name, id, &mut std::io::stdout())
+}
+
+fn print_transcript(
+    target: &SinkTarget,
+    deployment: &str,
+    id: &str,
+    out: &mut dyn std::io::Write,
+) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("creating a runtime")?;
-    let bytes = runtime.block_on(get_transcript(&target, deployment_name, id))?;
-    std::io::stdout()
-        .write_all(&bytes)
+    let bytes = runtime.block_on(get_transcript(target, deployment, id))?;
+    out.write_all(&bytes)
         .context("write ship transcript to the terminal")
 }
 
@@ -541,6 +548,24 @@ mod tests {
         assert!(verdict.ok());
         assert!(!verdict.saved);
         assert!(verdict.render().contains("NOT saved"));
+    }
+
+    /// The operator reads back exactly the stored bytes, and a ship that never started is an error.
+    #[test]
+    fn a_stored_transcript_prints_byte_for_byte_and_an_absent_binary_ships_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = SinkTarget::Dir(dir.path().to_path_buf());
+        quiet_run(&target, "example-prod", "9-1", |log| {
+            std::fs::write(log, "synthetic transcript\n")?;
+            Ok(0)
+        })
+        .unwrap();
+        let mut printed = Vec::new();
+        print_transcript(&target, "example-prod", "9-1", &mut printed).unwrap();
+        assert_eq!(printed, b"synthetic transcript\n");
+
+        let absent = run_quiet_as(&dir.path().join("absent"), &target, &opts()).unwrap_err();
+        assert_eq!(absent.to_string(), "starting the ship");
     }
 
     #[cfg(unix)]

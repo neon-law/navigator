@@ -130,12 +130,12 @@ fn failed_count(line: &str) -> u64 {
 }
 
 /// Run the package `runs` times and print each outcome plus the distribution.
-pub(crate) fn hunt<R: CommandRunner>(
+pub(crate) fn hunt(
     package: &str,
     filter: Option<&str>,
     runs: u32,
-    runner: &mut R,
-    mut out: impl Write,
+    runner: &mut dyn CommandRunner,
+    out: &mut dyn Write,
 ) -> Result<()> {
     if runs == 0 {
         bail!("flake-hunt --runs must be at least 1");
@@ -184,8 +184,8 @@ pub(crate) fn hunt<R: CommandRunner>(
     }
 
     writeln!(out, "{runs} runs: {passed} passed, {failed} failed")?;
-    write_time_summary(&mut out, "pass", &pass_times)?;
-    write_time_summary(&mut out, "fail", &fail_times)?;
+    write_time_summary(out, "pass", &pass_times)?;
+    write_time_summary(out, "fail", &fail_times)?;
 
     if failed > 0 {
         bail!("{failed} of {runs} flake-hunt runs failed");
@@ -199,11 +199,11 @@ pub(crate) fn run(package: &str, filter: Option<&str>, runs: u32) -> Result<()> 
         filter,
         runs,
         &mut ProcessCommandRunner,
-        io::stdout(),
+        &mut io::stdout(),
     )
 }
 
-fn write_time_summary(out: &mut impl Write, label: &str, times: &[Duration]) -> io::Result<()> {
+fn write_time_summary(out: &mut dyn Write, label: &str, times: &[Duration]) -> io::Result<()> {
     if times.is_empty() {
         writeln!(out, "{label} wall times: (none)")?;
         return Ok(());
@@ -248,9 +248,7 @@ mod tests {
     impl CommandRunner for FakeRunner {
         fn run(&mut self, program: &str, args: &[String]) -> Result<CommandOutput> {
             self.calls.push((program.to_owned(), args.to_vec()));
-            if self.scripted.is_empty() {
-                return Err(anyhow!("unexpected extra run"));
-            }
+            assert!(!self.scripted.is_empty(), "unexpected extra run");
             self.scripted.remove(0)
         }
     }
@@ -360,6 +358,28 @@ mod tests {
         assert!(printed.contains("run 1  pass"));
         assert!(printed.contains("run 2  fail"));
         assert!(!printed.contains("taskset"));
+    }
+
+    /// Output that cannot be written stops the hunt at any line of its report.
+    #[test]
+    fn a_report_that_cannot_be_written_fails_the_hunt() {
+        let mut whole = Vec::new();
+        let hunt_into = |out: &mut dyn Write| {
+            let mut runner = FakeRunner::new(vec![Ok(nextest_summary(0))]);
+            hunt("store", None, 1, &mut runner, out)
+        };
+        hunt_into(&mut whole).unwrap();
+        let mut room = 0;
+        for line in whole.split_inclusive(|byte| *byte == b'\n') {
+            let mut short = vec![0; room];
+            assert!(hunt_into(&mut short.as_mut_slice()).is_err());
+            room += line.len();
+        }
+    }
+
+    #[test]
+    fn a_failure_word_without_a_count_is_no_count() {
+        assert_eq!(failed_count("the run failed"), 0);
     }
 
     #[test]

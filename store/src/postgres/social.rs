@@ -20,11 +20,6 @@ use sqlx::Row;
 
 use crate::postgres::PostgresDb;
 
-#[cfg(test)]
-tokio::task_local! {
-    static TEST_SOCIAL_DB: PostgresDb;
-}
-
 /// Why PostgreSQL could not serve a social content call. Carries no row
 /// values.
 #[derive(Debug, thiserror::Error)]
@@ -48,10 +43,6 @@ pub(crate) type Query<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgre
 /// and for the mirror reading its SurrealDB source.
 pub(crate) fn authority() -> Op<'static, PostgresDb> {
     Box::pin(async {
-        #[cfg(test)]
-        if let Ok(pg) = TEST_SOCIAL_DB.try_with(Clone::clone) {
-            return Ok(pg);
-        }
         PostgresDb::application()
             .await
             .map_err(|_| SocialAuthorityError::Unavailable)

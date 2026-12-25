@@ -61,7 +61,7 @@ pub(super) async fn move_skill(
     let stage = temp.path().join(SKILLS).join(name);
     source.write_to(&stage)?;
     let original = source.markdown()?;
-    let rewritten = rewrite(original, name, &destination)?;
+    let rewritten = rewrite(original, name, &destination);
     fs::write(stage.join("SKILL.md"), rewritten)?;
     let lint = crate::commands::run_validate_fix(&stage);
     if destination == Destination::Release {
@@ -197,15 +197,16 @@ fn is_release_skill(name: &str) -> bool {
         .any(|(existing, _)| *existing == name)
 }
 
-fn rewrite(text: &str, name: &str, destination: &Destination) -> Result<String> {
+fn rewrite(text: &str, name: &str, destination: &Destination) -> String {
     // Resolve the workspace namespace before rebasing a link at the review destination.
     let links = Regex::new(concat!(
         r"(?P<prefix>\(|`|:\s+)(?:\./)?(?:(?:\.\./)+)?",
         r"(?:(?:\.agents|\.claude)/skills/|\.firm/(?P<firm>[a-z0-9-]+)/skills/)?",
         r"(?:(?P<namespace>[a-z0-9-]+)/)?(?P<skill>[a-z0-9-]+)",
         r"/(?P<file>SKILL\.md|(?:scripts|references|assets)/[a-zA-Z0-9_./-]+)(?P<end>[#)`\s])",
-    ))?;
-    Ok(links.replace_all(text, |part: &regex::Captures<'_>| {
+    ))
+    .expect("invariant: the link pattern is a constant that compiles");
+    links.replace_all(text, |part: &regex::Captures<'_>| {
         let skill = &part["skill"];
         let prefix = &part["prefix"];
         let end = &part["end"];
@@ -224,7 +225,7 @@ fn rewrite(text: &str, name: &str, destination: &Destination) -> Result<String> 
             ),
             _ => part[0].to_owned(),
         }
-    }).into_owned())
+    }).into_owned()
 }
 
 fn report_references(root: &Path, home: &Path, name: &str) -> Result<()> {
@@ -299,8 +300,8 @@ async fn scan_release(root: &Path, name: &str, text: &str, host: Option<&str>) -
     scan_literals("skill name", name, &terms)?;
     scan_literals("skill name", &name.replace('-', " "), &terms)?;
     scan_literals("SKILL.md", text, &terms)?;
-    let analyzer = std::env::var("NAVIGATOR_PII_ANALYZER_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:3000".into());
+    let analyzer =
+        std::env::var("NAVIGATOR_PII_ANALYZER_URL").unwrap_or("http://127.0.0.1:3000".into());
     let findings = crate::pii_audit::audit_skill(text, &analyzer)
         .await
         .context("check names with the loopback PII analyzer (NAVIGATOR_PII_ANALYZER_URL)")?;
@@ -551,12 +552,16 @@ mod tests {
             serde_json::json!([{ "name": "Example Firm A", "slug": "example-a" }]),
         )
         .await;
-        let host = server.uri();
+        // The host comes from the workspace's own checkout.
+        let checkout = root.path().join("sample");
+        fs::create_dir(&checkout).unwrap();
+        let manifest = format!("project:\n  name: sample\n  host: {}\n", server.uri());
+        fs::write(checkout.join("navigator.yaml"), manifest).unwrap();
         let error = scan_release(
             root.path(),
             "demo",
             "Ask Example Firm A for its procedure.",
-            Some(&host),
+            None,
         )
         .await
         .unwrap_err();
@@ -624,7 +629,19 @@ mod tests {
         )
         .await
         .unwrap_err();
+        // Text in which it finds no name passes.
+        Mock::given(method("POST"))
+            .and(path("/analyze"))
+            .and(wiremock::matchers::body_string_contains(
+                "Run the procedure.",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .with_priority(1)
+            .mount(&analyzer)
+            .await;
+        let clean = scan_release(root.path(), "demo", "Run the procedure.", Some(&host)).await;
         std::env::remove_var("NAVIGATOR_PII_ANALYZER_URL");
+        clean.unwrap();
         assert_eq!(error.to_string(), "release move refused by the PII check");
         assert!(analyzer
             .received_requests()
@@ -643,7 +660,7 @@ mod tests {
             "[release](../push-changes/SKILL.md) ",
             "[external](https://example.com/SKILL.md)"
         );
-        let moved = rewrite(source, "demo", &Destination::Firm("sample".into())).unwrap();
+        let moved = rewrite(source, "demo", &Destination::Firm("sample".into()));
         assert_eq!(
             moved,
             concat!(
@@ -663,7 +680,7 @@ mod tests {
             "[firm](../../.firm/sample/skills/other/SKILL.md) ",
             "[self](./demo/SKILL.md)"
         );
-        let moved = rewrite(source, "demo", &Destination::Release).unwrap();
+        let moved = rewrite(source, "demo", &Destination::Release);
         assert_eq!(
             moved,
             concat!(
@@ -1018,6 +1035,9 @@ mod tests {
         }
         let workspace = workspace_with("synthetic-skill", SKILL, &["sample-first"]);
         let root = workspace.path();
+        let user = std::env::home_dir().unwrap().join(CLAUDE_SKILLS);
+        fs::create_dir_all(user.join("synthetic-skill")).unwrap();
+        fs::write(user.join("synthetic-skill/SKILL.md"), SKILL).unwrap();
         let firm = root.join(FIRM_DIRECTORY).join("sample-first");
         git_text(&firm, &["init", "--quiet"]).unwrap();
         git_text(&firm, &["remote", "add", "origin", &forge.remote()]).unwrap();
@@ -1031,6 +1051,17 @@ mod tests {
                 false,
             )
         };
+        // A forge that refuses the branch leaves the move to resume.
+        let hook = forge.bare.join("hooks/pre-receive");
+        fs::create_dir_all(forge.bare.join("hooks")).unwrap();
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let error = live().await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("push the new skill review branch"));
+        assert!(forge.titles().is_empty());
+        fs::remove_file(hook).unwrap();
         live().await.unwrap();
         assert_eq!(forge.titles(), ["Add the synthetic-skill Agent Skill"]);
         let entry = ledger(root)["synthetic-skill"].clone();
@@ -1121,7 +1152,7 @@ mod tests {
         }
         let keys = tempfile::tempdir().unwrap();
         let key = keys.path().join("signing");
-        let Ok(generated) = Command::new("ssh-keygen")
+        let generated = Command::new("ssh-keygen")
             .args([
                 "-q",
                 "-t",
@@ -1134,9 +1165,7 @@ mod tests {
             ])
             .arg(&key)
             .status()
-        else {
-            return;
-        };
+            .unwrap();
         assert!(generated.success());
         let catalog =
             "//! Synthetic catalog.\n\npub const WORKSPACE_SKILLS: &[(&str, &str)] = &[\n];\n";
@@ -1201,6 +1230,37 @@ mod tests {
         );
         let commit = git_text(destination.path(), &["cat-file", "-p", branch]).unwrap();
         assert!(commit.contains("gpgsig"), "{commit}");
+    }
+
+    /// A release move goes to Navigator's own source repository, and stops
+    /// before any review when Git cannot reach it.
+    #[tokio::test]
+    async fn a_release_move_stops_when_the_source_repository_is_unreachable() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_release_move_stops_when_the_source_repository_is_unreachable"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Git reads the repository's address as this absent folder.
+        let absent = dir.path().join("absent");
+        std::env::set_var(
+            "GIT_CONFIG_PARAMETERS",
+            format!("'url.{}.insteadOf'='{RELEASE_REPO}'", absent.display()),
+        );
+        std::env::set_var("GH_TOKEN", "synthetic");
+        let snapshot = Snapshot::single(SKILL);
+        let error = deliver(
+            dir.path(),
+            "synthetic-skill",
+            Uuid::nil(),
+            &Destination::Release,
+            &snapshot,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("could not query destination"));
     }
 
     /// A release move reads the private terms of the one stored session when

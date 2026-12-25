@@ -89,20 +89,12 @@ pub async fn get_admin_people_new_form() -> Result<PeopleNewView, ServerFnError>
 /// The admin console "add person" form.
 #[component]
 pub fn AdminPeopleNew() -> Element {
-    let resource = use_server_future(get_admin_people_new_form)?;
-    render_people_new(&resource)
-}
-
-fn render_people_new(resource: &Resource<Result<PeopleNewView, ServerFnError>>) -> Element {
-    match &*resource.read() {
-        Some(Ok(view)) => people_new_body(view),
-        Some(Err(_)) => rsx! {
-            main { id: "people-new", p { "Failed to load the form." } }
-        },
-        None => rsx! {
-            main { id: "people-new", p { "Loading…" } }
-        },
-    }
+    crate::workspace_page(
+        get_admin_people_new_form,
+        "people-new",
+        "Failed to load the form.",
+        |view| people_new_body(&view),
+    )
 }
 
 /// Render the resolved "add person" form: a native `POST /app/admin/people`

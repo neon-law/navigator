@@ -220,7 +220,7 @@ pub fn certificate_for(
     })?;
     let root = manifest_path
         .parent()
-        .ok_or_else(|| format!("{} has no parent", manifest_path.display()))?;
+        .expect("invariant: find_manifest names a file inside a directory");
     let pointer_path = crate::document_sync::pointer_path_for_slug(root, Path::new(&slug));
     let pointer = match std::fs::read_to_string(&pointer_path) {
         Ok(raw) => model::document_pointers::DocumentPointer::from_yaml(&raw)
@@ -412,6 +412,10 @@ mod tests {
         let rows = serde_json::json!([{"recipient": "Example Counsel"}]);
         answer(&server, "GET", &route, 200, rows.clone()).await;
         assert_eq!(super::records(None, None).await.unwrap(), rows);
+        assert_eq!(
+            super::list(None, None).await,
+            std::process::ExitCode::SUCCESS
+        );
 
         let client = reqwest::Client::new();
         let error = super::call(client.get("http://127.0.0.1:1/"), "list").await;

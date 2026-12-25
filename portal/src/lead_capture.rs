@@ -625,9 +625,8 @@ mod tests {
             assert_eq!(accepted.status(), StatusCode::SEE_OTHER);
             assert_eq!(accepted.headers()["location"], "/contact/sent");
             let leads = store::leads::list(&db).await.unwrap();
-            let [lead] = leads.as_slice() else {
-                panic!("expected one signup")
-            };
+            assert_eq!(leads.len(), 1);
+            let lead = &leads[0];
             assert_eq!(lead.email_lower, email);
             assert_eq!(lead.brand_key, "signals");
             assert_eq!(lead.source_path, "/");
@@ -867,11 +866,8 @@ mod tests {
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].to, "visitor@example.com");
             assert_eq!(sent[0].template_slug.as_deref(), Some("lead_confirm"));
-            assert!(
-                sent[0].body.contains("/leads/confirm?token="),
-                "{}",
-                sent[0].body
-            );
+            let body = &sent[0].body;
+            assert!(body.contains("/leads/confirm?token="), "{body}");
         })
         .await;
     }
@@ -1190,6 +1186,24 @@ mod tests {
         .await;
     }
 
+    /// Apple's in-app plan page is not a marketing conversion.
+    #[tokio::test]
+    async fn an_apple_plan_lead_fires_no_conversion() {
+        store::test_support::with_required_postgres(async {
+            let server = MockServer::start().await;
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let mut state = crate::test_support::app_state(db).await;
+            state.plausible_conversions =
+                crate::plausible::ConversionReporter::new(server.uri(), true);
+            let headers = axum::http::HeaderMap::new();
+            let lead =
+                |path| record_conversion(&state, BrandKey::Vesta, path, &headers, "1", false);
+            lead(VESTA_APPLE_PLAN_PATH).await;
+            assert!(server.received_requests().await.unwrap().is_empty());
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn rejected_submissions_fire_no_conversion() {
         store::test_support::with_required_postgres(async {
@@ -1262,7 +1276,7 @@ mod tests {
     async fn a_page_without_a_cookie_jar_is_an_error() {
         let sessions = crate::SessionStore::new("test-key-not-for-production");
         let app = axum::Router::new()
-            .route("/contact", axum::routing::get(|| async { "form" }))
+            .route("/contact", axum::routing::get(StatusCode::OK))
             .layer(axum::middleware::from_fn_with_state(
                 (sessions, false),
                 super::inject_page_context,

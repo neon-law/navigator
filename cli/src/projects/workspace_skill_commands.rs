@@ -115,10 +115,10 @@ fn folders(root: &Path) -> Result<BTreeMap<String, PathBuf>> {
     };
     for entry in entries {
         let entry = entry?;
-        if let Ok(name) = entry.file_name().into_string() {
-            if !name.starts_with('.') && entry.path().is_dir() {
-                folders.insert(name, entry.path());
-            }
+        let name = entry.file_name().into_string().ok();
+        let name = name.filter(|name| !name.starts_with('.') && entry.path().is_dir());
+        if let Some(name) = name {
+            folders.insert(name, entry.path());
         }
     }
     Ok(folders)
@@ -305,11 +305,8 @@ fn flag_overlaps(rows: &mut [Row]) {
 }
 
 pub(crate) async fn run(action: SkillCommand) -> ExitCode {
-    let result = match super::workspace_root::root() {
-        Ok(root) => dispatch(&root, action).await,
-        Err(error) => Err(error),
-    };
-    match result {
+    let run = async { dispatch(&super::workspace_root::root()?, action).await };
+    match run.await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("navigator skill: {error:#}");
@@ -682,14 +679,12 @@ fn finish_one(
     report: &mut Report,
 ) -> Result<bool> {
     let name = &item.name;
-    if let Some(home) = std::env::home_dir() {
-        let user = home.join(CLAUDE_SKILLS).join(name);
-        if user.join("SKILL.md").is_file() {
-            report.moves.push(format!(
-                "keep user-level copy of {name} at {}",
-                user.display()
-            ));
-        }
+    let user = std::env::home_dir().map(|home| home.join(CLAUDE_SKILLS).join(name));
+    if let Some(user) = user.filter(|user| user.join("SKILL.md").is_file()) {
+        report.moves.push(format!(
+            "keep user-level copy of {name} at {}",
+            user.display()
+        ));
     }
     let relative = PathBuf::from(SKILLS).join(name);
     let local = root.join(&relative);

@@ -52,7 +52,7 @@ pub fn run(json: bool) -> ExitCode {
     // This verifier builds its own runtime. It must finish before admission's runtime exists.
     admit(
         crate::devx::verified_native_admission_target(),
-        &|key| std::env::var(key).ok(),
+        &crate::process_env,
         json,
     )
 }
@@ -70,21 +70,17 @@ fn admit(
             return ExitCode::from(2);
         }
     };
-    let result = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| "could not start PostgreSQL admission runtime".to_owned())
-        .and_then(|runtime| {
-            runtime
-                .block_on(verify_target(
-                    native.as_ref().map(|target| target.database.as_str()),
-                ))
-                .map_err(|error| error.to_string())
-        });
-    match result {
+    crate::postgres_ops::run_on(
+        crate::postgres_ops::command_runtime(),
+        report(native.as_ref().map(|target| target.database.as_str()), json),
+    )
+}
+
+async fn report(database: Option<&str>, json: bool) -> ExitCode {
+    match verify_target(database).await {
         Ok(scopes) => {
             if json {
-                println!("{}", ready_report(&scopes, native.is_some()));
+                println!("{}", ready_report(&scopes, database.is_some()));
             } else {
                 println!("PostgreSQL application history is ready");
             }
@@ -105,6 +101,8 @@ mod tests {
     async fn admission_requires_every_current_scope_without_source_access() {
         store::test_support::with_captured_postgres(async {
             assert!(verify().await.is_ok());
+            assert_eq!(report(None, true).await, ExitCode::SUCCESS);
+            assert_eq!(report(None, false).await, ExitCode::SUCCESS);
             let pg = PostgresDb::from_env().await.unwrap();
             assert!(!store::postgres::native_origin::admits(&pg).await.unwrap());
             sqlx::query("DELETE FROM mirror_backfill_checkpoint WHERE run_id IN (SELECT id FROM mirror_backfill_run WHERE scope='application:1')")
@@ -194,16 +192,20 @@ mod tests {
             database: "navigator_native_synthetic".into(),
             root_cert: ca.clone(),
         };
-        let matching = |key: &str| {
-            Some(match key {
-                "NAVIGATOR_POSTGRES_HOST" => "127.0.0.1".to_owned(),
-                "NAVIGATOR_POSTGRES_PORT" => "21501".to_owned(),
-                "NAVIGATOR_POSTGRES_DATABASE" => "navigator_native_synthetic".to_owned(),
-                "NAVIGATOR_POSTGRES_SSLMODE" => "verify-full".to_owned(),
-                "NAVIGATOR_POSTGRES_ROOT_CERT" => ca.to_string_lossy().into_owned(),
-                _ => return None,
-            })
-        };
+        let environment = std::collections::HashMap::from([
+            ("NAVIGATOR_POSTGRES_HOST", "127.0.0.1".to_owned()),
+            ("NAVIGATOR_POSTGRES_PORT", "21501".to_owned()),
+            (
+                "NAVIGATOR_POSTGRES_DATABASE",
+                "navigator_native_synthetic".to_owned(),
+            ),
+            ("NAVIGATOR_POSTGRES_SSLMODE", "verify-full".to_owned()),
+            (
+                "NAVIGATOR_POSTGRES_ROOT_CERT",
+                ca.to_string_lossy().into_owned(),
+            ),
+        ]);
+        let matching = |key: &str| environment.get(key).cloned();
         let refused = ExitCode::from(2);
         assert_eq!(
             admit(Err(anyhow::anyhow!("tier")), &matching, true),

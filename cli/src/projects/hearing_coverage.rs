@@ -118,9 +118,7 @@ pub(crate) async fn run(args: CoverageArgs, host: Option<&str>) -> anyhow::Resul
             );
         }
     }
-    Ok(if board.unreadable_calendars.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(crate::commands::passed(
+        board.unreadable_calendars.is_empty(),
+    ))
 }

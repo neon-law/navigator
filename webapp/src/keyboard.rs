@@ -347,7 +347,7 @@ pub fn validate_keys(spec: &str) -> Result<(), KeyError> {
 
 /// The declarations as the JSON the script reads.
 fn declarations_json(shortcuts: &[Shortcut]) -> String {
-    serde_json::to_string(shortcuts).unwrap_or_else(|_| "[]".to_string())
+    serde_json::to_string(shortcuts).expect("invariant: shortcuts hold only strings and flags")
 }
 
 /// Declares a page's own shortcuts, for the script to collect and the overlay
@@ -419,7 +419,8 @@ pub fn ShortcutHost() -> Element {
 /// recomputes or widens the set.
 #[component]
 fn PaletteDialog(destinations: Vec<AppNavLink>) -> Element {
-    let json = serde_json::to_string(&destinations).unwrap_or_else(|_| "[]".to_string());
+    let json = serde_json::to_string(&destinations)
+        .expect("invariant: destinations hold only strings and flags");
     rsx! {
         dialog {
             id: PALETTE_DIALOG_ID,

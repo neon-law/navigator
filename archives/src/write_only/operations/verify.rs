@@ -161,6 +161,18 @@ pub async fn local(
     result.map_err(|_| crate::write_only::Error::Verification)
 }
 
+pub(super) async fn from_store(
+    store: &dyn super::object_store::Store,
+    config: &Config,
+    receipt: &LocalReceipt,
+) -> Result<Verification> {
+    from_bundle(
+        super::object_store::open(store, config, receipt).await?,
+        receipt,
+    )
+    .await
+}
+
 /// Query an exact sealed source generation; no destination credential is used.
 pub async fn sealed(
     receipt: &LocalReceipt,
@@ -169,8 +181,7 @@ pub async fn sealed(
     if let Some(object) = &config.object_store {
         let result: Result<_> = async {
             let store = super::object_store::connect(object).await?;
-            let bundle = super::object_store::open(store.as_ref(), config, receipt).await?;
-            from_bundle(bundle, receipt).await
+            from_store(store.as_ref(), config, receipt).await
         }
         .await;
         result.map_err(|_| crate::write_only::Error::Verification)
@@ -364,6 +375,36 @@ async fn read_destination(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A credential whose token endpoint is a local listener answering once.
+    fn synthetic_credential() -> (tempfile::NamedTempFile, std::sync::mpsc::Receiver<()>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let credential = tempfile::NamedTempFile::new().unwrap();
+        let identity = serde_json::json!({
+            "type": "authorized_user", "client_id": "synthetic-client",
+            "client_secret": "synthetic", "refresh_token": "synthetic-refresh",
+            "token_uri": format!("http://{}", listener.local_addr().unwrap()),
+        });
+        std::fs::write(credential.path(), identity.to_string()).unwrap();
+        let (answered, exchanged) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.read_exact(&mut [0; 4]).unwrap();
+            let body = r#"{"access_token":"synthetic","token_type":"Bearer","expires_in":3600}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            let _ = stream.read_to_end(&mut Vec::new());
+            answered.send(()).unwrap();
+        });
+        (credential, exchanged)
+    }
 
     fn destination() -> super::super::Destination {
         super::super::Destination {
@@ -609,6 +650,18 @@ mod tests {
                 sealed(&receipt, &config).await,
                 Err(crate::write_only::Error::Verification)
             ));
+            // With a usable credential, a filesystem receipt still never opens
+            // the object store.
+            let (credential, exchanged) = synthetic_credential();
+            let object = config.object_store.as_mut().unwrap();
+            object.credentials_file = credential.path().canonicalize().unwrap();
+            assert!(matches!(
+                sealed(&receipt, &config).await,
+                Err(crate::write_only::Error::Verification)
+            ));
+            exchanged
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
             assert!(matches!(
                 cloud(
                     &config,

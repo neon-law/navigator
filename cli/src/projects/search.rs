@@ -206,12 +206,9 @@ fn search_file(
     };
     let digest: [u8; 32] = Sha256::digest(&bytes).into();
     let cache_key = (kind.clone(), digest);
-    if !cache.contains_key(&cache_key) {
-        cache.insert(cache_key.clone(), extract(path, &bytes));
-    }
-    let Some(extracted) = cache.get(&cache_key) else {
-        return;
-    };
+    let extracted = cache
+        .entry(cache_key)
+        .or_insert_with(|| extract(path, &bytes));
     let Some(parts) = searchable_parts(extracted, relative, &kind, report) else {
         return;
     };

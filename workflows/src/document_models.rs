@@ -16,6 +16,8 @@ use crate::email_summary_config::{harness_override, GCP_PROJECT_ENV};
 /// Points the adapter at a test double, only under `NAVIGATOR_CI_HARNESS=1`.
 const BASE_URL_ENV: &str = "NAVIGATOR_DOCUMENT_VERTEX_BASE_URL";
 
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
 /// Vertex calls on document text.
 #[derive(Clone)]
 pub struct DocumentModels {
@@ -28,7 +30,7 @@ impl DocumentModels {
     ///
     /// # Errors
     /// When an endpoint override is set outside the test harness.
-    pub fn from_env() -> Result<Option<Self>, String> {
+    pub fn from_env() -> Result<Option<Self>, BoxError> {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
 
@@ -36,17 +38,23 @@ impl DocumentModels {
     ///
     /// # Errors
     /// See [`Self::from_env`].
-    pub fn from_lookup<F: Fn(&str) -> Option<String>>(get: F) -> Result<Option<Self>, String> {
+    pub fn from_lookup<F: Fn(&str) -> Option<String>>(get: F) -> Result<Option<Self>, BoxError> {
         let Some(project_id) = get(GCP_PROJECT_ENV).filter(|id| !id.trim().is_empty()) else {
             return Ok(None);
         };
         let metadata = harness_override(&get, "GOOGLE_METADATA_URL")?
             .unwrap_or_else(|| DEFAULT_METADATA_TOKEN_URL.to_owned());
         let base_url = harness_override(&get, BASE_URL_ENV)?;
-        let tokens = MetadataTokenSource::new(metadata).map_err(|error| error.to_string())?;
-        Self::new(project_id, Arc::new(tokens), base_url)
-            .map(Some)
-            .map_err(|error| error.to_string())
+        let models = Self::connected(project_id, MetadataTokenSource::new(metadata), base_url)?;
+        Ok(Some(models))
+    }
+
+    fn connected(
+        project_id: String,
+        tokens: Result<MetadataTokenSource, VertexError>,
+        base_url: Option<String>,
+    ) -> Result<Self, VertexError> {
+        Self::new(project_id, Arc::new(tokens?), base_url)
     }
 
     /// # Errors
@@ -123,6 +131,13 @@ mod tests {
         let harness =
             |key: &str| hosted(key).or_else(|| (key == "NAVIGATOR_CI_HARNESS").then(|| "1".into()));
         assert!(DocumentModels::from_lookup(harness).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_deployment_whose_token_source_cannot_be_built_has_no_models() {
+        let refused = Err(VertexError::Configuration);
+        let models = DocumentModels::connected("synthetic".into(), refused, None);
+        assert!(matches!(models.err(), Some(VertexError::Configuration)));
     }
 
     #[test]

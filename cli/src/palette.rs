@@ -45,3 +45,26 @@ pub fn highlight<T: Display>(value: T) -> String {
 pub fn dim<T: Display>(value: T) -> String {
     paint(value, CYAN_700, false)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn words_carry_a_color_only_where_the_output_supports_one() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::words_carry_a_color_only_where_the_output_supports_one"
+        )) {
+            return;
+        }
+        owo_colors::set_override(false);
+        assert_eq!(super::header("Title"), "Title");
+        owo_colors::set_override(true);
+        for painted in [
+            super::header("Title"),
+            super::highlight("S101"),
+            super::dim("2"),
+        ] {
+            assert!(painted.starts_with("\u{1b}["), "{painted:?}");
+        }
+    }
+}

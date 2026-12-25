@@ -640,12 +640,8 @@ mod decision_tests {
         }
     }
 
-    fn state_of(record: &WorkflowStatus, steps: &[StepRecord]) -> Result<Action, &'static str> {
-        action(record, steps).map_err(|error| match error {
-            RecoveryError::Stage => "stage",
-            RecoveryError::Admission => "admission",
-            _ => "other",
-        })
+    fn state_of(record: &WorkflowStatus, steps: &[StepRecord]) -> Result<Action, String> {
+        action(record, steps).map_err(|error| format!("{error:?}"))
     }
 
     #[test]
@@ -656,9 +652,9 @@ mod decision_tests {
             state_of(&of("MAX_RECOVERY_ATTEMPTS_EXCEEDED"), &[]),
             Ok(Action::Resume)
         );
-        assert_eq!(state_of(&of("PENDING"), &[]), Err("admission"));
+        assert_eq!(state_of(&of("PENDING"), &[]), Err("Admission".into()));
         let error = of("ERROR");
-        assert_eq!(state_of(&error, &[]), Err("stage"));
+        assert_eq!(state_of(&error, &[]), Err("Stage".into()));
         assert_eq!(
             state_of(
                 &error,
@@ -671,7 +667,7 @@ mod decision_tests {
         );
         assert_eq!(
             state_of(&error, &[step(3, "unexpected-step", None, Some("boom"))]),
-            Err("stage")
+            Err("Stage".into())
         );
     }
 
@@ -699,27 +695,33 @@ mod decision_tests {
         .unwrap();
         let provider = |output: &str| step(2, "summarize-gemini", Some(output), None);
         let delivery = |state: &str| step(3, "deliver-slack", Some(state), None);
-        assert_eq!(state_of(&success, &[]), Err("stage"));
+        assert_eq!(state_of(&success, &[]), Err("Stage".into()));
         assert_eq!(
             state_of(&success, &[step(2, "summarize-gemini", None, None)]),
-            Err("stage")
+            Err("Stage".into())
         );
-        assert_eq!(state_of(&success, &[provider("not json")]), Err("stage"));
+        assert_eq!(
+            state_of(&success, &[provider("not json")]),
+            Err("Stage".into())
+        );
         assert_eq!(
             state_of(&success, &[provider(&failed)]),
             Ok(Action::RetryProvider(2))
         );
-        assert_eq!(state_of(&success, &[provider(&succeeded)]), Err("stage"));
+        assert_eq!(
+            state_of(&success, &[provider(&succeeded)]),
+            Err("Stage".into())
+        );
         assert_eq!(
             state_of(
                 &success,
                 &[provider(&succeeded), step(3, "deliver-slack", None, None)]
             ),
-            Err("stage")
+            Err("Stage".into())
         );
         assert_eq!(
             state_of(&success, &[provider(&succeeded), delivery("7")]),
-            Err("stage")
+            Err("Stage".into())
         );
         for uncertain in ["\"unknown\"", "\"sending\""] {
             assert_eq!(
@@ -737,11 +739,11 @@ mod decision_tests {
         );
         assert_eq!(
             state_of(&success, &[provider(&succeeded), delivery("\"sent\"")]),
-            Err("stage")
+            Err("Stage".into())
         );
         assert_eq!(
             state_of(&success, &[provider(&skipped), delivery(&failed_delivery)]),
-            Err("stage")
+            Err("Stage".into())
         );
     }
 

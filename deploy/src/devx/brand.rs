@@ -59,7 +59,7 @@ fn build(file: &Path, out: &Path) -> Result<()> {
     let raw = fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let manifest: BrandManifest =
         serde_yaml::from_str(&raw).with_context(|| format!("parsing {}", file.display()))?;
-    let source_root = file.parent().unwrap_or_else(|| Path::new("."));
+    let source_root = file.parent().unwrap_or(Path::new("."));
     validate_manifest(&manifest, source_root).map_err(anyhow::Error::new)?;
     if out.exists() {
         bail!(
@@ -70,8 +70,8 @@ fn build(file: &Path, out: &Path) -> Result<()> {
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     copy_assets(&manifest.assets, source_root, out)?;
     let rendered = serde_yaml::to_string(&manifest).context("serializing brand manifest")?;
-    fs::write(out.join(MANIFEST_FILE), rendered)
-        .with_context(|| format!("writing {}/{}", out.display(), MANIFEST_FILE))?;
+    let written = out.join(MANIFEST_FILE);
+    fs::write(&written, rendered).with_context(|| format!("writing {}", written.display()))?;
     BrandBundle::load(out).map_err(anyhow::Error::new)?;
     println!("built mountable brand bundle → {}", out.display());
     Ok(())
@@ -81,9 +81,8 @@ fn copy_assets(assets: &Assets, source_root: &Path, out: &Path) -> Result<()> {
     for (field, path) in assets.entries() {
         let source = source_root.join(path);
         let target = out.join(path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-        }
+        let parent = target.parent().unwrap_or(out);
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         fs::copy(&source, &target).with_context(|| {
             format!(
                 "copying {field}: {} → {}",
@@ -216,6 +215,19 @@ mod tests {
         fs::write(&file, "version: 1\nassets:\n  firm_logo: firm.svg\n").unwrap();
         assert!(build(&file.join("bundle")).starts_with("creating "));
         assert!(!out.exists());
+
+        // An asset kept under the manifest's own name takes the path it is written to.
+        let nested = format!("{MANIFEST_FILE}/firm.svg");
+        fs::create_dir_all(source.path().join("assets").join(MANIFEST_FILE)).unwrap();
+        fs::write(source.path().join("assets").join(&nested), "svg").unwrap();
+        let file = source.path().join("assets/brand.yaml");
+        fs::write(
+            &file,
+            format!("version: 1\nassets:\n  firm_logo: {nested}\n"),
+        )
+        .unwrap();
+        let error = run(BrandCmd::Build { file, out }).unwrap_err();
+        assert!(error.to_string().starts_with("writing "), "{error}");
     }
 
     #[test]

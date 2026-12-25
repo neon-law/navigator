@@ -112,7 +112,7 @@ pub(super) async fn run(
             let parent = out
                 .parent()
                 .filter(|path| !path.as_os_str().is_empty())
-                .unwrap_or_else(|| std::path::Path::new("."));
+                .unwrap_or(std::path::Path::new("."));
             let mut temporary = tempfile::NamedTempFile::new_in(parent)
                 .context("create the private claim blank output")?;
             temporary

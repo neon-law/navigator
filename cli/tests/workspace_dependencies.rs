@@ -55,6 +55,7 @@ const WORKSPACE_DEPENDENCIES: &[&str] = &[
     "dioxus",
     "dioxus-core",
     "dioxus-fullstack-core",
+    "dioxus-html",
     "dioxus-server",
     "dioxus-ssr",
     "document-text",

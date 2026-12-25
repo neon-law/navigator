@@ -232,8 +232,7 @@ mod tests {
     fn base_url_from_env_defaults_to_oss_placeholder_when_unset() {
         // The real value is injected via NAV_BASE_URL in deploys; the
         // default must stay a generic placeholder (no NeonLaw host).
-        if std::env::var("NAV_BASE_URL").is_err() {
-            assert_eq!(base_url_from_env(), "https://www.your-domain.example");
-        }
+        std::env::remove_var(super::BASE_URL_ENV);
+        assert_eq!(base_url_from_env(), "https://www.your-domain.example");
     }
 }

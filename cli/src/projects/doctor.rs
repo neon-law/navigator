@@ -1189,6 +1189,7 @@ mod tests {
             &[
                 "../../../.agents/skills/firm-b/intake",
                 "../../../.agents/skills/generic",
+                "../../../elsewhere/generic",
             ],
         );
         std::fs::create_dir(root.path().join(".claude/skills/own-skill")).unwrap();

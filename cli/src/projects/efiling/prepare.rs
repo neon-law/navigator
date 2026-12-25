@@ -36,10 +36,10 @@ impl Profile {
         for skill in COURT_SKILLS {
             let (_, content) = skill
                 .split_once(PROFILE_START)
-                .ok_or_else(|| anyhow!("the filing skill has no preparation profile"))?;
+                .context("the filing skill has no preparation profile")?;
             let (yaml, _) = content
                 .split_once("\n```")
-                .ok_or_else(|| anyhow!("the filing skill's preparation profile is incomplete"))?;
+                .context("the filing skill's preparation profile is incomplete")?;
             let profile: Self =
                 serde_yaml::from_str(yaml).context("load the court filing profile")?;
             if case.starts_with(&profile.case_prefix)
@@ -129,7 +129,7 @@ pub async fn prepare(host: Option<&str>, preparation: Preparation) -> ExitCode {
         let manifest_file = matter::find_manifest(&preparation.pdf)
             .ok_or_else(|| anyhow!("use a file-ready PDF inside a Project checkout"))?;
         let (local, matter) = matter::declared(&manifest_file).map_err(|message| anyhow!("{message}"))?;
-        let manifest = manifest::parse(&local).map_err(|message| anyhow!("{message}"))?;
+        let manifest = manifest::parse(&local).map_err(anyhow::Error::msg)?;
         let project = manifest.project.as_deref()
             .ok_or_else(|| anyhow!("the Project manifest has no name"))?;
         let case = matter.case_number.trim();

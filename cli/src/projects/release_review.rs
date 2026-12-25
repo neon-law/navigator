@@ -113,6 +113,8 @@ struct Upstream {
     /// Run the release gate over one commit of a checkout.
     preflight: fn(&Path, &str) -> Result<Value>,
     check_wait: CheckWait,
+    /// How long a merge's deployment is watched before it is pending.
+    deployment_wait: Duration,
 }
 
 /// How long a review's required checks are watched.
@@ -135,6 +137,7 @@ impl Default for Upstream {
                 hold: Duration::from_secs(60),
                 limit: push::CHECK_TIMEOUT,
             },
+            deployment_wait: push::CHECK_TIMEOUT,
         }
     }
 }
@@ -522,7 +525,11 @@ fn staging_host_url(host: &str) -> bool {
         .unwrap_or(false)
 }
 
-async fn verify_forgejo_review_audience(dir: &Path, head: &str) -> Result<()> {
+async fn verify_forgejo_review_audience(
+    dir: &Path,
+    head: &str,
+    is_staging: fn(&str) -> bool,
+) -> Result<()> {
     let checkout = manifest::read(dir).context("missing checkout manifest")?;
     let Some(checkout_host) = checkout.host.as_deref() else {
         return Ok(());
@@ -535,7 +542,7 @@ async fn verify_forgejo_review_audience(dir: &Path, head: &str) -> Result<()> {
         .as_deref()
         .context("missing signed Project host")?;
     let proposed_host = crate::credentials::base_url(proposed_host);
-    if !staging_host_url(&proposed_host) && !staging_host_url(&checkout_host) {
+    if !is_staging(&proposed_host) && !is_staging(&checkout_host) {
         return Ok(());
     }
     ensure!(
@@ -729,29 +736,6 @@ async fn landed(
     base: &str,
     progress: &mut Progress,
 ) -> Result<Value> {
-    landed_for(
-        dir,
-        targets,
-        forge,
-        review,
-        base,
-        progress,
-        push::CHECK_TIMEOUT,
-    )
-    .await
-}
-
-/// The landing, with the cd wait budget as a seam so a test can exercise a
-/// pending deployment without waiting the full check timeout.
-async fn landed_for(
-    dir: &Path,
-    targets: &Targets,
-    forge: &dyn ReleaseForge,
-    review: &ReviewRef,
-    base: &str,
-    progress: &mut Progress,
-    deployment_budget: Duration,
-) -> Result<Value> {
     let observed_merge = read_with_backoff(|| forge.merge_commit(review)).await?;
     let merge = if let Some(saved) = &progress.receipt.merge {
         ensure!(
@@ -776,8 +760,7 @@ async fn landed_for(
     );
     progress.receipt.merge = Some(merge.clone());
     progress.save()?;
-    let (deployment, deployment_pending) =
-        deployment_for(forge, &merge, progress, deployment_budget).await?;
+    let (deployment, deployment_pending) = deployment_for(forge, &merge, progress).await?;
     if !deployment_pending {
         ensure!(
             deployment.commit == merge && deployment.conclusion.as_deref() == Some("success"),
@@ -813,8 +796,8 @@ async fn deployment_for(
     forge: &dyn ReleaseForge,
     merge: &str,
     progress: &mut Progress,
-    budget: Duration,
 ) -> Result<(DeploymentRun, bool)> {
+    let budget = progress.upstream.deployment_wait;
     let observed = tokio::time::timeout(budget, async {
         loop {
             let saved_url = saved_deployment_url(progress);
@@ -1167,7 +1150,9 @@ async fn review(
         if mode.prepares() {
             bump::recheck_sessions(dir, &targets.primary)?;
         }
-        if let Err(error) = verify_forgejo_review_audience(dir, &head).await {
+        if let Err(error) =
+            verify_forgejo_review_audience(dir, &head, progress.upstream.is_staging).await
+        {
             return Ok(audience_hold_row(&error));
         }
         let diff = git_text(
@@ -1879,16 +1864,8 @@ mod tests {
         )
         .await;
         let mut progress = Progress::default();
-        let delivery = landed_for(
-            &dir,
-            &targets,
-            &forge,
-            &review,
-            "main",
-            &mut progress,
-            Duration::from_millis(300),
-        )
-        .await?;
+        progress.upstream.deployment_wait = Duration::from_millis(300);
+        let delivery = landed(&dir, &targets, &forge, &review, "main", &mut progress).await?;
         assert_eq!(delivery["main"], merge);
         assert_eq!(delivery["deployment_pending"], json!(true));
         assert!(!progress.receipt.verified);
@@ -2336,6 +2313,13 @@ mod tests {
     #[tokio::test]
     async fn proposal_refuses_a_divergent_topic_and_fetches_a_missing_local_one() -> Result<()> {
         let temp = tempfile::tempdir()?;
+        let unread = Targets {
+            primary: String::new(),
+        };
+        let error = proposal(temp.path(), &unread, "refs/heads/release/2.0.0")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("could not inspect"), "{error:#}");
         let dir = temp.path().join("checkout");
         let origin = temp.path().join("origin.git");
         git_text(
@@ -2409,6 +2393,19 @@ mod tests {
         )
         .unwrap();
         assert!(run(&root, "2.0.0", false, &staging, true).await?);
+        let review = crate::commands::ReleaseCmd::Review {
+            tag: "2.0.0".into(),
+            land: false,
+            staging_project: staging.clone(),
+            dry_run: true,
+        };
+        let workspace =
+            crate::test_paths::Override::new(&crate::test_paths::WORKSPACE, root.clone());
+        assert_eq!(
+            crate::commands::run_release(review).await,
+            std::process::ExitCode::SUCCESS
+        );
+        drop(workspace);
         let file = root.join("file");
         std::fs::write(&file, "")?;
         assert!(
@@ -2429,14 +2426,14 @@ mod tests {
             git_text(dir, &["rev-parse", "HEAD"])
         };
         let production = commit("project:\n  host: https://firm.example.test\n  name: sample\n")?;
-        verify_forgejo_review_audience(dir, &production).await?;
+        verify_forgejo_review_audience(dir, &production, staging_host_url).await?;
         let other = commit("project:\n  host: https://www.neonlaw.com\n  name: other\n")?;
         std::fs::write(
             dir.join("navigator.yaml"),
             "project:\n  host: https://www.neonlaw.com\n  name: sample\n",
         )
         .unwrap();
-        let error = verify_forgejo_review_audience(dir, &other)
+        let error = verify_forgejo_review_audience(dir, &other, staging_host_url)
             .await
             .unwrap_err();
         assert!(
@@ -2444,7 +2441,23 @@ mod tests {
             "{error:#}"
         );
         std::fs::write(dir.join("navigator.yaml"), "project: sample\n")?;
-        verify_forgejo_review_audience(dir, &other).await?;
+        verify_forgejo_review_audience(dir, &other, staging_host_url).await?;
+        let server = MockServer::start().await;
+        let staging = commit(&format!(
+            "project:\n  host: {}\n  name: sample\n",
+            server.uri()
+        ))?;
+        for (answer, confirmed) in [(409, false), (204, true)] {
+            let _audience = Mock::given(method("POST"))
+                .and(path("/auth/ci/forgejo/audience"))
+                .respond_with(ResponseTemplate::new(answer))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let verified =
+                verify_forgejo_review_audience(dir, &staging, loopback().is_staging).await;
+            assert_eq!(verified.is_ok(), confirmed);
+        }
         assert!(staging_host_url("https://www.neonlaw.com"));
         assert!(!staging_host_url("https://staging.example.test"));
         assert!(!staging_host_url("not a url"));
@@ -2610,7 +2623,7 @@ mod tests {
                 "base": {"sha": "base", "ref": "main"},
                 "draft": false, "merged": false, "mergeable": false
             })))
-            .up_to_n_times(3)
+            .up_to_n_times(5)
             .mount(&server)
             .await;
         let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
@@ -2750,6 +2763,33 @@ mod tests {
                 .contains("no longer matches the exact live repair"),
             "{error:#}"
         );
+
+        // A pointer that cannot be read is refused, and so is any advance
+        // whose live delta is unavailable.
+        std::fs::write(dir.join("blobs/receipt-9.yaml"), "kind: [\n")?;
+        git_text(&dir, &["commit", "-aqm", "Broken pointer", "--amend"])?;
+        let broken = git_text(&dir, &["rev-parse", "HEAD"])?;
+        let error = planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &broken,
+            &mut refused,
+            synthetic_preflight(&["blobs/receipt-9.yaml"]),
+        )
+        .await
+        .unwrap_err();
+        assert!(!error.to_string().contains("exact live"), "{error:#}");
+        refused.upstream = Upstream {
+            preflight: |_, _| anyhow::bail!("live documents are unavailable"),
+            ..loopback()
+        };
+        let error = advance_review(&dir, &targets, &forge, topic, &saved, &broken, &mut refused)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("unavailable"), "{error:#}");
         git_text(&dir, &["switch", "-q", "release/2.0.0"])?;
         assert_eq!(remote_topic()?, advanced, "refused advances never pushed");
         Ok(())
@@ -3049,17 +3089,10 @@ mod tests {
             "{error:#}"
         );
         let mut progress = Progress::default();
-        let error = landed_for(
-            &dir,
-            &targets,
-            &forge,
-            &review,
-            "main",
-            &mut progress,
-            Duration::from_millis(200),
-        )
-        .await
-        .unwrap_err();
+        progress.upstream.deployment_wait = Duration::from_millis(200);
+        let error = landed(&dir, &targets, &forge, &review, "main", &mut progress)
+            .await
+            .unwrap_err();
         assert!(
             error.to_string().contains("remains unverified"),
             "{error:#}"
@@ -3100,6 +3133,8 @@ mod tests {
             let mut progress = Progress::default();
             progress.receipt.head = Some(head.clone());
             progress.receipt.review = Some(saved.clone());
+            // An approval for a commit this checkout lacks moves nothing.
+            progress.approved_head = Some("0".repeat(40));
             let (dir, targets, forge, source) = (&dir, &targets, &forge, &source);
             async move { review(dir, "2.0.0", targets, forge, source, mode, &mut progress).await }
         };
@@ -3529,6 +3564,7 @@ mod tests {
                 hold: Duration::ZERO,
                 limit: Duration::from_millis(400),
             },
+            deployment_wait: Duration::from_secs(20),
         }
     }
 
@@ -3721,6 +3757,60 @@ mod tests {
             project.forge.titles(),
             [format!("Update Navigator to {tag}")]
         );
+        Ok(())
+    }
+
+    /// A forge that queues the merge is watched until it lands. A deployment
+    /// still running when the wait ends leaves the delivery pending.
+    #[tokio::test]
+    async fn a_queued_merge_is_watched_and_a_running_deployment_is_pending() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_queued_merge_is_watched_and_a_running_deployment_is_pending"
+        )) {
+            return Ok(());
+        }
+        let tag = "26.12.3";
+        let project = bump::tests::pinned(tag).await;
+        {
+            let mut state = project.forge.state.lock().unwrap();
+            state.deployment = "running";
+            state.queued_reads = 2;
+        }
+        let home = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(home.path(), tag)?;
+        ledger.upstream = loopback();
+        ledger.upstream.deployment_wait = Duration::from_millis(50);
+        let mode = Mode::Bump { draft: false };
+        let row = review_checkout(&project.root, tag, mode, &ledger).await?;
+        assert_eq!(row["status"], "pending", "{row}");
+        assert_eq!(row["delivery"]["merge"], project.forge.main());
+        assert_eq!(row["delivery"]["deployment_pending"], true);
+        Ok(())
+    }
+
+    /// A topic that verifies is still not published when its change to the
+    /// manifest cannot be shown to a reviewer.
+    #[tokio::test]
+    async fn a_topic_whose_change_cannot_be_shown_opens_no_review() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_topic_whose_change_cannot_be_shown_opens_no_review"
+        )) {
+            return Ok(());
+        }
+        let tag = "26.12.3";
+        let project = bump::tests::pinned(tag).await;
+        let attributes = project.root.join(".git/info/attributes");
+        std::fs::write(attributes, "navigator.yaml diff=broken\n")?;
+        git_text(&project.root, &["config", "diff.broken.textconv", "false"])?;
+        let home = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(home.path(), tag)?;
+        ledger.upstream = loopback();
+        let mode = Mode::Prepared { land: false };
+        let row = review_checkout(&project.root, tag, mode, &ledger).await?;
+        assert!(row["error"].as_str().unwrap().contains("git diff"), "{row}");
+        assert!(project.forge.titles().is_empty());
         Ok(())
     }
 

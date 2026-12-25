@@ -1638,6 +1638,9 @@ async fn a_refused_tenancy_write_is_a_store_error_and_changes_nothing() {
         assert!(matches!(attached, Err(FirmError::Postgres(_))));
         let moved = tenancy::move_brand_carrying(unworn, firm, CarriedProjects::Every).await;
         assert!(matches!(moved, Err(FirmError::Postgres(_))));
+        let nowhere = Uuid::new_v4();
+        let moved = tenancy::move_brand_carrying(unworn, nowhere, CarriedProjects::Every).await;
+        assert!(matches!(moved, Err(FirmError::NoSuchFirm(id)) if id == nowhere));
         let seeded = tenancy::seed_brand(&named(unworn), None).await;
         assert!(matches!(seeded, Err(BrandError::Postgres(_))));
         accept_writes(&pg, "firm_brand").await;

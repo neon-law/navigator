@@ -940,6 +940,38 @@ mod tests {
         assert_eq!(CalendarOutcome::ReadOnly.slug(), "read_only");
     }
 
+    /// The provider already holds the access, so this Project's ledger does not claim to have granted it.
+    #[tokio::test]
+    async fn access_the_provider_already_gave_leaves_no_ledger_row() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (project, firm) = seed_calendar_project().await;
+            crate::firms::set_calendar_owner(&db, Role::Owner, None, firm, FAKE_CALENDAR_OWNER)
+                .await
+                .unwrap();
+            let calendar = FakeCalendar::default();
+            ensure(&db, project, &calendar).await.unwrap();
+            let id = calendar.calendars().pop().unwrap().id;
+            let ledger = async |email: &str| {
+                super::ensure_direct_reader_grant(&pg, &calendar, project, firm, &id, email, false)
+                    .await
+                    .unwrap();
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM project_calendar_grant WHERE email=$1",
+                )
+                .bind(email)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap()
+            };
+            assert_eq!(ledger("new@firm.test").await, 1);
+            calendar.grant_reader(&id, "held@firm.test").await.unwrap();
+            assert_eq!(ledger("held@firm.test").await, 0);
+        })
+        .await;
+    }
+
     #[test]
     fn a_person_hiding_demo_matters_gets_no_calendar_access_or_invitation() {
         let row = |hidden: bool| {
@@ -2131,14 +2163,14 @@ mod tests {
             let id = matter.calendar_id().await;
 
             calendar.fail(&["verify_workspace_member"]);
-            let named = |error: super::ProjectCalendarError| match error {
-                super::ProjectCalendarError::Participant { person_id, .. } => Some(person_id),
-                _ => None,
+            let named = |error: super::ProjectCalendarError| {
+                let expected = format!("Calendar readback failed for Person {person}: ");
+                assert!(error.to_string().starts_with(&expected), "{error}");
             };
             let synced = super::sync_membership(db, matter.project, calendar).await;
-            assert_eq!(named(synced.unwrap_err()), Some(person));
+            named(synced.unwrap_err());
             let guests = super::deadline_guests(&project, &id, calendar).await;
-            assert_eq!(named(guests.unwrap_err()), Some(person));
+            named(guests.unwrap_err());
 
             let access = async |apply: bool| {
                 let mut found = participant_calendar_assignments(firm, person, None)

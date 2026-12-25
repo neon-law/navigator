@@ -153,11 +153,17 @@ struct Filters {
 }
 
 pub(super) fn local_zone(explicit: Option<&str>) -> Result<Tz> {
-    let name = explicit
+    let named = explicit
         .map(str::to_owned)
-        .or_else(|| std::env::var("TZ").ok())
+        .or_else(|| std::env::var("TZ").ok());
+    zone_or_link(named, &["/etc/localtime", "/var/db/timezone/localtime"])
+}
+
+/// The `named` zone, else the one a system `links` entry points into, else UTC.
+fn zone_or_link(named: Option<String>, links: &[&str]) -> Result<Tz> {
+    let name = named
         .or_else(|| {
-            ["/etc/localtime", "/var/db/timezone/localtime"]
+            links
                 .iter()
                 .filter_map(|path| std::fs::read_link(path).ok())
                 .find_map(|path| {
@@ -825,8 +831,8 @@ async fn run(options: BriefOptions) -> Result<bool> {
         let report = host_report(reports);
         if as_json {
             println!("{report}");
-        } else if let Some(hosts) = report["hosts"].as_array() {
-            for host in hosts {
+        } else {
+            for host in report["hosts"].as_array().into_iter().flatten() {
                 println!("{}", host["host"].as_str().unwrap_or_default());
                 if let Some(body) = host["report"]["text"]
                     .as_str()
@@ -1004,10 +1010,11 @@ pub(super) async fn agenda_rows(
         .map(|(project, row)| deadline_value(base, project, row, zone))
         .collect::<Vec<_>>();
     report["appearances"] = upcoming_appearances(&upcoming, now);
-    if let Some(hearings) = report["hearing_days"].as_array_mut() {
-        let requested_day = day.to_string();
-        hearings.retain(|summary| summary["date"] == requested_day);
-    }
+    let requested_day = day.to_string();
+    report["hearing_days"]
+        .as_array_mut()
+        .expect("invariant: every report lists its hearing days")
+        .retain(|summary| summary["date"] == requested_day);
     add_schedule(&mut report, host.schedule, zone);
     Ok(report)
 }
@@ -1134,18 +1141,19 @@ fn add_schedule(report: &mut Value, mut plan: Value, zone: Tz) {
         .as_str()
         .and_then(|now| now.parse().ok())
         .unwrap_or_else(Utc::now);
-    if let Some(rows) = report["deadlines"].as_array_mut() {
-        for row in &mut *rows {
-            let conflicts = row["id"].as_str().and_then(|id| risk.get(id)).cloned();
-            if let Some(conflicts) = conflicts {
-                row["at_risk"] = json!(true);
-                row["competing_deadlines"] = conflicts;
-            }
+    let rows = report["deadlines"]
+        .as_array_mut()
+        .expect("invariant: every report lists its Deadlines");
+    for row in &mut *rows {
+        let conflicts = row["id"].as_str().and_then(|id| risk.get(id)).cloned();
+        if let Some(conflicts) = conflicts {
+            row["at_risk"] = json!(true);
+            row["competing_deadlines"] = conflicts;
         }
-        rows.sort_by_key(|row| row["at_risk"] != true);
-        if include_appearances {
-            report["appearances"] = upcoming_appearances(rows, now);
-        }
+    }
+    rows.sort_by_key(|row| row["at_risk"] != true);
+    if include_appearances {
+        report["appearances"] = upcoming_appearances(rows, now);
     }
     report["work_schedule"] = plan;
 }
@@ -1505,6 +1513,8 @@ mod tests {
         appearance.category = Some("deposition".into());
         let mut prep = deadline("2030-06-06T10:00:00Z", "open");
         prep.replay_key = Some(format!("preparation:{}:0", appearance.id));
+        let mut unrelated = deadline("2030-06-07T10:00:00Z", "open");
+        unrelated.replay_key = Some(format!("preparation:{}:0", Uuid::from_u128(9)));
         let filters = Filters {
             horizon: Some(120),
             status: "open".into(),
@@ -1523,12 +1533,14 @@ mod tests {
         let result = upcoming_appearances(
             &[
                 deadline_value("", &project, &prep, zone),
+                deadline_value("", &project, &unrelated, zone),
                 deadline_value("", &project, &appearance, zone),
             ],
             now,
         );
         assert_eq!(result[0]["days"][0]["id"], json!(appearance.id));
         assert_eq!(result[0]["preparation"][0]["id"], json!(prep.id));
+        assert_eq!(result[0]["preparation"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -1807,6 +1819,16 @@ mod tests {
         assert!(error
             .to_string()
             .contains("unknown IANA time zone `Mars/Olympus`"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("localtime");
+        std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Denver", &link).unwrap();
+        for (links, zone) in [
+            (vec![link.to_str().unwrap()], chrono_tz::America::Denver),
+            (vec![], chrono_tz::UTC),
+        ] {
+            assert_eq!(zone_or_link(None, &links).unwrap(), zone);
+        }
     }
 
     async fn site(mut inventory: Value) -> wiremock::MockServer {

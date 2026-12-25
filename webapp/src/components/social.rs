@@ -103,7 +103,7 @@ mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
 
-    use dioxus::document::{Document, Eval, LinkProps, MetaProps, NoOpDocument};
+    use dioxus::document::{Document, Eval, NoOpDocument};
 
     #[test]
     fn only_the_wide_share_image_gets_the_large_twitter_card() {
@@ -118,9 +118,9 @@ mod tests {
     }
 
     /// The recorder the head-component tests observe through. Dioxus hoists
-    /// `document::Meta` into the head via a [`Document`] provider, and a bare
-    /// test `VirtualDom` has none, so the tests provide this one and read what
-    /// the component asked it to publish.
+    /// `document::Meta` into the head by evaluating a script on the [`Document`]
+    /// in context, and a bare test `VirtualDom` has none, so the tests provide
+    /// this one and read the element each script creates.
     #[derive(Clone, Default, PartialEq)]
     struct RecordingDocument {
         metas: Rc<RefCell<Vec<(String, String)>>>,
@@ -129,37 +129,22 @@ mod tests {
 
     impl Document for RecordingDocument {
         fn eval(&self, js: String) -> Eval {
+            let (_, call) = js.rsplit_once("createElementInHead(").unwrap();
+            let arguments = format!("[{}]", call.strip_suffix(");").unwrap());
+            let (tag, attributes, _): (String, Vec<(String, String)>, Option<String>) =
+                serde_json::from_str(&arguments).unwrap();
+            let value = |names: [&str; 2]| {
+                let named = attributes.iter().find(|(k, _)| names.contains(&k.as_str()));
+                named.map(|(_, value)| value.clone()).unwrap_or_default()
+            };
+            if tag == "meta" {
+                let key = value(["property", "name"]);
+                self.metas.borrow_mut().push((key, value(["content"; 2])));
+            } else {
+                let rel = value(["rel"; 2]);
+                self.links.borrow_mut().push((rel, value(["href"; 2])));
+            }
             NoOpDocument.eval(js)
-        }
-
-        fn create_meta(&self, props: MetaProps) {
-            let attrs = props.attributes();
-            let key = attrs
-                .iter()
-                .find(|(k, _)| *k == "property" || *k == "name")
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default();
-            let content = attrs
-                .iter()
-                .find(|(k, _)| *k == "content")
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default();
-            self.metas.borrow_mut().push((key, content));
-        }
-
-        fn create_link(&self, props: LinkProps) {
-            let attrs = props.attributes();
-            let rel = attrs
-                .iter()
-                .find(|(k, _)| *k == "rel")
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default();
-            let href = attrs
-                .iter()
-                .find(|(k, _)| *k == "href")
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default();
-            self.links.borrow_mut().push((rel, href));
         }
     }
 

@@ -213,6 +213,14 @@ async fn print_fields(
 ) -> anyhow::Result<()> {
     let form = forms::get(code)?
         .ok_or_else(|| anyhow::anyhow!("`{code}` is not in the vendored forms registry"))?;
+    print_form_fields(storage, &form, positions).await
+}
+
+async fn print_form_fields(
+    storage: &dyn StorageService,
+    form: &forms::FormMeta,
+    positions: bool,
+) -> anyhow::Result<()> {
     let blank = storage.get(form.object_path).await.map_err(|e| {
         anyhow::anyhow!(
             "pull `{}`: {e} — vendor the blank with `hudson forms sync`",
@@ -245,11 +253,11 @@ fn positions_table(blank: &[u8]) -> anyhow::Result<String> {
         if position.name.starts_with(forms::UNMAPPED_PREFIX) {
             continue;
         }
-        writeln!(
+        let _ = writeln!(
             table,
             "| `{}` | {} | {:.0} | {:.0} |",
             position.name, position.page, position.x, position.y
-        )?;
+        );
     }
     Ok(table)
 }
@@ -353,9 +361,7 @@ fn original_bytes(local_blank: &Path, source: &Path) -> anyhow::Result<Vec<u8>> 
 }
 
 fn write_reauthored(code: &str, local_blank: &Path, reauthored: &[u8]) -> anyhow::Result<()> {
-    if let Some(parent) = local_blank.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    std::fs::create_dir_all(local_blank.parent().unwrap_or(local_blank))?;
     std::fs::write(local_blank, reauthored)?;
     let mut manifest = pdf::field_names(reauthored)?;
     manifest.sort();
@@ -414,9 +420,17 @@ pub enum VerifyMode {
 /// missing from the official blank; unpinned forms are reported and
 /// skipped, so one honest gap never masks the rest.
 pub async fn verify_source_all(root: &Path, source_dir: Option<&Path>) -> anyhow::Result<()> {
+    verify_sources(root, source_dir, forms::registry()?).await
+}
+
+async fn verify_sources(
+    root: &Path,
+    source_dir: Option<&Path>,
+    registry: Vec<forms::FormMeta>,
+) -> anyhow::Result<()> {
     let mut pinned = 0usize;
     let mut unpinned = Vec::new();
-    for form in forms::registry()? {
+    for form in registry {
         let blank_path = root
             .join("templates")
             .join("notations")
@@ -586,10 +600,9 @@ fn reauthor_bytes(
             .collect(),
         literals: plan.literals,
     };
-    Ok(pdf::acroform::with_signing_lines(
-        pdf::reauthor(&blank, &spec)?,
-        forms::reauthor::first_page_signing_lines(&map.form_code),
-    )?)
+    let lines = forms::reauthor::first_page_signing_lines(&map.form_code);
+    let signed = pdf::acroform::with_signing_lines(pdf::reauthor(&blank, &spec)?, lines)?;
+    Ok(signed)
 }
 
 /// The sibling notation's declared questionnaire states — the resolution
@@ -625,9 +638,9 @@ fn questionnaire_states(root: &Path, object_path: &str) -> anyhow::Result<Vec<St
 /// tests). Feeds [`cloud::assets_from_lookup`], which requires the
 /// backend (`NAVIGATOR_STORAGE_BACKEND`) and resolves the lane's own
 /// bucket fallback exactly as `web` does.
-fn assets_lookup<G: Fn(&str) -> Option<String>>(
+fn assets_lookup(
     bucket: Option<&str>,
-    get: &G,
+    get: &dyn Fn(&str) -> Option<String>,
     key: &str,
 ) -> Option<String> {
     if key == "NAVIGATOR_ASSETS_BUCKET" {
@@ -658,7 +671,7 @@ where
     F: FnOnce(Arc<dyn StorageService>) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<()>>,
 {
-    with_assets_storage_from(what, bucket, |key| std::env::var(key).ok(), run)
+    with_assets_storage_from(what, bucket, crate::process_env, run)
 }
 
 /// [`with_assets_storage`] over an injected env lookup — the process
@@ -669,47 +682,45 @@ where
     F: FnOnce(Arc<dyn StorageService>) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<()>>,
 {
-    let runtime = match tokio::runtime::Runtime::new() {
-        Ok(rt) => rt,
+    let started = tokio::runtime::Runtime::new().context("tokio runtime");
+    let outcome = started.and_then(|runtime| {
+        runtime.block_on(async {
+            let storage = open_assets(bucket, &env).await?;
+            run(storage).await
+        })
+    });
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("navigator: {what}: tokio runtime: {e}");
-            return ExitCode::from(2);
+            eprintln!("navigator: {what}: {e:#}");
+            ExitCode::from(2)
         }
-    };
-    runtime.block_on(async move {
-        // A `--bucket` names an object-store bucket, but the `fs` backend
-        // writes to a local root and ignores bucket names — so honoring the
-        // flag against `fs` would silently write to `./var/storage` and
-        // report success while the intended remote bucket stays untouched.
-        // Refuse that contradiction loudly. An unset backend needs no guard
-        // here: `assets_from_lookup` below rejects it by name.
-        if bucket_without_object_store(bucket, env("NAVIGATOR_STORAGE_BACKEND")) {
-            eprintln!(
-                "navigator: {what}: --bucket names an object store, but \
-                 NAVIGATOR_STORAGE_BACKEND is `fs` (which writes to a local \
-                 root, not a named bucket) — set it to `gcs` or `s3`"
-            );
-            return ExitCode::from(2);
-        }
-        let storage = match cloud::assets_from_lookup(|key| assets_lookup(bucket, &env, key)).await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!(
-                    "navigator: {what}: open assets storage: {e} — pass --bucket or set \
-                     NAVIGATOR_ASSETS_BUCKET (or NAVIGATOR_STORAGE_BUCKET)"
-                );
-                return ExitCode::from(2);
-            }
-        };
-        match run(storage).await {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("navigator: {what}: {e:#}");
-                ExitCode::from(2)
-            }
-        }
-    })
+    }
+}
+
+async fn open_assets(
+    bucket: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<Arc<dyn StorageService>> {
+    // A `--bucket` names an object-store bucket, but the `fs` backend
+    // writes to a local root and ignores bucket names — so honoring the
+    // flag against `fs` would silently write to `./var/storage` and
+    // report success while the intended remote bucket stays untouched.
+    // Refuse that contradiction loudly. An unset backend needs no guard
+    // here: `assets_from_lookup` below rejects it by name.
+    anyhow::ensure!(
+        !bucket_without_object_store(bucket, env("NAVIGATOR_STORAGE_BACKEND")),
+        "--bucket names an object store, but NAVIGATOR_STORAGE_BACKEND is `fs` (which writes to \
+         a local root, not a named bucket) — set it to `gcs` or `s3`"
+    );
+    cloud::assets_from_lookup(|key| assets_lookup(bucket, env, key))
+        .await
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "open assets storage: {e} — pass --bucket or set NAVIGATOR_ASSETS_BUCKET \
+                 (or NAVIGATOR_STORAGE_BUCKET)"
+            )
+        })
 }
 
 /// The tracked `.fields` manifest for a re-authored form: the sibling
@@ -1489,6 +1500,19 @@ mod tests {
             .await
             .unwrap();
         assert!(print_fields(&storage, form.code, false).await.is_err());
+
+        let blank = pdf::blank_acroform(&["person__client.name"]);
+        let pinned = forms::FormMeta {
+            sha256_pin: forms::sha256_hex(&blank).leak(),
+            ..form
+        };
+        storage
+            .put(pinned.object_path, &blank, "application/pdf")
+            .await
+            .unwrap();
+        super::print_form_fields(&storage, &pinned, false)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1642,16 +1666,14 @@ mod tests {
         assert_eq!(ok, ExitCode::SUCCESS);
         // A second command over the same lookup sees the object the first
         // one wrote: both opened the same configured root.
-        let reread = with_assets_storage_from("forms sync", None, env(), |storage| async move {
-            anyhow::ensure!(storage.exists("forms/probe.pdf").await?, "object missing");
-            Ok(())
-        });
-        assert_eq!(reread, ExitCode::SUCCESS);
-
-        let failed = with_assets_storage_from("forms sync", None, env(), |_| async {
-            anyhow::bail!("synthetic failure")
-        });
-        assert_eq!(failed, ExitCode::from(2));
+        let probe = |key: &'static str| {
+            with_assets_storage_from("forms sync", None, env(), |storage| async move {
+                anyhow::ensure!(storage.exists(key).await?, "object missing");
+                Ok(())
+            })
+        };
+        assert_eq!(probe("forms/probe.pdf"), ExitCode::SUCCESS);
+        assert_eq!(probe("forms/absent.pdf"), ExitCode::from(2));
     }
 
     /// Stage a minimal workspace layout for `verify_source_all`: the
@@ -1731,6 +1753,23 @@ mod tests {
         )
         .unwrap();
         verify_source(root.path(), Some(sources.path())).expect("all names verified");
+
+        // Without a sources directory the same check reads the recorded official URL.
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let office = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(blank))
+                .expect(1)
+                .mount(&office)
+                .await;
+            let live = forms::FormMeta {
+                origin_url: office.uri().leak(),
+                ..form
+            };
+            super::verify_sources(root.path(), None, vec![live])
+                .await
+                .unwrap();
+        });
     }
 
     #[test]
@@ -2013,9 +2052,8 @@ mod tests {
             [ExitCode::SUCCESS, ExitCode::from(1)].contains(&verified),
             "{verified:?}"
         );
-        if std::env::var_os("NAVIGATOR_STORAGE_BACKEND").is_some() {
-            return;
-        }
+        let _restore = crate::test_env::RestoreEnv::of(["NAVIGATOR_STORAGE_BACKEND"]);
+        std::env::remove_var("NAVIGATOR_STORAGE_BACKEND");
         // Without a storage backend no command opens the assets bucket.
         let bucket = Some("example-assets");
         assert_eq!(run_sync(bucket, &[], None), ExitCode::from(2));

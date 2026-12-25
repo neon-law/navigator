@@ -1,6 +1,6 @@
 //! Project document staging: upload bytes, retain only source-safe pointers.
 
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -1200,7 +1200,7 @@ fn project_sync_plans_scoped(
     for (_, revisions) in grouped {
         let current = revisions
             .first()
-            .ok_or_else(|| anyhow!("empty document revision group"))?;
+            .expect("invariant: a group opens with its first document");
         let relative = inventory_relative_path(current)?;
         if !scope.includes(&relative) {
             continue;
@@ -2399,6 +2399,14 @@ pub struct LegacyPointer {
     pub to: PathBuf,
 }
 
+/// The slug a pointer in the legacy layout, below `documents/`, names.
+fn legacy_slug(relative: &Path) -> Result<&str> {
+    relative
+        .to_str()
+        .and_then(strip_pointer_extension)
+        .ok_or_else(|| anyhow!("{} is not a pointer path", relative.display()))
+}
+
 /// The legacy layout a checkout still carries: every
 /// `documents/<slug>.{yaml,yml}` that parses as a pointer, and the retired
 /// `documents/.gitignore` guard. A YAML document that is not a pointer is a
@@ -2420,11 +2428,7 @@ pub fn legacy_layout(root: &Path) -> Result<(Vec<LegacyPointer>, Option<PathBuf>
             continue;
         }
         let from = entry.into_path();
-        let relative = crate::files::below(&from, &documents)?;
-        let slug = relative
-            .to_str()
-            .and_then(strip_pointer_extension)
-            .ok_or_else(|| anyhow!("{} is not a pointer path", relative.display()))?;
+        let slug = legacy_slug(crate::files::below(&from, &documents)?)?;
         let to = pointer_path_for_slug(root, Path::new(slug));
         pointers.push(LegacyPointer { from, to });
     }
@@ -2671,7 +2675,7 @@ async fn reconcile_project_with_removals(
                 ))
             })
             .collect();
-        for movement in crate::document_layout::relocate_unpointed(root, &live, |slug| {
+        for movement in crate::document_layout::relocate_unpointed(root, &live, &|slug| {
             removed.last_removal(slug).is_some()
         })? {
             println!("moved {} -> {}", movement.from, movement.to);
@@ -2986,13 +2990,13 @@ async fn reconcile_project_with_removals(
                 tally.deleted += 1;
                 // Remember the deletion was carried out, so restoring the
                 // document brings its pointer back instead of asking again.
-                if let Some(slug) = plan.slug.as_deref() {
-                    if let Some(removals) = removals.as_deref_mut() {
-                        removals.push(slug.to_owned());
-                    }
-                    if let Err(error) = record_actioned(root, slug, commit) {
-                        eprintln!("{}: could not record the deletion: {error}", plan.label);
-                    }
+                let slug = plan.slug.as_deref();
+                let slug = slug.expect("invariant: only a slug has a pointer to remove");
+                if let Some(removals) = removals.as_deref_mut() {
+                    removals.push(slug.to_owned());
+                }
+                if let Err(error) = record_actioned(root, slug, commit) {
+                    eprintln!("{}: could not record the deletion: {error}", plan.label);
                 }
             }
             Err(error) => tally
@@ -3153,12 +3157,9 @@ fn write_pull_transaction_state(transaction: &Path, state: &PullTransactionState
     let temporary = transaction.join(format!("state.tmp-{}", uuid::Uuid::now_v7()));
     let result = (|| {
         let bytes = serde_json::to_vec(state).context("serialize pull transaction state")?;
-        let mut file = std::fs::File::create(&temporary)
+        let file = std::fs::File::create(&temporary)
             .with_context(|| format!("create {}", temporary.display()))?;
-        file.write_all(&bytes)
-            .with_context(|| format!("write {}", temporary.display()))?;
-        file.sync_all()
-            .with_context(|| format!("flush {}", temporary.display()))?;
+        crate::files::write_durable(&file, &temporary, &bytes)?;
         std::fs::rename(&temporary, &path)
             .with_context(|| format!("publish {}", path.display()))?;
         Ok(())
@@ -3360,6 +3361,22 @@ fn cleanup_filed_sidecars(root: &Path, scope: &DocumentScope) -> Result<()> {
     Ok(())
 }
 
+/// Hold one directory, named by its device and inode, to one spelling.
+fn reserve_spelling(
+    directories: &mut std::collections::BTreeMap<(u64, u64), PathBuf>,
+    native: (u64, u64),
+    spelling: &Path,
+) -> Result<()> {
+    let first = directories
+        .entry(native)
+        .or_insert_with(|| spelling.to_path_buf());
+    anyhow::ensure!(
+        first == spelling,
+        "pull destinations use aliasing directory spellings; reconcile provider placement"
+    );
+    Ok(())
+}
+
 /// Ask the checkout's own filesystem whether planned paths are distinct.
 /// A fresh private probe tree preserves its native case/Unicode rules without
 /// guessing a portable normalization. Final `create_new` refuses aliasing files;
@@ -3399,14 +3416,8 @@ fn ensure_pull_batch_targets_are_distinct(root: &Path, staged: &[StagedPull]) ->
             if !metadata.is_dir() {
                 return Err(anyhow!("pull destination collides with a planned file"));
             }
-            let native = (metadata.dev(), metadata.ino());
-            if let Some(previous) = directories.get(&native) {
-                if previous != &spelling {
-                    return Err(anyhow!("pull destinations use aliasing directory spellings; reconcile provider placement"));
-                }
-            } else {
-                directories.insert(native, spelling.clone());
-            }
+            let identity = (metadata.dev(), metadata.ino());
+            reserve_spelling(&mut directories, identity, &spelling)?;
         }
         let file = parent.join(file_name.as_os_str());
         std::fs::OpenOptions::new()
@@ -4583,6 +4594,8 @@ mod tests {
         )
         .unwrap();
         std::fs::write(documents.join("Work Product/2026.10.12_memo.md"), "memo\n").unwrap();
+        std::fs::create_dir(documents.join("cases")).unwrap();
+        std::fs::write(documents.join("cases/roe.html.authority.yaml"), "").unwrap();
         assert_eq!(
             discover(&documents).unwrap(),
             vec![documents.join("Work Product/2026.10.12_memo.md")]
@@ -4768,15 +4781,16 @@ mod tests {
             super::declared_matter("matter:\n").unwrap(),
             MatterBlock::Empty
         );
-        let MatterBlock::Declared(declared) = super::declared_matter(
+        let block = super::declared_matter(
             "matter:\n  case_number: 00CV000000\n  parties:\n    - name: A CORP\n      \
              role: Plaintiff\n",
         )
-        .unwrap() else {
-            panic!("a declared block");
-        };
-        assert_eq!(declared.case_number, "00CV000000");
-        assert_eq!(declared.parties[0].name, "A CORP");
+        .unwrap();
+        assert!(
+            matches!(&block, MatterBlock::Declared(matter)
+                if matter.case_number == "00CV000000" && matter.parties[0].name == "A CORP"),
+            "{block:?}"
+        );
         let error = super::declared_matter("matter:\n  docket: 1\n").unwrap_err();
         assert!(format!("{error:#}").contains("malformed"), "{error:#}");
     }
@@ -5828,6 +5842,13 @@ mod drive_placement_tests {
             ]
         )
         .is_ok());
+        let unnameable = format!("documents/{}/a.pdf", "n".repeat(300));
+        let error = ensure_pull_batch_targets_are_distinct(
+            root.path(),
+            &[staged_target(root.path(), &unnameable)],
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "reserve checkout directory");
         assert_eq!(
             std::fs::read_dir(root.path()).unwrap().count(),
             0,
@@ -5853,6 +5874,22 @@ mod drive_placement_tests {
             );
         }
         assert!(!root.path().join("documents").exists());
+    }
+    /// A case-sensitive filesystem never reports two spellings of one
+    /// directory, so the rule is also checked without one.
+    #[test]
+    fn one_directory_keeps_the_spelling_that_reserved_it() {
+        let mut directories = std::collections::BTreeMap::new();
+        let mut reserve =
+            |inode, spelling| reserve_spelling(&mut directories, (1, inode), Path::new(spelling));
+        assert!(reserve(7, "Filings").is_ok());
+        assert!(reserve(7, "Filings").is_ok());
+        assert!(reserve(8, "filings").is_ok());
+        let error = reserve(7, "filings").unwrap_err();
+        assert!(
+            error.to_string().contains("aliasing directory spellings"),
+            "{error}"
+        );
     }
     #[test]
     fn batch_reservation_refuses_native_directory_aliases_even_for_different_leaf_names() {
@@ -6168,6 +6205,16 @@ mod drive_placement_tests {
         unnamed.staged = PathBuf::from("/");
         let error = begin(downloads().0, vec![unnamed]);
         assert!(error.contains("no file name"), "{error}");
+        std::fs::remove_dir_all(&transaction).unwrap();
+
+        let copy = root.join("documents/x.pdf");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, "local").unwrap();
+        let locked = crate::files::Locked::with_mode(&copy, 0o000);
+        let error = begin(downloads().0, vec![staged_target(root, "documents/x.pdf")]);
+        assert!(error.contains("backup "), "{error}");
+        drop(locked);
+        assert_eq!(std::fs::read(&copy).unwrap(), b"local");
         std::fs::remove_dir_all(&transaction).unwrap();
 
         let state = PullTransactionState {
@@ -6733,6 +6780,10 @@ mod path_safety_tests {
             pull_target(root, Path::new("blobs/mail/2026.01.02_note.eml.yaml")).unwrap(),
             root.join("mail/2026.01.02_note.eml")
         );
+        for unnamed in [Path::new("a.txt"), undecodable] {
+            let error = legacy_slug(unnamed).unwrap_err().to_string();
+            assert!(error.ends_with("is not a pointer path"), "{error}");
+        }
         std::fs::write(root.join("navigator.yaml"), "host: navigator.example.com\n").unwrap();
         assert!(read_manifest(root)
             .unwrap_err()
@@ -6765,6 +6816,22 @@ mod path_safety_tests {
         let copies = authority_copies(root, &DocumentScope::all()).unwrap();
         assert_eq!(copies.len(), 1);
         assert!(copies[0].missing);
+
+        let matching =
+            pointer(authority).replace(&"a".repeat(64), &model::documents::sha256_hex(b"edited"));
+        std::fs::write(root.join("blobs/cases/roe.html.yaml"), matching).unwrap();
+        cleanup_filed_sidecars(root, &DocumentScope::all()).unwrap();
+        assert!(!sidecar.exists());
+        assert_eq!(
+            std::fs::read(root.join("documents/cases/roe.html")).unwrap(),
+            b"edited"
+        );
+
+        let broken = root.join("blobs/cases/broken.html.yaml");
+        std::fs::write(&broken, "kind: [\n").unwrap();
+        assert!(cleanup_filed_sidecars(root, &DocumentScope::all()).is_err());
+        assert!(authority_copies(root, &DocumentScope::all()).is_err());
+        std::fs::remove_file(&broken).unwrap();
 
         std::fs::write(
             root.join("blobs/cases/nested/doe.html.yaml"),

@@ -620,6 +620,16 @@ pub(crate) mod tests {
         extended.extend(&inner);
         assert_eq!(video_duration(&extended, 600), Ok(10.0));
 
+        let crowded = boxed(*b"moov", &boxed(*b"free", &[]).repeat(4097));
+        assert_eq!(
+            video_duration(&crowded, 600),
+            Err("The MP4 metadata exceeds supported limits")
+        );
+        assert_eq!(
+            video_duration(&vec![0; 1_000_000_001], 600),
+            Err("TikTok videos must be at most 1 GB")
+        );
+
         let mut open_ended = 0_u32.to_be_bytes().to_vec();
         open_ended.extend(b"moov");
         open_ended.extend(&inner);

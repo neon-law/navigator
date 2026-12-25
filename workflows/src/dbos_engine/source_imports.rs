@@ -220,6 +220,8 @@ pub async fn schedule(workflow: SourceImportWorkflow, clock: Clock, stop: Cancel
 mod tests {
     use super::{enabled, slot, system_clock, workflow_id, ImportQueueError, ENABLED_ENV};
     use chrono::{TimeDelta, TimeZone, Utc};
+    use std::sync::Arc;
+    use uuid::Uuid;
 
     #[test]
     fn every_instant_in_five_minutes_shares_one_slot() {
@@ -260,5 +262,60 @@ mod tests {
             ImportQueueError::Queue.to_string(),
             "pending source imports could not be read"
         );
+    }
+
+    /// The store source lists what is recorded and says why one import stops.
+    #[tokio::test]
+    async fn the_store_source_reads_pending_imports_and_reports_why_one_stops() {
+        use super::{ImportSource as _, StoreImportSource};
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, admin) = store::test_support::seed_firm_with_new_brand(&db, "import").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Import run").await;
+            let source = StoreImportSource::new(db, pg.clone(), Arc::new(cloud::NoRuntimeKms));
+            assert!(source.pending().await.unwrap().is_empty());
+
+            // An id the queue never held stops with a reason.
+            assert!(source.apply(Uuid::now_v7()).await.is_err());
+
+            // A recorded request on a Firm with no forge token stops before any
+            // forge write, and stays pending for the next slot.
+            let import = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO project_source_import \
+                 (id, firm_id, project_id, operation_key, tree_sha256, file_count, canonical_zip, \
+                  state, requested_by_person_id, requested_at) \
+                 VALUES ($1, $2, $3, 'scheduled-import', $4, 1, $5, 'pending', $6, now())",
+            )
+            .bind(import)
+            .bind(firm)
+            .bind(project.id)
+            .bind("0".repeat(64))
+            .bind(b"synthetic archive".to_vec())
+            .bind(admin)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(source.pending().await.unwrap(), [import]);
+            let reason = source.apply(import).await.unwrap_err();
+            assert!(reason.contains("projected Forgejo identity"), "{reason}");
+            assert_eq!(source.pending().await.unwrap(), [import]);
+
+            // With a forge, an archive that is not one is refused for good.
+            let _identities =
+                crate::dbos_engine::tests::project_forge_identity(firm, "http://127.0.0.1:1");
+            let refused = source.apply(import).await;
+            assert!(refused.is_err(), "the recorded bytes are not an archive");
+            assert!(source.pending().await.unwrap().is_empty());
+
+            pg.pool().close().await;
+            assert!(matches!(
+                source.pending().await,
+                Err(ImportQueueError::Queue)
+            ));
+        })
+        .await;
     }
 }

@@ -267,7 +267,7 @@ mod tests {
             &self,
             _now: DateTime<Utc>,
         ) -> Result<Vec<(Uuid, String)>, super::MirrorQueueError> {
-            Ok(Vec::new())
+            Ok(vec![(Uuid::nil(), "sample-matter".into())])
         }
 
         async fn reconcile(
@@ -317,5 +317,30 @@ mod tests {
         });
         let line = super::reconcile_line(&source, Uuid::now_v7(), true, Utc::now()).await;
         assert_eq!(line, "mirrored upserted=0 in_sync=0 deleted=0 (dry run)");
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_reports_each_open_matter_by_its_code() {
+        use sqlx::ConnectOptions;
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "mirror-dry-run"));
+            let mut planned = report();
+            planned.dry_run = true;
+            let source = Arc::new(StubSource {
+                report: Ok(planned),
+            });
+            let workflow = super::register(&dbos, super::Context::new(source).dry_run()).unwrap();
+            dbos.launch().await.unwrap();
+            let run = super::fire(&workflow, slot(Utc::now())).await.unwrap();
+            let line = "mirrored upserted=1 in_sync=1 deleted=0 (dry run)";
+            assert_eq!(
+                run.result().await.unwrap().passes,
+                [(Uuid::nil(), "sample-matter".to_owned(), line.to_owned())]
+            );
+            dbos.shutdown().await;
+        })
+        .await;
     }
 }

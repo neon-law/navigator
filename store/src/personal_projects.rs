@@ -405,6 +405,68 @@ mod tests {
     use super::*;
     use crate::test_support::{seed_firm_with_new_brand, with_native_application_fixture};
 
+    /// A formation leaves the shared personal Project once, and only while it is a plain draft.
+    #[tokio::test]
+    async fn only_a_working_formation_moves_to_its_own_project() {
+        with_native_application_fixture(|db, pg| async move {
+            let person = crate::persons::NewPerson::with_role(
+                "Synthetic Founder",
+                "founder@example.test",
+                crate::persons::Role::Client,
+            );
+            let owner = crate::persons::create(&db, &person).await.unwrap().id;
+            let brand = "synthetic-formation";
+            seed_firm_with_new_brand(&db, brand).await;
+            let template: Uuid = sqlx::query_scalar(
+                "WITH kind AS (INSERT INTO entity_type (name) VALUES ('Human') ON CONFLICT DO NOTHING),
+                      place AS (INSERT INTO jurisdiction (name,code,jurisdiction_type) VALUES ('United States','US','country'))
+                 INSERT INTO template (id,code,title,respondent_type,is_current,inserted_at,updated_at)
+                 VALUES (gen_random_uuid(),$1,'Synthetic Formation','person',true,now(),now()) RETURNING id",
+            )
+            .bind(FORMATION)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let started = start_formation(&pg, owner, brand, template, serde_json::json!({}), None);
+            assert!(matches!(started.await.unwrap(), Start::Intake(_)));
+            let id = formations(&pg, owner, brand).await.unwrap()[0].id;
+            let separate = || separate_formation(&pg, owner, brand, id);
+            let set_state = async |state: &str| {
+                sqlx::query("UPDATE notation SET state=$2 WHERE id=$1")
+                    .bind(id)
+                    .bind(state)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+            };
+            let unknown = separate_formation(&pg, owner, brand, Uuid::new_v4()).await;
+            assert_eq!(unknown.unwrap(), None);
+            set_state("END").await;
+            assert_eq!(separate().await.unwrap(), None);
+            set_state("BEGIN").await;
+
+            let asset: Uuid = sqlx::query_scalar(
+                "INSERT INTO asset (id,storage_key,filename,content_type,byte_size,sha256_hex,visibility)
+                 VALUES (gen_random_uuid(),$1,'draft.pdf','application/pdf',1,repeat('a',64),'internal') RETURNING id",
+            )
+            .bind(format!("notations/{id}/draft.pdf"))
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(separate().await.unwrap(), None);
+            sqlx::query("DELETE FROM asset WHERE id=$1")
+                .bind(asset)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+
+            let moved = separate().await.unwrap().unwrap();
+            assert_eq!(moved, format!("/portal/projects/navigator-llc-{id}/intake/{id}"));
+            assert_eq!(separate().await.unwrap(), Some(moved));
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn workspace_credit_reuses_one_personal_project_per_firm_and_posts_to_trust() {
         with_native_application_fixture(|db, pg| async move {

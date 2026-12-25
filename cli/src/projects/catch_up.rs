@@ -27,8 +27,7 @@ enum Outcome {
 
 pub(crate) async fn run(workspace: Option<&Path>, host: Option<&str>) -> ExitCode {
     match catch_up(workspace, host).await {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(done) => crate::commands::passed(done),
         Err(error) => {
             eprintln!("navigator project catch-up: {error:#}");
             ExitCode::from(2)
@@ -368,14 +367,9 @@ async fn verify_gates(root: &Path, host: &str, code: &str) -> Result<()> {
         ],
     )
     .await?;
-    if let Ok(origin) = command(root, "git", &["remote", "get-url", "origin"]).await {
-        command(
-            temporary.path(),
-            "git",
-            &["remote", "set-url", "origin", origin.trim()],
-        )
-        .await?;
-    }
+    let origin = command(root, "git", &["remote", "get-url", "origin"]).await?;
+    let relink = ["remote", "set-url", "origin", origin.trim()];
+    command(temporary.path(), "git", &relink).await?;
     command(
         temporary.path(),
         "git",
@@ -465,15 +459,9 @@ mod tests {
         );
     }
 
-    /// Route `jj` through a wrapper that pins a synthetic identity, or `None`
-    /// when Jujutsu is unavailable.
-    async fn jj_fixture(root: &Path) -> Option<crate::test_paths::Override> {
-        if std::env::var_os("NAVIGATOR_TEST_JJ_BIN").is_none()
-            && command(root, "jj", &["--version"]).await.is_err()
-        {
-            eprintln!("Jujutsu is unavailable; skipping the local checkout fixture");
-            return None;
-        }
+    /// Route `jj` through a wrapper that pins a synthetic identity. These
+    /// tests need Jujutsu itself, on `PATH` or named by `NAVIGATOR_TEST_JJ_BIN`.
+    async fn jj_fixture(root: &Path) -> crate::test_paths::Override {
         let config = root.join("jj-config");
         fs::create_dir(&config).unwrap();
         fs::write(
@@ -493,15 +481,14 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
         )
         .unwrap();
         fs::set_permissions(&jj, fs::Permissions::from_mode(0o755)).unwrap();
-        Some(crate::test_paths::Override::new(&crate::test_paths::JJ, jj))
+        fixture_command(root, jj.to_str().unwrap(), &["--version"]).await;
+        crate::test_paths::Override::new(&crate::test_paths::JJ, jj)
     }
 
     #[tokio::test]
     async fn moves_work_accepts_pointer_supersets_and_keeps_genuine_conflicts() {
         let root = tempfile::tempdir().unwrap();
-        let Some(_jj) = jj_fixture(root.path()).await else {
-            return;
-        };
+        let _jj = jj_fixture(root.path()).await;
         let source = root.path().join("source");
         fs::create_dir(&source).unwrap();
         init_git(&source).await;
@@ -562,8 +549,11 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
                     );
                 }
                 "same" => assert_eq!(outcome, Outcome::NothingLeft),
-                "conflict" => assert_eq!(outcome, Outcome::NeedsReview(vec![pointer.to_owned()])),
-                _ => unreachable!(),
+                conflict => assert_eq!(
+                    outcome,
+                    Outcome::NeedsReview(vec![pointer.to_owned()]),
+                    "{conflict}"
+                ),
             }
         }
         assert_eq!(
@@ -641,9 +631,7 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
             .await
             .contains("colocated Jujutsu checkout is required"));
 
-        let Some(_jj) = jj_fixture(&base).await else {
-            return;
-        };
+        let _jj = jj_fixture(&base).await;
         let (_, root) = checkout_of(&base, "colocated", MANIFEST).await;
         verify_checkout(&root, &host, "sample-matter")
             .await
@@ -673,9 +661,7 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
     async fn a_conflicted_working_copy_is_listed_for_review_before_any_fetch() {
         let scratch = tempfile::tempdir().unwrap();
         let workspace = scratch.path().canonicalize().unwrap();
-        let Some(_jj) = jj_fixture(&workspace).await else {
-            return;
-        };
+        let _jj = jj_fixture(&workspace).await;
         let id = uuid::Uuid::new_v4();
         let recorded = "https://forge.example.test/firm/sample-matter.git";
         let (server, _login) = crate::projects::test_login::site(serde_json::json!([
@@ -777,9 +763,7 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
     async fn a_current_checkout_reports_its_state_without_rebasing() {
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path().canonicalize().unwrap();
-        let Some(_jj) = jj_fixture(&base).await else {
-            return;
-        };
+        let _jj = jj_fixture(&base).await;
         let (_, idle) = checkout_of(&base, "idle", MANIFEST).await;
         assert_eq!(
             rebase_working_copy(&idle).await.unwrap(),
@@ -804,9 +788,7 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
     async fn a_manifest_conflict_takes_the_side_that_changed_its_meaning() {
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path().canonicalize().unwrap();
-        let Some(_jj) = jj_fixture(&base).await else {
-            return;
-        };
+        let _jj = jj_fixture(&base).await;
         let quoted = MANIFEST.replace("www.example.test", "\"www.example.test\"");
         let staging = MANIFEST.replace("www.example.test", "staging.example.test");
         let review = MANIFEST.replace("www.example.test", "review.example.test");
@@ -899,9 +881,7 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
         std::env::remove_var("GITHUB_REPOSITORY");
         let scratch = tempfile::tempdir().unwrap();
         let workspace = scratch.path().canonicalize().unwrap();
-        if jj_fixture(&workspace).await.is_none() {
-            return;
-        }
+        drop(jj_fixture(&workspace).await);
         let id = uuid::Uuid::from_u128(1);
         let firm = uuid::Uuid::from_u128(2);
         let recorded = "https://forge.example.test/firm/sample-matter.git";

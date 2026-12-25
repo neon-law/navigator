@@ -221,6 +221,46 @@ async fn concurrent_comment_decisions_record_exactly_one_pinned_event() {
     f.pg.pool().close().await;
 }
 #[tokio::test]
+async fn a_decision_that_changes_no_row_is_not_reported_as_recorded() {
+    let f = fixture().await;
+    let db = crate::application_store::ApplicationStore::uninitialized();
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let id = documents::add_comment(
+            &db,
+            f.project,
+            f.note,
+            f.version,
+            "anchor",
+            f.person,
+            "synthetic",
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "CREATE FUNCTION swallow_row() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RETURN NULL; END $$; CREATE TRIGGER a_swallow_row BEFORE UPDATE \
+             ON notation_document_comment FOR EACH ROW EXECUTE FUNCTION swallow_row()",
+        )
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        let accepted = documents::DECISION_ACCEPTED;
+        let decided =
+            documents::decide_comment(&db, f.project, f.note, id, accepted, f.person, AT).await;
+        assert!(matches!(decided, Err(DecideCommentError::AlreadyDecided(found)) if found == id));
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM notation_event WHERE machine_kind='document_review'",
+        )
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(events, 0);
+    })
+    .await;
+    f.pg.pool().close().await;
+}
+
+#[tokio::test]
 async fn failed_review_event_rolls_back_the_comment_decision() {
     let f = fixture().await;
     let db = crate::application_store::ApplicationStore::uninitialized();

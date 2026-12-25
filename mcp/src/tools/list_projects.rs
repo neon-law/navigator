@@ -678,4 +678,16 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn an_unreadable_deployment_list_is_a_database_error() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            let pg = db.postgres().await.unwrap();
+            store::test_support::hide_table(&pg, "project").await;
+            let failed = call(&db, &ReadScope::Deployment, &json!({})).await;
+            assert!(matches!(failed, Err(crate::tools::ToolError::Database(_))));
+        })
+        .await;
+    }
 }

@@ -68,11 +68,8 @@ impl TokenProvider for AdcToken {
     async fn token(&self) -> std::result::Result<String, ClientError> {
         // `TokenSource::token()` returns `"Bearer <token>"`; strip
         // the prefix so callers can use `reqwest::bearer_auth`.
-        let raw = self
-            .source
-            .token()
-            .await
-            .map_err(|e| ClientError::Auth(e.to_string()))?;
+        let raw = self.source.token().await;
+        let raw = raw.map_err(|e| ClientError::Auth(e.to_string()))?;
         Ok(raw.strip_prefix("Bearer ").unwrap_or(&raw).to_string())
     }
 }
@@ -86,9 +83,10 @@ impl TokenProvider for GcloudToken {
         // `spawn_blocking` because this runs inside the async client's
         // request path; a subprocess on the reactor thread would stall
         // every other in-flight call.
-        tokio::task::spawn_blocking(cloud::gcloud::access_token)
-            .await
-            .map_err(|e| ClientError::Auth(format!("join gcloud token task: {e}")))?
+        let token = tokio::task::spawn_blocking(cloud::gcloud::access_token).await;
+        token
+            .context("join gcloud token task")
+            .flatten()
             .map_err(|e| ClientError::Auth(format!("{e:#}")))
     }
 }
@@ -104,6 +102,30 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::env::set_var("PATH", format!("{}:/bin:/usr/bin", dir.display()));
+    }
+
+    /// The credential library's token arrives as a whole header value.
+    #[tokio::test]
+    async fn an_application_default_token_loses_its_scheme_and_a_failed_one_is_an_auth_error() {
+        #[derive(Debug)]
+        struct Fixed(Option<&'static str>);
+        #[async_trait::async_trait]
+        impl google_cloud_token::TokenSource for Fixed {
+            async fn token(
+                &self,
+            ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
+                self.0
+                    .map(str::to_owned)
+                    .ok_or_else(|| "metadata is down".into())
+            }
+        }
+        let token = |fixed| async move {
+            let source = Arc::new(Fixed(fixed));
+            AdcToken { source }.token().await
+        };
+        assert_eq!(token(Some("Bearer synthetic")).await.unwrap(), "synthetic");
+        let error = token(None).await.unwrap_err();
+        assert!(matches!(error, ClientError::Auth(why) if why == "metadata is down"));
     }
 
     #[tokio::test]

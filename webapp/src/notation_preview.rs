@@ -454,6 +454,33 @@ mod tests {
     }
 
     #[test]
+    fn a_template_with_questions_shows_its_demo_in_place_of_the_body() {
+        fn page(signed_in: bool) -> String {
+            let chrome = PublicChrome {
+                brand_name: "Neon Law".to_string(),
+                ..PublicChrome::default()
+            };
+            let content = NotationPreviewContent {
+                demo_questions: vec![DemoQuestion {
+                    code: "custom_text__venue".into(),
+                    answer_type: "custom_text".into(),
+                    prompt: "Where?".into(),
+                    interactive: true,
+                    ..DemoQuestion::default()
+                }],
+                ..letter_content()
+            };
+            dioxus_ssr::render_element(rsx! { NotationPreviewPage { chrome, content, signed_in } })
+        }
+        let offered = "Download PDF";
+        for signed_in in [true, false] {
+            let html = page(signed_in);
+            assert!(html.contains(r#"aria-label="Questionnaire""#), "{html}");
+            assert_eq!(html.contains(offered), signed_in, "{html}");
+        }
+    }
+
+    #[test]
     fn only_a_signed_in_reader_is_offered_the_pdf_download() {
         fn signed_in() -> Element {
             let chrome = PublicChrome {

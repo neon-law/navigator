@@ -20,10 +20,11 @@ use std::{
 #[derive(Clone)]
 struct Server {
     dir: PathBuf,
-    race: Arc<Mutex<Option<Oid>>>,
+    /// A commit pushed to a repository while it answers.
+    race: Arc<Mutex<Option<(&'static str, Oid)>>>,
 }
 
-fn git_rpc(server: &Server, repo: &str, service: &str, input: Option<Bytes>) -> Response {
+fn git_rpc(server: &Server, repo: &str, service: &str, input: Option<&Bytes>) -> Response {
     if !["primary", "mirror"].contains(&repo)
         || !["git-upload-pack", "git-receive-pack"].contains(&service)
     {
@@ -41,27 +42,36 @@ fn git_rpc(server: &Server, repo: &str, service: &str, input: Option<Bytes>) -> 
         result.extend(format!("{:04x}{label}0000", label.len() + 4).bytes());
         "advertisement"
     } else {
-        if repo == "mirror" && service == "git-receive-pack" {
-            if let Some(id) = server.race.lock().unwrap().take() {
-                Repository::open_bare(&path)
-                    .unwrap()
-                    .reference("refs/heads/main", id, true, "fixture race")
-                    .unwrap();
-            }
-        }
         "result"
     };
+    let race = || {
+        let mut race = server.race.lock().unwrap();
+        if let Some((_, id)) = race.take_if(|(raced, _)| input.is_some() && *raced == repo) {
+            Repository::open_bare(&path)
+                .unwrap()
+                .reference("refs/heads/main", id, true, "fixture race")
+                .unwrap();
+        }
+    };
+    // A push lands before the mirror compares its ref, and after the primary has served its pack.
+    let pushing = service == "git-receive-pack";
+    if pushing {
+        race();
+    }
     let mut child = command
-        .arg(path)
+        .arg(&path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     if let Some(bytes) = input {
-        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
     }
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
+    if !pushing {
+        race();
+    }
     result.extend(out.stdout);
     (
         [(
@@ -90,7 +100,7 @@ async fn rpc(
     body: Bytes,
 ) -> Response {
     assert_eq!(headers[header::AUTHORIZATION], "Basic dTpw");
-    git_rpc(&s, &repo, &service, Some(body))
+    git_rpc(&s, &repo, &service, Some(&body))
 }
 
 fn commit(repo: &Repository, parent: Option<Oid>, message: &str) -> Oid {
@@ -145,7 +155,16 @@ async fn git_servers_enforce_ancestry_and_compare_the_advertised_old_ref() {
             password: "p".into(),
         };
         let sync = |old| synchronize(&access("primary"), &access("mirror"), ahead, old);
-        *race.lock().unwrap() = Some(fork);
+        // A primary that moves while its pack is read is not copied, and neither is a pair already equal.
+        *race.lock().unwrap() = Some(("primary", base));
+        assert_eq!(sync(base).unwrap(), SyncResult::ChangedDuringSync);
+        assert_eq!(mirror.refname_to_id("refs/heads/main").unwrap(), base);
+        let equal = synchronize(&access("primary"), &access("mirror"), base, base);
+        assert_eq!(equal.unwrap(), SyncResult::Diverged);
+        primary
+            .reference("refs/heads/main", ahead, true, "fixture")
+            .unwrap();
+        *race.lock().unwrap() = Some(("mirror", fork));
         assert!(sync(base).is_err());
         assert_eq!(mirror.refname_to_id("refs/heads/main").unwrap(), fork);
         assert_eq!(sync(fork).unwrap(), SyncResult::Diverged);

@@ -68,12 +68,13 @@ pub(crate) async fn plan(root: &Path, base: &str, token: &str) -> Result<Vec<Rep
         let ownership = if manifest.brand.is_some() {
             None
         } else {
-            if live.is_none() {
-                live = Some(surfaces::list_visible_projects(base, token).await?);
-            }
+            let listed = match live.take() {
+                Some(listed) => listed,
+                None => surfaces::list_visible_projects(base, token).await?,
+            };
             let row = live
+                .insert(listed)
                 .iter()
-                .flatten()
                 .find(|row| row.code == code)
                 .with_context(|| format!("{code}: no live Project to read its Firm and Brand"))?;
             Some((
@@ -192,6 +193,9 @@ project:
         let (firm, _login) = site(json!([{
             "id": uuid::Uuid::new_v4(), "code": "sample-matter", "status": "open",
             "firm_id": firm_id, "brand": "vesta",
+        }, {
+            "id": uuid::Uuid::new_v4(), "code": "second-matter", "status": "open",
+            "firm_id": firm_id, "brand": "vesta",
         }]))
         .await;
         let canonical = firm.uri().trim_start_matches("http://").to_owned();
@@ -205,6 +209,17 @@ project:
         let root = tempfile::tempdir().unwrap();
         let dir = checkout(root.path(), &manifest);
         crate::serving_host::learn(checkout_hosts(root.path())).await;
+
+        // One live read answers for every checkout that needs it.
+        let second = root.path().join("second-matter");
+        std::fs::create_dir_all(second.join(".jj")).unwrap();
+        let renamed = manifest.replace("sample-matter", "second-matter");
+        std::fs::write(second.join(manifest::FILE), renamed).unwrap();
+        assert_eq!(run(root.path(), &firm.uri(), true).await.unwrap().len(), 2);
+        let requests = firm.received_requests().await.unwrap();
+        let reads = |sent: &&wiremock::Request| sent.url.path() == "/app/api/projects";
+        assert_eq!(requests.iter().filter(reads).count(), 1);
+        std::fs::remove_dir_all(second).unwrap();
 
         let planned = run(root.path(), &firm.uri(), true).await.unwrap();
         assert_eq!(planned.len(), 1);

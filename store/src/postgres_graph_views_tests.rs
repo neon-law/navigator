@@ -641,6 +641,15 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
         append(&pg, &wrong_payload).await.unwrap(),
         AppendResult::RequestIdInUse
     );
+    // A colleague learns nothing from a request id that names someone else's log.
+    let colleague = Append {
+        actor_id: f.counsel,
+        ..input
+    };
+    assert_eq!(
+        append(&pg, &colleague).await.unwrap(),
+        AppendResult::ScopeOrSubjectUnavailable
+    );
     let nonmember = Append {
         actor_id: f.opposing,
         request_id: Uuid::now_v7(),

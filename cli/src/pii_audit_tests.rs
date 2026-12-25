@@ -354,7 +354,7 @@ async fn inputs_the_scan_cannot_bound_fail_closed() {
 
 #[test]
 fn only_plausible_values_of_each_category_count() {
-    let patterns = Patterns::new().unwrap();
+    let patterns = Patterns::new();
     for (entity, value, plausible) in [
         ("EMAIL_ADDRESS", "sample@contact.example", true),
         ("EMAIL_ADDRESS", "{user}@contact.example", false),
@@ -376,7 +376,7 @@ fn only_plausible_values_of_each_category_count() {
 
 #[test]
 fn only_prose_strings_and_comments_of_a_source_line_are_scanned() {
-    let patterns = Patterns::new().unwrap();
+    let patterns = Patterns::new();
     for (path, line, text) in [
         (
             "docs/letter.md",
@@ -405,7 +405,7 @@ fn only_prose_strings_and_comments_of_a_source_line_are_scanned() {
 
 #[test]
 fn reviewed_exceptions_cover_paths_values_and_names() {
-    let patterns = Patterns::new().unwrap();
+    let patterns = Patterns::new();
     let allow = Allowlist::parse(concat!(
         "[[paths]]\nreason = 'Vendored'\nvalues = ['vendor/*', 'notice', 'fixtures/?.json']\n",
         "[[values]]\nreason = 'Reviewed'\nvalues = ['fixture-value']\n",
@@ -464,14 +464,14 @@ fn reviewed_public_captions_match_normalized_initials() {
         "[[names]]\nreason = 'Published corporate case caption'\nvalues = ['D.R. Horton']\n",
     )
     .unwrap();
-    assert!(allow.allows("PERSON", "D.R. Horton", &Patterns::new().unwrap()));
-    assert!(!allow.allows("PERSON", "D.R. Unlisted", &Patterns::new().unwrap()));
+    assert!(allow.allows("PERSON", "D.R. Horton", &Patterns::new()));
+    assert!(!allow.allows("PERSON", "D.R. Unlisted", &Patterns::new()));
 }
 
 #[test]
 fn firm_email_exemption_uses_the_checked_in_allowlist_and_domain_boundaries() {
     let allow = Allowlist::parse(include_str!("../../.github/pii/allowlist.toml")).unwrap();
-    let patterns = Patterns::new().unwrap();
+    let patterns = Patterns::new();
     for domain in ["neonlaw.com", "NEONLAW.COM", "mail.neonlaw.com"] {
         let email = format!("synthetic-fixture@{domain}");
         assert!(allow.allows("EMAIL_ADDRESS", &email, &patterns));
@@ -485,7 +485,7 @@ fn firm_email_exemption_uses_the_checked_in_allowlist_and_domain_boundaries() {
 #[test]
 fn the_public_aster_introduction_does_not_allow_unrelated_names() {
     let allow = Allowlist::parse(include_str!("../../.github/pii/allowlist.toml")).unwrap();
-    let patterns = Patterns::new().unwrap();
+    let patterns = Patterns::new();
     assert!(allow.allows("PERSON", "Meet Aster", &patterns));
     assert!(!allow.allows("PERSON", "Meet Zelda", &patterns)); // pii-scan: allow — synthetic negative-test name
     assert!(!allow.allows("PERSON", "Aster Quillstone", &patterns)); // pii-scan: allow — synthetic negative-test name

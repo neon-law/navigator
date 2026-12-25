@@ -51,17 +51,19 @@ fn output_within(command: &mut Command, timeout: Duration) -> Result<Output> {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let read = |handle: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| {
-        handle
-            .join()
-            .map_err(|_| anyhow!("reading the tool's output failed"))?
-            .context("read the tool's output")
-    };
     Ok(Output {
         status,
-        stdout: read(out)?,
-        stderr: read(err)?,
+        stdout: collected(out)?,
+        stderr: collected(err)?,
     })
+}
+
+/// What a pipe's reader thread collected.
+fn collected(reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>) -> Result<Vec<u8>> {
+    reader
+        .join()
+        .map_err(|_| anyhow!("reading the tool's output failed"))?
+        .context("read the tool's output")
 }
 
 #[cfg(test)]
@@ -77,5 +79,22 @@ mod tests {
         assert!(seen.contains("OMP_THREAD_LIMIT=1") && !seen.contains("CARGO_MANIFEST_DIR"));
         let error = output_within(Command::new("sleep").arg("5"), Duration::from_millis(50));
         assert!(error.unwrap_err().to_string().contains("did not finish"));
+    }
+
+    #[test]
+    fn a_reader_that_fails_or_panics_reports_the_unread_output() {
+        let failed = |reader: fn() -> std::io::Result<Vec<u8>>| {
+            collected(std::thread::spawn(reader))
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            failed(|| Err(std::io::Error::other("synthetic"))),
+            "read the tool's output"
+        );
+        assert_eq!(
+            failed(|| panic!("synthetic reader panic")),
+            "reading the tool's output failed"
+        );
     }
 }

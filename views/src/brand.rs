@@ -324,13 +324,13 @@ pub fn guieb_shook_letterhead_office(jurisdiction: &str) -> Option<&'static Firm
 /// When the compiled host is not a hostname, which the registry's own tests
 /// rule out.
 pub fn letterhead(key: BrandKey) -> Result<pdf::Letterhead, pdf::format::InvalidHost> {
+    letterhead_on(key, key.canonical_host())
+}
+
+fn letterhead_on(key: BrandKey, host: &str) -> Result<pdf::Letterhead, pdf::format::InvalidHost> {
     let branding = key.resolve_branding(&DEFAULT_BRANDING);
-    let mut letterhead = pdf::Letterhead::from_brand(
-        branding.firm.site_name,
-        key.canonical_host(),
-        branding.firm_phone,
-        "",
-    )?;
+    let mut letterhead =
+        pdf::Letterhead::from_brand(branding.firm.site_name, host, branding.firm_phone, "")?;
     letterhead.entity = branding.firm.legal_entity.to_string();
     letterhead.mark = match key {
         BrandKey::Neon => pdf::LetterheadMark::Compiled,
@@ -1635,13 +1635,15 @@ pub fn install_deployment_voice_numbers(
     numbers: &[(BrandKey, String)],
 ) -> Result<(), &'static str> {
     DEPLOYMENT_VOICE_NUMBERS
-        .set(
-            numbers
-                .iter()
-                .map(|(key, e164)| (*key, &*Box::leak(display_phone(e164).into_boxed_str())))
-                .collect(),
-        )
+        .set(displayed_voice_numbers(numbers))
         .map_err(|_| "deployment voice numbers are already installed")
+}
+
+fn displayed_voice_numbers(numbers: &[(BrandKey, String)]) -> Vec<(BrandKey, &'static str)> {
+    numbers
+        .iter()
+        .map(|(key, e164)| (*key, &*Box::leak(display_phone(e164).into_boxed_str())))
+        .collect()
 }
 
 /// Space a North American E.164 number the way the compiled Brands publish
@@ -2098,11 +2100,8 @@ pub fn firm_footer_nav() -> Vec<NavLink> {
             "/attorneys" => NavLink::leaf(link.label, shared.guieb_path(link.href)),
             // Neon's own pages stay on its own host: only another brand,
             // borrowing the shared row, leaves the site for them.
-            path if path.starts_with('/') && branding.brand_key == BrandKey::Neon => {
-                NavLink::leaf(link.label, path)
-            }
-            path if path.starts_with('/') => NavLink::leaf(link.label, shared.neon_path(path)),
-            absolute => NavLink::leaf(link.label, absolute),
+            path if branding.brand_key == BrandKey::Neon => NavLink::leaf(link.label, path),
+            path => NavLink::leaf(link.label, shared.neon_path(path)),
         }));
     }
     nav.push(NavLink::leaf(
@@ -2216,32 +2215,19 @@ mod tests {
     /// the preview handler ask.
     #[test]
     fn a_brand_portal_that_is_not_reachable_from_here_has_no_preview_origin() {
-        assert_eq!(super::project_origin_for_request("daybridge", None), None);
-        if std::env::var("NAVIGATOR_LOCAL_DAYBRIDGE_PORT").is_err() {
-            assert_eq!(
-                super::project_origin_for_request("daybridge", Some("localhost:20679")),
-                None
-            );
-        }
-        assert_eq!(
-            super::project_origin_for_request("not-a-brand", Some("localhost:20679")),
-            None
-        );
-    }
-
-    #[test]
-    fn a_locally_running_brand_portal_opens_on_its_own_port() {
         let port = "NAVIGATOR_LOCAL_DAYBRIDGE_PORT";
-        let restored = std::env::var_os(port);
+        std::env::remove_var(port);
+        let local = Some("localhost:20679");
+        for (brand, host) in [("daybridge", None), ("daybridge", local), ("absent", local)] {
+            assert_eq!(super::project_origin_for_request(brand, host), None);
+        }
+        // Started on a port of its own, the same portal opens there.
         let origin = || super::project_origin("daybridge", "http://localhost:20679/path");
         std::env::set_var(port, "20680");
         assert_eq!(origin().as_deref(), Some("http://localhost:20680"));
         std::env::set_var(port, "not a port");
         assert_eq!(origin(), None);
-        match restored {
-            Some(value) => std::env::set_var(port, value),
-            None => std::env::remove_var(port),
-        }
+        std::env::remove_var(port);
     }
     /// LAW-329: a notation is filled from the Firm's office in its
     /// jurisdiction; a jurisdiction with no office falls back to the one
@@ -2494,16 +2480,12 @@ mod tests {
 
     #[test]
     fn a_configured_base_url_wins_over_the_request_and_a_blank_one_does_not() {
-        let restored = std::env::var_os("NAV_BASE_URL");
         let base = || super::request_base_url(Some("other.example"));
         std::env::set_var("NAV_BASE_URL", "https://app.example.test");
         assert_eq!(base().as_deref(), Some("https://app.example.test"));
         std::env::set_var("NAV_BASE_URL", "");
         assert_eq!(base().as_deref(), Some("https://other.example"));
-        match restored {
-            Some(value) => std::env::set_var("NAV_BASE_URL", value),
-            None => std::env::remove_var("NAV_BASE_URL"),
-        }
+        std::env::remove_var("NAV_BASE_URL");
     }
 
     #[test]
@@ -2542,7 +2524,17 @@ mod tests {
     }
 
     #[test]
+    fn a_letterhead_needs_a_host_that_is_a_hostname() {
+        assert!(super::letterhead(BrandKey::Vesta).is_ok());
+        assert!(super::letterhead_on(BrandKey::Vesta, "").is_err());
+    }
+
+    #[test]
     fn deployment_voice_numbers_install_once() {
+        assert_eq!(
+            super::displayed_voice_numbers(&[(BrandKey::Vesta, "+17025550123".into())]),
+            [(BrandKey::Vesta, "+1 702 555 0123")]
+        );
         assert_eq!(super::install_deployment_voice_numbers(&[]), Ok(()));
         assert_eq!(
             super::install_deployment_voice_numbers(&[]),
@@ -2687,9 +2679,9 @@ mod tests {
     /// page.
     #[test]
     fn the_affiliation_names_the_association_and_links_its_get_involved_page() {
-        let [membership] = DEFAULT_BRANDING.firm_memberships else {
-            panic!("the firm publishes exactly one membership");
-        };
+        let memberships = DEFAULT_BRANDING.firm_memberships;
+        assert_eq!(memberships.len(), 1, "the firm publishes one membership");
+        let membership = &memberships[0];
         assert_eq!(membership.name, "Justice Technology Association");
         assert_eq!(
             membership.href,
@@ -2936,9 +2928,7 @@ mod tests {
     fn every_guieb_shook_brand_publishes_the_firm_nevada_box() {
         for key in BrandKey::ALL {
             let branding = key.resolve_branding(&DEFAULT_BRANDING);
-            if branding.firm.legal_entity != "Guieb & Shook P.C." {
-                continue;
-            }
+            assert_eq!(branding.firm.legal_entity, "Guieb & Shook P.C.", "{key:?}");
             let nevada: Vec<&str> = branding
                 .firm_offices
                 .iter()
@@ -3144,8 +3134,7 @@ mod tests {
             let href = key.public_home_href();
             assert!(
                 href.starts_with("https://") && key.hosts().iter().any(|host| href.ends_with(host)),
-                "{} home is a registry host: {href}",
-                key.as_str(),
+                "{key:?} home is a registry host: {href}",
             );
         }
     }
@@ -3434,10 +3423,8 @@ mod tests {
     /// than 301'd, so no crawler learns the association before launch.
     #[test]
     fn the_launch_gate_admits_exactly_the_live_apexes() {
-        for key in BrandKey::ALL {
-            let Some(apex) = key.apex() else {
-                continue;
-            };
+        let named = |key: &'static BrandKey| key.apex().map(|apex| (key, apex));
+        for (key, apex) in BrandKey::ALL.iter().filter_map(named) {
             assert_eq!(
                 super::admitted_brand_key_for_apex(apex),
                 key.is_live().then_some(*key),
@@ -3913,6 +3900,7 @@ mod letterhead_and_path_tests {
             ("/world/resolve_birth_data", &[BrandKey::Vesta]),
             ("/team/someone", &[BrandKey::GuiebShook]),
             ("/practice/estates", &[BrandKey::GuiebShook]),
+            ("/our-story", &[BrandKey::GuiebShook]),
         ] {
             for &key in BrandKey::ALL {
                 assert_eq!(
@@ -3962,8 +3950,7 @@ mod letterhead_and_path_tests {
                 assert_eq!(
                     key.publishes_firm_path(path),
                     matches!(key, BrandKey::Neon | BrandKey::Vesta),
-                    "{} {path}",
-                    key.as_str()
+                    "{key:?} {path}"
                 );
             }
         }

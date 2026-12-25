@@ -66,14 +66,20 @@ pub(crate) async fn list(
     }))
 }
 
+/// A CI session's scope never reaches a Firm's secrets.
+fn unscoped(session: &crate::SessionData) -> Result<(), ApiError> {
+    if session.scope.is_some() {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(())
+}
+
 async fn authorize(
     state: &ApiState,
     session: &crate::SessionData,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    if session.scope.is_some() {
-        return Err(ApiError::Forbidden);
-    }
+    unscoped(session)?;
     if FirmCapability::ManageIntegrationSecrets
         .resolve(
             &state.application_store,
@@ -214,9 +220,7 @@ pub(crate) async fn set(
     Extension(kms): Extension<Arc<dyn cloud::RuntimeKms>>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    if session.scope.is_some() {
-        return Err(ApiError::Forbidden);
-    }
+    unscoped(&session)?;
     check_mode(mode)?;
     let value = std::str::from_utf8(&body)
         .ok()
@@ -243,9 +247,7 @@ pub(crate) async fn delete(
     AdminSession(session): AdminSession,
     Path((id, account, kind, mode)): Path<(Uuid, Account, KeyKind, Mode)>,
 ) -> Result<StatusCode, ApiError> {
-    if session.scope.is_some() {
-        return Err(ApiError::Forbidden);
-    }
+    unscoped(&session)?;
     check_mode(mode)?;
     firm_secrets::revoke_stripe(
         &state.application_store,

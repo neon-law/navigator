@@ -618,9 +618,7 @@ pub async fn get_billing_invoices() -> Result<InvoicesView, ServerFnError> {
     let mut sent = Vec::new();
     let mut routes = std::collections::HashMap::new();
     for invoice in &invoices {
-        let Some(project) = by_id.get(&invoice.project_id) else {
-            continue;
-        };
+        let project = by_id[&invoice.project_id];
         if matches!(invoice.status, Status::Pending | Status::Draft) {
             continue;
         }
@@ -961,11 +959,7 @@ pub async fn get_billing_reports() -> Result<ReportsView, ServerFnError> {
             })
         })
         .collect();
-    matters.sort_by(|a, b| {
-        b.cents
-            .cmp(&a.cents)
-            .then_with(|| b.minutes.cmp(&a.minutes))
-    });
+    matters.sort_by_key(|matter| std::cmp::Reverse((matter.cents, matter.minutes)));
     Ok(ReportsView {
         common: loaded.common,
         which,
@@ -2182,6 +2176,39 @@ mod tests {
                 "cur"
             );
             assert_eq!(rate_text(None), "No default rate");
+            // A matter or firm deleted while the page loads is named plainly or left out.
+            for (before, gone) in [
+                (
+                    "SELECT * FROM project WHERE id=$1",
+                    format!("DELETE FROM project WHERE id = '{}'", hourly.id),
+                ),
+                (
+                    "FROM firm WHERE id=$1",
+                    format!("DELETE FROM firm WHERE id = '{firm}'"),
+                ),
+            ] {
+                let gone =
+                    format!("BEGIN; SET LOCAL session_replication_role = replica; {gone}; COMMIT");
+                let absent = store::faulty_postgres::refused_after_interleaving(
+                    &pg,
+                    before,
+                    &gone,
+                    &mut |db, _| {
+                        Box::pin(async move {
+                            let role = ViewerRole::Admin;
+                            let read = serve(role, Some(lawyer), "", db, get_billing_rates());
+                            let firms = read.await.unwrap().firms;
+                            let mut lines = firms
+                                .iter()
+                                .flat_map(|f| &f.people)
+                                .flat_map(|p| &p.history);
+                            firms.is_empty() || lines.any(|line| line.scope == "A matter")
+                        })
+                    },
+                )
+                .await;
+                assert!(absent, "{before}");
+            }
         })
         .await;
     }

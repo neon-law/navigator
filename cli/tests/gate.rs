@@ -2742,3 +2742,14 @@ fn page_without_a_draft_has_no_draft_target_finding() {
         .assert()
         .stdout(str::contains("Y026").not());
 }
+
+#[test]
+fn a_folder_that_is_no_repository_root_is_refused() {
+    let dir = TempDir::new().unwrap();
+    navigator()
+        .args(["project", "gate"])
+        .current_dir(dir.path())
+        .assert()
+        .code(2)
+        .stderr(str::contains("README").and(str::contains(".git")));
+}

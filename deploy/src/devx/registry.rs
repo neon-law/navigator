@@ -72,11 +72,12 @@ pub fn pick_latest_release_tag(tags: &[String]) -> Option<String> {
 /// Errors when the package has no release tag yet — a fork whose `main` has
 /// never carried a version bump has published nothing.
 pub fn resolve_latest_tag(registry: &str, image: &str) -> Result<String> {
-    let tags = fetch_tags(registry, image)?;
-    pick_latest_release_tag(&tags).ok_or_else(|| {
-        anyhow::anyhow!(
-            "no release tag on {registry}/{image} — has a version bump landed on main yet?"
-        )
+    latest_published(registry, image, &fetch_tags(registry, image)?)
+}
+
+fn latest_published(registry: &str, image: &str, tags: &[String]) -> Result<String> {
+    pick_latest_release_tag(tags).with_context(|| {
+        format!("no release tag on {registry}/{image} — has a version bump landed on main yet?")
     })
 }
 
@@ -179,7 +180,7 @@ async fn tags_from_urls(
 
 /// Whether `tag` is published for `<registry>/<image>`.
 pub fn tag_exists(registry: &str, image: &str, tag: &str) -> Result<bool> {
-    Ok(fetch_tags(registry, image)?.iter().any(|t| t == tag))
+    Ok(fetch_tags(registry, image)?.contains(&tag.to_owned()))
 }
 
 /// Resolve an immutable image tag to the registry's canonical manifest digest.
@@ -245,6 +246,20 @@ mod tests {
 
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn an_image_with_no_release_tag_has_no_latest_and_a_bare_host_has_no_tags() {
+        let tags = ["latest", "26.11.5", "26.11.6"].map(str::to_owned);
+        assert_eq!(
+            latest_published(TEST_REGISTRY, "web", &tags).unwrap(),
+            "26.11.6"
+        );
+        let error = latest_published(TEST_REGISTRY, "web", &tags[..1]).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("no release tag on ghcr.io/example/navigator/web"));
+        assert!(tag_exists("bare-host", "web", "26.11.5").is_err());
+    }
 
     #[test]
     fn a_registry_without_a_namespace_is_refused_before_any_request() {

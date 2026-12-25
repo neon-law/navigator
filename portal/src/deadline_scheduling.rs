@@ -179,9 +179,9 @@ async fn project_schedule_inputs(
                 time.min(policy.end_of_business())
             }),
         );
-        let Some(first) = projects.first() else {
-            continue;
-        };
+        let first = projects
+            .first()
+            .expect("invariant: the store groups each Firm from its Projects' rows");
         let reader = providers
             .calendar(db, first.project_id)
             .await
@@ -215,13 +215,12 @@ async fn project_schedule_inputs(
                     .filter(|task| task.window.end <= finish)
                 {
                     work.push(task);
-                    if let Some(project) = projects
+                    let project = projects
                         .iter()
                         .find(|project| project.project_id == row.project_id)
-                    {
-                        let zone = deadline_zone(db, &row).await?;
-                        deadlines.insert(row.id, (project.code.clone(), zone, row.clone()));
-                    }
+                        .expect("invariant: the store reads Deadlines of these Projects only");
+                    let zone = deadline_zone(db, &row).await?;
+                    deadlines.insert(row.id, (project.code.clone(), zone, row.clone()));
                 }
             }
         }
@@ -245,12 +244,18 @@ fn google_booking(attorney: String, target: String) -> BookingWriter {
         let writer = cloud::calendar::GoogleCalendar::for_owner(&attorney)
             .await
             .map_err(|e| e.to_string())?;
-        writer
-            .verify_booking_calendar(&target)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(Arc::new(writer) as Arc<dyn CalendarService>)
+        let private = writer.verify_booking_calendar(&target).await;
+        private_writer(writer, private)
     })
+}
+
+/// `writer`, only where its booking calendar read back as private to the attorney.
+fn private_writer(
+    writer: cloud::calendar::GoogleCalendar,
+    private: Result<(), cloud::CalendarError>,
+) -> PlanResult<Arc<dyn CalendarService>> {
+    private.map_err(|e| e.to_string())?;
+    Ok(Arc::new(writer))
 }
 
 /// Reconcile the private booking calendar against a complete availability read.
@@ -306,6 +311,17 @@ async fn reconcile_work_blocks(
         .mirrored_events(target, MARKER, VERSION)
         .await
         .map_err(|e| e.to_string())?;
+    settle_work_blocks(writer, target, plan, base_url, &stored).await
+}
+
+/// Write `plan` over the focus blocks last read as `stored`. An event changed since that read is refused.
+async fn settle_work_blocks(
+    writer: &dyn CalendarService,
+    target: &str,
+    plan: &Plan,
+    base_url: Option<&str>,
+    stored: &[cloud::calendar::StoredEvent],
+) -> PlanResult<()> {
     // Rule 1: a focus block the attorney edited on their own calendar is theirs. Navigator leaves it exactly as it is,
     // never writes over or removes it, and schedules the rest around it.
     let mut keep: BTreeSet<&str> = stored
@@ -358,7 +374,7 @@ async fn reconcile_work_blocks(
             }
         }
     }
-    for row in &stored {
+    for row in stored {
         if !keep.contains(row.id.as_str()) {
             writer
                 .delete_event(target, row)
@@ -407,11 +423,18 @@ pub(crate) async fn check_appearance(
     policy: model::project_deadlines::SchedulingPolicy,
     replacing: bool,
 ) -> Result<(), crate::api::ApiError> {
-    check_appearance_by(state, session, project, starts, replacing, |start| {
+    check_appearance_by(state, session, project, starts, replacing, &|start| {
         policy.appearance(start, duration)
     })
     .await
 }
+
+/// The span a start holds on the calendar, or `None` when it holds none.
+type HeldSpan<'a> = dyn Fn(
+        DateTime<chrono::FixedOffset>,
+    ) -> Option<(DateTime<chrono::FixedOffset>, DateTime<chrono::FixedOffset>)>
+    + Sync
+    + 'a;
 
 async fn check_appearance_by(
     state: &crate::api::ApiState,
@@ -419,9 +442,7 @@ async fn check_appearance_by(
     project: Uuid,
     starts: &[DateTime<chrono::FixedOffset>],
     replacing: bool,
-    window: impl Fn(
-        DateTime<chrono::FixedOffset>,
-    ) -> Option<(DateTime<chrono::FixedOffset>, DateTime<chrono::FixedOffset>)>,
+    window: &HeldSpan<'_>,
 ) -> Result<(), crate::api::ApiError> {
     use crate::api::ApiError;
     let Some(first) = starts.first() else {
@@ -504,7 +525,7 @@ async fn check_appearance_by(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::api::ApiError;
     use chrono::FixedOffset;
@@ -590,6 +611,10 @@ mod tests {
             .unwrap();
         let initial = writer.events(&target.id);
         assert_eq!(initial.len(), 1);
+        reconcile_work_blocks(&writer, &target.id, &plan, None)
+            .await
+            .unwrap();
+        assert_eq!(writer.events(&target.id)[0].updated(), initial[0].updated());
 
         plan.deadlines.get_mut(&id).unwrap().2.title = Some("Reviewed filing".into());
         reconcile_work_blocks(&writer, &target.id, &plan, None)
@@ -759,7 +784,7 @@ mod tests {
             );
 
             let gaps = GapProviders {
-                calendar: providers.calendar.clone(),
+                calendar: Arc::new(providers.calendar.clone()),
             };
             let err = plan(&db, &gaps, attorney.id, zone(), Utc::now())
                 .await
@@ -769,6 +794,10 @@ mod tests {
                 err.contains("missing required Calendar configuration"),
                 "{err}"
             );
+
+            let unconnected = ProjectCalendarsOnly(providers.calendar.clone());
+            let err = plan(&db, &unconnected, attorney.id, zone(), Utc::now()).await;
+            assert!(err.err().unwrap().contains("not configured"));
 
             let providers = crate::integrations::FakeIntegrations::new();
             let created = providers
@@ -972,43 +1001,58 @@ mod tests {
             store::persons::set_email_confirmed(&db, attorney.id, true)
                 .await
                 .unwrap();
+            // It loses it after the plan, before the booking calendar opens.
+            let refused = store::faulty_postgres::refused_after_interleaving(
+                &pg,
+                "SELECT calendar_id FROM person_calendar WHERE kind = 'booking'",
+                "UPDATE person SET email_confirmed=false",
+                &mut |db, _| {
+                    let providers = providers.clone();
+                    Box::pin(async move {
+                        let run =
+                            sync_through(&db, &providers, attorney.id, zone(), None, own_calendar);
+                        run.await.err().as_deref() == Some("the attorney's mailbox is unverified")
+                    })
+                },
+            )
+            .await;
+            assert!(refused);
+            store::persons::set_email_confirmed(&db, attorney.id, true)
+                .await
+                .unwrap();
             sqlx::query("DELETE FROM person_calendar WHERE kind='booking'")
                 .execute(pg.pool())
                 .await
                 .unwrap();
 
-            if std::env::var("NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT")
-                .ok()
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                store::attorney_calendars::register(
-                    &pg,
-                    attorney.id,
-                    &format!("{}@{}", "nav-booking", "group.calendar.google.com"),
-                    store::attorney_calendars::CalendarKind::Booking,
-                )
-                .await
-                .unwrap();
-                let err = sync(&db, &providers, attorney.id, zone(), None)
-                    .await
-                    .err()
-                    .expect("expected error");
-                assert!(
-                    err.contains("missing required Calendar configuration"),
-                    "{err}"
-                );
-                let err = plan(
-                    &db,
-                    &crate::integrations::UnconfiguredIntegrations::default(),
-                    attorney.id,
-                    zone(),
-                    Utc::now(),
-                )
+            std::env::remove_var("NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT");
+            store::attorney_calendars::register(
+                &pg,
+                attorney.id,
+                &format!("{}@{}", "nav-booking", "group.calendar.google.com"),
+                store::attorney_calendars::CalendarKind::Booking,
+            )
+            .await
+            .unwrap();
+            let err = sync(&db, &providers, attorney.id, zone(), None)
                 .await
                 .err()
                 .expect("expected error");
-                assert!(err.contains("not configured"), "{err}");
-            }
+            assert!(
+                err.contains("missing required Calendar configuration"),
+                "{err}"
+            );
+            let err = plan(
+                &db,
+                &crate::integrations::UnconfiguredIntegrations::default(),
+                attorney.id,
+                zone(),
+                Utc::now(),
+            )
+            .await
+            .err()
+            .expect("expected error");
+            assert!(err.contains("not configured"), "{err}");
         })
         .await;
     }
@@ -1046,6 +1090,14 @@ mod tests {
             .is_ok());
 
             let (project, firm) = store::test_support::seed_calendar_project().await;
+            // A Project with no calendar has nothing to overlap, and a start with no window is free.
+            for timed in [true, false] {
+                let free = check_appearance_by(&state, &session, project, &[far], false, &|start| {
+                    timed.then(|| (start - TimeDelta::hours(1), start))
+                })
+                .await;
+                assert!(free.is_ok());
+            }
             store::firms::set_calendar_owner(
                 &db,
                 store::persons::Role::Owner,
@@ -1172,8 +1224,23 @@ mod tests {
         .await;
     }
 
+    /// Project Calendars, on a deployment without attorney calendars.
+    struct ProjectCalendarsOnly(cloud::FakeCalendar);
+
+    #[async_trait::async_trait]
+    impl IntegrationProviders for ProjectCalendarsOnly {
+        async fn calendar(
+            &self,
+            _application_store: &ApplicationStore,
+            _project_id: Uuid,
+        ) -> Result<Arc<dyn cloud::CalendarService>, crate::integrations::IntegrationError>
+        {
+            Ok(Arc::new(self.0.clone()))
+        }
+    }
+
     struct GapProviders {
-        calendar: cloud::FakeCalendar,
+        calendar: Arc<dyn CalendarService>,
     }
 
     #[async_trait::async_trait]
@@ -1184,7 +1251,7 @@ mod tests {
             _project_id: Uuid,
         ) -> Result<Arc<dyn cloud::CalendarService>, crate::integrations::IntegrationError>
         {
-            Ok(Arc::new(self.calendar.clone()))
+            Ok(self.calendar.clone())
         }
 
         async fn attorney_calendars(
@@ -1301,7 +1368,7 @@ mod tests {
     }
 
     /// An attorney assigned to a Firm's calendared matter.
-    async fn calendared_attorney(
+    pub(crate) async fn calendared_attorney(
         db: &ApplicationStore,
         providers: &crate::integrations::FakeIntegrations,
     ) -> (Uuid, Uuid) {
@@ -1413,9 +1480,9 @@ mod tests {
             session.person_id = Some(attorney);
             session.email = Some("calendared@calendar.test".into());
             let start = (Utc::now() + TimeDelta::days(2)).fixed_offset();
-            let check = || {
+            let check_on = |state| {
                 check_appearance(
-                    &state,
+                    state,
                     &session,
                     project,
                     std::slice::from_ref(&start),
@@ -1424,6 +1491,7 @@ mod tests {
                     false,
                 )
             };
+            let check = || check_on(&state);
             assert!(check().await.is_ok());
             providers.attorney_calendars.record(
                 "calendared@calendar.test",
@@ -1431,6 +1499,10 @@ mod tests {
                 start + TimeDelta::hours(1),
                 Some("Own appointment"),
             );
+            // Calendars that cannot be read report no overlap.
+            let calendar = Arc::new(cloud::FakeCalendar::default());
+            let unread = api_state(db.clone(), Arc::new(GapProviders { calendar })).await;
+            assert!(check_on(&unread).await.is_ok());
             assert!(matches!(
                 check().await,
                 Err(ApiError::DeadlineInvalid(message)) if message.contains("Own appointment")
@@ -1445,6 +1517,123 @@ mod tests {
                 check().await,
                 Err(ApiError::DeadlineInvalid(message)) if message.contains("Calendar appointment")
             ));
+        })
+        .await;
+    }
+
+    /// A focus block that changed after the read is refused, never overwritten or removed.
+    #[tokio::test]
+    async fn a_focus_block_changed_after_the_read_is_left_as_it_is() {
+        let writer = cloud::calendar::FakeCalendar::default();
+        let target = writer.create_calendar("Synthetic booking", "UTC").await;
+        let target = target.unwrap().id;
+        let id = Uuid::now_v7();
+        let start = "2030-07-16T17:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let end = start + TimeDelta::hours(1);
+        let mut plan = booking_plan(BTreeMap::from([(id, vec![Window { start, end }])]));
+        let entry = (
+            "sample".into(),
+            zone(),
+            work_deadline(id, &serde_json::json!({})),
+        );
+        plan.deadlines.insert(id, entry);
+        reconcile_work_blocks(&writer, &target, &plan, None)
+            .await
+            .unwrap();
+        let read = writer.events(&target);
+        writer.set_event_description(&target, &read[0].id, "Moved while planning");
+        let edited = writer.events(&target);
+
+        plan.deadlines.get_mut(&id).unwrap().2.title = Some("Renamed filing".into());
+        let renamed = settle_work_blocks(&writer, &target, &plan, None, &read).await;
+        assert!(renamed.is_err());
+        let closed = booking_plan(BTreeMap::new());
+        let removed = settle_work_blocks(&writer, &target, &closed, None, &read).await;
+        assert!(removed.is_err());
+        assert_eq!(writer.events(&target), edited);
+    }
+
+    /// Keeps the identity endpoint up and HTTPS refused while a test uses the calendar.
+    pub(crate) struct CutOff {
+        #[allow(dead_code)]
+        identity: wiremock::MockServer,
+        #[allow(dead_code)]
+        credential: crate::test_support::ScopedEnv,
+        #[allow(dead_code)]
+        offline: crate::test_support::ScopedEnv,
+    }
+
+    /// Google's own client, signed in through a local identity and unable to reach Google.
+    pub(crate) async fn cut_off_google() -> (CutOff, cloud::calendar::GoogleCalendar) {
+        let identity = wiremock::MockServer::start().await;
+        let bearer = serde_json::json!({
+            "access_token": "runtime-identity", "token_type": "Bearer", "expires_in": 3600
+        });
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(bearer))
+            .mount(&identity)
+            .await;
+        let credential = serde_json::json!({
+            "type": "authorized_user", "client_id": "synthetic-client",
+            "client_secret": "synthetic", "refresh_token": "synthetic-refresh",
+            "token_uri": identity.uri()
+        });
+        let credential = crate::test_support::ScopedEnv::set(&[
+            (
+                "GOOGLE_APPLICATION_CREDENTIALS_JSON",
+                &credential.to_string(),
+            ),
+            (
+                "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT",
+                "calendar@example-project.iam.gserviceaccount.com",
+            ),
+        ]);
+        let offline = crate::test_support::refuse_https();
+        let calendar = cloud::calendar::GoogleCalendar::for_owner("calendared@calendar.test");
+        let calendar = calendar.await.unwrap();
+        let cut_off = CutOff {
+            identity,
+            credential,
+            offline,
+        };
+        (cut_off, calendar)
+    }
+
+    /// Focus time is written only to a calendar Google reads back as private,
+    /// and nothing is planned or written while Google cannot be read.
+    #[tokio::test]
+    async fn an_unread_or_unverified_google_calendar_receives_no_focus_time() {
+        store::test_support::with_postgres(async {
+            let (_identity, google) = cut_off_google().await;
+            let nothing = booking_plan(BTreeMap::new());
+            let unread = reconcile_work_blocks(&google, "synthetic", &nothing, None).await;
+            assert!(unread.is_err());
+            let booking = google_booking(
+                "calendared@calendar.test".into(),
+                "shared@calendar.test".into(),
+            );
+            assert_eq!(
+                booking.await.err(),
+                Some(cloud::CalendarError::UnverifiedCalendarMetadata.to_string())
+            );
+            assert!(private_writer(google, Ok(())).is_ok());
+
+            let db = ApplicationStore::uninitialized();
+            let providers = crate::integrations::FakeIntegrations::new();
+            let (_, attorney) = calendared_attorney(&db, &providers).await;
+            store::persons::set_email_confirmed(&db, attorney, true)
+                .await
+                .unwrap();
+            let (_identity, google) = cut_off_google().await;
+            let unread = GapProviders {
+                calendar: Arc::new(google),
+            };
+            let planned = plan(&db, &unread, attorney, zone(), Utc::now()).await;
+            // The Project Calendars are read before the attorney's own gap is met.
+            assert!(!planned
+                .err()
+                .unwrap()
+                .contains("missing required Calendar configuration"));
         })
         .await;
     }

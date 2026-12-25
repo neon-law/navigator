@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context as _, Result};
 
 /// One line of text and where it starts, in points from the page's top-left.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,15 +78,14 @@ impl Inspection {
 pub fn inspect(bytes: &[u8]) -> Result<Inspection> {
     let pages = std::panic::catch_unwind(|| text_pages(bytes))
         .map_err(|_| anyhow!("the PDF text could not be read"))??;
-    let document =
-        lopdf::Document::load_mem(bytes).map_err(|error| anyhow!("read the PDF: {error}"))?;
+    let document = lopdf::Document::load_mem(bytes).context("read the PDF")?;
     let mut colour_pages = BTreeSet::new();
     let mut images = Vec::new();
     for (number, page_id) in document.get_pages() {
         let page = usize::try_from(number).unwrap_or(usize::MAX);
-        let Ok(content) = document.get_and_decode_page_content(page_id) else {
-            continue;
-        };
+        let content = document
+            .get_and_decode_page_content(page_id)
+            .context("read the PDF page")?;
         let xobjects = page_xobjects(&document, page_id);
         let mut ctm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let mut stack = Vec::new();
@@ -104,16 +103,11 @@ pub fn inspect(bytes: &[u8]) -> Result<Inspection> {
                     colour_pages.insert(page);
                 }
                 "Do" => {
-                    let Some(name) = operation
-                        .operands
-                        .first()
-                        .and_then(|operand| operand.as_name().ok())
-                    else {
-                        continue;
-                    };
-                    if let Some(image) =
+                    let name = operation.operands.first();
+                    let name = name.and_then(|operand| operand.as_name().ok());
+                    if let Some(image) = name.and_then(|name| {
                         placed_image(&document, xobjects.as_ref(), name, &ctm, page)
-                    {
+                    }) {
                         if image.colour {
                             colour_pages.insert(page);
                         }
@@ -228,10 +222,10 @@ fn colour_space(document: &lopdf::Document, space: &lopdf::Object) -> bool {
 /// Each page's text lines, top to bottom, from `pdf-extract`'s positioned
 /// characters.
 fn text_pages(bytes: &[u8]) -> Result<Vec<Page>> {
-    let document =
-        pdf_extract::Document::load_mem(bytes).map_err(|error| anyhow!("read the PDF: {error}"))?;
     let mut collector = Collector::default();
-    pdf_extract::output_doc(&document, &mut collector)
+    pdf_extract::Document::load_mem(bytes)
+        .map_err(pdf_extract::OutputError::from)
+        .and_then(|document| pdf_extract::output_doc(&document, &mut collector))
         .map_err(|error| anyhow!("read the PDF text: {error}"))?;
     Ok(collector.pages)
 }
@@ -461,6 +455,9 @@ mod tests {
         assert_eq!(inspection.pages.len(), 1);
         assert!(inspection.images.is_empty());
         assert_eq!(inspection.text(), "");
+        let spaced = crate::projects::packet::fixtures::Pdf::new()
+            .page(&[(72.0, 200.0, "Case"), (300.0, 200.0, "Number")]);
+        assert_eq!(inspect(&spaced.bytes()).unwrap().text(), "Case Number");
         assert!(inspection.colour_pages.contains(&1));
     }
 

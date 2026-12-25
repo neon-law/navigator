@@ -780,29 +780,34 @@ records:
     async fn a_dry_run_plans_without_writing() {
         crate::test_support::with_postgres(async {
             let application_store = crate::application_store::ApplicationStore::uninitialized();
-            let company = project(&application_store, "sample-transactional").await;
-            person(&application_store, "founder@example.com").await;
-            person(&application_store, "employee@example.com").await;
-            let report = reconcile_yaml(
-                &application_store,
-                SeedModel::CapTableHolding,
-                CAP_TABLE,
-                "Firm",
-                false,
-                &ReconcileActor {
+            for code in ["sample-transactional", "sample-estate"] {
+                project(&application_store, code).await;
+            }
+            for email in [
+                "founder@example.com",
+                "employee@example.com",
+                "grantor@example.com",
+            ] {
+                person(&application_store, email).await;
+            }
+            named_entity(&application_store, "Sample Trust Company").await;
+            for (model, yaml, scope) in [
+                (SeedModel::CapTableHolding, CAP_TABLE, None),
+                (SeedModel::FiduciaryRole, FIDUCIARY_ROLES, None),
+                (SeedModel::EstateAsset, ESTATE_ASSETS, Some("sample-estate")),
+            ] {
+                let dry = ReconcileActor {
                     dry_run: true,
-                    ..actor(None)
-                },
-            )
-            .await
-            .unwrap();
-            assert_eq!(counts(&report), (2, 0, 0));
-            assert!(
-                crate::cap_table_holdings::list(&application_store, company.id)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
+                    ..actor(scope)
+                };
+                // The second plan is the first one again: nothing was written.
+                for _ in 0..2 {
+                    let planned =
+                        reconcile_yaml(&application_store, model, yaml, "Firm", false, &dry);
+                    let planned = counts(&planned.await.unwrap());
+                    assert_eq!((model.term(), planned), (model.term(), (2, 0, 0)));
+                }
+            }
         })
         .await;
     }

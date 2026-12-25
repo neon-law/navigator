@@ -570,9 +570,8 @@ fn rewrite(
         for region in regions.iter().filter(|region| region.page == number) {
             region.mask(&mut image)?;
         }
-        children.push(Object::Reference(image_page(
-            &mut pdf, pages, image, width, height,
-        )?));
+        let page = image_page(&mut pdf, pages, image, width, height)?;
+        children.push(Object::Reference(page));
     }
     pdf.objects.insert(
         pages,
@@ -838,9 +837,13 @@ mod tests {
     fn output_objects_contain_only_the_rendered_distribution_page() {
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path();
-        let Some(tools) = installed_poppler(base) else {
-            return;
-        };
+        // Poppler is optional on a contributor's machine and present in CI.
+        if let Some(tools) = installed_poppler(base) {
+            renders_only_the_page(base, &tools);
+        }
+    }
+
+    fn renders_only_the_page(base: &Path, tools: &Path) {
         let input = base.join("source.pdf");
         let expected = base.join("expected.pdf");
         let out = base.join("out.pdf");
@@ -890,7 +893,7 @@ mod tests {
             2
         );
         let reported =
-            rewrite(&input, &expected, "Synthetic Firm", base, &out, &[], &tools).unwrap();
+            rewrite(&input, &expected, "Synthetic Firm", base, &out, &[], tools).unwrap();
         for label in [
             "document properties",
             "incremental revisions",
@@ -912,7 +915,7 @@ mod tests {
             base,
             &base.join("wrong.pdf"),
             &[],
-            &tools
+            tools
         )
         .is_err());
         assert_clean_distribution_graph(&out);
@@ -924,14 +927,13 @@ mod tests {
             base,
             &base.join("draft.pdf"),
             &[],
-            &tools
+            tools
         )
         .is_err());
         assert!(!base.join("draft.pdf").exists());
     }
 
-    /// The installed Poppler tools, with Tesseract when it is installed and a
-    /// stand-in that reads the synthetic letterhead otherwise; `None` without Poppler.
+    /// The installed Poppler and Tesseract tools; `None` when one is missing.
     fn installed_poppler(dir: &Path) -> Option<PathBuf> {
         let tools = dir.join("installed");
         std::fs::create_dir_all(&tools).unwrap();
@@ -941,20 +943,8 @@ mod tests {
                 .map(|dir| dir.join(program))
                 .find(|path| path.is_file())
         };
-        for program in ["pdftoppm", "pdftotext", "pdfinfo"] {
+        for program in ["pdftoppm", "pdftotext", "pdfinfo", "tesseract"] {
             std::os::unix::fs::symlink(installed(program)?, tools.join(program)).unwrap();
-        }
-        match installed("tesseract") {
-            Some(tesseract) => {
-                std::os::unix::fs::symlink(tesseract, tools.join("tesseract")).unwrap();
-            }
-            None => {
-                crate::media_transcribe::tests::fake_tool(
-                    &tools,
-                    "tesseract",
-                    "printf 'Synthetic Firm\\nOriginal synthetic letter.'",
-                );
-            }
         }
         Some(tools)
     }
@@ -1005,6 +995,33 @@ mod tests {
             &[],
             tools,
         )
+    }
+
+    /// Only the first page wears the letterhead; every later page is still
+    /// read for a draft mark and becomes its own image.
+    #[test]
+    fn a_later_page_needs_no_letterhead() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path();
+        let size = "Page 1 size: 612 x 792 pts\nPage 2 size: 612 x 792 pts\n";
+        let tools = fake_tools(base, "Letter text", "SYNTHETIC FIRM\nLetter text", size);
+        let (input, proof) = (base.join("source.pdf"), base.join("proof.pdf"));
+        fixture(&proof, "Letterhead template.");
+        let mut two = fixture(&input, "Original synthetic letter.");
+        let first = two.get_pages()[&1];
+        let pages = two.get_dictionary(first).unwrap();
+        let pages = pages.get(b"Parent").unwrap().as_reference().unwrap();
+        let second = two.add_object(two.get_object(first).unwrap().clone());
+        let tree = two.get_dictionary_mut(pages).unwrap();
+        tree.set("Count", 2);
+        tree.set(
+            "Kids",
+            vec![Object::Reference(first), Object::Reference(second)],
+        );
+        two.save(&input).unwrap();
+        let out = base.join("out.pdf");
+        let report = rewrite(&input, &proof, "Synthetic Firm", base, &out, &[], &tools).unwrap();
+        assert_eq!(report.pages, 2);
     }
 
     #[test]
@@ -1504,23 +1521,23 @@ mod tests {
             copy.output_sha
         );
         let door = format!("/app/api/projects/{project}/documents");
-        answer(
-            &server,
-            "GET",
-            &door,
-            200,
-            serde_json::json!([{
+        for (sha, visibility) in [
+            (copy.output_sha.clone(), "client"),
+            ("0".repeat(64), "internal"),
+        ] {
+            server.reset().await;
+            let projects = serde_json::json!([{"id": project, "code": "sample-matter"}]);
+            answer(&server, "GET", "/app/api/projects", 200, projects).await;
+            let held = serde_json::json!([{
                 "id": uuid::Uuid::now_v7(), "slug": slug, "filename": "copy.pdf",
-                "kind": "letter", "visibility": "internal", "byte_size": 1,
-                "sha256_hex": "0".repeat(64), "inserted_at": "2026-12-01T00:00:00Z"
-            }]),
-        )
-        .await;
-        let error = format!(
-            "{:#}",
-            record_copy("sample-matter", &copy).await.unwrap_err()
-        );
-        assert!(error.contains("already holds a different document"));
+                "kind": "letter", "visibility": visibility, "byte_size": 1,
+                "sha256_hex": sha, "inserted_at": "2026-12-01T00:00:00Z"
+            }]);
+            answer(&server, "GET", &door, 200, held).await;
+            let recorded = record_copy("sample-matter", &copy).await;
+            let error = format!("{:#}", recorded.unwrap_err());
+            assert!(error.contains("already holds a different document"));
+        }
         assert_eq!(sanitize("other.pdf", true).await, ExitCode::from(2));
         assert!(base.join("other.pdf").is_file());
     }

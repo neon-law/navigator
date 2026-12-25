@@ -253,10 +253,10 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
         mine.push(entry);
         if (week..=day).contains(&entry.performed_on) {
             view.week_minutes += minutes;
-            if let Some(slot) = view
+            for slot in view
                 .week
                 .iter_mut()
-                .find(|(d, _, _)| *d == entry.performed_on)
+                .filter(|(d, _, _)| *d == entry.performed_on)
             {
                 if entry.billable {
                     slot.1 += minutes;
@@ -345,10 +345,9 @@ pub fn BillingDashboard() -> Element {
     let result = result.read();
     match &*result {
         Some(Ok(view)) => dashboard_body(view),
-        Some(Err(_)) => {
+        _ => {
             rsx! { main { h1 { "Billing dashboard" } p { role: "alert", "Billing is unavailable. Check the date range and try again." } a { href: PATH, "Return to billing" } } }
         }
-        None => rsx! { main { p { "Loading billing…" } } },
     }
 }
 
@@ -959,6 +958,35 @@ mod tests {
                     .await
                     .unwrap();
             }
+            // Last month's time is unbilled, though outside this week, and the matter's own rate fills the quick entry.
+            store::time_entries::create(
+                &pg,
+                matter.id,
+                lawyer,
+                &store::time_entries::NewTimeEntry {
+                    attorney_id: lawyer,
+                    performed_on: today - chrono::Days::new(40),
+                    minutes: 60,
+                    description: "Synthetic earlier work".into(),
+                    activity: None,
+                    billable: false,
+                    rate_cents_per_hour: 0,
+                    source: store::time_entries::TimeEntrySource::Manual,
+                },
+            )
+            .await
+            .unwrap();
+            store::attorney_rates::set_hourly_rate(
+                &pg,
+                store::attorney_rates::NewAttorneyRate {
+                    person_id: lawyer,
+                    project_id: Some(matter.id),
+                    hourly_rate_cents: 32_500,
+                    effective_on: today,
+                },
+            )
+            .await
+            .unwrap();
             for project in [matter.id, second.id] {
                 store::billing_cycles::set(
                     &pg,
@@ -981,7 +1009,8 @@ mod tests {
                     "2 matters bill on their own cycle."
                 }));
                 assert!(shown.contains("Time entry · locked") && shown.contains("L110"));
-                assert_eq!((view.today_minutes, view.unbilled_minutes), (300, 120));
+                assert!(shown.contains(r#"data-rate="32500""#), "{shown}");
+                assert_eq!((view.today_minutes, view.unbilled_minutes), (300, 180));
                 let minutes: Vec<_> = view.projects.iter().map(|p| p.minutes).collect();
                 assert_eq!(minutes, [360, 120]);
             }

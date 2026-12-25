@@ -61,9 +61,6 @@ pub fn project_lines(
     let mut output = Vec::new();
     for (line_index, line) in lines.iter().enumerate() {
         let segments = project_segments(line.segments())?;
-        if segments.is_empty() {
-            continue;
-        }
         output.extend(world_copies_of(
             (line.body(), line.source_id(), line.angle()),
             line_index,
@@ -74,14 +71,20 @@ pub fn project_lines(
     Ok(output)
 }
 
-/// One projected line repeated in each requested world, shifted by its integer x offset.
+/// One projected line repeated in each requested world, shifted by its integer x offset. A wholly invisible line,
+/// which has no segments, is in none of them.
 fn world_copies_of(
     (body, source_id, angle): (&'static str, Option<i32>, &'static str),
     line_index: usize,
     segments: &[MercatorSegment],
     world_copies: &[i16],
 ) -> Vec<MercatorLine> {
-    world_copies
+    let shown = if segments.is_empty() {
+        &[]
+    } else {
+        world_copies
+    };
+    shown
         .iter()
         .map(|&world_copy| MercatorLine {
             body,
@@ -120,9 +123,7 @@ fn project_segments(segments: &[Vec<[f64; 2]>]) -> Result<Vec<MercatorSegment>, 
             if let Some((start, end)) = clip_edge(a, b) {
                 let start = project(start)?;
                 let end = project(end)?;
-                if path.last().is_some_and(|last| !same_point(*last, start)) {
-                    flush(&mut output, &mut path, source_segment_index);
-                }
+                // An open path always ends at `start`: leaving the band flushes it below.
                 if path.is_empty() {
                     path.push(start);
                 }
@@ -267,6 +268,19 @@ mod tests {
         }
         let polar = project_segments(&[vec![[0.0, 88.0], [10.0, 89.0]]]).unwrap();
         assert!(polar.is_empty());
+        assert!(world_copies_of(("Sun", None, "MC"), 0, &polar, &[0, 1]).is_empty());
+        // A line that reaches the polar limit and leaves it elsewhere is two paths.
+        let limit = latitude_limit_deg();
+        let touching = vec![
+            [-20.0, 0.0],
+            [-10.0, limit],
+            [0.0, 89.0],
+            [10.0, limit],
+            [20.0, 0.0],
+        ];
+        assert_eq!(project_segments(&[touching]).unwrap().len(), 2);
+        let crossing = vec![[-20.0, 0.0], [0.0, 89.0], [20.0, 0.0]];
+        assert_eq!(project_segments(&[crossing]).unwrap().len(), 2);
     }
 
     fn inverse(point: [f64; 2]) -> [f64; 2] {

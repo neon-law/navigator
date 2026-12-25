@@ -61,6 +61,9 @@ pub const GITHUB_NOTATIONS: &[(&str, &str)] = &[
 /// The questionnaire state that classifies what the change touches.
 pub const CHANGE_SURFACE_STATE: &str = "custom_single_choice__change_surface";
 
+/// The role half of [`CHANGE_SURFACE_STATE`], which keys its `choices:`.
+const CHANGE_SURFACE_ROLE: &str = "change_surface";
+
 /// The questionnaire state that decides whether to convene the Engineering
 /// Council before the work starts.
 pub const ENGINEERING_COUNCIL_STATE: &str = "custom_yes_no__engineering_council";
@@ -157,16 +160,15 @@ impl Rule for F119GithubNotation {
         // Fires only on a declared GitHub notation. Everything else — a
         // legal template, a blog post, plain prose — is another family's
         // business.
-        if crate::kind::declared(&file.contents) != Some(crate::Kind::Github) {
+        let Some(fm) = frontmatter::extract(&file.contents)
+            .filter(|_| crate::kind::declared(&file.contents) == Some(crate::Kind::Github))
+        else {
             return Vec::new();
-        }
+        };
 
         let mut violations = Vec::new();
         Self::check_location(file, &mut violations);
 
-        let Some(fm) = frontmatter::extract(&file.contents) else {
-            return violations;
-        };
         let Ok(parsed) = crate::questionnaire::deserialize_frontmatter::<FrontmatterShape>(fm)
         else {
             return violations;
@@ -287,13 +289,10 @@ impl F119GithubNotation {
         choices: &BTreeMap<String, BTreeMap<String, String>>,
         violations: &mut Vec<Violation>,
     ) {
-        let Some(role) = CHANGE_SURFACE_STATE.split_once("__").map(|(_, r)| r) else {
-            return;
-        };
         // A missing definition is `N104`'s finding (every custom choice state
         // needs a `choices` entry); N119 only judges the options of
         // one that exists, so the two never double-flag the same line.
-        let Some(options) = choices.get(role) else {
+        let Some(options) = choices.get(CHANGE_SURFACE_ROLE) else {
             return;
         };
 
@@ -311,13 +310,13 @@ impl F119GithubNotation {
             .filter(|key| !expected.contains(key))
             .collect();
 
-        let line = custom_question_line(&file.contents, role);
+        let line = custom_question_line(&file.contents, CHANGE_SURFACE_ROLE);
         if !missing.is_empty() {
             violations.push(Self::at_line(
                 file,
                 line,
                 format!(
-                    "`choices.{role}` is missing the change surface(s) {} — \
+                    "`choices.{CHANGE_SURFACE_ROLE}` is missing the change surface(s) {} — \
                      the four surfaces are the four gates, so none of them may be dropped",
                     quoted(&missing)
                 ),
@@ -328,7 +327,7 @@ impl F119GithubNotation {
                 file,
                 line,
                 format!(
-                    "`choices.{role}` declares unknown change surface(s) {} — \
+                    "`choices.{CHANGE_SURFACE_ROLE}` declares unknown change surface(s) {} — \
                      expected exactly {}. Add the surface to the rules crate's \
                      `CHANGE_SURFACES` (with the gate it implies) before using it here",
                     quoted(&unknown),
@@ -593,17 +592,15 @@ choices:
     #[test]
     fn every_surface_and_notation_has_a_hover_description() {
         for (key, label, explanation) in CHANGE_SURFACES {
-            let described = describe_change_surface(key)
-                .unwrap_or_else(|| panic!("`{key}` needs a hover description"));
-            assert!(described.contains(label), "{described}");
-            assert!(described.contains(explanation), "{described}");
+            let described = describe_change_surface(key).unwrap_or_default();
+            assert!(described.contains(label), "`{key}`: {described}");
+            assert!(described.contains(explanation), "`{key}`: {described}");
         }
         assert!(describe_change_surface("mobile").is_none());
 
         for (stem, summary) in GITHUB_NOTATIONS {
-            let described = describe_github_notation(stem)
-                .unwrap_or_else(|| panic!("`{stem}` needs a hover description"));
-            assert!(described.contains(summary), "{described}");
+            let described = describe_github_notation(stem).unwrap_or_default();
+            assert!(described.contains(summary), "`{stem}`: {described}");
         }
         assert!(describe_github_notation("create_discussion").is_none());
     }
@@ -622,5 +619,17 @@ choices:
         assert!(found
             .iter()
             .all(|v| !v.message.contains("must declare a `questionnaire:`")));
+    }
+
+    #[test]
+    fn the_shelf_is_read_from_named_segments_and_the_choices_key_is_the_states_role() {
+        assert_eq!(
+            super::segments_under_templates(std::path::Path::new("templates/../notations/x.md")),
+            Some(vec!["notations", "x.md"])
+        );
+        assert_eq!(
+            CHANGE_SURFACE_STATE,
+            format!("custom_single_choice__{}", super::CHANGE_SURFACE_ROLE)
+        );
     }
 }

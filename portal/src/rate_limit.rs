@@ -185,14 +185,12 @@ impl RateLimit {
 /// conversion beacon to the same visitor a page view would have, without
 /// duplicating this header-parsing logic.
 pub(crate) fn client_ip_from_headers(headers: &axum::http::HeaderMap) -> IpAddr {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff.split(',').next() {
-            if let Ok(ip) = first.trim().parse::<IpAddr>() {
-                return ip;
-            }
-        }
-    }
-    IpAddr::from([0, 0, 0, 0])
+    headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|forwarded| forwarded.split(',').next())
+        .and_then(|first| first.trim().parse().ok())
+        .unwrap_or_else(|| IpAddr::from([0, 0, 0, 0]))
 }
 
 /// Extract the client IP for rate limiting: [`client_ip_from_headers`],
@@ -273,7 +271,7 @@ pub async fn enforce_pages(State(limits): State<PageLimits>, req: Request, next:
     let refusal = match ci {
         Some(project) => limits.ci.refuse(Key::Project(project), &req),
         None if is_public_page(path) || under(path, crate::ci_auth::API_BASE_PATH) => {
-            limits.pages.refuse(client_ip(&req), &req)
+            limits.pages.refuse(client_ip(&req).into(), &req)
         }
         None => None,
     };
@@ -287,8 +285,7 @@ impl RateLimit {
     /// Count `req` against `key`: the empty 429 to answer once the budget is
     /// spent, `None` while it is not or the limiter is disabled. The audit
     /// event names the address only, never the Project.
-    fn refuse(&self, key: impl Into<Key>, req: &Request) -> Option<Response> {
-        let key = key.into();
+    fn refuse(&self, key: Key, req: &Request) -> Option<Response> {
         let budget = match key {
             Key::Ip(_) => "ip",
             Key::Project(_) => "ci_project",
@@ -314,7 +311,7 @@ impl RateLimit {
 /// Axum middleware: 429 once an IP exceeds its budget in the current
 /// window. A pass-through when the limiter is disabled.
 pub async fn enforce(State(rl): State<RateLimit>, req: Request, next: Next) -> Response {
-    match rl.refuse(client_ip(&req), &req) {
+    match rl.refuse(client_ip(&req).into(), &req) {
         Some(refusal) => refusal,
         None => next.run(req).await,
     }
@@ -323,6 +320,55 @@ pub async fn enforce(State(rl): State<RateLimit>, req: Request, next: Next) -> R
 #[cfg(test)]
 mod tests {
     use super::{client_ip, is_public_page, RateLimit, SWEEP_AT};
+
+    #[test]
+    fn a_forwarded_header_that_names_no_address_shares_the_unknown_bucket() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-forwarded-for", "not-an-address".parse().unwrap());
+        assert!(super::client_ip_from_headers(&headers).is_unspecified());
+    }
+
+    /// Every CI scope spends its own Project's budget.
+    #[test]
+    fn a_ci_session_names_its_project() {
+        use crate::session::{DriveExportScope, SeedScope, SessionScope};
+        let limits = limits(1, 1);
+        for (project, scope) in [
+            (
+                "synthetic-seed",
+                SessionScope::Seed(SeedScope {
+                    endpoint: "/app/api/seed".into(),
+                    models: Vec::new(),
+                    project_code: "synthetic-seed".into(),
+                    dry_run_only: false,
+                }),
+            ),
+            (
+                "synthetic-export",
+                SessionScope::DriveExport(DriveExportScope {
+                    project_id: uuid::Uuid::new_v4(),
+                    project_code: "synthetic-export".into(),
+                    commit_sha: "synthetic-commit".into(),
+                    run_key: "1.1".into(),
+                }),
+            ),
+        ] {
+            let mut ci = crate::SessionData::fresh("synthetic-ci", store::persons::Role::Lawyer);
+            ci.source = crate::SessionSource::Ci;
+            ci.scope = Some(scope);
+            let request = Request::builder()
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {}", limits.sessions.encode(&ci)),
+                )
+                .body(axum::body::Body::empty())
+                .unwrap();
+            assert_eq!(
+                super::ci_project(&limits.sessions, &request).as_deref(),
+                Some(project)
+            );
+        }
+    }
 
     #[test]
     fn the_environment_sets_or_disables_each_budget() {

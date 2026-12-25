@@ -1376,4 +1376,45 @@ mod tests {
         let left = super::office_footer(Some("Motion"), &office, PageNumberPosition::Left, false);
         assert!(left.contains("Page "), "{left}");
     }
+
+    /// Unrailed paper keeps no lines for counsel a caption does not name.
+    #[test]
+    fn an_unrailed_caption_without_counsel_opens_on_the_court() {
+        let caption = word::paper::Caption {
+            court: vec!["EXAMPLE COURT".into()],
+            ..word::paper::Caption::default()
+        };
+        let plain = super::caption_typst(Variant::NoRailTrial, &caption, false);
+        assert!(plain.contains("#strong[EXAMPLE COURT]") && !plain.contains("#snap(min:"));
+        let railed = super::caption_typst(Variant::NumberedRailTrial, &caption, false);
+        assert!(railed.contains("#snap(min: 7)"), "{railed}");
+    }
+
+    /// Roman front matter restarts the count, so the total on page 1 adds it.
+    #[test]
+    fn the_total_page_count_adds_the_roman_front_pages() {
+        let caption = word::paper::Caption {
+            page_count: true,
+            california: true,
+            counsel: vec!["EXAMPLE COUNSEL".into()],
+            ..word::paper::Caption::default()
+        };
+        let front = "query(<navigator-pleading-body-start>)";
+        for (variant, counsel) in [
+            (
+                Variant::NumberedRailTrial,
+                "#wrap-counsel((\"EXAMPLE COUNSEL\",))",
+            ),
+            (
+                Variant::NoRailTrial,
+                "#wrap-counsel((\"EXAMPLE COUNSEL\",))",
+            ),
+            (Variant::WashoeDistrict, "#washoe-caption-slot(5)"),
+        ] {
+            let total = |roman| super::caption_typst(variant, &caption, roman);
+            assert!(total(true).contains("Total pages:") && total(true).contains(front));
+            assert!(total(false).contains("Total pages:") && !total(false).contains(front));
+            assert!(total(false).contains(counsel), "{variant:?}");
+        }
+    }
 }

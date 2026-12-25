@@ -167,13 +167,7 @@ async fn propose_move(
                     "The earlier move proposal is closed. Review it in the Project repository.",
                 ));
             }
-            Err(error) if error.is::<model::forgejo_governance::SourceChanged>() => {
-                return Err(CHANGED)
-            }
-            Err(error) => {
-                tracing::warn!(id = %asset.id, %error, "Project Document move proposal failed");
-                return Err(UNAVAILABLE);
-            }
+            Err(error) => return Err(proposal_failure(asset.id, &error)),
         }
     } else {
         "The Pointer already names this folder."
@@ -181,9 +175,26 @@ async fn propose_move(
     Ok(format!("{message} {checkout}"))
 }
 
+/// A Pointer edited on main since it was read is a conflict. Any other failure can be retried.
+fn proposal_failure(id: Uuid, error: &anyhow::Error) -> Failure {
+    if error.is::<model::forgejo_governance::SourceChanged>() {
+        return CHANGED;
+    }
+    tracing::warn!(%id, %error, "Project Document move proposal failed");
+    UNAVAILABLE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pointer_changed_during_the_proposal_is_a_conflict() {
+        let changed = anyhow::Error::from(model::forgejo_governance::SourceChanged);
+        assert_eq!(proposal_failure(Uuid::nil(), &changed), CHANGED);
+        let other = anyhow::anyhow!("synthetic");
+        assert_eq!(proposal_failure(Uuid::nil(), &other), UNAVAILABLE);
+    }
 
     #[tokio::test]
     async fn move_form_requires_csrf_and_the_lawyer_side_of_the_documents_project() {
@@ -456,6 +467,16 @@ mod tests {
             assert!(page.contains("already%20names") || page.contains("already+names"));
             let requests = forge.received_requests().await.unwrap();
             assert!(requests.iter().all(|request| request.method.as_str() == "GET"));
+
+            // A Document replaced by a later version is no longer the one to move.
+            let later = store::test_support::seed_body_asset(&db, b"synthetic revision").await;
+            sqlx::query("UPDATE asset SET project_id=$1, slug='memo.pdf', filename='memo.pdf', kind='memo' WHERE id=$2")
+                .bind(project.id)
+                .bind(later)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(propose().await.unwrap_err(), CHANGED);
         })
         .await;
     }

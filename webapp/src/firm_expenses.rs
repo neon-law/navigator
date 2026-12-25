@@ -382,6 +382,15 @@ mod tests {
             let refused = load(&db, Some(lawyer_id), Role::Admin, firm_id).await;
             store::test_support::restore_table(&pg, "project_costs").await;
             assert!(refused.unavailable && refused.matters.is_empty());
+            let unconfigured = async {
+                load(&db, Some(lawyer_id), Role::Admin, firm_id)
+                    .await
+                    .unavailable
+            };
+            assert!(
+                store::faulty_postgres::refused_while_unconfigured(&pg, Box::pin(unconfigured))
+                    .await
+            );
         })
         .await;
     }

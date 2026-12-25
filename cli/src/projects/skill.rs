@@ -265,10 +265,7 @@ fn scaffold_notation(dir: &Path, code: &str) -> Result<(), String> {
         .find(|(path, _)| Path::new(path).file_stem().and_then(|stem| stem.to_str()) == Some(code))
         .map(|(_, bytes)| bytes)
         .ok_or_else(|| format!("bundled Notation `{code}` not found in this binary's catalog"))?;
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("create {}: {error}", parent.display()))?;
-    }
+    crate::files::create_parent(&target).map_err(|error| format!("{error:#}"))?;
     std::fs::write(&target, body).map_err(|error| format!("write {}: {error}", target.display()))
 }
 
@@ -389,11 +386,11 @@ mod tests {
 
     fn assert_kit_bundles_its_notations(jurisdiction: &str, practice_area: &str) {
         let entries = catalog();
-        let kit = find(&entries, jurisdiction, practice_area)
-            .unwrap_or_else(|| panic!("{jurisdiction}/{practice_area} should be in the catalog"));
+        let kit =
+            find(&entries, jurisdiction, practice_area).expect("the kit should be in the catalog");
         assert!(
             !kit.notations.is_empty(),
-            "the kit bundles its deliverables: {kit:?}"
+            "the {jurisdiction}/{practice_area} kit bundles its deliverables: {kit:?}"
         );
         let bundled = rules::template_catalog::bundled_files();
         for code in &kit.notations {

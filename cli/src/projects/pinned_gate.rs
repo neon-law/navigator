@@ -24,6 +24,19 @@ pub enum GateMode {
     },
 }
 
+/// `navigator project gate --offline` in the working directory.
+#[cfg(test)]
+pub(crate) async fn dispatch_offline() -> ExitCode {
+    dispatch(GateMode::Content {
+        ci: false,
+        check: false,
+        deep: false,
+        offline: true,
+        all: false,
+    })
+    .await
+}
+
 /// Select the manifest's release for every gate mode before any content pass.
 pub async fn dispatch(mode: GateMode) -> ExitCode {
     let (ci, check, deep, offline, all, tracked_files, since) = match &mode {
@@ -77,7 +90,7 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
         Ok(None) if tracked_files => crate::run_tracked_files_gate(),
         Ok(None) => match since {
             Some(reference) => crate::commands::run_changed_pointer_gate(&root, reference).await,
-            None => crate::commands::run_gate_with_visibility(ci, check, deep, offline, all).await,
+            None => crate::commands::run_gate(&root, ci, check, deep, offline, all).await,
         },
         Err(error) => {
             eprintln!("navigator: pinned Project gate is unavailable: {error:#}");
@@ -91,6 +104,15 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
 async fn run(root: &Path, running_release: &str, arguments: &[&str]) -> Result<Option<ExitCode>> {
     let base = project_scaffold::RELEASE_DOWNLOAD_BASE;
     run_from(base, root, running_release, arguments).await
+}
+
+/// The name a published release archive carries for this machine.
+fn release_platform(os: &str, arch: &str) -> Result<&'static str> {
+    match (os, arch) {
+        ("macos", "aarch64") => Ok("macos"),
+        ("linux", "x86_64") => Ok("linux"),
+        _ => Err(anyhow!("no pinned Navigator release for {os}/{arch}")),
+    }
 }
 
 async fn run_from(
@@ -138,11 +160,7 @@ async fn run_from(
             delegated.to_string_lossy()
         ));
     }
-    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "macos",
-        ("linux", "x86_64") => "linux",
-        (os, arch) => return Err(anyhow!("no pinned Navigator release for {os}/{arch}")),
-    };
+    let platform = release_platform(std::env::consts::OS, std::env::consts::ARCH)?;
     let binary = cache_root()?
         .join("navigator/releases")
         .join(&pin)
@@ -531,6 +549,66 @@ mod tests {
             .is_err());
     }
 
+    fn this_platform() -> &'static str {
+        release_platform(std::env::consts::OS, std::env::consts::ARCH).unwrap()
+    }
+
+    #[test]
+    fn a_release_is_published_for_two_platforms() {
+        assert_eq!(release_platform("macos", "aarch64").unwrap(), "macos");
+        assert_eq!(release_platform("linux", "x86_64").unwrap(), "linux");
+        let error = release_platform("linux", "aarch64").unwrap_err();
+        assert!(error.to_string().ends_with("for linux/aarch64"));
+    }
+
+    /// The gate a Project runs is its pinned release's, whose exit status is
+    /// kept. A repository without a manifest runs this build's own gate.
+    #[tokio::test]
+    async fn a_project_gate_runs_its_pinned_release_from_the_repository_root() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_project_gate_runs_its_pinned_release_from_the_repository_root"
+        )) {
+            return;
+        }
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        crate::projects::lifecycle::git_text(root, &["init", "--quiet"]).unwrap();
+        std::fs::write(root.join("README.md"), "# Sample\n").unwrap();
+        std::env::set_current_dir(root).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CACHE_HOME", cache.path());
+        std::env::set_var("NAVIGATOR_RELEASE_TAG", "26.10.24");
+        std::env::remove_var("CI");
+        std::env::remove_var(DELEGATED_RELEASE);
+        let gate = || {
+            dispatch(GateMode::Content {
+                ci: false,
+                check: false,
+                deep: false,
+                offline: true,
+                all: false,
+            })
+        };
+        assert_eq!(gate().await, ExitCode::SUCCESS);
+
+        std::fs::write("navigator.yaml", "version: 26.10.23\n").unwrap();
+        let release = cache
+            .path()
+            .join("navigator/releases/26.10.23")
+            .join(this_platform());
+        std::fs::create_dir_all(&release).unwrap();
+        let tool = |script: &str| {
+            crate::media_transcribe::tests::fake_tool(&release, "navigator", script);
+        };
+        tool("[ \"$1\" = --version ] && echo navigator 26.10.23 && exit 0; exit 7");
+        assert_eq!(gate().await, ExitCode::from(7));
+        // A cached release that vanishes between its two runs is reported.
+        tool("rm \"$0\"; echo navigator 26.10.23");
+        let error = run(root, "26.10.24", &[]).await.unwrap_err();
+        assert!(error.to_string().contains("run gate release 26.10.23"));
+    }
+
     #[tokio::test]
     async fn a_different_pin_runs_the_cached_release_and_returns_its_exit_code() {
         let project = tempfile::tempdir().unwrap();
@@ -548,11 +626,7 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         std::env::set_var("XDG_CACHE_HOME", cache.path());
         std::env::remove_var(DELEGATED_RELEASE);
-        let platform = if cfg!(target_os = "macos") {
-            "macos"
-        } else {
-            "linux"
-        };
+        let platform = this_platform();
         let binary = cache
             .path()
             .join("navigator/releases/26.10.23")

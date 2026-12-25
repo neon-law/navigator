@@ -813,7 +813,7 @@ mod tests {
                 let person_id = a_person(&db).await;
                 let written = record(&db, &NewAnswer::new(question_id, person_id, value.clone()))
                     .await
-                    .unwrap_or_else(|e| panic!("the {shape} shape was refused: {e}"));
+                    .expect(shape);
                 assert_eq!(written.value, value, "the {shape} shape drifted on write");
 
                 let read_back = latest_for_person(&db, person_id)

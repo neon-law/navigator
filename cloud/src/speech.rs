@@ -393,20 +393,19 @@ mod tests {
         let over_pcm = samples * 2;
         let err = ensure_inline_capacity(over_pcm, samples, 16_000)
             .expect_err("an over-cap payload must be rejected");
-        match err {
+        let refused = matches!(
+            err,
             SpeechError::PayloadTooLarge {
                 encoded_bytes,
-                limit,
-                seconds,
-                sample_rate,
-            } => {
-                assert!(encoded_bytes > limit, "encoded size must exceed the limit");
-                assert_eq!(limit, MAX_INLINE_CONTENT_BYTES);
-                assert_eq!(seconds, 60 * 30, "duration estimate from samples/rate");
-                assert_eq!(sample_rate, 16_000);
-            }
-            other => panic!("expected PayloadTooLarge, got {other:?}"),
-        }
+                limit: MAX_INLINE_CONTENT_BYTES,
+                seconds: 1_800,
+                sample_rate: 16_000,
+            } if encoded_bytes > MAX_INLINE_CONTENT_BYTES
+        );
+        assert!(
+            refused,
+            "expected PayloadTooLarge for 30 minutes, got {err:?}"
+        );
     }
 
     #[tokio::test]

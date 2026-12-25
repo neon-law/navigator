@@ -1173,6 +1173,11 @@ pub mod derive {
             assert_eq!(client[0].revisions[1].label, "spa-v2.docx");
             assert!(client[0].revisions[1].current);
             assert!(redlines(&assets[..1], true).is_empty());
+            let mut unfiled = assets;
+            for asset in &mut unfiled {
+                asset.slug = None;
+            }
+            assert!(redlines(&unfiled, true).is_empty());
         }
 
         #[test]
@@ -1208,6 +1213,10 @@ pub mod derive {
                 .map(|item| item.status)
                 .collect();
             assert_eq!(statuses, ["Signed", "Approved", "Drafting"]);
+            // Every formality of the workflow is behind it, though no signature is on record.
+            let mut executed = agreement("mailroom");
+            executed.workflow.push("mailroom".into());
+            assert_eq!(checklist(&[&executed], "m", true)[0].status, "Signed");
 
             let mut held = agreement("generate_pdf");
             held.holds.push(Hold {

@@ -669,6 +669,32 @@ async fn sealed_local_generation_refuses_bad_manifests_checksums_symlinks_and_re
             .await
             .unwrap();
         restore_inventory(&mut receipt);
+
+        // An object no table refers to is outside the sealed closure.
+        inventory = serde_json::from_slice(&original_inventory).unwrap();
+        let attempt = receipt
+            .inventory_key
+            .strip_suffix("/inventory.json")
+            .unwrap();
+        let stray = format!("{attempt}/stray.json");
+        tokio::fs::write(root.join(&stray), b"{}").await.unwrap();
+        inventory.objects.push(crate::write_only::ObjectDigest {
+            key: stray,
+            bytes: 2,
+            sha256: sha(b"{}"),
+        });
+        rewrite(&mut receipt, &inventory);
+        let error = open_local(&receipt, &root).await.err().unwrap();
+        assert!(error.to_string().contains("unreferenced object"), "{error}");
+        restore_inventory(&mut receipt);
+
+        let mut unreadable = open_local(&receipt, &root).await.unwrap();
+        let first = unreadable.files.iter_mut();
+        let first = first
+            .into_iter()
+            .find(|(key, _, _)| key.ends_with("/data/snapshot.parquet"));
+        first.unwrap().1 = b"not parquet".to_vec();
+        assert!(frozen_bundle(unreadable).is_err());
         assert_eq!(
             open_local(&receipt, &root).await.unwrap().descriptor,
             receipt.inventory_key
@@ -681,6 +707,35 @@ async fn sealed_local_generation_refuses_bad_manifests_checksums_symlinks_and_re
         ));
     })
     .await;
+}
+
+/// A footer can claim a row count no archive holds.
+#[test]
+fn a_negative_row_count_is_refused() {
+    use parquet::file::metadata::{
+        FileMetaData, ParquetMetaData, ParquetMetaDataWriter, RowGroupMetaData,
+    };
+    use parquet::schema::types::{SchemaDescriptor, Type};
+    let schema = Type::group_type_builder("schema").build().unwrap();
+    let schema = Arc::new(SchemaDescriptor::new(Arc::new(schema)));
+    let metadata = |rows| {
+        let file = FileMetaData::new(1, rows, None, None, Arc::clone(&schema), None);
+        let mut bytes = b"PAR1".to_vec();
+        let group = RowGroupMetaData::builder(Arc::clone(&schema))
+            .set_num_rows(rows)
+            .build()
+            .unwrap();
+        ParquetMetaDataWriter::new(&mut bytes, &ParquetMetaData::new(file, vec![group]))
+            .finish()
+            .unwrap();
+        [(
+            "probe.parquet".to_owned(),
+            bytes,
+            "application/vnd.apache.parquet",
+        )]
+    };
+    assert_eq!(cardinality(&metadata(3)).unwrap(), (1, 3));
+    assert!(cardinality(&metadata(-1)).is_err());
 }
 
 #[test]
@@ -873,6 +928,11 @@ async fn execute_reports_each_destination_as_acknowledged_unconfirmed_or_unprepa
         let error = refused.unwrap_err();
         let error = error.downcast_ref::<std::io::Error>().unwrap();
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        let expected = format!("{}/{}", prepared.root_uri, prepared.inventory_key);
+        assert!(matches!(
+            outcome_of(Err(anyhow::anyhow!("synthetic refusal")), &prepared),
+            DestinationOutcome::Refused { inventory_uri } if inventory_uri == expected
+        ));
 
         // The first upload loses the sealed copy, so the second destination cannot be prepared.
         request.config.destinations.push(Destination {

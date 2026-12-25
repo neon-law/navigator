@@ -8,7 +8,7 @@
 //! so a client or clerk lens that declares one is composed wrong, whatever
 //! the authorization layer would later have shown.
 
-use crate::dashboard::{skeleton, Lens, Section};
+use crate::dashboard::{Lens, Section};
 use crate::pages::{declared_pages, violation};
 use crate::{Rule, SourceFile, Violation};
 
@@ -27,9 +27,6 @@ impl Rule for D005LensSection {
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let mut out = Vec::new();
         for page in declared_pages(&file.contents) {
-            let Some(skeleton) = skeleton(page.kind) else {
-                continue;
-            };
             for (lens_name, names) in page.lenses.iter().flatten() {
                 // An unknown lens is D004's report.
                 let Some(lens) = Lens::parse(lens_name) else {
@@ -39,7 +36,7 @@ impl Rule for D005LensSection {
                     let Some(section) = Section::parse(name) else {
                         continue;
                     };
-                    if skeleton.permits(lens, section) {
+                    if page.skeleton.permits(lens, section) {
                         continue;
                     }
                     out.push(violation(

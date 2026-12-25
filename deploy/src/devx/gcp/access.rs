@@ -283,9 +283,8 @@ async fn list_secrets(client: &GcpClient, project_id: &str) -> SetupResult<Vec<S
     let mut page = String::new();
     loop {
         let path = format!("/v1/projects/{project_id}/secrets?pageSize=250&pageToken={page}");
-        let body = ok_json(client.get(GcpService::SecretManager, &path).await?, || {
-            format!("list secrets in {project_id}")
-        })?;
+        let listed = client.get(GcpService::SecretManager, &path).await?;
+        let body = ok_json(listed, format!("list secrets in {project_id}"))?;
         for secret in body["secrets"].as_array().into_iter().flatten() {
             if let Some(id) = secret["name"]
                 .as_str()
@@ -358,7 +357,7 @@ async fn ensure_secret_key(
             }
         }
         200..=299 => {
-            let current = ok_json(existing, || format!("read key {key}"))?;
+            let current = ok_json(existing, format!("read key {key}"))?;
             if current["rotationPeriod"].as_str() != Some(period.as_str()) {
                 drift.push(format!("set {key} rotation to {period}"));
                 if mode == Mode::Apply {
@@ -401,9 +400,7 @@ async fn grant_key_to_agent(
                 &json!({}),
             )
             .await?;
-        let operation = ok_json(identity, || {
-            "create the Secret Manager service agent".into()
-        })?;
+        let operation = ok_json(identity, "create the Secret Manager service agent".into())?;
         super::lro::wait(
             client,
             GcpService::ServiceUsage,
@@ -600,7 +597,7 @@ async fn read_policy(client: &GcpClient, resource: &Resource<'_>) -> SetupResult
                 .await?
         }
     };
-    ok_json(response, || format!("getIamPolicy for {path}"))
+    ok_json(response, format!("getIamPolicy for {path}"))
 }
 
 async fn write_policy(
@@ -739,12 +736,9 @@ fn secret_manager_agent(project_number: &str) -> String {
     format!("serviceAccount:service-{project_number}@gcp-sa-secretmanager.iam.gserviceaccount.com")
 }
 
-fn ok_json(
-    response: super::client::HttpResponse,
-    operation: impl FnOnce() -> String,
-) -> SetupResult<Value> {
+fn ok_json(response: super::client::HttpResponse, operation: String) -> SetupResult<Value> {
     if !(200..=299).contains(&response.status_u16()) {
-        return Err(bad(response, operation()));
+        return Err(bad(response, operation));
     }
     serde_json::from_str(&response.into_text()).map_err(|source| SetupError::Json {
         what: "GCP response",
@@ -918,6 +912,28 @@ secrets = ["DECLARED"]
             .await
             .unwrap();
         assert_eq!(drift.len(), 5, "{drift:?}");
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_already_holds_its_secret_is_not_granted_it_again() {
+        let (server, client) = server().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1/projects/{PROJECT}/secrets/DECLARED:getIamPolicy"
+            )))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"bindings": [
+                    {"role": SECRET_ACCESSOR, "members": [READER]}
+                ]})),
+            )
+            .mount(&server)
+            .await;
+        mount_world(&server).await;
+        let drift = reconcile(&client, PROJECT, &file(""), Mode::Check)
+            .await
+            .unwrap();
+        assert_eq!(drift.len(), 4, "{drift:?}");
+        assert!(!drift.iter().any(|line| line.contains("secret DECLARED")));
     }
 
     #[tokio::test]
@@ -1548,6 +1564,49 @@ secrets = ["DECLARED"]
         assert!(!set_member(&mut policy, KEY_ROLE, READER, true));
         assert!(!ensure_data_read(&mut policy, "example.googleapis.com"));
         assert_eq!(policy, malformed);
+
+        // A binding whose members are not a list gains nobody.
+        let mut policy = json!({"bindings": [{"role": KEY_ROLE, "members": "none"}]});
+        set_member(&mut policy, KEY_ROLE, READER, true);
+        assert_eq!(policy["bindings"][0]["members"], "none");
+
+        // Revoking drops the bindings that are left with no member list.
+        let mut policy = json!({"bindings": [
+            {"role": KEY_ROLE, "members": "none"},
+            {"role": KEY_ROLE, "members": [READER]}
+        ]});
+        assert!(set_member(&mut policy, KEY_ROLE, READER, false));
+        assert_eq!(policy["bindings"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn check_reports_a_rotation_and_a_plain_secret_without_writing() {
+        let (server, client) = server().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1/{}:getIamPolicy",
+                secret_key_name(PROJECT)
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        existing_key_world(&server, "1s").await;
+        let drift = reconcile(&client, PROJECT, &encryption_only(), Mode::Check)
+            .await
+            .unwrap();
+        assert!(drift[0].ends_with("rotation to 7776000s"), "{drift:?}");
+        assert!(
+            drift.contains(&"encrypt secret PLAIN with secret-manager".to_string()),
+            "{drift:?}"
+        );
+        assert!(
+            drift
+                .iter()
+                .any(|line| line.contains(&format!("the only {KEY_ROLE} on"))),
+            "{drift:?}"
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
     }
 
     #[test]

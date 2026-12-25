@@ -285,12 +285,11 @@ mod tests {
             let err = call(&application_store, &ReadScope::Deployment, &json!({}))
                 .await
                 .unwrap_err();
-            match err {
-                ToolError::InvalidArguments(m) => {
-                    assert!(m.contains("name") && m.contains("email"));
-                }
-                other => panic!("expected InvalidArguments, got {other:?}"),
-            }
+            assert!(
+                matches!(&err, ToolError::InvalidArguments(m)
+                    if m.contains("name") && m.contains("email")),
+                "{err:?}"
+            );
         })
         .await;
     }
@@ -419,10 +418,7 @@ mod tests {
                 let err = call(&application_store, &scope, &json!({ "email": "neonlaw" }))
                     .await
                     .unwrap_err();
-                match err {
-                    ToolError::Forbidden(_) => {}
-                    other => panic!("expected Forbidden for {role:?}, got {other:?}"),
-                }
+                assert!(matches!(err, ToolError::Forbidden(_)), "{role:?}: {err:?}");
             }
         })
         .await;

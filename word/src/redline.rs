@@ -167,60 +167,46 @@ fn redline_body(
         replacements: 0,
     };
     let mut next_id = 1u32;
-    let mut op_index = 0usize;
-    for chunk in new_chunks {
-        let raw = match chunk {
-            Chunk::Verbatim(raw) => {
-                body.push_str(raw);
-                continue;
-            }
-            Chunk::Paragraph { raw, .. } => raw,
-        };
-        // Deletions emit before the next surviving paragraph, so Word
-        // strikes them in place.
-        while let Some(Op::Delete(old_index)) = ops.get(op_index) {
-            body.push_str(&deleted_paragraph(
-                &previous_paragraphs[*old_index],
-                author,
-                &mut next_id,
-            ));
-            counts.deletions += 1;
-            op_index += 1;
+    let mut chunks = new_chunks.iter().peekable();
+    for op in ops {
+        // Everything ahead of the next paragraph rides through untouched, and
+        // deletions emit before that paragraph, so Word strikes them in place.
+        while let Some(raw) = chunks.peek().and_then(|chunk| chunk.verbatim()) {
+            body.push_str(raw);
+            chunks.next();
         }
-        match ops.get(op_index) {
-            Some(Op::Keep) => {
-                body.push_str(raw);
-            }
-            Some(Op::Insert(_)) => {
-                body.push_str(&inserted_paragraph(raw, author, &mut next_id));
+        let mut paragraph = || {
+            chunks
+                .next()
+                .and_then(Chunk::paragraph_raw)
+                .expect("invariant: every surviving paragraph has one op, in order")
+        };
+        match op {
+            Op::Keep => body.push_str(paragraph()),
+            Op::Insert => {
+                body.push_str(&inserted_paragraph(paragraph(), author, &mut next_id));
                 counts.insertions += 1;
             }
-            Some(Op::Replace(old_index, _)) => {
+            Op::Replace(old_index) => {
                 body.push_str(&replaced_paragraph(
-                    raw,
+                    paragraph(),
                     &previous_paragraphs[*old_index],
                     author,
                     &mut next_id,
                 ));
                 counts.replacements += 1;
             }
-            Some(Op::Delete(_)) | None => {
-                unreachable!("invariant: paragraph ops align with paragraph chunks in order")
+            Op::Delete(old_index) => {
+                body.push_str(&deleted_paragraph(
+                    &previous_paragraphs[*old_index],
+                    author,
+                    &mut next_id,
+                ));
+                counts.deletions += 1;
             }
         }
-        op_index += 1;
     }
-    for op in &ops[op_index..] {
-        let Op::Delete(old_index) = op else {
-            unreachable!("invariant: only deletions remain after the last paragraph")
-        };
-        body.push_str(&deleted_paragraph(
-            &previous_paragraphs[*old_index],
-            author,
-            &mut next_id,
-        ));
-        counts.deletions += 1;
-    }
+    body.extend(chunks.filter_map(Chunk::verbatim));
     (body, counts)
 }
 /// One element of a package body, in document order: a paragraph (the only
@@ -236,6 +222,13 @@ impl Chunk {
         match self {
             Chunk::Paragraph { raw } => Some(raw),
             Chunk::Verbatim(_) => None,
+        }
+    }
+
+    fn verbatim(&self) -> Option<&str> {
+        match self {
+            Chunk::Paragraph { .. } => None,
+            Chunk::Verbatim(raw) => Some(raw),
         }
     }
 
@@ -328,8 +321,8 @@ fn rewrite_package(new_docx: &[u8], document: &str) -> Result<Vec<u8>, RedlineEr
 enum Op {
     Keep,
     Delete(usize),
-    Insert(usize),
-    Replace(usize, usize),
+    Insert,
+    Replace(usize),
 }
 
 /// Alignment costs. Keeping is free; rewriting a paragraph in place with a
@@ -373,6 +366,17 @@ fn similarity(a: &str, b: &str) -> u64 {
     (2 * shared as u64 * 100) / (left.len() + right.len()) as u64
 }
 
+/// What aligning one previous paragraph with one current paragraph costs.
+fn pair_cost(old: &str, new: &str) -> u64 {
+    if old == new {
+        KEEP_COST
+    } else if similarity(old, new) >= 40 {
+        REPLACE_SIMILAR_COST
+    } else {
+        REPLACE_UNRELATED_COST
+    }
+}
+
 fn diff(old: &[String], new: &[String]) -> Vec<Op> {
     // Weighted alignment DP over whole paragraphs: each cell holds the
     // cheapest cost of aligning the first `i` previous with the first `j`
@@ -389,15 +393,8 @@ fn diff(old: &[String], new: &[String]) -> Vec<Op> {
     }
     for i in 1..=old.len() {
         for j in 1..=new.len() {
-            let diagonal = if old[i - 1] == new[j - 1] {
-                KEEP_COST
-            } else if similarity(&old[i - 1], &new[j - 1]) >= 40 {
-                REPLACE_SIMILAR_COST
-            } else {
-                REPLACE_UNRELATED_COST
-            };
             costs[i][j] = (costs[i - 1][j - 1])
-                .saturating_add(diagonal)
+                .saturating_add(pair_cost(&old[i - 1], &new[j - 1]))
                 .min(costs[i - 1][j].saturating_add(EDIT_COST))
                 .min(costs[i][j - 1].saturating_add(EDIT_COST));
         }
@@ -409,23 +406,15 @@ fn diff(old: &[String], new: &[String]) -> Vec<Op> {
     let mut ops = Vec::new();
     let (mut i, mut j) = (old.len(), new.len());
     while i > 0 || j > 0 {
-        let (cost, diagonal) = if i > 0 && j > 0 {
-            let diagonal = if old[i - 1] == new[j - 1] {
-                KEEP_COST
-            } else if similarity(&old[i - 1], &new[j - 1]) >= 40 {
-                REPLACE_SIMILAR_COST
-            } else {
-                REPLACE_UNRELATED_COST
-            };
-            (costs[i - 1][j - 1].saturating_add(diagonal), true)
-        } else {
-            (infinite, false)
-        };
-        if diagonal && cost == costs[i][j] {
+        if i > 0
+            && j > 0
+            && costs[i - 1][j - 1].saturating_add(pair_cost(&old[i - 1], &new[j - 1]))
+                == costs[i][j]
+        {
             if old[i - 1] == new[j - 1] {
                 ops.push(Op::Keep);
             } else {
-                ops.push(Op::Replace(i - 1, j - 1));
+                ops.push(Op::Replace(i - 1));
             }
             i -= 1;
             j -= 1;
@@ -433,7 +422,7 @@ fn diff(old: &[String], new: &[String]) -> Vec<Op> {
             ops.push(Op::Delete(i - 1));
             i -= 1;
         } else {
-            ops.push(Op::Insert(j - 1));
+            ops.push(Op::Insert);
             j -= 1;
         }
     }
@@ -636,12 +625,8 @@ mod tests {
     /// The paragraph containing `needle`, for assertions that read one
     /// paragraph's revision structure.
     fn paragraph_containing(document: &str, needle: &str) -> String {
-        let at = document
-            .find(needle)
-            .unwrap_or_else(|| panic!("document contains {needle:?}"));
-        let start = document[..at]
-            .rfind("<w:p>")
-            .unwrap_or_else(|| panic!("{needle:?} sits outside a paragraph"));
+        let (before, _) = document.split_once(needle).expect(needle);
+        let start = before.rfind("<w:p>").expect(needle);
         let end = start + document[start..].find("</w:p>").unwrap();
         document[start..end].to_string()
     }
@@ -871,5 +856,22 @@ mod tests {
         assert!(marked.contains("/><w:b/></w:rPr>"));
         let empty = super::inserted_paragraph("<w:p></w:p>", AUTHOR, &mut 1);
         assert_eq!(empty.matches("<w:ins ").count(), 1);
+    }
+
+    #[test]
+    fn a_leading_insertion_and_a_body_without_a_trailing_element_are_both_read() {
+        let new = super::body_chunks("<w:p>new</w:p><w:p>kept</w:p>").unwrap();
+        assert_eq!(new.len(), 2);
+        let ops = super::diff(&["kept".into()], &["new".into(), "kept".into()]);
+        let (body, counts) = super::redline_body(&new, &["<w:p>kept</w:p>".into()], &ops, AUTHOR);
+        assert_eq!((counts.insertions, counts.total()), (1, 1));
+        assert!(body.ends_with("<w:p>kept</w:p>"), "{body}");
+    }
+
+    #[test]
+    fn body_text_after_the_last_paragraph_is_kept_verbatim() {
+        let chunks = super::body_chunks("<w:p>a</w:p><w:sectPr/>").unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[1].verbatim(), Some("<w:sectPr/>"));
     }
 }

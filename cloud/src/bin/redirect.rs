@@ -7,6 +7,8 @@
 
 use std::net::SocketAddr;
 
+use tokio::signal::unix::{signal, SignalKind};
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // One observability seam for every binary: stdout logs (JSON when an
@@ -21,7 +23,14 @@ async fn main() -> anyhow::Result<()> {
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(?addr, "redirect server listening");
-    axum::serve(listener, cloud::redirect::router()).await?;
+    // The platform stops an instance with SIGTERM: finish the open answers,
+    // then let the telemetry flush.
+    let mut stop = signal(SignalKind::terminate())?;
+    axum::serve(listener, cloud::redirect::router())
+        .with_graceful_shutdown(async move {
+            let _ = stop.recv().await;
+        })
+        .await?;
     Ok(())
 }
 

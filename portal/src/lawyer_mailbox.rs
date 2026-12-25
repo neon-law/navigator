@@ -216,48 +216,40 @@ mod tests {
 
     #[test]
     fn config_requires_both_addresses_and_firm() {
-        let firm_id = fixture_firm();
-        let env = |key: &str| match key {
-            "NAVIGATOR_INBOX_FIRM_ID" => Some(firm_id.to_string()),
-            "NAVIGATOR_LAWYER_MAILBOXES" => Some("nick@neonlaw.com".to_string()),
-            _ => None,
+        let firm = fixture_firm().to_string();
+        let configured = |firm: Option<&str>, mailboxes: Option<&str>| {
+            config_from(&[
+                ("NAVIGATOR_INBOX_FIRM_ID", firm),
+                ("NAVIGATOR_LAWYER_MAILBOXES", mailboxes),
+            ])
+            .is_some()
         };
-        assert!(Config::from_lookup(env).is_some());
-        assert!(Config::from_lookup(|_| None).is_none());
-        // A list of separators names no mailbox.
-        let blank = |key: &str| match key {
-            "NAVIGATOR_LAWYER_MAILBOXES" => Some(" , ".to_string()),
-            other => env(other),
-        };
-        assert!(Config::from_lookup(blank).is_none());
-        assert!(Config::from_lookup(|key| {
-            if key == "NAVIGATOR_LAWYER_MAILBOXES" {
-                Some("nick@neonlaw.com".to_string())
-            } else {
-                None
-            }
-        })
-        .is_none());
-        assert!(Config::from_lookup(|key| {
-            if key == "NAVIGATOR_INBOX_FIRM_ID" {
-                Some(firm_id.to_string())
-            } else {
-                None
-            }
-        })
-        .is_none());
+        let mailbox = Some("nick@neonlaw.com");
+        assert!(configured(Some(&firm), mailbox));
+        assert!(!configured(None, None));
+        assert!(!configured(None, mailbox));
+        assert!(!configured(Some(&firm), None));
+        assert!(
+            !configured(Some(&firm), Some(" , ")),
+            "separators name no mailbox"
+        );
+    }
+
+    fn config_from(settings: &[(&str, Option<&str>)]) -> Option<Config> {
+        let setting = |key: &str| settings.iter().find(|(name, _)| *name == key);
+        Config::from_lookup(|key| setting(key)?.1.map(str::to_owned))
     }
 
     #[test]
     fn config_parses_every_address_normalized_and_deduplicated() {
         let firm_id = fixture_firm();
-        let config = Config::from_lookup(|key| match key {
-            "NAVIGATOR_INBOX_FIRM_ID" => Some(format!("  {firm_id} ")),
-            "NAVIGATOR_LAWYER_MAILBOXES" => {
-                Some(" Nick@NeonLaw.com , nick+intake@neonlaw.com,, nick@neonlaw.com ".into())
-            }
-            _ => None,
-        })
+        let config = config_from(&[
+            ("NAVIGATOR_INBOX_FIRM_ID", Some(&format!("  {firm_id} "))),
+            (
+                "NAVIGATOR_LAWYER_MAILBOXES",
+                Some(" Nick@NeonLaw.com , nick+intake@neonlaw.com,, nick@neonlaw.com "),
+            ),
+        ])
         .expect("complete configuration");
         assert_eq!(
             config.addresses,

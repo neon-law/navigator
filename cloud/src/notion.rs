@@ -99,15 +99,8 @@ pub trait NotionService: Send + Sync {
     ///
     /// Reconciliation distinguishes a missing page from a duplicated one, and
     /// a lookup that can only answer `Option` collapses those two into the
-    /// same answer. The default delegates, so an adapter that genuinely has
-    /// one page per code needs no extra work; the REST client overrides it.
-    async fn list_private_pages(&self, project_code: &str) -> Result<Vec<NotionPage>, NotionError> {
-        Ok(self
-            .find_private_page(project_code)
-            .await?
-            .into_iter()
-            .collect())
-    }
+    /// same answer.
+    async fn list_private_pages(&self, project_code: &str) -> Result<Vec<NotionPage>, NotionError>;
     async fn create_private_page(&self, project_code: &str) -> Result<NotionPage, NotionError>;
     async fn update_private_page(
         &self,
@@ -122,10 +115,8 @@ pub trait NotionService: Send + Sync {
     async fn get_page(&self, page_id: &str) -> Result<Option<NotionPage>, NotionError>;
 
     /// Whether this response belongs to the configured Projects database.
-    /// The REST adapter checks the provider response; fakes default to true.
-    fn is_expected_parent(&self, _page: &NotionPage) -> bool {
-        true
-    }
+    /// The REST adapter checks the provider response.
+    fn is_expected_parent(&self, page: &NotionPage) -> bool;
 }
 
 /// Find-then-create is the idempotency boundary. A failed lookup never falls
@@ -1234,56 +1225,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trait_defaults_refuse_meetings_and_list_the_single_lookup() {
-        use super::NotionPage;
-        use async_trait::async_trait;
-
-        struct OnePage;
-        #[async_trait]
-        impl NotionService for OnePage {
-            async fn find_private_page(
-                &self,
-                project_code: &str,
-            ) -> Result<Option<NotionPage>, NotionError> {
-                Ok(Some(NotionPage {
-                    id: "only".into(),
-                    url: "https://notion.example/only".into(),
-                    project_code: project_code.into(),
-                    archived: false,
-                    parent_database_id: None,
-                }))
-            }
-            async fn create_private_page(&self, _: &str) -> Result<NotionPage, NotionError> {
-                Err(NotionError::Api)
-            }
-            async fn update_private_page(
-                &self,
-                _: &str,
-                _: &str,
-            ) -> Result<NotionPage, NotionError> {
-                Err(NotionError::Api)
-            }
-            async fn get_page(&self, _: &str) -> Result<Option<NotionPage>, NotionError> {
-                Ok(None)
-            }
-        }
-
-        let pages = OnePage.list_private_pages("sample").await.unwrap();
-        assert_eq!(pages.len(), 1);
-        assert!(OnePage.is_expected_parent(&pages[0]));
-        assert!(matches!(
-            OnePage
-                .project_meetings(uuid::Uuid::nil(), "sample", uuid::Uuid::nil())
-                .await,
-            Err(NotionError::Api)
-        ));
-        let (page, created) = ensure_private_page(&OnePage, "sample").await.unwrap();
-        assert_eq!((page.id.as_str(), created), ("only", false));
-
+    async fn an_adapter_without_meetings_refuses_them_and_a_removed_page_is_absent() {
         let notion = FakeNotion::new();
         let (page, _) = ensure_private_page(&notion, "sample").await.unwrap();
         notion.remove(&page.id);
         assert_eq!(notion.get_page(&page.id).await.unwrap(), None);
+        let nil = uuid::Uuid::nil();
+        assert!(matches!(
+            notion.project_meetings(nil, "sample", nil).await,
+            Err(NotionError::Api)
+        ));
     }
 
     #[test]

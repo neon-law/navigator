@@ -206,6 +206,20 @@ fn render_part(path: &Path, label: &Path) -> Result<Rendered> {
     }
 }
 
+fn placeholder_kind(name: &str) -> Result<Kind> {
+    Ok(match name {
+        "text" => Kind::Text,
+        "number" => Kind::Number,
+        "checkbox" => Kind::Checkbox,
+        _ => bail!("Unknown packet field kind"),
+    })
+}
+
+/// Name the document a PDF operation failed on.
+fn of<T>(label: &str, result: Result<T, impl std::fmt::Display>) -> Result<T> {
+    result.map_err(|error| anyhow!("{label}: {error}"))
+}
+
 /// Replace each packet-only placeholder with a measurable PDF marker.
 fn inline_inputs(contents: &str) -> Result<(String, Vec<InlineInput>)> {
     let body = rules::frontmatter::split(contents).map_or(contents, |(_, body)| body);
@@ -218,12 +232,7 @@ fn inline_inputs(contents: &str) -> Result<(String, Vec<InlineInput>)> {
     for found in pattern.captures_iter(body) {
         let Some(token) = found.get(0) else { continue };
         rewritten.push_str(&body[offset..token.start()]);
-        let kind = match &found[2] {
-            "text" => Kind::Text,
-            "number" => Kind::Number,
-            "checkbox" => Kind::Checkbox,
-            _ => bail!("Unknown packet field kind"),
-        };
+        let kind = placeholder_kind(&found[2])?;
         let anchor = word::paper::signature_anchor(&found[1], "input", inputs.len() + 1);
         let _ = write!(rewritten, "<!-- signer-input: {} {anchor} -->", &found[2]);
         inputs.push(InlineInput {
@@ -254,11 +263,11 @@ fn declared_lines(contents: &str) -> Result<Vec<word::paper::SigningLine>, Strin
 }
 
 fn tab_sheet(label: &str) -> Result<Vec<u8>> {
-    pdf::render(&format!(
+    let sheet = pdf::render(&format!(
         "#align(center + horizon)[#text(size: 28pt)[{}]]",
         pdf::escape_typst_markup(label)
-    ))
-    .map_err(|e| anyhow!("render tab sheet {label}: {e}"))
+    ));
+    of(&format!("render tab sheet {label}"), sheet)
 }
 
 /// Merge the parts and place every declared field at its absolute page and
@@ -268,20 +277,19 @@ fn place(parts: &[Rendered]) -> Result<(Packet, Vec<SignerField>)> {
     let mut ranges = Vec::new();
     let mut offset = 0;
     for part in parts {
-        let pages = pdf::page_count(&part.bytes).map_err(|e| anyhow!("{}: {e}", part.label))?;
+        let pages = of(&part.label, pdf::page_count(&part.bytes))?;
         ranges.push(offset..offset + pages);
         if let Some(declared) = &part.declared {
-            let found = pdf::tokens(&part.bytes, ANCHOR_PREFIX)
-                .map_err(|e| anyhow!("{}: {e}", part.label))?;
+            let found = of(&part.label, pdf::tokens(&part.bytes, ANCHOR_PREFIX))?;
             placements.extend(check_part(&part.label, declared, &found, offset)?);
         }
         offset += pages;
     }
     let mut pdf = parts[0].bytes.clone();
     for part in &parts[1..] {
-        pdf = pdf::append_document(&pdf, &part.bytes).map_err(|e| anyhow!("merge: {e}"))?;
+        pdf = of("merge", pdf::append_document(&pdf, &part.bytes))?;
     }
-    let pages = pdf::page_count(&pdf).map_err(|e| anyhow!("merged packet: {e}"))?;
+    let pages = of("merged packet", pdf::page_count(&pdf))?;
     ensure!(
         pages == offset,
         "the merged packet has {pages} pages, expected {offset}"
@@ -289,7 +297,7 @@ fn place(parts: &[Rendered]) -> Result<(Packet, Vec<SignerField>)> {
 
     // The merged scan catches anchor text in a passthrough PDF and any
     // anchor the merge moved off its document's pages.
-    let merged = pdf::tokens(&pdf, ANCHOR_PREFIX).map_err(|e| anyhow!("merged packet: {e}"))?;
+    let merged = of("merged packet", pdf::tokens(&pdf, ANCHOR_PREFIX))?;
     for token in &merged {
         let page = token.page_index + 1;
         let owner = ranges
@@ -304,11 +312,10 @@ fn place(parts: &[Rendered]) -> Result<(Packet, Vec<SignerField>)> {
             token.text
         );
     }
+    let (carried, expected) = (merged.len(), placements.len());
     ensure!(
-        merged.len() == placements.len(),
-        "the merged packet carries {} anchors, expected {}",
-        merged.len(),
-        placements.len()
+        carried == expected,
+        "the merged packet carries {carried} anchors, expected {expected}"
     );
     let mut inputs = Vec::new();
     for (part, range) in parts.iter().zip(ranges) {
@@ -493,7 +500,8 @@ async fn run_inner(
     }
     let name = out
         .file_name()
-        .map_or_else(|| "packet.pdf".into(), |n| n.to_string_lossy().into_owned());
+        .unwrap_or("packet.pdf".as_ref())
+        .to_string_lossy();
     submit_draft(host, None, draft_request(&spec, &packet, &name), false).await
 }
 
@@ -708,7 +716,7 @@ fn reviewed_pdf(
     anchors: &[String],
 ) -> Result<(Spec, Packet)> {
     pdf::validate_pdf(&pdf).map_err(|e| anyhow!("{e}"))?;
-    let pages = pdf::page_count(&pdf).map_err(|e| anyhow!("{e}"))?;
+    let pages = of(name, pdf::page_count(&pdf))?;
     let mut signers = Vec::new();
     let mut placements = Vec::new();
     if anchors.is_empty() {
@@ -719,8 +727,9 @@ fn reviewed_pdf(
             let mut position = position.split(',');
             let page: usize = position
                 .next()
-                .ok_or_else(|| anyhow!("Missing page"))?
-                .parse()?;
+                .unwrap_or_default()
+                .parse()
+                .context("Missing page")?;
             let x: u32 = position
                 .next()
                 .ok_or_else(|| anyhow!("Missing x"))?
@@ -769,7 +778,7 @@ fn reviewed_pdf(
             );
             signers.push(email_signer(role, email));
         }
-        let found = pdf::tokens(&pdf, ANCHOR_PREFIX).map_err(|e| anyhow!("{e}"))?;
+        let found = of(name, pdf::tokens(&pdf, ANCHOR_PREFIX))?;
         let declared = found
             .iter()
             .map(|token| {
@@ -1595,6 +1604,18 @@ mod tests {
         };
         let error = place(&[part(b"not a PDF")]).err().unwrap();
         assert!(error.to_string().starts_with("sample part: "), "{error:#}");
+        let unplaced = Rendered {
+            inputs: vec![InlineInput {
+                anchor: "nlsig-client-input-1".into(),
+                role: "client".into(),
+                kind: Kind::Text,
+                label: "address".into(),
+            }],
+            ..part(&pdf::render("No fields here").unwrap())
+        };
+        let error = place(&[unplaced]).err().unwrap();
+        assert_eq!(error.to_string(), "address: field placement was lost");
+        assert!(placeholder_kind("date").is_err());
         let unmeasured = pdf::TextToken {
             rect: None,
             ..token("nlsig-client-signature-1")

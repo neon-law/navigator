@@ -245,7 +245,7 @@ pub(crate) mod test_login {
     /// The Git half of each colocated command the checkout verbs run. `.jj/diff`
     /// and `.jj/log` hold what `jj diff` and a templated `jj log` print, and
     /// `.jj/calls` records each command with the Git overrides it carried.
-    const JJ_STAND_IN: &str = r#"#!/bin/sh
+    pub(crate) const JJ_STAND_IN: &str = r#"#!/bin/sh
 set -eu
 while [ "${1:-}" = --ignore-working-copy ] || [ "${1:-}" = --config ]; do
   [ "$1" = --config ] && shift

@@ -12,12 +12,17 @@ from `NAVIGATOR_TEST_POSTGRES_PORT`; every PostgreSQL-backed test fails when the
 journal tests` step in `.github/workflows/ci.yml`):
 
 ```bash
-docker run -d --name test-postgres --shm-size=256m -p 127.0.0.1:25432:5432 \
+docker run -d --name test-postgres --shm-size=1g -p 127.0.0.1:25432:5432 \
   -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=smoke \
   ghcr.io/neon-law/navigator/postgres@sha256:0e2bfda88a5f7f06e4ef26a6bed48637f3b20e14a3ecd3912ccceb7ba770603f \
-  postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+  postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+  -c max_locks_per_transaction=1024
 docker exec -i test-postgres psql -U postgres -d smoke -v ON_ERROR_STOP=1 < store/postgres/schema.sql
 ```
+
+Each test builds the schema in one transaction that takes about 4,000 locks. With PostgreSQL's default lock table,
+several tests at once fail with `out of shared memory`, so the server starts with a larger one. Building one vector
+index can take 128 MB of `/dev/shm`, so the container allows 1 GB for tests that build them together.
 
 The shared unit-test server hosts isolated test databases. `PostgresFixture::create` uses the native creation capability
 and embedded migrations to record a fresh [Database Origin](glossary/database-origin.md) before any data. It writes no

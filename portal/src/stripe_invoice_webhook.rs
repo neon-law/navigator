@@ -1090,7 +1090,7 @@ mod tests {
                     false,
                 )
                 .await
-                .unwrap_or_else(|error| panic!("{external_id}: {error}"));
+                .expect(external_id);
                 let stored = matter_invoices::find(project.id, invoice.id)
                     .await
                     .unwrap()
@@ -1344,6 +1344,22 @@ mod tests {
         .await;
     }
 
+    /// An invoice no provider holds has nothing to refresh, and a refund whose
+    /// date Stripe garbles is an error rather than a dated row.
+    #[tokio::test]
+    async fn an_unlinked_invoice_or_undated_refund_records_nothing() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (project, _) = seeded_firm(&db, "Undated refund").await;
+            let mut invoice = ledger_invoice(project.id, "in_undated", Status::Sent).await;
+            let undated = record_return(&invoice, "re_sample", 100, i64::MAX, 0, None).await;
+            assert!(undated.unwrap_err().to_string().contains("refund date"));
+            invoice.external_id = None;
+            let unlinked = refresh(&db, &cloud::NoRuntimeKms, &invoice).await;
+            assert!(unlinked.unwrap_err().to_string().contains("no provider id"));
+        })
+        .await;
+    }
+
     #[tokio::test]
     #[allow(clippy::items_after_statements)]
     async fn a_stored_invoice_refreshes_or_the_queue_skips_a_missing_one() {
@@ -1452,6 +1468,25 @@ mod tests {
                 ("/v1/account", 200, serde_json::json!({"id": "acct_sample"})),
                 ("/v1/invoices/in_gone", 404, serde_json::json!({})),
                 ("/v1/invoices/in_gone_sent", 404, serde_json::json!({})),
+                (
+                    "/v1/invoices/in_sent_there",
+                    200,
+                    serde_json::json!({
+                        "id": "in_sent_there", "livemode": false, "status": "open",
+                        "currency": "usd", "total": 2_500, "amount_paid": 0
+                    }),
+                ),
+                (
+                    "/v1/events",
+                    200,
+                    serde_json::json!({
+                        "data": [{
+                            "id": "evt_synthetic", "type": "invoice.sent", "livemode": false,
+                            "data": {"object": {"id": "in_sent_there", "livemode": false}}
+                        }],
+                        "has_more": false
+                    }),
+                ),
             ] {
                 wiremock::Mock::given(wiremock::matchers::method("GET"))
                     .and(wiremock::matchers::path(path))
@@ -1549,6 +1584,16 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("no longer has invoice in_gone_sent"));
+
+            // An invoice Stripe already emailed is the client's to see.
+            let emailed = draft("in_sent_there").await;
+            refresh(&db, &kms, &emailed).await.unwrap();
+            let stored = matter_invoices::find(project.id, emailed.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.status, Status::Sent);
+            assert!(stored.client_visible);
         })
         .await;
     }

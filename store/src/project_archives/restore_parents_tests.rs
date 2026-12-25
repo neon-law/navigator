@@ -122,6 +122,14 @@ async fn verified_history_restores_orphans_without_widening_normal_writes() {
             .unwrap(),
         assets::RowRestore::Created
     );
+    // The Notation a storage key names is checked again beside the write.
+    let mut foreign = asset.clone();
+    foreign.id = Uuid::now_v7();
+    foreign.storage_key = format!("notations/{}/document.pdf", Uuid::now_v7());
+    assert!(matches!(
+        crate::postgres::assets::restore_inner(parents.database(), &foreign, Some(&parents)).await,
+        Err(assets::AssetError::WriteReturnedNothing)
+    ));
     assert_eq!(
         crate::postgres::notation_documents::restore_document_history(&parents, &document)
             .await

@@ -518,6 +518,25 @@ fn draft_composition(
     composition
 }
 
+/// A repeated request stays in the Stripe account that holds its invoice.
+fn require_same_account(
+    existing: Option<&MatterInvoice>,
+    account: &str,
+) -> Result<(), InvoiceError> {
+    if existing.is_some_and(|invoice| invoice.stripe_account_id.as_deref() != Some(account)) {
+        return Err(InvoiceError::DestinationChanged);
+    }
+    Ok(())
+}
+
+/// A repeated request asks for the amount it first recorded.
+fn require_same_total(ledger: &MatterInvoice, total: i64) -> Result<(), InvoiceError> {
+    if ledger.amount_cents != total {
+        return Err(MatterInvoiceError::Conflict("request id").into());
+    }
+    Ok(())
+}
+
 async fn draft(
     state: &ApiState,
     kms: &dyn cloud::RuntimeKms,
@@ -552,12 +571,7 @@ async fn draft(
         .ok_or(InvoiceGenerationError::StripeUnavailable)?;
     let stripe = billing_api::stripe_client(&key, route.as_ref()).await?;
     let account = stripe.account_id().await?;
-    if existing
-        .as_ref()
-        .is_some_and(|invoice| invoice.stripe_account_id.as_deref() != Some(account.as_str()))
-    {
-        return Err(InvoiceError::DestinationChanged);
-    }
+    require_same_account(existing.as_ref(), &account)?;
     let party = billing_api::billed_party(store, project_id)
         .await?
         .ok_or(InvoiceGenerationError::NoBilledParty)?;
@@ -591,9 +605,7 @@ async fn draft(
         }
         (None, None) => matter_invoices::insert_pending(&plan).await?,
     };
-    if ledger.amount_cents != total {
-        return Err(MatterInvoiceError::Conflict("request id").into());
-    }
+    require_same_total(&ledger, total)?;
     matter_invoices::check_draft_composition(project_id, ledger.id, &composition).await?;
     let stripe_id = if let Some(id) = ledger.external_id.clone() {
         id
@@ -750,12 +762,10 @@ async fn dispatch_to_stripe(
         if matches!(current.status.as_str(), "open" | "paid")
             && current.total == invoice.amount_cents
         {
-            let account = match invoice.stripe_account_id.as_deref() {
-                Some(account) => account.to_owned(),
-                None => stripe.account_id().await?,
-            };
+            let account = invoice.stripe_account_id.as_deref();
+            let account = account.expect("invariant: client_for matched the invoice's account");
             if stripe
-                .invoice_was_sent(&account, &stripe_id, invoice.inserted_at.timestamp())
+                .invoice_was_sent(account, &stripe_id, invoice.inserted_at.timestamp())
                 .await?
             {
                 return Ok(Some(true));
@@ -1265,9 +1275,9 @@ pub(crate) async fn import_stripe(
             matter_invoices::record_verified_stripe(project, actor, &record, &account).await?;
         crate::stripe_invoice_webhook::apply_snapshot(&stripe, &invoice, &snapshot, false, false)
             .await?;
-        matter_invoices::find(project, invoice.id)
+        Ok(matter_invoices::find(project, invoice.id)
             .await?
-            .ok_or_else(|| MatterInvoiceError::NotFound.into())
+            .ok_or(MatterInvoiceError::NotFound)?)
     }
     .await;
     Ok(reply(result, true, "import_stripe", project))
@@ -2543,7 +2553,7 @@ mod tests {
             assert!(sent.client_visible);
             assert_eq!((lookup.0)(sent.clone()).await.as_deref(), Some("INV-PDF-1"));
             // An unreachable PDF host is an outage.
-            crate::test_support::refuse_https();
+            let _offline = crate::test_support::refuse_https();
             let unread = crate::client_invoice_pdf::resolve(&admin, &sent, true).await;
             assert_eq!(unread.err(), Some("Stripe invoice PDF lookup"));
             let mut mismatched = sent;
@@ -2556,10 +2566,14 @@ mod tests {
             let unnumbered = operating_draft(project, firm, lawyer, "in_unnumbered").await;
             let open = stripe_invoice_body("in_unnumbered", "open", 2_500);
             mount(&server, "GET", "/v1/invoices/in_unnumbered", 200, open).await;
-            let unnumbered = matter_invoices::find(project, unnumbered)
+            matter_invoices::set_status(project, unnumbered, Status::Sent, None)
+                .await
+                .unwrap();
+            let mut unnumbered = matter_invoices::find(project, unnumbered)
                 .await
                 .unwrap()
                 .unwrap();
+            unnumbered.client_visible = true;
             let none = crate::client_invoice_pdf::resolve(&admin, &unnumbered, true).await;
             assert!(matches!(none, Ok(None)));
         })
@@ -2749,7 +2763,7 @@ mod tests {
             ));
             let workflow = dispatch::register(
                 &dbos,
-                store::application_store::ApplicationStore::from(pg),
+                store::application_store::ApplicationStore::from(pg.clone()),
                 kms.clone(),
             )
             .unwrap();
@@ -2849,16 +2863,26 @@ mod tests {
                 .expect(0)
                 .mount(&server)
                 .await;
-            let recovered = send(
-                State(state),
-                lawyer_session(lawyer),
-                Extension(kms),
-                Some(Extension(workflow)),
-                Path((project, interrupted)),
-            )
-            .await
-            .unwrap();
-            assert_eq!(recovered.status(), StatusCode::OK);
+            let resend = async |id: Uuid| {
+                send(
+                    State(state.clone()),
+                    lawyer_session(lawyer),
+                    Extension(kms.clone()),
+                    Some(Extension(workflow.clone())),
+                    Path((project, id)),
+                )
+                .await
+                .unwrap()
+                .status()
+            };
+            // A sent invoice the ledger cannot record is an error, and the next attempt publishes it.
+            store::test_support::refuse_writes(&pg, "matter_invoice").await;
+            let unpublished = resend(interrupted).await;
+            store::test_support::accept_writes(&pg, "matter_invoice").await;
+            assert!(unpublished.is_server_error());
+            assert_eq!(resend(interrupted).await, StatusCode::OK);
+            // Sending an invoice already sent changes nothing at Stripe.
+            assert_eq!(resend(interrupted).await, StatusCode::OK);
             for id in [draft, interrupted] {
                 let saved = matter_invoices::find(project, id).await.unwrap().unwrap();
                 assert_eq!(saved.status, Status::Sent);
@@ -3216,6 +3240,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn closing_a_draft_reads_stripe_before_refusing() {
         let _guard = STRIPE_ENV.lock().await;
         store::test_support::with_postgres(async {
@@ -3299,6 +3324,51 @@ mod tests {
                     .status,
                 Status::Void
             );
+
+            // A sent invoice is voided in Stripe first, then in the ledger.
+            let sent = operating_draft(project, firm, lawyer, "in_sent").await;
+            matter_invoices::set_status(project, sent, Status::Sent, None)
+                .await
+                .unwrap();
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_sent",
+                200,
+                stripe_invoice_body("in_sent", "open", 2_500),
+            )
+            .await;
+            mount(
+                &server,
+                "POST",
+                "/v1/invoices/in_sent/void",
+                200,
+                stripe_invoice_body("in_sent", "void", 2_500),
+            )
+            .await;
+            assert_eq!(close_as(sent).await.unwrap().status(), StatusCode::OK);
+            let mut voided = matter_invoices::find(project, sent).await.unwrap().unwrap();
+            assert_eq!(voided.status, Status::Void);
+
+            // An invoice frozen before destinations were named keeps its own account.
+            voided.destination = None;
+            let mut key = None;
+            let store = &state.application_store;
+            let client = client_for(store, kms.as_ref(), &mut key, project, &voided).await;
+            assert!(client.is_ok());
+            // A trust route on another account does not claim it; one on its account does, with its own key.
+            for (account, opens) in [("acct_trust", true), ("acct_sample", false)] {
+                let route = serde_json::json!([{
+                    "firm": firm, "state": "NV", "account": account, "dedicated_nevada": true,
+                }]);
+                let route = route.to_string();
+                let _route = crate::test_support::ScopedEnv::set(&[(
+                    "NAVIGATOR_STRIPE_TRUST_ROUTES",
+                    &route,
+                )]);
+                let client = client_for(store, kms.as_ref(), &mut key, project, &voided).await;
+                assert_eq!(client.is_ok(), opens);
+            }
         })
         .await;
     }
@@ -3553,6 +3623,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(kept.amount_cents, 2_500);
+            assert!(require_same_total(&kept, 2_500).is_ok());
             assert_eq!(stripe_posts(&server).await, 0);
         })
         .await;

@@ -33,11 +33,10 @@ pub(in crate::devx) fn run(job: Uuid, apply: bool, complete: Option<&str>) -> Re
             let mut recorded =
                 match project_code_rename::complete_follow_up(&pg, job, "forgejo_repository").await
                 {
-                    Ok(updated) => updated,
                     Err(project_code_rename::RenameCodeError::UnknownFollowUp) => {
                         project_code_rename::load(&pg, job).await?
                     }
-                    Err(error) => return Err(error.into()),
+                    completed => completed?,
                 };
             if recorded
                 .follow_ups
@@ -298,10 +297,19 @@ mod tests {
             &[("forgejo_repository", "firm/old-code", "firm/new-code")],
             &[],
         );
+        let bin = tempfile::tempdir().unwrap();
+        let git = bin.path().join("git");
+        std::fs::write(&git, "#!/bin/sh\ncat\necho password=example-value\n").unwrap();
+        std::fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let previous = crate::test_env::RestoreEnv::of(["PATH"]);
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
         let result = apply_forgejo(&pending).await;
+        drop(previous);
         std::env::remove_var("NAVIGATOR_FORGEJO_ROOT_URL");
         assert!(result.is_err());
         let refused = refused.lock().unwrap();
+        assert!(!refused.is_empty(), "the installation was asked");
         assert!(refused.iter().all(|host| host == "forge.example.test:443"));
     }
 }

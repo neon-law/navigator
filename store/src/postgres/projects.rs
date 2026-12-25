@@ -381,8 +381,18 @@ pub async fn find_or_create_by_code_on(
     if let Some(existing) = find_by_code_on(pg, &input.code).await? {
         return Ok(existing);
     }
-    match upsert_with_id_on(pg, id, input).await {
-        Err(ProjectError::CodeTaken) => find_by_code_on(pg, &input.code)
+    let created = upsert_with_id_on(pg, id, input).await;
+    adopt_winner(pg, &input.code, created).await
+}
+
+/// When another caller took `code` first, its row is the one to use.
+pub(super) async fn adopt_winner(
+    pg: &PostgresDb,
+    code: &str,
+    created: Result<Project, ProjectError>,
+) -> Result<Project, ProjectError> {
+    match created {
+        Err(ProjectError::CodeTaken) => find_by_code_on(pg, code)
             .await?
             .ok_or(ProjectError::WriteReturnedNothing),
         result => result,
@@ -666,8 +676,8 @@ pub(crate) async fn restore_on(
     project: &Project,
 ) -> Result<crate::assets::RowRestore, ProjectError> {
     use crate::assets::RowRestore;
-    let values = serde_json::to_value(project)
-        .map_err(|error| ProjectError::Query(sqlx::Error::Encode(Box::new(error))))?;
+    let values =
+        serde_json::to_value(project).expect("invariant: a Project has only string field names");
     let inserted = sqlx::query(
         "INSERT INTO project (id, code, name, status, brand, entity_id, firm_id, jurisdiction_id, description,
         drive_folder_id, repository_url, git_initialized_at, forge_provisioned_at, closed_at,

@@ -81,7 +81,8 @@ async fn main() -> Result<()> {
             })
             .await
         }
-    })?;
+    })
+    .expect("invariant: a new executor has no other workflow of this name");
     let engine = dbos.clone();
     dbos.register_workflow("ApplyProjectRelease", move |job: Job| {
         let engine = engine.clone();
@@ -113,7 +114,8 @@ async fn main() -> Result<()> {
             }
             Ok::<(), dbos::Error<Failure>>(())
         }
-    })?;
+    })
+    .expect("invariant: a new executor has no other workflow of this name");
     dbos.launch().await?;
     for name in [RELEASE_QUEUE, REPAIR_QUEUE] {
         dbos.register_queue(

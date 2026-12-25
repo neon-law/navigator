@@ -176,12 +176,15 @@ pub fn body(view: &NotationShowView) -> Element {
 /// One notation inside Navigator.
 #[component]
 pub fn NotationShow() -> Element {
-    let resource = use_server_future(notation_show_view)?;
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => return rsx! { main { p { "Failed to load the notation." } } },
-        None => return rsx! { main { p { "Loading…" } } },
-    };
+    crate::workspace_page(
+        notation_show_view,
+        "notation-show",
+        "Failed to load the notation.",
+        |view| page(&view),
+    )
+}
+
+fn page(view: &NotationShowView) -> Element {
     rsx! {
         document::Title { "{view.title} · Notations · Navigator" }
         crate::redesign::Shell {
@@ -191,7 +194,7 @@ pub fn NotationShow() -> Element {
             person: view.shell.person.clone(),
             firms: crate::redesign::ShellFirms { firms: view.shell.firms.clone(), selected: None, path: crate::gov_forms::PATH.into() },
             alerts: view.shell.counts.overdue(),
-            {body(&view)}
+            {body(view)}
         }
     }
 }

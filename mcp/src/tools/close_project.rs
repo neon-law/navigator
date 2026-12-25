@@ -55,6 +55,16 @@ struct Args {
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+fn refusal(project: uuid::Uuid, error: store::projects::ProjectCommandError) -> ToolError {
+    use store::projects::ProjectCommandError;
+    match error {
+        ProjectCommandError::NotFound => ToolError::NotFound(format!("project_id={project}")),
+        ProjectCommandError::Invalid(message) => ToolError::InvalidArguments(message.into()),
+        ProjectCommandError::Db(message) => ToolError::Database(message),
+        ProjectCommandError::Referenced(detail) => ToolError::Internal(detail),
+    }
+}
+
 pub async fn call(
     application_store: &store::application_store::ApplicationStore,
     arguments: &Value,
@@ -74,16 +84,7 @@ pub async fn call(
         args.effective_at,
     )
     .await
-    .map_err(|error| match error {
-        store::projects::ProjectCommandError::NotFound => {
-            ToolError::NotFound(format!("project_id={}", args.project_id))
-        }
-        store::projects::ProjectCommandError::Invalid(message) => {
-            ToolError::InvalidArguments(message.into())
-        }
-        store::projects::ProjectCommandError::Db(message) => ToolError::Database(message),
-        store::projects::ProjectCommandError::Referenced(detail) => ToolError::Internal(detail),
-    })?;
+    .map_err(|error| refusal(args.project_id, error))?;
 
     let summary = format!(
         "Closed project id={} ({}, status={}, closed_at={}).",
@@ -265,5 +266,32 @@ mod tests {
             assert_eq!(row.status, "open");
         })
         .await;
+    }
+
+    #[test]
+    fn each_refusal_reaches_the_caller_as_its_own_kind() {
+        use store::projects::ProjectCommandError;
+        let project = uuid::Uuid::nil();
+        for (error, expected) in [
+            (
+                ProjectCommandError::NotFound,
+                ToolError::NotFound(format!("project_id={project}")),
+            ),
+            (
+                ProjectCommandError::Invalid("not open"),
+                ToolError::InvalidArguments("not open".into()),
+            ),
+            (
+                ProjectCommandError::Db("offline".into()),
+                ToolError::Database("offline".into()),
+            ),
+            (
+                ProjectCommandError::Referenced("notations".into()),
+                ToolError::Internal("notations".into()),
+            ),
+        ] {
+            let refused = super::refusal(project, error);
+            assert_eq!(format!("{refused:?}"), format!("{expected:?}"));
+        }
     }
 }

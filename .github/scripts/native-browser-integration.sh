@@ -508,7 +508,7 @@ fi
 # Same pinned digest and readiness boundary as the covered native fixture lane.
 pg_image="$(awk '/newName:/ {name=$2} /digest: sha256:/ {print name "@" $2; exit}' k8s/postgres/kustomization.yaml)"
 test -n "$pg_image"
-docker run -d --name "$fixture" --shm-size=256m -p 127.0.0.1::5432 \
+docker run -d --name "$fixture" --shm-size=1g -p 127.0.0.1::5432 \
   -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=smoke "$pg_image" >/dev/null
 fixture_started=true
 ready=false

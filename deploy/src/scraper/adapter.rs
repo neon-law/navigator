@@ -214,63 +214,19 @@ mod tests {
         );
     }
 
-    /// The registry lookup's contract exercised through the real trait: the
-    /// named adapter is returned, a miss is `None`, and identity is by site
-    /// key, not by credential key.
-    struct StubAdapter {
-        key: SiteKey,
-        credential: &'static str,
-    }
-
-    #[async_trait::async_trait]
-    impl SiteAdapter for StubAdapter {
-        fn site(&self) -> &SiteKey {
-            &self.key
-        }
-
-        fn credential_key(&self) -> &str {
-            self.credential
-        }
-
-        async fn login(
-            &self,
-            _session: &BrowserSession,
-            _login: Option<&SiteLogin>,
-        ) -> Result<(), AdapterError> {
-            unreachable!("the registry lookup never drives an adapter")
-        }
-
-        async fn notices(
-            &self,
-            _fetcher: &dyn HttpFetcher,
-            _query: &NoticeQuery,
-        ) -> Result<Vec<NoticeRef>, AdapterError> {
-            unreachable!("the registry lookup never drives an adapter")
-        }
-
-        async fn download(
-            &self,
-            _fetcher: &dyn HttpFetcher,
-            _notice: &NoticeRef,
-            _sink: &mut DownloadSink,
-        ) -> Result<(), AdapterError> {
-            unreachable!("the registry lookup never drives an adapter")
-        }
-    }
-
     #[test]
     fn find_adapter_resolves_by_site_key_and_misses_cleanly() {
-        let registry: Vec<Box<dyn SiteAdapter>> = vec![Box::new(StubAdapter {
-            key: SiteKey::new("la-superior").expect("documented key"),
-            credential: "la-superior-credential",
-        })];
+        let registry: Vec<Box<dyn SiteAdapter>> =
+            vec![Box::new(crate::scraper::testing::MockAdapter::simple(
+                SiteKey::new("la-superior").expect("documented key"),
+            ))];
         let found = find_adapter(
             &registry,
             &SiteKey::new("la-superior").expect("documented key"),
         )
         .expect("a registered site resolves");
         assert_eq!(found.site().as_str(), "la-superior");
-        assert_eq!(found.credential_key(), "la-superior-credential");
+        assert_eq!(found.credential_key(), "la-superior");
         assert!(find_adapter(&registry, &SiteKey::new("pacer").expect("documented key")).is_none());
     }
 
@@ -279,10 +235,7 @@ mod tests {
     #[test]
     fn a_silent_adapter_requires_a_login_and_a_notice_key_prints_itself() {
         let site = SiteKey::new("la-superior").expect("documented key");
-        let adapter = StubAdapter {
-            key: site.clone(),
-            credential: "la-superior-credential",
-        };
+        let adapter = crate::scraper::testing::MockAdapter::simple(site.clone());
         assert!(adapter.requires_login());
         let key = NoticeKey::new(&site, "0004", "7");
         assert_eq!(key.to_string(), "la-superior/0004/7");

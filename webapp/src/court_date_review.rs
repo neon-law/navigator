@@ -561,10 +561,24 @@ mod tests {
             )
             .await
             .unwrap();
+            let order = uuid::Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO asset (id, project_id, slug, filename, storage_key, content_type, byte_size, \
+                 sha256_hex, kind) VALUES ($1, $2, 'order', 'order.pdf', 'order', 'application/pdf', 1, $3, \
+                 'order')",
+            )
+            .bind(order)
+            .bind(matter.id)
+            .bind("ab".repeat(32))
+            .execute(pg.pool())
+            .await
+            .unwrap();
             let draft: store::deadline_proposals::Draft =
                 serde_json::from_value(serde_json::json!({
                     "kind": "signed_order", "title": "Synthetic response deadline",
-                    "timezone": "America/Los_Angeles", "due_on": "2030-03-10", "evidence": [],
+                    "timezone": "America/Los_Angeles", "due_on": "2030-03-10",
+                    "evidence": [{"role": "signed_order", "id": order,
+                        "sha256_hex": "ab".repeat(32), "page": 1}],
                 }))
                 .unwrap();
             store::deadline_proposals::stage(&pg, matter.id, uuid::Uuid::now_v7(), None, &draft)
@@ -598,6 +612,26 @@ mod tests {
                     .is_err());
                 store::test_support::restore_table(&pg, table).await;
             }
+            // No read is left out quietly: whichever one the database refuses, the queue is refused.
+            let id = matter.id;
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                Box::pin(async move {
+                    load_rows(&db, Role::Lawyer, Some(lawyer), id, true)
+                        .await
+                        .is_err()
+                })
+            })
+            .await;
+            assert_eq!(unreported, [""; 0]);
+            let closing = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+                Box::pin(async {
+                    load_rows(&db, Role::Lawyer, Some(lawyer), id, true)
+                        .await
+                        .is_err()
+                })
+            })
+            .await;
+            assert!(closing.contains(&true));
         })
         .await;
     }

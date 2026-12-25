@@ -162,3 +162,14 @@ pub async fn participate(
     .await
     .unwrap();
 }
+
+/// A caller on a `ChatGPT` connection that has not yet been approved for a Project.
+pub fn chatgpt_principal() -> crate::Principal {
+    let mut principal = crate::Principal::new("sample@example.test");
+    principal.chatgpt_connection = Some(crate::principal::ChatGptConnection {
+        id: Uuid::new_v4(),
+        origin: "https://navigator.example.test".into(),
+        expires_at: chrono::Utc::now().timestamp() + 600,
+    });
+    principal
+}

@@ -24,8 +24,22 @@ use crate::workspace::{
 };
 
 const CLOUD_PLATFORM_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
-const IAM_CREDENTIALS_BASE_URL: &str = "https://iamcredentials.googleapis.com";
-const OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+/// Where a delegation is signed and then traded for an access token.
+#[derive(Debug, Clone)]
+pub(crate) struct Endpoints {
+    pub(crate) iam_credentials: String,
+    pub(crate) oauth_token: String,
+}
+
+impl Endpoints {
+    pub(crate) fn google() -> Self {
+        Self {
+            iam_credentials: "https://iamcredentials.googleapis.com".into(),
+            oauth_token: "https://oauth2.googleapis.com/token".into(),
+        }
+    }
+}
+
 const JWT_BEARER_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 /// Google accepts a delegation assertion valid for at most one hour.
 const ASSERTION_LIFETIME: Duration = Duration::from_secs(3600);
@@ -99,6 +113,14 @@ impl WorkspaceDelegation {
         &self,
         scopes: &[&str],
     ) -> Result<Arc<dyn google_cloud_token::TokenSource>, DelegationError> {
+        self.token_source_at(scopes, &Endpoints::google()).await
+    }
+
+    pub(crate) async fn token_source_at(
+        &self,
+        scopes: &[&str],
+        endpoints: &Endpoints,
+    ) -> Result<Arc<dyn google_cloud_token::TokenSource>, DelegationError> {
         let config =
             google_cloud_auth::project::Config::default().with_scopes(&[CLOUD_PLATFORM_SCOPE]);
         let provider = google_cloud_auth::token::DefaultTokenSourceProvider::new(config)
@@ -108,8 +130,8 @@ impl WorkspaceDelegation {
             self,
             scopes,
             google_cloud_token::TokenSourceProvider::token_source(&provider),
-            IAM_CREDENTIALS_BASE_URL,
-            OAUTH_TOKEN_URL,
+            &endpoints.iam_credentials,
+            &endpoints.oauth_token,
         )))
     }
 }
@@ -267,6 +289,7 @@ pub(crate) mod tests {
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
     use super::{DelegatedTokenSource, WorkspaceDelegation};
+    use crate::test_http::lookup;
 
     const ACCOUNT: &str = "example-drive@example-project.iam.gserviceaccount.com";
 
@@ -277,19 +300,6 @@ pub(crate) mod tests {
     impl TokenSource for CallerToken {
         async fn token(&self) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
             Ok("Bearer runtime-identity".into())
-        }
-    }
-
-    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let pairs: Vec<(String, String)> = pairs
-            .iter()
-            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-            .collect();
-        move |key| {
-            pairs
-                .iter()
-                .find(|(candidate, _)| candidate == key)
-                .map(|(_, value)| value.clone())
         }
     }
 

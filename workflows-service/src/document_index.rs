@@ -611,9 +611,8 @@ mod tests {
         assert_eq!(reason(&exhausted), Some(IndexError::Model));
     }
 
-    #[test]
-    fn a_document_with_nothing_to_quote_says_what_to_do() {
-        let file = |filename: &str, content_type: &str, transcribed: bool| File {
+    fn unread(filename: &str, content_type: &str, transcribed: bool) -> File {
+        File {
             asset_id: uuid::Uuid::nil(),
             storage_key: "assets/test".into(),
             byte_size: 1,
@@ -621,16 +620,20 @@ mod tests {
             filename: filename.into(),
             from_mail: false,
             transcript: transcribed.then(|| (uuid::Uuid::nil(), "assets/test".into())),
-        };
-        let scan = file("scan.pdf", "application/pdf", false);
+        }
+    }
+
+    #[test]
+    fn a_document_with_nothing_to_quote_says_what_to_do() {
+        let scan = unread("scan.pdf", "application/pdf", false);
         assert!(no_text(&scan, Some(3)).starts_with("Scan with no transcript, 3 page(s)."));
         assert!(no_text(&scan, None).contains(" 1 page(s)."));
         assert_eq!(
-            no_text(&file("scan.pdf", "application/pdf", true), Some(3)),
+            no_text(&unread("scan.pdf", "application/pdf", true), Some(3)),
             "Scan with no readable words."
         );
         assert_eq!(
-            no_text(&file("sample.zip", "application/zip", false), None),
+            no_text(&unread("sample.zip", "application/zip", false), None),
             "application/zip file with no indexed text."
         );
     }
@@ -725,8 +728,10 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            let Source::File(held) = &subject.source else {
-                panic!("the memo is a file");
+            let memo = assets::current(&store, project.id, "memo.md", assets::Lens::Lawyer);
+            let held = File {
+                asset_id: memo.await.unwrap().unwrap().id,
+                ..unread("memo.md", "text/markdown", false)
             };
             let short = ocr::transcript_slug("memo.md").unwrap();
             assert_eq!(
@@ -734,7 +739,7 @@ mod tests {
                 short
             );
             reader
-                .file_transcript(&subject, held, "memo.md", "Synthetic words.")
+                .file_transcript(&subject, &held, "memo.md", "Synthetic words.")
                 .await
                 .unwrap();
             assert_eq!(

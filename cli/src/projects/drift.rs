@@ -437,12 +437,13 @@ fn scan_repository(directory: &Path) -> ScannedRepository {
         .filter(|code| !code.is_empty());
     // The manifest cannot introduce a code the rest of Navigator would refuse,
     // the same rule `model::sample_project::project_code_from_manifest` applies.
-    if let Some(code) = &declared {
-        if !model::projects::is_valid_code(code) {
-            return unreadable(format!(
-                "`{MANIFEST_CODE_KEY}: {code}` is not a valid Project code"
-            ));
-        }
+    let invalid = declared
+        .iter()
+        .find(|code| !model::projects::is_valid_code(code));
+    if let Some(code) = invalid {
+        return unreadable(format!(
+            "`{MANIFEST_CODE_KEY}: {code}` is not a valid Project code"
+        ));
     }
     // A declaration must carry prose. Anything else — a boolean, a number, a
     // list — records that a finding was silenced without recording why, which
@@ -480,11 +481,7 @@ fn scan_repository(directory: &Path) -> ScannedRepository {
 /// vendored copy or a nested fixture as a Project repository.
 pub fn scan(root: &Path) -> Result<Vec<ScannedRepository>> {
     let mut found = Vec::new();
-    let entries = std::fs::read_dir(root)
-        .with_context(|| format!("read the scan root {}", root.display()))?;
-    for entry in entries {
-        let entry = entry.with_context(|| format!("read an entry under {}", root.display()))?;
-        let path = entry.path();
+    for path in crate::files::list(root).context("read the scan root")? {
         if !path.is_dir() || !path.join(".git").exists() {
             continue;
         }
@@ -609,18 +606,13 @@ fn as_json(report: &Report, scan_root: &str) -> serde_json::Value {
                 // are not fields: how loudly to take it, and the sentence for a
                 // human reading the JSON rather than the table.
                 let mut value = serde_json::to_value(finding)
-                    .unwrap_or_else(|_| serde_json::json!({"kind": finding.kind()}));
-                if let Some(object) = value.as_object_mut() {
-                    object.insert(
-                        "severity".into(),
-                        serde_json::json!(match finding.status() {
-                            Status::Ok => "ok",
-                            Status::Warn => "warn",
-                            Status::Fail => "fail",
-                        }),
-                    );
-                    object.insert("detail".into(), serde_json::json!(finding.detail()));
-                }
+                    .expect("invariant: a finding is an object of text and lists of text");
+                value["severity"] = serde_json::json!(match finding.status() {
+                    Status::Ok => "ok",
+                    Status::Warn => "warn",
+                    Status::Fail => "fail",
+                });
+                value["detail"] = serde_json::json!(finding.detail());
                 value
             })
             .collect::<Vec<_>>(),

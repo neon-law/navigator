@@ -838,16 +838,19 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let DriveIsolationOutcome::Restricted(access) =
-            google(&server).restrict_folder("root").await.unwrap()
-        else {
-            panic!("provider confirmed limited access");
+        let outcome = google(&server).restrict_folder("root").await.unwrap();
+        // The provider confirms limited access and still reports the inherited organizer.
+        let organizer = |access: &DriveFolderAccess| {
+            let permissions = &access.permissions;
+            permissions
+                .iter()
+                .any(|p| p.role == "organizer" && p.inherited)
         };
-        assert!(access.inherited_permissions_disabled);
-        assert!(access
-            .permissions
-            .iter()
-            .any(|p| p.role == "organizer" && p.inherited));
+        assert!(
+            matches!(&outcome, DriveIsolationOutcome::Restricted(access)
+                if access.inherited_permissions_disabled && organizer(access)),
+            "{outcome:?}"
+        );
         server.verify().await;
     }
 
@@ -1402,25 +1405,47 @@ mod tests {
         server.verify().await;
     }
 
+    /// The file limit covers the whole tree, not one folder.
+    #[tokio::test]
+    async fn a_tree_past_its_file_limit_is_refused_across_folders() {
+        let server = MockServer::start().await;
+        root_metadata(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/files/child"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(metadata(false, true)))
+            .mount(&server)
+            .await;
+        let files = |count: usize, parent: &str| {
+            let name = |index| format!("{parent}-{index}");
+            (0..count)
+                .map(|index| child(&name(index), "memo.txt", "text/plain", parent))
+                .collect::<Vec<_>>()
+        };
+        let mut top = files(4999, "root");
+        top.push(child("child", "Filings", FOLDER_MIME_TYPE, "root"));
+        children(&server, "root", serde_json::json!({ "files": top })).await;
+        let nested = serde_json::json!({ "files": files(2, "child") });
+        children(&server, "child", nested).await;
+        assert!(matches!(
+            google(&server).list_tree("root").await,
+            Err(DriveError::TreeBoundary)
+        ));
+    }
+
     #[tokio::test]
     async fn tree_walk_rejects_foreign_trashed_uncontained_and_invalid_provider_entries() {
-        for field in ["driveId", "trashed", "parents", "name", "id", "mimeType"] {
+        for (field, value) in [
+            ("driveId", serde_json::json!("other-drive")),
+            ("trashed", serde_json::json!(true)),
+            ("parents", serde_json::json!(["other-root"])),
+            ("name", serde_json::json!("../memo.txt")),
+            ("id", serde_json::Value::Null),
+            ("mimeType", serde_json::Value::Null),
+        ] {
             let server = MockServer::start().await;
             root_metadata(&server).await;
             let mut entry = child("file", "memo.txt", "text/plain", "root");
-            match field {
-                "driveId" => entry["driveId"] = serde_json::json!("other-drive"),
-                "trashed" => entry["trashed"] = serde_json::json!(true),
-                "parents" => entry["parents"] = serde_json::json!(["other-root"]),
-                "name" => entry["name"] = serde_json::json!("../memo.txt"),
-                "id" => {
-                    entry.as_object_mut().unwrap().remove("id");
-                }
-                "mimeType" => {
-                    entry.as_object_mut().unwrap().remove("mimeType");
-                }
-                _ => {}
-            }
+            entry[field] = value;
             children(&server, "root", serde_json::json!({"files":[entry]})).await;
             assert!(matches!(
                 google(&server).list_tree("root").await,
@@ -1923,11 +1948,8 @@ mod tests {
         GoogleDrive::from_parts("shared-drive".to_string(), Arc::new(Token), &origin)
     }
 
-    fn lost_during(error: &DriveError) -> Option<&'static str> {
-        match error {
-            DriveError::Request { action, .. } => Some(*action),
-            _ => None,
-        }
+    fn lost_during(error: &DriveError, change: &str) -> bool {
+        matches!(error, DriveError::Request { action, .. } if *action == change)
     }
 
     /// A connection lost at a change names that change, so an operator knows which state is unknown.
@@ -1940,27 +1962,24 @@ mod tests {
             .await
             .err()
             .unwrap();
-        assert_eq!(
-            lost_during(&restricted),
-            Some("restricting folder inheritance")
-        );
+        assert!(lost_during(&restricted, "restricting folder inheritance"));
         let opened = vanishing(vec![metadata(true, true), metadata(true, true), people])
             .tree_inherit("root")
             .await
             .err()
             .unwrap();
-        assert_eq!(lost_during(&opened), Some("enabling folder inheritance"));
+        assert!(lost_during(&opened, "enabling folder inheritance"));
         let probed = vanishing(vec![folder()])
             .tree_ensure_reserved("root", "Filings", "new")
             .await
             .err()
             .unwrap();
-        assert_eq!(lost_during(&probed), Some("reading reserved folder"));
+        assert!(lost_during(&probed, "reading reserved folder"));
         let created = vanishing(vec![folder(), serde_json::Value::Null])
             .tree_ensure_reserved("root", "Filings", "new")
             .await
             .err()
             .unwrap();
-        assert_eq!(lost_during(&created), Some("creating reserved folder"));
+        assert!(lost_during(&created, "creating reserved folder"));
     }
 }

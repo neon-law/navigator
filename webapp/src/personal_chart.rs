@@ -112,6 +112,11 @@ pub fn PersonalChart() -> Element {
 #[component]
 fn PersonalChartPage(view: PersonalChartView) -> Element {
     let page_title = format!("{} | Chart", view.firm_name);
+    let source = if view.csrf_token.is_empty() {
+        ChartBirthSource::ProfileUnavailable
+    } else {
+        view.birth_source
+    };
     rsx! {
         document::Title { "{page_title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
@@ -124,10 +129,8 @@ fn PersonalChartPage(view: PersonalChartView) -> Element {
                     "Tropical, geocentric positions from NASA JPL's DE440 ephemeris for your birth date, local time, and city."
                 }
             }
-            if view.csrf_token.is_empty() || view.birth_source == ChartBirthSource::ProfileUnavailable {
-                p { "Private calculation is unavailable in this view." }
-            } else {
-                match view.birth_source {
+            {
+                match source {
                     ChartBirthSource::Form => rsx! {
                         crate::private_chart::PersonalChartForm { csrf_token: view.csrf_token.clone() }
                     },
@@ -140,7 +143,9 @@ fn PersonalChartPage(view: PersonalChartView) -> Element {
                         a { href: if view.role == ViewerRole::Client { "/portal/profile#birth-details" } else { crate::profile::BIRTH_DETAILS_HREF }, "Edit birth details" }
                         crate::private_chart::PersonalChartForm { csrf_token: view.csrf_token.clone(), saved: true }
                     },
-                    ChartBirthSource::ProfileUnavailable => rsx! {},
+                    ChartBirthSource::ProfileUnavailable => rsx! {
+                        p { "Private calculation is unavailable in this view." }
+                    },
                 }
             }
         }

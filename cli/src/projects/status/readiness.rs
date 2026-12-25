@@ -48,11 +48,7 @@ pub(super) async fn run(host: Option<&str>, json: bool, group: bool) -> ExitCode
             } else {
                 print(&report, group);
             }
-            if report["complete"] == true {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            crate::commands::passed(report["complete"] == true)
         }
         Err(error) => {
             eprintln!("navigator project status: {error:#}");
@@ -535,8 +531,8 @@ fn practice_groups(report: &Value) -> BTreeMap<&str, Vec<&Value>> {
     groups
 }
 
-fn project_table<'a>(
-    projects: impl IntoIterator<Item = &'a Value>,
+fn project_table(
+    projects: &mut dyn Iterator<Item = &Value>,
     exceptions: &mut Vec<String>,
 ) -> Table {
     let mut table = Table::new();
@@ -609,13 +605,14 @@ fn print(report: &Value, group: bool) {
         println!("Readiness as of {as_of}");
     }
     let mut exceptions = Vec::new();
-    let projects = report["projects"].as_array().into_iter().flatten();
+    let mut projects = report["projects"].as_array().into_iter().flatten();
     if group && projects.clone().next().is_some() {
         for (practice, projects) in practice_groups(report) {
-            println!("{practice}\n{}", project_table(projects, &mut exceptions));
+            let table = project_table(&mut projects.into_iter(), &mut exceptions);
+            println!("{practice}\n{table}");
         }
     } else {
-        println!("{}", project_table(projects, &mut exceptions));
+        println!("{}", project_table(&mut projects, &mut exceptions));
     }
     println!("\nDeadlines in the next seven days");
     for due in report["week_deadlines"].as_array().into_iter().flatten() {
@@ -771,6 +768,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn readiness_keeps_other_projects_when_participation_is_revoked() {
         use wiremock::matchers::{method, path, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -791,8 +789,10 @@ mod tests {
         let due = Utc::now() + chrono::Days::new(2);
         let upcoming = json!({"id": Uuid::new_v4(), "project_id": open,
             "due_at": due, "status": "open", "title": "Review supporting order"});
+        let earlier = due - chrono::Days::new(1);
+        let civil = json!({"date": earlier.date_naive(), "timezone": "UTC", "cutoff": "23:59:00"});
         let sooner = json!({"id": Uuid::new_v4(), "project_id": open,
-            "due_at": due - chrono::Days::new(1), "status": "open", "title": "File the sooner notice"});
+            "due_at": earlier, "due_on": civil, "status": "open", "title": "File the sooner notice"});
         let notation_rows = json!([
             {"template_code":"second-scope","notation_id":proposed,"current_state":"lawyer_review",
              "workflow_states":["lawyer_review"],"state_entered_at":{},
@@ -971,7 +971,7 @@ mod tests {
             }
             assert_eq!(report["complete"], false);
             let mut exceptions = Vec::new();
-            let table = project_table(projects, &mut exceptions).to_string();
+            let table = project_table(&mut projects.iter(), &mut exceptions).to_string();
             assert!(table.contains("No Firm calendar owner"));
             assert!(table.contains(if readable {
                 "Personal calendar readable"
@@ -999,6 +999,20 @@ mod tests {
         let envelopes = engagement_envelopes(&status, "sample-matter", &agreements);
         assert_eq!(envelopes, vec![&status["envelopes"][1]["envelope"]]);
         assert!(engagement_envelopes(&status, "another-matter", &agreements).is_empty());
+
+        // An agreement drafted as a Notation is matched by that Notation.
+        let notation = Uuid::from_u128(5);
+        let [mut drafted] = agreements;
+        drafted.notation_id = Some(notation);
+        drafted.envelope_id = None;
+        let status = json!({"envelopes": [
+            {"notation_id": notation, "envelope": {"envelopeId": "drafted", "status": "sent"}},
+            {"notation_id": null, "envelope": {"envelopeId": "engagement", "status": "sent"}}
+        ]});
+        assert_eq!(
+            engagement_envelopes(&status, "sample-matter", &[drafted]),
+            [&status["envelopes"][0]["envelope"]]
+        );
     }
 
     fn billing() -> Value {
@@ -1106,7 +1120,8 @@ mod tests {
         print(&report, false);
         print(&json!({"projects": []}), true);
         let mut exceptions = Vec::new();
-        let table = project_table([&project, &failing], &mut exceptions).to_string();
+        let table =
+            project_table(&mut [&project, &failing].into_iter(), &mut exceptions).to_string();
         assert!(
             table.contains("Readable") && table.contains("scope"),
             "{table}"
@@ -1117,7 +1132,7 @@ mod tests {
         ] {
             let unowned = json!({"code": "sample-unowned",
                 "calendar": {"personal_calendar": {"readable": readable}}});
-            let rows = project_table([&unowned], &mut Vec::new()).to_string();
+            let rows = project_table(&mut std::iter::once(&unowned), &mut Vec::new()).to_string();
             let words = rows.replace(['│', '┆'], " ");
             assert!(label.split(' ').all(|word| words.contains(word)), "{rows}");
         }

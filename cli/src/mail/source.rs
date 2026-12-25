@@ -315,7 +315,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path(&list))
             .respond_with(ResponseTemplate::new(200).set_body_json([row(old)]))
-            .up_to_n_times(1)
+            .up_to_n_times(2)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -329,7 +329,7 @@ mod tests {
                 json!({"slug":dated,"reslug":true}),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"slug":dated})))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
         let client = DocumentClient::for_check_tests(server.uri(), project);
@@ -378,6 +378,63 @@ mod tests {
             .source_slug(&client, "ref", "ref", "saved.eml", "ref.eml", "digest")
             .await
             .is_err());
+    }
+
+    /// A message filed before the Emails folder keeps its slug, and only a
+    /// document no folder holds yet is given one.
+    #[tokio::test]
+    async fn a_message_under_an_earlier_slug_keeps_the_folder_it_has() {
+        const RAW: &[u8] = b"From: sender@example.test\r\nTo: owner@example.test\r\nSubject: Example\r\nDate: Thu, 09 Oct 2025 00:03:00 +0100\r\nMessage-ID: <synthetic@example.test>\r\n\r\nExample\r\n";
+        let parsed = super::super::parse_eml_for_filing(RAW).unwrap();
+        let slug_ref = eml_provenance_id(&parsed.message_ref);
+        let slug = format!("mail/{slug_ref}/2025.10.09_example.eml");
+        let digest = model::documents::sha256_hex(RAW);
+        let asset = uuid::Uuid::now_v7();
+        for (held, folder_edits) in [(None, 1), (Some("Motions"), 0)] {
+            let server = MockServer::start().await;
+            let project = uuid::Uuid::now_v7();
+            let list = format!("/app/api/projects/{project}/documents");
+            let version = json!({
+                "asset_id": asset, "version": 1, "created_at": "2025-10-09T00:00:00Z",
+                "sha256": digest, "size_bytes": RAW.len()
+            });
+            let mut revision = version.clone();
+            revision["filename"] = json!("2025.10.09_example.eml");
+            revision["operative"] = json!(true);
+            let row = json!([{
+                "id": asset, "byte_size": RAW.len(), "sha256_hex": digest,
+                "filename": format!("{slug_ref}.eml"), "visibility": "internal", "slug": slug,
+                "inserted_at": "2025-10-09T00:00:00Z"
+            }]);
+            let pointer = json!({
+                "kind": "letter", "visibility": "internal", "current_version": version,
+                "folder": held
+            });
+            let revisions = json!({"kind": "letter", "revisions": [revision]});
+            let answer = crate::projects::test_login::answer;
+            answer(&server, "GET", &format!("{list}/revisions"), 200, revisions).await;
+            answer(&server, "GET", &list, 200, row).await;
+            answer(&server, "POST", &list, 201, pointer).await;
+            answer(&server, "PATCH", &format!("{list}/{asset}"), 200, json!({})).await;
+            let source = SourceFile {
+                path: Path::new("2025.10.09_example.eml"),
+                saved: true,
+                checkout: None,
+                visibility: "internal",
+                thread_id: None,
+            };
+            let client = DocumentClient::for_check_tests(server.uri(), project);
+            let (filed, pointer, _) = source
+                .upload(&client, &parsed, RAW, "letter", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(filed, slug);
+            let folder = held.unwrap_or(MatterFolder::MailCorrespondence.as_str());
+            assert_eq!(pointer.folder.as_ref().unwrap().as_str(), folder);
+            let requests = server.received_requests().await.unwrap();
+            let edits = requests.iter().filter(|r| r.method.as_str() == "PATCH");
+            assert_eq!(edits.count(), folder_edits);
+        }
     }
 
     #[tokio::test]

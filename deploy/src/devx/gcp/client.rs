@@ -217,9 +217,7 @@ impl GcpClient {
     ) -> Result<HttpResponse, ClientError> {
         let url = self.url(service, path);
         if self.mode == Mode::DryRun {
-            let serialized =
-                serde_json::to_string(body).unwrap_or_else(|_| "<unserializable>".into());
-            return Ok(self.record_and_synthesize("POST", &url, Some(serialized)));
+            return Ok(self.record_and_synthesize("POST", &url, Some(body.to_string())));
         }
         let token = self.token.token().await?;
         let resp = self
@@ -272,9 +270,7 @@ impl GcpClient {
     ) -> Result<HttpResponse, ClientError> {
         let url = self.url(service, path);
         if self.mode == Mode::DryRun {
-            let serialized =
-                serde_json::to_string(body).unwrap_or_else(|_| "<unserializable>".into());
-            return Ok(self.record_and_synthesize(label, &url, Some(serialized)));
+            return Ok(self.record_and_synthesize(label, &url, Some(body.to_string())));
         }
         let token = self.token.token().await?;
         let resp = self
@@ -298,11 +294,12 @@ impl GcpClient {
         url: &str,
         body: Option<String>,
     ) -> HttpResponse {
+        let shown = body.as_deref().unwrap_or("");
         tracing::info!(
             target: "devx::gcp::dry_run",
             method = method,
             url = url,
-            body = body.as_deref().unwrap_or(""),
+            body = shown,
             "[dry-run] would call GCP",
         );
         self.recorded
@@ -347,10 +344,11 @@ impl GcpClient {
     ) -> Result<ShellResult, ClientError> {
         let command_line = render_command_line(program, args);
         if self.mode == Mode::DryRun {
+            let payload = stdin.unwrap_or("");
             tracing::info!(
                 target: "devx::gcp::dry_run",
                 command = %command_line,
-                stdin = stdin.unwrap_or(""),
+                stdin = payload,
                 "[dry-run] would shell out",
             );
             self.recorded
@@ -374,29 +372,26 @@ impl GcpClient {
         }
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| ClientError::Shell {
-            command: command_line.clone(),
-            message: e.to_string(),
-        })?;
-        if let Some(payload) = stdin {
-            use tokio::io::AsyncWriteExt;
-            if let Some(mut input) = child.stdin.take() {
+        let output = async {
+            let mut child = cmd.spawn()?;
+            if let Some(payload) = stdin {
+                use tokio::io::AsyncWriteExt;
+                let mut input = child
+                    .stdin
+                    .take()
+                    .expect("invariant: stdin is piped when there is a payload");
                 input
                     .write_all(payload.as_bytes())
                     .await
-                    .map_err(|e| ClientError::Shell {
-                        command: command_line.clone(),
-                        message: format!("write stdin: {e}"),
-                    })?;
+                    .map_err(|e| std::io::Error::new(e.kind(), format!("write stdin: {e}")))?;
             }
+            child.wait_with_output().await
         }
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(|e| ClientError::Shell {
-                command: command_line.clone(),
-                message: e.to_string(),
-            })?;
+        .await
+        .map_err(|e| ClientError::Shell {
+            command: command_line.clone(),
+            message: e.to_string(),
+        })?;
         Ok(ShellResult {
             exit: output.status.code().unwrap_or(-1),
             command_line,

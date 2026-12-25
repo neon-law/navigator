@@ -101,6 +101,8 @@ async fn mock_provider(
     pdf: Vec<u8>,
     scenario: Scenario,
 ) {
+    // An approval that loses the race also locks and reads the envelope.
+    let approvals = if scenario == Scenario::Sent { 2 } else { 1 };
     let collection = format!("/v2.1/accounts/{account}/envelopes");
     let route = format!("{collection}/{envelope}");
     let placed = |label, y| {
@@ -148,7 +150,7 @@ async fn mock_provider(
     Mock::given(method("GET"))
         .and(path(format!("{route}/documents/1")))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(pdf))
-        .expect(1)
+        .expect(approvals)
         .mount(server)
         .await;
     let lock = format!("{route}/lock");
@@ -157,7 +159,7 @@ async fn mock_provider(
         .respond_with(
             ResponseTemplate::new(201).set_body_json(json!({"lockToken":"synthetic-lock"})),
         )
-        .expect(1)
+        .expect(approvals)
         .mount(server)
         .await;
     Mock::given(method("PUT"))
@@ -182,7 +184,7 @@ async fn mock_provider(
             r#"{"lockToken":"synthetic-lock"}"#,
         ))
         .respond_with(ResponseTemplate::new(200))
-        .expect(1)
+        .expect(approvals)
         .mount(server)
         .await;
 }
@@ -312,6 +314,40 @@ async fn refuse_before_release(
         assert_eq!(refusal(provider, reviewed).await, expected.to_string());
         apply(restore).await;
     }
+}
+
+/// Two approvals race for one proof; the one that finds it claimed sends nothing.
+async fn refuse_a_claimed_proof(
+    pg: &store::postgres::PostgresDb,
+    provider: &Arc<dyn SignatureProvider>,
+    reviewed: &Request,
+) {
+    let refused = store::faulty_postgres::refused_after_interleaving(
+        pg,
+        "jsonb_build_object('serviceProofApproval'",
+        "UPDATE project_envelope SET evidence=evidence || '{\"serviceProofApproval\": {}}'",
+        &mut |db, _| {
+            let (provider, reviewed) = (provider.clone(), reviewed.clone());
+            Box::pin(async move {
+                matches!(
+                    run(&db, provider.as_ref(), &reviewed).await,
+                    Err(Refusal::Reconcile)
+                )
+            })
+        },
+    )
+    .await;
+    assert!(refused);
+    sqlx::query("UPDATE project_envelope SET evidence=evidence - 'serviceProofApproval'")
+        .execute(pg.pool())
+        .await
+        .unwrap();
+}
+
+#[test]
+fn a_proof_the_lawyer_cannot_reach_is_not_found() {
+    let answer = super::refusal(&Refusal::Unavailable);
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }
 
 #[allow(clippy::too_many_lines)] // The surfaces read the same workflow run and envelope.
@@ -479,6 +515,15 @@ async fn exercise(scenario: Scenario) {
     let (status, output) =
         request(&detached, &lawyer, &pg, &dispatch, Some(approval.clone())).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{output}");
+    // An executor that never started cannot say what became of the proof.
+    let stopped = dbos::DBOS::new(workflows::dbos_engine::config(
+        url.as_str(),
+        "synthetic-stopped-proof",
+    ));
+    let idle = register(&stopped, db.clone(), provider.clone()).unwrap();
+    let idle = detached.clone().layer(Extension(idle));
+    let (status, output) = request(&idle, &lawyer, &pg, &dispatch, Some(approval.clone())).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{output}");
     let reviewed = Request {
         project: project.id,
         envelope,
@@ -486,6 +531,9 @@ async fn exercise(scenario: Scenario) {
         lawyer: lawyer.id,
     };
     refuse_before_release(&db, &pg, provider.as_ref(), &reviewed, &unrelated, &server).await;
+    if scenario == Scenario::Sent {
+        refuse_a_claimed_proof(&pg, &provider, &reviewed).await;
+    }
     assert_eq!(
         server
             .received_requests()

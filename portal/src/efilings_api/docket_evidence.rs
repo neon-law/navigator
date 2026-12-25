@@ -220,6 +220,10 @@ mod tests {
         assert!(filing_evidence(&unnumbered, "SAMPLE-42", "2026-12-04")
             .unwrap()
             .is_none());
+        assert_eq!(
+            filing_evidence(&unnumbered, "SAMPLE-43", "2026-12-04").err(),
+            Some("the linked court copy does not identify the recorded case")
+        );
     }
     /// A court copy is linked once every record it depends on was read and
     /// written. Until then each failure is an error, and a contradiction asks
@@ -250,25 +254,30 @@ mod tests {
             )
             .await
             .unwrap();
-            let bytes =
-                pdf::render("Case SAMPLE-42 Document 17 Filed 12/04/26 Page 1 of 1").unwrap();
-            let copy = documents::ingest_bytes(
-                &db,
-                &state.storage,
-                &documents::IngestArgs {
-                    project_id: project.id,
-                    source: "upload",
-                    filename: "2026.12.04_synthetic-filing.pdf",
-                    kind: "filing",
-                    content_type: "application/pdf",
-                    description: None,
-                    visibility: documents::visibility::INTERNAL,
-                    secondary_storage_key: None,
-                },
-                &bytes,
+            let file = async |filename: &str, text: &str| {
+                documents::ingest_bytes(
+                    &db,
+                    &state.storage,
+                    &documents::IngestArgs {
+                        project_id: project.id,
+                        source: "upload",
+                        filename,
+                        kind: "filing",
+                        content_type: "application/pdf",
+                        description: None,
+                        visibility: documents::visibility::INTERNAL,
+                        secondary_storage_key: None,
+                    },
+                    &pdf::render(text).unwrap(),
+                )
+                .await
+                .unwrap()
+            };
+            let copy = file(
+                "2026.12.04_synthetic-filing.pdf",
+                "Case SAMPLE-42 Document 17 Filed 12/04/26 Page 1 of 1",
             )
-            .await
-            .unwrap();
+            .await;
             let filing =
                 |filed_on: &str, document: Uuid| -> efiling_transactions::EfilingTransaction {
                     serde_json::from_value(serde_json::json!({
@@ -281,10 +290,7 @@ mod tests {
                     }))
                     .unwrap()
                 };
-            let reason = |link: Link| match link {
-                Link::NeedsReview { reason } => reason,
-                Link::Linked { .. } => "linked",
-            };
+            let reason = |link: Link| serde_json::to_value(link).unwrap()["reason"].clone();
             let gone = link(&state, &filing("2026-12-04", Uuid::new_v4()), actor).await;
             assert_eq!(
                 reason(gone.unwrap()),
@@ -299,6 +305,19 @@ mod tests {
             unstored.storage = std::sync::Arc::new(store::test_support::MemoryStorage::default());
             let unread = link(&unstored, &filing("2026-12-04", copy.asset_id), actor).await;
             assert!(matches!(unread, Err(ApiError::Db(_))));
+
+            let mut unpaired = filing("2026-12-04", copy.asset_id);
+            unpaired.conformed_document_id = None;
+            assert_eq!(
+                reason(link(&state, &unpaired, actor).await.unwrap()),
+                "pair the stamped copy and confirm the filed date"
+            );
+            let mut unentered = filing("2026-12-04", copy.asset_id);
+            unentered.needs_entered_order = true;
+            assert_eq!(
+                reason(link(&state, &unentered, actor).await.unwrap()),
+                "obtain the entered order before linking the court copy"
+            );
 
             // A lawyer already filed this copy under an unnumbered entry; the
             // stamp numbers it and keeps the lawyer's words.
@@ -333,6 +352,70 @@ mod tests {
             assert_eq!(entries[0].entry_number.as_deref(), Some("17"));
             assert_eq!(entries[0].title, "Synthetic motion");
             assert_eq!(entries[0].party.as_deref(), Some("Plaintiff"));
+
+            // A copy with no court number gets an entry of its own, and a
+            // second copy of a numbered entry never displaces the first.
+            let plain = file(
+                "2026.12.04_synthetic-notice.pdf",
+                "Court filing for case SAMPLE-42",
+            )
+            .await;
+            let linked = link(&state, &filing("2026-12-04", plain.asset_id), actor).await;
+            assert!(matches!(
+                linked,
+                Ok(Link::Linked {
+                    number_pending: true,
+                    ..
+                })
+            ));
+            let entries = cases::docket(&db, case.id).await.unwrap();
+            assert!(entries
+                .iter()
+                .any(|entry| entry.document_asset_id == Some(plain.asset_id)));
+            let second = file(
+                "2026.12.04_synthetic-duplicate.pdf",
+                "Case SAMPLE-42 Document 17 Filed 12/04/26 Page 1 of 1. Second copy.",
+            )
+            .await;
+            let occupied = link(&state, &filing("2026-12-04", second.asset_id), actor).await;
+            assert_eq!(
+                reason(occupied.unwrap()),
+                "another copy already occupies the related Docket Entry"
+            );
+
+            // A linked copy whose Docket Entry has no number yet takes the court stamp's.
+            sqlx::query("UPDATE case_docket_entry SET entry_number=NULL WHERE entry_number='17'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let numbered = link(&state, &accepted, actor).await;
+            assert!(matches!(
+                numbered,
+                Ok(Link::Linked {
+                    number_pending: false,
+                    ..
+                })
+            ));
+
+            // A record that contradicts the filing is left for a lawyer.
+            for (contradiction, expected) in [
+                (
+                    "UPDATE case_docket_entry SET entry_number='18' WHERE entry_number='17'",
+                    "the court stamp differs from the linked Docket Entry number",
+                ),
+                (
+                    "UPDATE \"case\" SET forum='Another Synthetic Court'",
+                    "the filing names a different court than the matching case",
+                ),
+                (
+                    "UPDATE \"case\" SET docket_number=NULL",
+                    "verify the unique court case for this filing",
+                ),
+            ] {
+                sqlx::query(contradiction).execute(pg.pool()).await.unwrap();
+                let held = link(&state, &accepted, actor).await.unwrap();
+                assert_eq!(reason(held), expected);
+            }
         })
         .await;
     }

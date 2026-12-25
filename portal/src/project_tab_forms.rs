@@ -216,11 +216,8 @@ mod tests {
                 tab_form("Not A Tab"),
             )
             .await;
-            assert!(
-                location(&refused).contains("error="),
-                "{}",
-                location(&refused)
-            );
+            let refused = location(&refused);
+            assert!(refused.contains("error="), "{refused}");
             let unpinned = super::unpin(
                 State(db.clone()),
                 Some(Extension(session.clone())),

@@ -388,10 +388,10 @@ mod firm_copy_tests {
     #[test]
     fn the_lawyers_page_maps_connected_project_surfaces() {
         let content = crate::locales::lawyers(&views::brand::DEFAULT_BRANDING);
-        let diagram = content
+        let diagrams: Vec<_> = content
             .bands
             .iter()
-            .find_map(|band| match band {
+            .filter_map(|band| match band {
                 Band::ProjectNetwork {
                     left,
                     right,
@@ -402,7 +402,9 @@ mod firm_copy_tests {
                 } => Some((left, right, mcp_tools, agentic_coding_tools, saas_tools)),
                 _ => None,
             })
-            .expect("the lawyers page renders its connected-Project diagram");
+            .collect();
+        assert_eq!(diagrams.len(), 1, "the lawyers page renders one diagram");
+        let diagram = diagrams[0];
 
         let left_labels: Vec<&str> = diagram.0.iter().map(|node| node.label.as_str()).collect();
         assert_eq!(

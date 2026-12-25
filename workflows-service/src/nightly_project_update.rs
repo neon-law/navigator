@@ -413,10 +413,11 @@ where
             match call(tag, entry.project_id).await {
                 Ok(outcome) => report.absorb(outcome),
                 Err(error) => {
+                    let (tag_name, reason) = (tag.name(), failure_reason(&error));
                     tracing::error!(
                         project_id = %entry.project_id,
-                        tag = tag.name(),
-                        reason = failure_reason(&error),
+                        tag = tag_name,
+                        reason,
                         %error,
                         "Nightly Project Update child failed"
                     );
@@ -512,6 +513,16 @@ mod tests {
         assert_eq!(child_key("2026-10-05", id), child_key("2026-10-05", id));
     }
 
+    /// What a tag with nothing to do reports.
+    fn quiet(tag: Tag) -> TagOutcome {
+        match tag {
+            Tag::Calendar => TagOutcome::Calendar { synced: true },
+            Tag::Membership => TagOutcome::Membership(MembershipOutcome::default()),
+            Tag::Slack => TagOutcome::Slack(SlackOutcome::default()),
+            Tag::Repository => TagOutcome::Repository(RepositoryOutcome::default()),
+        }
+    }
+
     fn entry(open: bool) -> RosterEntry {
         RosterEntry {
             project_id: Uuid::new_v4(),
@@ -524,12 +535,11 @@ mod tests {
         let roster = [entry(true), entry(true)];
         let failing = roster[0].project_id;
         let ran = RefCell::new(Vec::new());
-        let report = sweep(&roster, |tag, id| {
+        let report = sweep_tags(&roster, Tag::ALL, |tag, id| {
             ran.borrow_mut().push((id, tag));
             async move {
                 match tag {
                     Tag::Membership if id == failing => Err("Slack down".to_owned()),
-                    Tag::Calendar => Ok(TagOutcome::Calendar { synced: true }),
                     Tag::Membership => Ok(TagOutcome::Membership(MembershipOutcome {
                         channels: 1,
                         invited: 2,
@@ -543,6 +553,7 @@ mod tests {
                         synced: 1,
                         ..Default::default()
                     })),
+                    Tag::Calendar => Ok(quiet(tag)),
                 }
             }
         })
@@ -563,7 +574,8 @@ mod tests {
             report.repositories_synced, 2,
             "the failing Project's repository tag still ran"
         );
-        assert_eq!(ran.borrow().len(), 6, "every tag ran for every Project");
+        assert_eq!(report.calendars_synced, 2);
+        assert_eq!(ran.borrow().len(), 8, "every tag ran for every Project");
     }
 
     #[tokio::test]
@@ -583,9 +595,6 @@ mod tests {
         let by_project = &by_project;
         let report = sweep(&roster, |tag, id| async move {
             match tag {
-                Tag::Calendar => Ok(TagOutcome::Calendar { synced: true }),
-                Tag::Membership => Ok(TagOutcome::Membership(MembershipOutcome::default())),
-                Tag::Slack => Ok(TagOutcome::Slack(SlackOutcome::default())),
                 Tag::Repository => Ok(TagOutcome::Repository(RepositoryOutcome {
                     pin: Some(rules::project_manifest::PinStatus::Stale),
                     update: by_project
@@ -594,6 +603,7 @@ mod tests {
                         .and_then(|(_, update)| *update),
                     ..Default::default()
                 })),
+                _ => Ok(quiet(tag)),
             }
         })
         .await;
@@ -615,13 +625,11 @@ mod tests {
         let report = sweep(&roster, |tag, id| async move {
             match tag {
                 Tag::Repository if id == failing => Err("forge down".to_owned()),
-                Tag::Calendar => Ok(TagOutcome::Calendar { synced: true }),
-                Tag::Membership => Ok(TagOutcome::Membership(MembershipOutcome::default())),
-                Tag::Slack => Ok(TagOutcome::Slack(SlackOutcome::default())),
                 Tag::Repository => Ok(TagOutcome::Repository(RepositoryOutcome {
                     synced: 1,
                     ..Default::default()
                 })),
+                _ => Ok(quiet(tag)),
             }
         })
         .await;
@@ -637,8 +645,6 @@ mod tests {
         let report = sweep(&roster, |tag, id| async move {
             match tag {
                 Tag::Slack if id == failing => Err("missing_scope".to_owned()),
-                Tag::Calendar => Ok(TagOutcome::Calendar { synced: true }),
-                Tag::Membership => Ok(TagOutcome::Membership(MembershipOutcome::default())),
                 Tag::Slack => Ok(TagOutcome::Slack(SlackOutcome {
                     canvases_edited: 1,
                     notices_posted: 1,
@@ -648,6 +654,7 @@ mod tests {
                     synced: 1,
                     ..Default::default()
                 })),
+                _ => Ok(quiet(tag)),
             }
         })
         .await;
@@ -664,12 +671,11 @@ mod tests {
             calls.push((id, tag));
             std::future::ready(match tag {
                 Tag::Calendar => Err("calendar provider unavailable".into()),
-                Tag::Membership => Ok(TagOutcome::Membership(MembershipOutcome::default())),
                 Tag::Slack => Ok(TagOutcome::Slack(SlackOutcome {
                     notices_posted: 1,
                     ..Default::default()
                 })),
-                Tag::Repository => Ok(TagOutcome::Repository(RepositoryOutcome::default())),
+                _ => Ok(quiet(tag)),
             })
         })
         .await;
@@ -712,9 +718,6 @@ mod tests {
         let updates = [None, Some(UpdateProposal::Opened), None];
         let report = sweep(&roster, |tag, id| async move {
             match tag {
-                Tag::Calendar => Ok(TagOutcome::Calendar { synced: true }),
-                Tag::Membership => Ok(TagOutcome::Membership(MembershipOutcome::default())),
-                Tag::Slack => Ok(TagOutcome::Slack(SlackOutcome::default())),
                 Tag::Repository => {
                     let index = roster
                         .iter()
@@ -729,6 +732,7 @@ mod tests {
                         update: updates[index],
                     }))
                 }
+                _ => Ok(quiet(tag)),
             }
         })
         .await;
@@ -833,14 +837,11 @@ mod tests {
                 Tag::Membership if id != healthy => Err(
                     "Slack channel name is taken by a channel this bot cannot see; invite the bot to that private channel or archive it".to_owned(),
                 ),
-                Tag::Calendar => Ok(TagOutcome::Calendar { synced: true }),
-                Tag::Membership => Ok(TagOutcome::Membership(MembershipOutcome::default())),
                 Tag::Slack if id == healthy => Ok(TagOutcome::Slack(SlackOutcome {
                     canvas_failures: 1,
                     ..Default::default()
                 })),
-                Tag::Slack => Ok(TagOutcome::Slack(SlackOutcome::default())),
-                Tag::Repository => Ok(TagOutcome::Repository(RepositoryOutcome::default())),
+                _ => Ok(quiet(tag)),
             }
         })
         .await;
@@ -874,7 +875,7 @@ mod tests {
                 .flat_map(|group| group["rules"].as_sequence().unwrap())
                 .find(|rule| rule["alert"].as_str() == Some(alert))
                 .and_then(|rule| rule["expr"].as_str())
-                .unwrap_or_else(|| panic!("{alert} is declared"))
+                .expect(alert)
                 .to_string()
         };
         assert!(
@@ -991,9 +992,7 @@ mod tests {
                     canvas_failures: 2,
                     ..Default::default()
                 }),
-                Tag::Calendar => TagOutcome::Calendar { synced: false },
-                Tag::Membership => TagOutcome::Membership(MembershipOutcome::default()),
-                Tag::Repository => TagOutcome::Repository(RepositoryOutcome::default()),
+                _ => quiet(tag),
             })
         })
         .await;

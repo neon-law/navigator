@@ -562,11 +562,9 @@ mod tests {
 
         // Keys past their hour are read again, and never served while that fails.
         let expired = std::time::Instant::now().checked_sub(super::JWKS_TTL * 2);
-        if let Some(fetched_at) = expired {
-            let kept = JwksDocument { keys: Vec::new() };
-            let stale = tokio::sync::Mutex::new(Some((fetched_at, kept)));
-            assert!(super::load_jwks("not a url", &stale, false).await.is_err());
-        }
+        let kept = expired.map(|fetched_at| (fetched_at, JwksDocument { keys: Vec::new() }));
+        let stale = tokio::sync::Mutex::new(kept);
+        assert!(super::load_jwks("not a url", &stale, false).await.is_err());
 
         let audience = "synthetic-audience";
         let signed = sign_rs256_claims(

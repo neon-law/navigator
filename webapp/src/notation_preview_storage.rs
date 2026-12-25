@@ -23,6 +23,14 @@ pub(crate) struct PreviewStorage {
     browser: Option<(web_sys::Storage, String)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// What the page has stored outside a browser. It is `None`, a page without
+    /// storage, unless a test sets it.
+    pub(crate) static SYNTHETIC_PAGE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 #[cfg(any(target_arch = "wasm32", test))]
 fn storage_key(path: &str) -> Option<String> {
     path.strip_prefix("/notations/")
@@ -66,7 +74,7 @@ impl SnapshotStorage for PreviewStorage {
             storage.get_item(key).ok()?
         }
         #[cfg(not(target_arch = "wasm32"))]
-        None
+        SYNTHETIC_PAGE.with_borrow(Clone::clone)
     }
 
     fn write(&self, value: &str) -> bool {
@@ -77,10 +85,10 @@ impl SnapshotStorage for PreviewStorage {
                 .is_some_and(|(storage, key)| storage.set_item(key, value).is_ok())
         }
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = value;
-            false
-        }
+        SYNTHETIC_PAGE.with_borrow_mut(|page| {
+            let stored = page.as_mut();
+            stored.map(|text| value.clone_into(text)).is_some()
+        })
     }
 }
 

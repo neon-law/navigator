@@ -311,12 +311,27 @@ pub(crate) struct ScopedEnv(Vec<(&'static str, Option<String>)>);
 #[cfg(test)]
 impl ScopedEnv {
     pub(crate) fn set(pairs: &[(&'static str, &str)]) -> Self {
-        let swap = |(key, value): &(&'static str, &str)| {
+        Self::change(pairs.iter().map(|(key, value)| (*key, Some(*value))))
+    }
+
+    pub(crate) fn unset(keys: &[&'static str]) -> Self {
+        Self::change(keys.iter().map(|key| (*key, None)))
+    }
+
+    fn change<'a>(pairs: impl Iterator<Item = (&'static str, Option<&'a str>)>) -> Self {
+        let swap = |(key, value)| {
             let previous = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            (*key, previous)
+            Self::apply(key, value);
+            (key, previous)
         };
-        Self(pairs.iter().map(swap).collect())
+        Self(pairs.map(swap).collect())
+    }
+
+    fn apply(key: &str, value: Option<&str>) {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
     }
 }
 
@@ -324,10 +339,7 @@ impl ScopedEnv {
 impl Drop for ScopedEnv {
     fn drop(&mut self) {
         for (key, previous) in &self.0 {
-            match previous {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
+            Self::apply(key, previous.as_deref());
         }
     }
 }
@@ -339,20 +351,31 @@ fn a_scoped_variable_returns_to_its_earlier_value() {
     let outer = ScopedEnv::set(&[(KEY, "outer")]);
     drop(ScopedEnv::set(&[(KEY, "inner")]));
     assert_eq!(std::env::var(KEY).as_deref(), Ok("outer"));
+    let hidden = ScopedEnv::unset(&[KEY]);
+    assert!(std::env::var(KEY).is_err());
+    drop(hidden);
+    assert_eq!(std::env::var(KEY).as_deref(), Ok("outer"));
     drop(outer);
     assert!(std::env::var(KEY).is_err());
 }
 
-/// Send this test process's HTTPS requests to a port nothing listens on.
-/// Nextest runs each test in its own process.
+/// Send this test process's HTTPS requests to a port nothing listens on, until the guard drops.
 #[cfg(test)]
-pub(crate) fn refuse_https() {
-    for key in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"] {
-        std::env::remove_var(key);
-    }
-    for key in ["HTTPS_PROXY", "https_proxy"] {
-        std::env::set_var(key, "http://127.0.0.1:1");
-    }
+#[must_use]
+pub(crate) fn refuse_https() -> ScopedEnv {
+    proxy_https("http://127.0.0.1:1")
+}
+
+/// Send this test process's HTTPS requests to `proxy`, until the guard drops.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn proxy_https(proxy: &str) -> ScopedEnv {
+    ScopedEnv::change(
+        ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"]
+            .map(|key| (key, None))
+            .into_iter()
+            .chain(["HTTPS_PROXY", "https_proxy"].map(|key| (key, Some(proxy)))),
+    )
 }
 
 // --- OIDC id_token test crypto -------------------------------------------

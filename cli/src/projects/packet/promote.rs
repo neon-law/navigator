@@ -322,7 +322,7 @@ pub fn sanitize(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     document
         .save_to(&mut out)
-        .map_err(|error| anyhow!("write the sanitized PDF: {error}"))?;
+        .expect("invariant: a PDF is written to memory, which refuses nothing");
     Ok(out)
 }
 
@@ -408,11 +408,7 @@ pub fn run(folder: &Path, values: &Values) -> ExitCode {
                     }
                 }
             }
-            Ok(if held == 0 {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            })
+            Ok(crate::commands::passed(held == 0))
         })(),
     )
 }
@@ -477,10 +473,8 @@ mod tests {
         let (_, reports) = super::super::check::check_folder(dir.path()).unwrap();
         for report in reports.iter().filter(|report| report.stage == "File-Ready") {
             assert_eq!(report.open(), 0, "{}: {:?}", report.file, report.findings);
-            assert!(!report
-                .findings
-                .iter()
-                .any(|finding| finding.message.contains("blank")));
+            let findings = format!("{:?}", report.findings);
+            assert!(!findings.contains("blank"), "{findings}");
         }
         let promoted = dir
             .path()
@@ -618,6 +612,14 @@ printf 'unreadable' > "$7/$(basename "$8" .docx).pdf""#,
         );
         std::fs::remove_dir_all(dir.path().join("Pre-Filing")).unwrap();
         assert_eq!(run(dir.path(), &Values::default()), ExitCode::SUCCESS);
+        // A new case is promoted only once the Clerk has assigned its number.
+        let manifest = dir.path().join(super::super::MANIFEST);
+        let recorded = String::from(
+            "court: wa-clark-superior\ncase_number: 00-0-00000-00\nnew_case:\n  cover_sheet: cover.pdf\n  initiating_paper: petition.pdf\n  initial_papers: [petition]\n  service_papers: [petition]\n",
+        );
+        std::fs::write(&manifest, recorded).unwrap();
+        assert!(Manifest::read(dir.path()).unwrap().new_case.is_some());
+        assert_ne!(run(dir.path(), &Values::default()), ExitCode::SUCCESS);
     }
 
     #[test]
@@ -637,6 +639,12 @@ printf 'unreadable' > "$7/$(basename "$8" .docx).pdf""#,
         std::fs::write(&beside, b"docx").unwrap();
         assert_eq!(source_for(paper, &papers).unwrap(), beside);
         assert!(sanitize(b"not a pdf").is_err());
+        // A PDF without a catalog has nothing to remove from one.
+        let mut bare = Vec::new();
+        lopdf::Document::with_version("1.5")
+            .save_to(&mut bare)
+            .unwrap();
+        assert!(sanitize(&bare).unwrap().starts_with(b"%PDF-1.5"));
 
         // Without any Word source, every paper is held and names where one goes.
         std::fs::remove_file(beside).unwrap();
@@ -852,10 +860,7 @@ printf 'composed' > "$7/synthetic-notice.pdf"
                 .into_iter()
                 .find(|(paper, _)| paper.title == "motion-to-modify")
                 .unwrap();
-            match outcome {
-                Outcome::Held { reasons } => reasons.join("; "),
-                Outcome::Promoted { to, .. } => panic!("promoted to {}", to.display()),
-            }
+            format!("{outcome:?}")
         };
         let dir = packet();
         let values = Values {
@@ -871,13 +876,13 @@ printf 'composed' > "$7/synthetic-notice.pdf"
         mode(&source, 0o000);
         let reasons = held(promote(dir.path(), &values, &Lines, today).unwrap());
         mode(&source, 0o644);
-        assert!(reasons.starts_with("read "), "{reasons}");
+        assert!(reasons.starts_with("Held { reasons: [\"read "), "{reasons}");
 
         let folder = dir.path().join("Pre-Filing");
         mode(&folder, 0o555);
         let reasons = held(promote(dir.path(), &values, &Lines, today).unwrap());
         mode(&folder, 0o755);
-        assert!(reasons.contains("aside"), "{reasons}");
+        assert!(reasons.starts_with("Held") && reasons.contains("aside"));
         assert!(motion.path.exists());
 
         let hearing = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();

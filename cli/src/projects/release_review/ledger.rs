@@ -288,6 +288,31 @@ mod tests {
     /// A ledger file that exists but cannot be read stops the release: it is
     /// never taken for a rollout with no saved progress.
     #[test]
+    fn a_release_already_in_progress_keeps_its_ledger() {
+        let home = tempfile::tempdir().unwrap();
+        let held = Ledger::open(home.path(), "2.0.0").unwrap();
+        let error = Ledger::open(home.path(), "2.0.0").err().unwrap();
+        assert!(error.to_string().contains("lock the release ledger"));
+        drop(held);
+        Ledger::open(home.path(), "2.0.0").unwrap();
+    }
+
+    #[test]
+    fn a_ledger_that_others_can_open_or_that_cannot_be_read_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let shared = home.path().join(".navigator-release-reviews");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        let error = Ledger::open(home.path(), "26.1.1").err().unwrap();
+        assert!(error.to_string().contains("must be private"), "{error}");
+
+        let file = home.path().join("file");
+        fs::write(&file, "").unwrap();
+        let error = Ledger::report_directory(&file, "26.1.1").unwrap_err();
+        assert_eq!(error.to_string(), "open the private release ledger");
+    }
+
+    #[test]
     fn an_unreadable_ledger_is_never_taken_for_a_fresh_one() {
         let home = tempfile::tempdir().unwrap();
         let ledger = Ledger::open(home.path(), "26.1.1").unwrap();

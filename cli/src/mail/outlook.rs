@@ -166,22 +166,22 @@ impl Client {
 
     async fn connect(binding: Binding) -> Result<Self> {
         let http = outlook_auth::http_client()?;
-        let access = binding.access(&http).await?;
+        let access = binding.access(&http).await;
+        Self::authorized(binding, http, access)
+    }
+
+    fn authorized(binding: Binding, http: reqwest::Client, access: Result<String>) -> Result<Self> {
         Ok(Self {
             http,
             base: Url::parse(GRAPH_API)?,
-            access,
+            access: access?,
             binding,
         })
     }
 
     fn url(&self, segments: &[&str]) -> Result<Url> {
-        let mut url = self.base.clone();
-        url.path_segments_mut()
-            .map_err(|()| anyhow!("invalid Graph API base"))?
-            .pop_if_empty()
-            .push("me")
-            .extend(segments);
+        let segments = std::iter::once("me").chain(segments.iter().copied());
+        let url = crate::remote::url_below(&self.base, segments)?;
         Ok(url)
     }
 
@@ -666,14 +666,27 @@ pub(super) async fn archive_for_project(
     reference: &str,
     recorded_id: &str,
 ) -> Result<()> {
+    archive_through(
+        Client::connect,
+        (base, token, project_id),
+        reference,
+        recorded_id,
+    )
+    .await
+}
+
+async fn archive_through<Fut: std::future::Future<Output = Result<Client>>>(
+    connect: impl FnOnce(Binding) -> Fut,
+    (base, token, project_id): (&str, &str, uuid::Uuid),
+    reference: &str,
+    recorded_id: &str,
+) -> Result<()> {
     let settings = super::provider_settings::read_for(base, token, Some(project_id)).await?;
     super::provider_settings::check_reference(settings.mail, reference)?;
     let binding = Binding::from_site(Some(&settings))?
         .context("the Project's Firm Mail Provider is not Outlook")?;
-    Client::connect(binding)
-        .await?
-        .archive_message(reference, recorded_id)
-        .await
+    let client = connect(binding).await?;
+    client.archive_message(reference, recorded_id).await
 }
 
 pub(super) async fn run(action: MailAction, binding: Binding, host: Option<&str>) -> Result<()> {
@@ -714,7 +727,7 @@ where
                     "This Outlook thread contains MIME attachments; use mail parse with a single message reference");
                 prepared.push(item);
             }
-            let doc_client = document_client(&project)?;
+            let doc_client = project.document_client()?;
             let length = prepared.len();
             for item in prepared {
                 file_message(
@@ -769,7 +782,7 @@ where
             file_message(
                 &client,
                 &project,
-                &document_client(&project)?,
+                &project.document_client()?,
                 &item,
                 kind.as_deref(),
                 body,
@@ -997,7 +1010,7 @@ async fn save(
         )
     };
     let mut path = dir
-        .unwrap_or_else(|| Path::new(super::MAIL_DIRECTORY))
+        .unwrap_or(Path::new(super::MAIL_DIRECTORY))
         .join(&filename);
     let saved = match super::write_saved_mail(&path, &raw) {
         Err(error) if name.is_none() && error.is::<super::SavedMailCollision>() => {
@@ -1055,15 +1068,6 @@ fn checkout(project: &super::FilingProject) -> Option<&Path> {
         .as_ref()
         .filter(|manifest| manifest.project.as_deref() == Some(project.code.as_str()))
         .map(|_| Path::new("."))
-}
-
-fn document_client(project: &super::FilingProject) -> Result<crate::remote::DocumentClient> {
-    crate::remote::DocumentClient::from_project(
-        project.base.clone(),
-        project.token.clone(),
-        project.id,
-        project.code.clone(),
-    )
 }
 
 struct PreparedMessage {

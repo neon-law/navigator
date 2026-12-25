@@ -189,6 +189,10 @@ async fn reconciliation_refuses_unadmitted_or_wrong_firm_actors_and_inactive_epo
             reconcile(&pg, request).await,
             Err(ReconciliationError::Inactive)
         ));
+        assert!(matches!(
+            crate::project_slack_deliveries::admission(&pg, request.project_id, "client_view", "client-view").await,
+            Err(crate::project_slack_deliveries::DeliveryError::HandoverRequired)
+        ));
         sqlx::query("UPDATE project_slack_handover SET native_active=true WHERE project_id=$1")
             .bind(request.project_id)
             .execute(pg.pool())

@@ -916,15 +916,49 @@ async fn a_malformed_bundled_template_is_named_and_a_mislabeled_one_keeps_its_fi
             assert!(error.starts_with(template.label));
             assert!(error.contains(reason));
         }
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Arc::new(log.reopen().unwrap()));
+        let logging = tracing::subscriber::set_default(subscriber.finish());
         seed_templates(&db, &memory_storage(), &[mislabeled], &mut report)
             .await
             .unwrap();
+        drop(logging);
+        let logged = std::fs::read_to_string(log.path()).unwrap();
+        assert!(logged.contains("another_code"), "{logged}");
         let stored = crate::templates::list_current(&db).await.unwrap();
         let codes: Vec<&str> = stored
             .iter()
             .map(|template| template.code.as_str())
             .collect();
         assert_eq!(codes, ["sample_letter"]);
+    })
+    .await;
+}
+
+/// A house Brand the database refuses to attach stops the boot.
+#[tokio::test]
+async fn a_house_brand_that_cannot_be_attached_stops_the_seed() {
+    with_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        let pg = PostgresDb::application().await.unwrap();
+        sqlx::raw_sql(
+            "CREATE FUNCTION refuse_brand() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'synthetic refusal'; END $$; \
+             CREATE TRIGGER refuse_brand BEFORE INSERT ON firm_brand FOR EACH ROW \
+             WHEN (NEW.brand_key = 'signals') EXECUTE FUNCTION refuse_brand()",
+        )
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert!(seed_canonical(&db, &memory_storage()).await.is_err());
+        let attached: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM firm_brand WHERE brand_key='signals'")
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+        assert_eq!(attached, 0);
     })
     .await;
 }
@@ -967,6 +1001,42 @@ async fn a_seed_that_loses_a_race_keeps_the_winning_row() {
         assert!(!refused);
         let doubled = "SELECT count(*) FROM (SELECT name FROM jurisdiction GROUP BY name HAVING count(*)>1) d";
         assert_eq!(count(&pg, doubled).await, 0);
+    })
+    .await;
+}
+
+/// Two boots open the practice Firm at once, and the membership step after it
+/// reports a store that stops answering.
+#[tokio::test]
+async fn a_firm_another_boot_opened_is_adopted_and_a_failed_step_is_reported() {
+    use crate::fault_sweep_tests::sweep;
+    use crate::faulty_postgres::refused_after_interleaving;
+    with_native_application_fixture(|db, pg| async move {
+        let mut report = SeedReport::default();
+        seed_jurisdictions(&db, &mut report).await.unwrap();
+        seed_entity_types(&db, &mut report).await.unwrap();
+        seed_entities(&db, canonical::ENTITY, "Entity.yaml", &mut report)
+            .await
+            .unwrap();
+        let admin = NewPerson::with_role("Sample Admin", INITIAL_ADMIN_DRI_EMAIL, Role::Admin);
+        crate::persons::create(&db, &admin).await.unwrap();
+        let other = format!(
+            "INSERT INTO firm (id,name,slug,status,entity_id) \
+             SELECT gen_random_uuid(),name,'sample-firm','active',id FROM entity WHERE name='{FIRM_ENTITY_NAME}'"
+        );
+        let refused = refused_after_interleaving(&pg, "INSERT INTO firm (", &other, &mut |db, _| {
+            Box::pin(async move { ensure_practice_firm(&db).await.is_err() })
+        })
+        .await;
+        assert!(!refused);
+        let opened = "SELECT count(*) FROM firm f JOIN entity e ON e.id=f.entity_id AND e.name=f.name";
+        assert_eq!(count(&pg, opened).await, 1);
+
+        let firm = ensure_practice_firm(&db).await.unwrap().id;
+        sweep(&pg, "memberships", move |db, _| async move {
+            seed_member_roles(&db, firm, SeedMembers::Everyone).await.is_err()
+        })
+        .await;
     })
     .await;
 }

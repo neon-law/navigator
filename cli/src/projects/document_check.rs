@@ -62,7 +62,7 @@ pub fn check_timeline_records(dir: &Path, rows: &[serde_json::Value]) -> Result<
 
 /// One live-record failure. `location` is the pointer path, or the asset id
 /// when the row has no slug.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct CheckFailure {
     pub location: String,
     pub message: String,
@@ -70,7 +70,7 @@ pub struct CheckFailure {
 
 /// One checkout edit the check made, or would make when it is not allowed to
 /// write.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct CheckFix {
     pub path: String,
     pub action: String,
@@ -321,8 +321,8 @@ async fn check_one_changed_pointer(
             "a changed pointer cannot be verified through a symlink"
         );
     }
-    let local = read_pointer(&dir.join(relative))?
-        .ok_or_else(|| anyhow!("changed path contains no document pointer"))?;
+    let local =
+        read_pointer(&dir.join(relative))?.context("changed path contains no document pointer")?;
     if local.authority_id.is_none() {
         let slug = slug_from_pointer(dir, relative)?;
         let (_, live) =
@@ -916,9 +916,8 @@ fn repair_reslugged_pointers(
         {
             continue;
         }
-        let Some(relative) = crate::remote::move_reslugged_pointer(dir, source, key)? else {
-            continue;
-        };
+        let relative = crate::remote::move_reslugged_pointer(dir, source, key)?
+            .context("move the indexed Pointer")?;
         let absolute = dir.join(&relative);
         let pointer = read_pointer(&absolute)?.context("read the moved Pointer")?;
         locals.remove(source);
@@ -2404,15 +2403,8 @@ mod tests {
                 let error = checked.unwrap_err();
                 assert!(error.to_string().contains("already exists"), "{error:#}");
             } else {
-                let outcome = checked.unwrap();
-                assert!(
-                    !outcome
-                        .fixes
-                        .iter()
-                        .any(|fix| fix.action.starts_with("move")),
-                    "{case}: {:?}",
-                    outcome.fixes
-                );
+                let fixes = format!("{:?}", checked.unwrap().fixes);
+                assert!(!fixes.contains("action: \"move"), "{case}: {fixes}");
             }
             assert!(dir.path().join(old).is_file(), "{case}");
         }
@@ -2742,35 +2734,11 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
-    /// The production page budget: `budget` requests, then an empty `429`
-    /// that names a 60-second wait, the way the site's limiter answers.
-    struct Metered<R> {
-        budget: usize,
-        served: std::sync::atomic::AtomicUsize,
-        inner: R,
-    }
-
-    impl<R: wiremock::Respond> wiremock::Respond for Metered<R> {
-        fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
-            let served = self
-                .served
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if served < self.budget && !request.url.path().ends_with("/integrity") {
-                ResponseTemplate::new(404)
-            } else if served < self.budget {
-                self.inner.respond(request)
-            } else {
-                ResponseTemplate::new(429).insert_header("retry-after", "60")
-            }
-        }
-    }
-
     /// ENG-1595: a filing renamed for its Docket Entry keeps the filename it
     /// was uploaded under, and its chain still comes from the integrity pages.
     /// A 1,500-pointer Project stays inside one minute of the CI page budget.
     #[tokio::test]
     async fn a_1500_pointer_docket_passes_inside_the_ci_page_budget() {
-        const PAGES_PER_MINUTE: usize = 300;
         let (server, project_id, _) = server().await;
         let dir = tempfile::tempdir().unwrap();
         gitignore(dir.path());
@@ -2787,13 +2755,9 @@ mod tests {
             })
             .collect();
         Mock::given(method("GET"))
-            .respond_with(Metered {
-                budget: PAGES_PER_MINUTE,
-                served: std::sync::atomic::AtomicUsize::new(0),
-                inner: Paged {
-                    rows,
-                    limits: std::sync::Arc::default(),
-                },
+            .respond_with(Paged {
+                rows,
+                limits: std::sync::Arc::default(),
             })
             .mount(&server)
             .await;
@@ -2802,13 +2766,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(
-            !outcome.rejects(true),
-            "{} errors, {} fixes, first: {:?}",
-            outcome.errors.len(),
-            outcome.fixes.len(),
-            outcome.errors.first()
-        );
+        assert!(!outcome.rejects(true), "{outcome:?}");
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 30, "one request per 50-row page");
     }

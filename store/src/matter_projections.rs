@@ -753,6 +753,15 @@ mod tests {
         use crate::postgres::fixtures::{connect, fresh_schema};
         use chrono::NaiveDate;
 
+        fn contingent_part(
+            projection: MatterProjection,
+        ) -> Option<super::super::ContingentProjection> {
+            match projection {
+                MatterProjection::Contingent(projection) => Some(projection),
+                MatterProjection::Certain(_) => None,
+            }
+        }
+
         /// The lawyer's view of a matter that has a Contingency Term.
         async fn contingent(
             application_store: &crate::application_store::ApplicationStore,
@@ -760,13 +769,8 @@ mod tests {
             m: &crate::firm_side::tests::Matter,
             on: NaiveDate,
         ) -> super::super::ContingentProjection {
-            match for_project(application_store, pg, m.lawyer, m.project_id, on)
-                .await
-                .unwrap()
-            {
-                MatterProjection::Contingent(projection) => projection,
-                MatterProjection::Certain(_) => panic!("a contingent matter"),
-            }
+            let read = for_project(application_store, pg, m.lawyer, m.project_id, on);
+            contingent_part(read.await.unwrap()).expect("a contingent matter")
         }
 
         #[tokio::test]
@@ -789,7 +793,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(matches!(certain, MatterProjection::Certain(_)));
+            assert!(contingent_part(certain).is_none());
 
             let notation = fee_agreement(&pg, &m).await;
             crate::contingency_terms::record(

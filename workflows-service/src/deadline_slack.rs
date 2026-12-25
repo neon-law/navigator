@@ -967,17 +967,30 @@ mod tests {
             );
             assert!(logs.text().contains("could not be linked"));
 
-            // A lawyer DRI who has left the lawyer tier and owns nothing is not mentioned.
-            deadline.owner_person_id = None;
-            sqlx::query("UPDATE person SET role = 'client' WHERE id = $1")
-                .bind(lawyer_id)
-                .execute(pg.pool())
-                .await
-                .unwrap();
-            assert_eq!(
-                delivery.mentions(slack.as_ref(), &deadline).await.unwrap(),
-                ""
-            );
+            // A lawyer Slack does not know is not mentioned.
+            let unknown = workflows::CapturingSlackBot::new();
+            assert_eq!(delivery.mentions(&unknown, &deadline).await.unwrap(), "");
+
+            // A lawyer DRI who has left the lawyer tier is mentioned only for
+            // a Deadline they own as a Clerk.
+            for (role, owner, mentioned) in [
+                ("clerk", Some(lawyer_id), "<@UFOUND> "),
+                ("clerk", None, ""),
+                ("client", None, ""),
+            ] {
+                deadline.owner_person_id = owner;
+                sqlx::query("UPDATE person SET role = $2 WHERE id = $1")
+                    .bind(lawyer_id)
+                    .bind(role)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    delivery.mentions(slack.as_ref(), &deadline).await.unwrap(),
+                    mentioned,
+                    "{role}"
+                );
+            }
         })
         .await;
     }
@@ -1294,6 +1307,14 @@ mod tests {
             assert_eq!(selected[0].deadline_id, deadline.id);
             assert_eq!(selected[0].stage, Stage::Overdue);
             assert!(selected[0].key().ends_with(":Overdue"));
+            sqlx::query(
+                "UPDATE project_deadlines SET category='court', calendar_review_pending=false \
+                 WHERE title='Internal only'",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(candidates(&db, Utc::now()).await.unwrap().len(), 2);
 
             let request = Reminder {
                 project_id: project.id,
@@ -1337,8 +1358,26 @@ mod tests {
         .await;
     }
 
+    /// Slack is unavailable for one Project and reachable for the others.
+    struct FailingFor(Uuid, Arc<workflows::CapturingSlackBot>);
+
+    #[async_trait::async_trait]
+    impl ProjectSlackBots for FailingFor {
+        async fn for_project(
+            &self,
+            _: &ApplicationStore,
+            project: Uuid,
+        ) -> Result<Arc<dyn SlackBot>, LaneError> {
+            if project == self.0 {
+                return Err(LaneError::Store("synthetic outage".into()));
+            }
+            Ok(self.1.clone())
+        }
+    }
+
     /// The launched schedule starts one sweep, and the sweep delivers the
-    /// overdue court date's reminder through the durable reminder workflow.
+    /// overdue court date's reminder through the durable reminder workflow. A
+    /// reminder that fails leaves the others to be delivered.
     #[tokio::test]
     async fn the_launched_schedule_sweeps_and_delivers_an_overdue_court_date() {
         use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
@@ -1351,33 +1390,17 @@ mod tests {
             projects::set_internal_slack_channel_id(&db, project.id, "CSWEEP")
                 .await
                 .unwrap();
-            let deadline = project_deadlines::create(
-                &db,
-                &project_deadlines::NewDeadline {
-                    project_id: project.id,
-                    title: Some("Overdue brief".into()),
-                    description: None,
-                    due_at: (Utc::now() - chrono::Duration::hours(2)).to_rfc3339(),
-                    due_on: None,
-                    hearing: None,
-                    effort_minutes: None,
-                    authority_kind: "court_order".into(),
-                    authority: "Scheduling order".into(),
-                    source: "lawyer".into(),
-                    source_document_id: None,
-                    owner_person_id: Some(lawyer_id),
-                    calendar_role: "firm".into(),
-                    category: Some("court".into()),
-                    internal_lead_days: None,
-                    client_lead_days: None,
-                    replay_key: None,
-                    filing: None,
-                },
-            )
-            .await
-            .unwrap();
-            sqlx::query("UPDATE project_deadlines SET calendar_review_pending=false WHERE id=$1")
-                .bind(deadline.id)
+            let failing = seed_project_on_firm(&db, Some(firm_id), "Failing deadline sweep").await;
+            projects::set_internal_slack_channel_id(&db, failing.id, "CFAILING")
+                .await
+                .unwrap();
+            for project in [failing.id, project.id] {
+                let mut overdue = due_today(project, lawyer_id, "Overdue brief");
+                overdue.due_on = None;
+                overdue.due_at = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+                project_deadlines::create(&db, &overdue).await.unwrap();
+            }
+            sqlx::query("UPDATE project_deadlines SET calendar_review_pending=false")
                 .execute(pg.pool())
                 .await
                 .unwrap();
@@ -1387,22 +1410,18 @@ mod tests {
             let starter = register(
                 &dbos,
                 db,
-                Arc::new(crate::firm_slack::SharedSlackBot(capturing.clone())),
+                Arc::new(FailingFor(failing.id, capturing.clone())),
                 Some("https://example.test".into()),
             )
             .unwrap();
             dbos.launch().await.unwrap();
+            let logs = crate::test_logs::capture();
             let stop = dbos::CancellationToken::new();
             let task = starter(stop.clone());
             let delivered = tokio::time::timeout(Duration::from_secs(30), async {
-                loop {
-                    if capturing
-                        .posted_messages()
-                        .iter()
-                        .any(|(channel, _)| channel == "CSWEEP")
-                    {
-                        break;
-                    }
+                while capturing.posted_messages().is_empty()
+                    || !logs.text().contains("Slack Deadline reminder failed")
+                {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             })
@@ -1413,7 +1432,10 @@ mod tests {
                 .unwrap()
                 .unwrap();
             crate::launched_dbos::release(dbos).await;
-            assert!(delivered.is_ok(), "the sweep delivered the reminder");
+            assert!(delivered.is_ok(), "{}", logs.text());
+            let posted = capturing.posted_messages();
+            assert_eq!(posted.len(), 1, "{posted:#?}");
+            assert_eq!(posted[0].0, "CSWEEP");
         })
         .await;
     }

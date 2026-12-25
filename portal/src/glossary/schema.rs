@@ -80,6 +80,7 @@ mod tests {
             "ALTER TABLE holding DROP CONSTRAINT positive;\n",
             "CREATE TABLE retired (\n    id UUID PRIMARY KEY\n);\n",
             "DROP TABLE retired;\n",
+            "CREATE INDEX orphan;\n",
         );
         let tables = table_sql(schema);
         assert!(

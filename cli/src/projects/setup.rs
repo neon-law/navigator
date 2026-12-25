@@ -844,8 +844,10 @@ mod tests {
 
     /// Setup reports each proof it reached before the checkout stopped it.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn setup_reports_the_source_it_verified_before_the_checkout_stops() {
         use crate::projects::{test_forge, test_login};
+        use wiremock::{matchers, Mock, ResponseTemplate};
         if crate::test_paths::run_in_subprocess(concat!(
             module_path!(),
             "::setup_reports_the_source_it_verified_before_the_checkout_stops"
@@ -866,13 +868,28 @@ mod tests {
             crate::cli_version(),
             server.uri()
         );
-        let checkout = forge.checkout("sample-matter", &[("navigator.yaml", &manifest)]);
-        let _jj = test_login::jj_stand_in();
         let project = sample_project(id);
-        let _root = crate::test_paths::Override::new(
-            &crate::test_paths::WORKSPACE,
-            checkout.parent().unwrap().into(),
-        );
+        let host = server.uri();
+        let stopped = || async {
+            let mode = super::WorkspaceMode::Finish;
+            let outcome = super::setup_one(&host, "test-token", &project, mode).await;
+            outcome.resources["workspace"].detail.clone().unwrap()
+        };
+        let empty = tempfile::tempdir().unwrap();
+        let in_workspace = |root: &std::path::Path| {
+            crate::test_paths::Override::new(&crate::test_paths::WORKSPACE, root.into())
+        };
+        let nowhere = in_workspace(empty.path());
+        let detail = stopped().await;
+        drop(nowhere);
+        assert!(detail.contains("repository has no main"), "{detail}");
+        let checkout = forge.checkout("sample-matter", &[("navigator.yaml", &manifest)]);
+        let _root = in_workspace(checkout.parent().unwrap());
+        std::env::set_var("NAVIGATOR_FORGEJO_ROOT_URL", "https://other.example.test");
+        let detail = stopped().await;
+        assert!(detail.contains("Forgejo primary"), "{detail}");
+        std::env::remove_var("NAVIGATOR_FORGEJO_ROOT_URL");
+        let _jj = test_login::jj_stand_in();
         let mode = super::WorkspaceMode::Finish;
         let outcome = super::setup_one(&server.uri(), "test-token", &project, mode).await;
         assert_eq!(outcome.resources["source"].outcome, "verified");
@@ -880,6 +897,68 @@ mod tests {
         assert_eq!(workspace.outcome, "incomplete");
         let detail = workspace.detail.as_deref().unwrap();
         assert!(detail.contains("no repository URL is visible"), "{detail}");
+
+        // Once the inventory names the source, the checkout is reported beside
+        // the handles its manifest still has to record.
+        // Git reaches the loopback forge under the transport a source needs.
+        let origin = "ssh://git@127.0.0.1/firm/sample-matter.git";
+        std::env::set_var("NAVIGATOR_FORGEJO_ROOT_URL", forge.server.uri());
+        let git = |args: &[&str]| crate::projects::lifecycle::git_text(&checkout, args).unwrap();
+        let rewrite = format!("url.{}.insteadOf", forge.remote());
+        git(&["config", "--global", &rewrite, origin]);
+        git(&["config", "remote.origin.url", origin]);
+        let listed = serde_json::json!([{
+            "id": id, "code": "sample-matter", "status": "open", "repository_url": origin
+        }]);
+        let record = serde_json::json!({
+            "code": "sample-matter", "status": "open", "firm_id": null, "brand": "neon",
+            "repository_remotes": {"origin": origin},
+        });
+        let project_route = format!("/app/api/projects/{id}");
+        for (route, body) in [("/app/api/projects", listed), (&project_route, record)] {
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+        }
+        let handles = serde_json::json!({
+            "code": "sample-matter", "repository_url": origin,
+            "lawyer_dri": ["lawyer@example.test"], "client_dri": ["client@example.com"],
+            "private_slack_channel": null, "private_notion_page": null,
+            "calendar_id": null, "legal_plan": null, "dangling_dri_person_ids": [],
+        });
+        let surfaces = format!("/app/api/project-surfaces/{id}");
+        test_login::answer(&server, "GET", &surfaces, 200, handles).await;
+        let mode = super::WorkspaceMode::Finish;
+        let outcome = super::setup_one(&host, "test-token", &project, mode).await;
+        let path = checkout.display().to_string();
+        assert_eq!(outcome.resources["workspace"].detail, Some(path));
+        assert_eq!(outcome.resources["workspace"].outcome, "verified");
+        let checks = &outcome.resources["workspace_checks"];
+        assert_eq!(checks.outcome, "incomplete");
+        let detail = checks.detail.as_deref().unwrap();
+        assert!(detail.contains("project set --from-live"), "{detail}");
+
+        // A main that records them finishes once its own Actions run passes.
+        let recorded = format!(
+            "{manifest}  lawyer_dri: lawyer@example.test\n  client_dri: client@example.com\n  \
+             private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n"
+        );
+        std::fs::write(checkout.join("navigator.yaml"), recorded).unwrap();
+        git(&["commit", "--quiet", "-am", "Record the live handles"]);
+        git(&["push", "--quiet", &forge.remote(), "main"]);
+        for (deployment, reported) in [("success", None), ("failure", Some("unsuccessful"))] {
+            forge.state.lock().unwrap().deployment = deployment;
+            let mode = super::WorkspaceMode::Finish;
+            let outcome = super::setup_one(&host, "test-token", &project, mode).await;
+            assert_eq!(outcome.resources["workspace"].outcome, "verified");
+            let checks = outcome.resources.get("workspace_checks");
+            let detail = checks.and_then(|checks| checks.detail.as_deref());
+            assert_eq!(detail.is_some(), reported.is_some(), "{detail:?}");
+            assert!(reported.is_none_or(|words| detail.unwrap().contains(words)));
+        }
     }
 
     #[tokio::test]

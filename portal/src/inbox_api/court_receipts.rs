@@ -449,6 +449,7 @@ mod tests {
     /// Each configured court sender routes its notice through its own rule, the receiving Firm's PACER project
     /// setting decides the PACER account route, and an unconfigured sender or a non-email channel matches none.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn configured_court_senders_route_their_notices_through_their_own_rules() {
         use super::{
             lookup_with, CLARK_SENDER_ENV, ODYSSEY_SENDER_ENV, PACER_PROJECTS_ENV,
@@ -461,16 +462,14 @@ mod tests {
                 store::test_support::seed_firm_with_new_brand(&db, "court-receipts").await;
             let state = crate::expense_forms::tests::api_state(db).await;
             let pacer_projects = format!(r#"{{"{firm}":"{}"}}"#, uuid::Uuid::from_u128(7));
-            let settings = move |key: &str| {
-                Some(match key {
-                    CLARK_SENDER_ENV => "clark@example.test".to_owned(),
-                    WASHOE_SENDER_ENV => "washoe@example.test".to_owned(),
-                    ODYSSEY_SENDER_ENV => "odyssey@example.test".to_owned(),
-                    PACER_SENDER_ENV => "pacer@example.test".to_owned(),
-                    PACER_PROJECTS_ENV => pacer_projects.clone(),
-                    _ => return None,
-                })
-            };
+            let configured = std::collections::HashMap::from([
+                (CLARK_SENDER_ENV, "clark@example.test"),
+                (WASHOE_SENDER_ENV, "washoe@example.test"),
+                (ODYSSEY_SENDER_ENV, "odyssey@example.test"),
+                (PACER_SENDER_ENV, "pacer@example.test"),
+                (PACER_PROJECTS_ENV, &pacer_projects),
+            ]);
+            let settings = |key: &str| configured.get(key).map(|value| (*value).to_owned());
             let row = |channel: &str, from: &str, subject: &str, body: &str| {
                 store::inbox::UnprocessedRow {
                     id: uuid::Uuid::now_v7(),
@@ -491,9 +490,8 @@ mod tests {
                 let state = &state;
                 let settings = &settings;
                 async move {
-                    lookup_with(state, &row, None, settings)
-                        .await
-                        .unwrap_or_else(|_| panic!("court lookup failed"))
+                    let found = lookup_with(state, &row, None, settings).await;
+                    found.map_err(drop).expect("the court lookup answers")
                 }
             };
 
@@ -521,6 +519,22 @@ mod tests {
             assert_eq!(clark.rule.name, "clark_wa_cccef");
             assert_eq!(clark.kind, Some(ReceiptKind::Received));
             assert!(!clark.case_lookup, "no attachment names a docket");
+
+            // The receipt's attachment names the docket to look up.
+            let attached = row("email", "clark@example.test", "Received E-filing 01/01/2000", "");
+            let receipt = store::test_support::seed_body_asset(&state.application_store, b"synthetic").await;
+            let link = format!(
+                "BEGIN; SET LOCAL session_replication_role=replica; \
+                 INSERT INTO inbox_message_asset \
+                 (id,firm_id,message_id,asset_id,filename,position,sha256,inserted_at) \
+                 VALUES ('{}','{firm}','{}','{receipt}','Filing_00-3-00001-02.pdf',0,'00',now()); COMMIT",
+                uuid::Uuid::now_v7(),
+                attached.id
+            );
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(link)).execute(pg.pool()).await.unwrap();
+            let clark = decide(attached).await.expect("a Clark receipt");
+            assert!(clark.case_lookup, "the attachment names a docket");
 
             let odyssey = decide(row("email", "odyssey@example.test", "Accepted filing", ""))
                 .await

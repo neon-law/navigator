@@ -523,9 +523,11 @@ jobs:
         run: |
           image="$(awk '/newName:/ {name=$2} /digest: sha256:/ {print name "@" $2; exit}' k8s/postgres/kustomization.yaml)"
           # The database dies with the job, so it never waits on a disk flush.
-          docker run -d --name test-postgres --shm-size=256m -p 127.0.0.1:25432:5432 \
+          # Each test builds the schema in one transaction of about 4,000 locks.
+          docker run -d --name test-postgres --shm-size=1g -p 127.0.0.1:25432:5432 \
             -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=smoke \
-            "$image" postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+            "$image" postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c max_locks_per_transaction=1024
           # The image's init answers pg_isready on a temporary server before
           # it creates `smoke` and restarts, so retry until the schema applies.
           for attempt in $(seq 1 60); do
@@ -626,7 +628,7 @@ jobs:
               --ignore-filename-regex "$live_driver_paths" || test_status=$?
           # The tracked file list defines the exclusions from the required scope.
           # All tests feed both totals. New source paths enter the required scope.
-          required_line_coverage=99.50
+          required_line_coverage=100
           jq -er --arg root "$PWD/" --argjson floor "$required_line_coverage" \
               --rawfile exclusions .github/coverage-baseline-exclusions.txt '
             def total: {count: (map(.count) | add // 0), covered: (map(.covered) | add // 0)};
@@ -644,7 +646,14 @@ jobs:
               ($required | row("TOTAL")),
               (if $required.count > 0 and 100 * $required.covered >= $floor * $required.count then empty
                else error("required line coverage is below \($floor)%") end)
-          ' "$coverage" || test_status=$?
+          ' "$coverage" || {
+              test_status=$?
+              echo "Lines the required source scope missed:"
+              cargo llvm-cov report --json --output-path "$coverage" \
+                  --ignore-filename-regex "$live_driver_paths"
+              ruby .github/scripts/missed-lines.rb "$coverage" \
+                  .github/coverage-baseline-exclusions.txt "$PWD/"
+          }
           exit "$test_status"
       - name: stop covered PostgreSQL fixture
         if: always() && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false

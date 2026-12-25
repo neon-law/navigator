@@ -429,6 +429,14 @@ async fn concurrent_code_creation_has_one_winner_and_fixture_callers_adopt_it() 
             .unwrap(),
         winner
     );
+    // The loser of a creation race adopts the row that won.
+    let lost = || Err(records::ProjectError::CodeTaken);
+    let adopted = records::adopt_winner(&pg, &input.code, lost()).await;
+    assert_eq!(adopted.unwrap(), winner);
+    assert!(matches!(
+        records::adopt_winner(&pg, "no-such-project", lost()).await,
+        Err(records::ProjectError::WriteReturnedNothing)
+    ));
     let mut fixture_input = input;
     fixture_input.code = "concurrent-fixture".into();
     let (first, second) = tokio::join!(

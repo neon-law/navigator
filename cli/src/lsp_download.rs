@@ -488,6 +488,18 @@ mod tests {
             .mount(&gone)
             .await;
         let home = tempfile::tempdir().unwrap();
+        let cut = crate::test_paths::hangs_up_mid_body().await;
+        let truncated = MockServer::start().await;
+        let body = serde_json::json!({"assets": [{"name": asset, "browser_download_url": cut}]});
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&truncated)
+            .await;
+        let into = Some(home.path().to_path_buf());
+        let error = download(&truncated.uri(), LINUX, "26.9.23", into, None).await;
+        let error = error.unwrap_err().to_string();
+        assert_eq!(error, format!("read body of {cut}"));
+        assert!(!home.path().join("navigator-lsp").exists());
         let into = Some(home.path().to_path_buf());
         let error = download(&gone.uri(), LINUX, "26.9.23", into, None).await;
         assert_eq!(error.unwrap_err().to_string(), format!("GET {link}"));
@@ -500,6 +512,26 @@ mod tests {
         assert!(format!("{:#}", error.unwrap_err()).starts_with("create "));
         let error = write_executable(home.path(), b"binary").unwrap_err();
         assert!(format!("{error:#}").starts_with("write "), "{error:#}");
+    }
+
+    /// The command reads the public releases, here behind a proxy that
+    /// refuses every connection.
+    #[test]
+    fn an_unreachable_release_host_is_exit_code_two() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_unreachable_release_host_is_exit_code_two"
+        )) {
+            return;
+        }
+        for name in ["NO_PROXY", "no_proxy", "https_proxy"] {
+            std::env::remove_var(name);
+        }
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:1");
+        let dir = tempfile::tempdir().unwrap();
+        let code = run_download("26.9.23", Some(dir.path().join("bin")));
+        assert_eq!(code, ExitCode::from(2));
+        assert!(!dir.path().join("bin").exists());
     }
 
     #[test]

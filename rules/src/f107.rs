@@ -1301,4 +1301,10 @@ mod tests {
         assert!(super::loop_variables("{{#for m in people__members}}").contains("m"));
         assert!(!super::declares_signing_state("sent_for_signature: {}\n"));
     }
+
+    #[test]
+    fn a_file_without_frontmatter_declares_no_signing_state() {
+        assert!(!super::declares_signing_state("Sign here.\n"));
+        assert!(!super::declares_signing_state("---\nworkflow: 7\n---\n"));
+    }
 }

@@ -113,14 +113,20 @@ async fn screen_at(
             Err(()) => unresolved += 1,
         }
     }
-    match tokio::task::spawn_blocking(move || {
-        screening::evaluate(&request.candidates, &terms, unresolved)
-    })
-    .await
-    {
-        Ok(Ok(response)) => Ok((StatusCode::OK, Json(Some(response)))),
-        Ok(Err(_)) => Ok((StatusCode::BAD_REQUEST, Json(None))),
-        Err(_) => Ok((StatusCode::SERVICE_UNAVAILABLE, Json(None))),
+    let evaluated = tokio::task::spawn_blocking(move || {
+        screening::evaluate(&request.candidates, &terms, unresolved).ok()
+    });
+    Ok(evaluation(evaluated.await))
+}
+
+/// The answer to a finished batch: `400` when a candidate is not a valid point, `503` when the evaluation stopped.
+fn evaluation(
+    evaluated: Result<Option<Response>, tokio::task::JoinError>,
+) -> (StatusCode, Json<Option<Response>>) {
+    match evaluated {
+        Ok(Some(response)) => (StatusCode::OK, Json(Some(response))),
+        Ok(None) => (StatusCode::BAD_REQUEST, Json(None)),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, Json(None)),
     }
 }
 
@@ -147,6 +153,26 @@ mod tests {
         assert!(!budget.consume(first, 1, now));
         assert!(budget.consume(other, 1, now));
         assert!(budget.consume(first, 1, now + WINDOW));
+
+        // A budget a stopped thread left unreadable admits no one.
+        let broken = std::sync::Arc::new(Budget::default());
+        let holder = broken.clone();
+        std::thread::spawn(move || {
+            let _held = holder.0.lock();
+            panic!("synthetic stop");
+        })
+        .join()
+        .unwrap_err();
+        assert!(!broken.consume(first, 1, now));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_evaluation_is_unavailable_and_screens_nothing() {
+        let stopped = tokio::spawn(std::future::pending());
+        stopped.abort();
+        let (status, Json(body)) = evaluation(stopped.await);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.is_none());
     }
 
     #[tokio::test]
@@ -211,6 +237,15 @@ mod tests {
             let body = body.expect("an evaluated batch");
             assert_eq!(body.evaluations.len(), 1);
             assert!(!body.term_outputs.is_empty() || body.unresolved_projects == 1);
+
+            // A matter whose terms cannot be read is counted, never passed over.
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            store::test_support::hide_table(&pg, "project_reference").await;
+            let unread = screen(session.clone(), request(&[&named], &[&point])).await;
+            store::test_support::restore_table(&pg, "project_reference").await;
+            let (status, Json(body)) = unread.unwrap();
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body.map(|body| body.unresolved_projects), Some(1));
 
             let person = session.person_id.unwrap();
             while BUDGET.consume(person, 1, Instant::now()) {}

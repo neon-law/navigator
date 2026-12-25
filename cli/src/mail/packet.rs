@@ -69,10 +69,8 @@ impl MailJob {
         let mut out =
             String::from("Please print and mail the attached packet.\n\nDocuments, in order:\n");
         for pdf in &self.pdfs {
-            let name = pdf.file_name().map_or_else(
-                || pdf.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            );
+            let name = pdf.file_name().unwrap_or(pdf.as_os_str());
+            let name = name.to_string_lossy();
             let _ = writeln!(out, "  - {name}");
         }
         out.push_str("\nRecipient:\n");

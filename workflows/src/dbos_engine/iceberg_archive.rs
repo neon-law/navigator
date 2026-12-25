@@ -28,6 +28,8 @@ pub struct Context {
     release: String,
     slack: Arc<dyn SlackBot>,
     channel: String,
+    tick: Duration,
+    notice_retry: Duration,
 }
 
 impl Context {
@@ -45,6 +47,8 @@ impl Context {
             release,
             slack,
             channel,
+            tick: TICK,
+            notice_retry: Duration::from_secs(30),
         }
     }
 
@@ -155,7 +159,7 @@ async fn deliver(context: &Context, generation: Uuid) -> dbos::Result<(), Archiv
         "post-verified-generation",
         StepOptions {
             max_attempts: 5,
-            interval: Duration::from_secs(30),
+            interval: context.notice_retry,
             max_interval: Duration::from_mins(2),
             should_retry: Some(Arc::new(|error| {
                 matches!(error, dbos::Error::Application(ArchiveError::Slack))
@@ -366,14 +370,12 @@ async fn schedule(
                 }
             }
         } else {
-            tracing::error!(
-                environment = context.environment,
-                "Iceberg Slack delivery queue is unavailable"
-            );
+            let environment = context.environment;
+            tracing::error!(environment, "Iceberg Slack delivery queue is unavailable");
         }
         tokio::select! {
             () = stop.cancelled() => return,
-            () = tokio::time::sleep(TICK) => {}
+            () = tokio::time::sleep(context.tick) => {}
         }
     }
 }
@@ -382,6 +384,8 @@ async fn schedule(
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    const QUEUE_TABLE: &str = "archive_receipt_slack_delivery";
 
     #[tokio::test]
     async fn archive_scheduler_requires_a_real_bot_and_explicit_versioned_routing() {
@@ -606,5 +610,149 @@ mod tests {
             assert!(text.contains(trigger));
             assert!(text.contains("2 tables, 1 rows, 3 objects"));
         }
+    }
+
+    async fn runtime(label: &str) -> DBOS {
+        use sqlx::ConnectOptions;
+        let pg = PostgresDb::application().await.unwrap();
+        let url = pg.pool().connect_options().to_url_lossy();
+        DBOS::new(super::super::config(url.as_str(), label))
+    }
+
+    /// The error a scheduled run ends with.
+    async fn failure(runtime: &DBOS, id: &str) -> String {
+        crate::dbos_engine::schedule_loop_tests::started(runtime, id).await;
+        let run = runtime.retrieve_workflow::<(), ArchiveError>(id).unwrap();
+        run.result().await.unwrap_err().to_string()
+    }
+
+    /// Each turn starts what is still due: a refused start and an unreadable
+    /// queue are logged and tried again, and a started slot is not.
+    #[tokio::test]
+    async fn a_schedule_tries_refused_starts_again_and_posts_a_generation_once() {
+        store::test_support::with_postgres(async {
+            let bot = crate::CapturingSlackBot::new();
+            let mut context = context(Arc::new(bot.clone())).await;
+            context.tick = Duration::from_millis(5);
+            let pg = context.postgres.clone();
+            let generation = verified_generation(&pg, Utc::now()).await;
+            let runtime = runtime("iceberg-turns").await;
+            let logs = crate::test_logs::capture();
+            let stop = CancellationToken::new();
+            let running = register(&runtime, context).unwrap()(stop.clone());
+            let logged = |line: &'static str| {
+                let logs = &logs;
+                async move {
+                    while !logs.text().contains(line) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }
+            };
+            let posted = || {
+                bot.posted_messages()
+                    .iter()
+                    .filter(|(_, text)| text.contains(&generation.to_string()))
+                    .count()
+            };
+            tokio::time::timeout(Duration::from_secs(60), async {
+                logged("Iceberg freshness check admission failed").await;
+                logged("Iceberg capture workflow admission failed").await;
+                logged("Iceberg Slack workflow admission failed").await;
+                store::test_support::hide_table(&pg, QUEUE_TABLE).await;
+                logged("Iceberg Slack delivery queue is unavailable").await;
+                store::test_support::restore_table(&pg, QUEUE_TABLE).await;
+                runtime.launch().await.unwrap();
+                while posted() == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stop.cancel();
+            running.await.unwrap();
+            runtime.shutdown().await;
+            assert_eq!(posted(), 1);
+        })
+        .await;
+    }
+
+    /// A posted notice whose delivery cannot be recorded fails its run and
+    /// stays queued.
+    #[tokio::test]
+    async fn a_notice_that_cannot_be_marked_delivered_fails_its_run() {
+        store::test_support::with_postgres(async {
+            let mut context = context(Arc::new(crate::CapturingSlackBot::new())).await;
+            context.notice_retry = Duration::ZERO;
+            let pg = context.postgres.clone();
+            let generation = verified_generation(&pg, Utc::now()).await;
+            store::test_support::refuse_writes(&pg, QUEUE_TABLE).await;
+            let runtime = runtime("iceberg-unrecorded").await;
+            let stop = CancellationToken::new();
+            let starter = register(&runtime, context).unwrap();
+            runtime.launch().await.unwrap();
+            let running = starter(stop.clone());
+            let notice = format!("{NOTICE_WORKFLOW}:staging:{generation}");
+            assert_eq!(
+                failure(&runtime, &notice).await,
+                ArchiveError::Store.to_string()
+            );
+            let queued = archive_receipts::pending_slack_deliveries(&pg, "staging").await;
+            assert_eq!(queued.unwrap(), [generation]);
+            stop.cancel();
+            running.await.unwrap();
+            runtime.shutdown().await;
+        })
+        .await;
+    }
+
+    /// A notice Slack never acknowledges ends as a recorded failure.
+    #[tokio::test]
+    async fn an_exhausted_notice_fails_its_run_and_leaves_the_queue() {
+        store::test_support::with_postgres(async {
+            let mut refused =
+                context(Arc::new(crate::dbos_engine::tests::unreachable_slack())).await;
+            refused.notice_retry = Duration::ZERO;
+            let pg = refused.postgres.clone();
+            let generation = verified_generation(&pg, Utc::now()).await;
+            let runtime = runtime("iceberg-refused").await;
+            let stop = CancellationToken::new();
+            let running = register(&runtime, refused).unwrap()(stop.clone());
+            runtime.launch().await.unwrap();
+            let notice = format!("{NOTICE_WORKFLOW}:staging:{generation}");
+            assert_eq!(
+                failure(&runtime, &notice).await,
+                ArchiveError::Slack.to_string()
+            );
+            assert!(archive_receipts::pending_slack_deliveries(&pg, "staging")
+                .await
+                .unwrap()
+                .is_empty());
+            stop.cancel();
+            running.await.unwrap();
+            runtime.shutdown().await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_capture_that_cannot_be_requested_fails_its_slot() {
+        store::test_support::with_postgres(async {
+            let closed = context(Arc::new(crate::CapturingSlackBot::new())).await;
+            let runtime = runtime("iceberg-unrequested").await;
+            closed.postgres.pool().close().await;
+            let stop = CancellationToken::new();
+            let current = slot(Utc::now()).timestamp();
+            let starter = register(&runtime, closed).unwrap();
+            runtime.launch().await.unwrap();
+            let running = starter(stop.clone());
+            let id = format!("{CAPTURE_WORKFLOW}:staging:{current}");
+            let error = failure(&runtime, &id).await;
+            assert!(error.contains("request-paired-capture"), "{error}");
+            stop.cancel();
+            running.await.unwrap();
+            runtime.shutdown().await;
+        })
+        .await;
     }
 }

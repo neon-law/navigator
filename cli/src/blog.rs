@@ -273,11 +273,7 @@ async fn run_preflight(
     match result {
         Ok((value, ready)) => {
             println!("{value}");
-            if ready {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            crate::commands::passed(ready)
         }
         Err(error) => report(binary, Err(error)),
     }

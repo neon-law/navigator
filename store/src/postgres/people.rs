@@ -300,11 +300,8 @@ struct DirectoryRead<'a> {
 }
 
 fn filter_sql(clauses: &[String]) -> String {
-    if clauses.is_empty() {
-        String::new()
-    } else {
-        format!("WHERE {}", clauses.join(" AND "))
-    }
+    // The former-member filter always supplies a clause.
+    format!("WHERE {}", clauses.join(" AND "))
 }
 
 fn directory_entries(
@@ -1033,7 +1030,7 @@ async fn move_subjects(
 #[path = "people_tests.rs"]
 mod tests;
 
-fn classify(error: sqlx::Error) -> PersonError {
+pub(crate) fn classify(error: sqlx::Error) -> PersonError {
     if let sqlx::Error::Database(ref database) = error {
         match database.constraint() {
             Some("person_email_key" | "person_mailbox_pkey") => return PersonError::EmailTaken,

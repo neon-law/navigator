@@ -88,12 +88,7 @@ pub async fn call(
     require_lawyer(application_store, principal).await?;
 
     let payload: import::Payload = super::decode_args(arguments)?;
-    let report = import::apply(application_store, &payload)
-        .await
-        .map_err(|e| ToolError::Internal(e.to_string()))?;
-
-    let structured = serde_json::to_value(&report)
-        .map_err(|e| ToolError::Internal(format!("serialize report: {e}")))?;
+    let report = import::apply(application_store, &payload).await;
 
     // The tally alone ("0 created … 0 failed") reads as a silent
     // non-result to a client that renders only the text Part and drops
@@ -114,7 +109,7 @@ pub async fn call(
             "type": "text",
             "text": text
         }],
-        "structuredContent": structured
+        "structuredContent": report
     }))
 }
 

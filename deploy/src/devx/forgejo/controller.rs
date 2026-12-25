@@ -31,9 +31,11 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::kubeapi::pod_cluster;
 use super::release::{release_version, Registry};
 use super::runner::{
-    self, is_runner_job_name, Cluster, RunnerApi, REGISTRATION_ANNOTATION, REPOSITORY_ANNOTATION,
+    self, is_runner_job_name, Cluster, RunnerApi, RunnerFleet, REGISTRATION_ANNOTATION,
+    REPOSITORY_ANNOTATION,
 };
 
 /// The label generated workflows ask for (`runs-on: self-hosted`).
@@ -328,7 +330,7 @@ fn finished_at(job: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
 }
 
 pub(in crate::devx) struct Controller {
-    cluster: Arc<dyn Cluster>,
+    cluster: Arc<dyn RunnerFleet>,
     forgejo: Forgejo,
     registry: Registry,
     origin: String,
@@ -633,13 +635,18 @@ impl Controller {
         if self.mirrored.contains(version) {
             return;
         }
-        match self
+        let version = version.clone();
+        let verified = self
             .runtime
-            .block_on(self.registry.ensure_verified(version))
-        {
+            .block_on(self.registry.ensure_verified(&version));
+        self.note_mirrored(version, verified);
+    }
+
+    fn note_mirrored(&mut self, version: String, verified: Result<()>) {
+        match verified {
             Ok(()) => {
-                self.mirrored.insert(version.clone());
                 tracing::info!(target: "forgejo", event = "forgejo.release.ready", %version);
+                self.mirrored.insert(version);
             }
             Err(error) => {
                 tracing::warn!(target: "forgejo", event = "forgejo.release.mirror_failed", %version, error = %error);
@@ -982,13 +989,15 @@ fn launch_one(
     }
     let started = Instant::now();
     let result = runner::execute(cluster, name, repository, origin, ips, dns, &registration);
+    let outcome = if result.is_ok() { "success" } else { "failure" };
+    let duration_seconds = started.elapsed().as_secs();
     tracing::info!(
         target: "forgejo",
         event = "forgejo.runner.finished",
         forgejo.repository = repository,
         job = name,
-        outcome = if result.is_ok() { "success" } else { "failure" },
-        duration_seconds = started.elapsed().as_secs(),
+        outcome,
+        duration_seconds,
         "one-job runner finished"
     );
     let cleanup = runner::cleanup(cluster, &api, &runtime, name, registration.id);
@@ -1007,15 +1016,13 @@ fn validate_scope(repository: Option<&str>, owner: Option<&str>) -> Result<()> {
 
 /// `hudson ops forgejo runner-controller`.
 pub(in crate::devx) fn run(options: &Options) -> Result<()> {
-    run_with(options, Credential::workload(), &|namespace| {
-        Ok(Arc::new(super::kubeapi::InCluster::from_pod(namespace)?))
-    })
+    run_with(options, Credential::workload(), &pod_cluster)
 }
 
 fn run_with(
     options: &Options,
     token: Credential,
-    in_cluster: &dyn Fn(&str) -> Result<Arc<dyn Cluster>>,
+    in_cluster: &dyn Fn(&str) -> Result<Arc<dyn RunnerFleet>>,
 ) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -1035,7 +1042,7 @@ fn run_with(
     );
     validate_scope(options.repository.as_deref(), options.owner.as_deref())?;
     drop(token.read()?);
-    let cluster: Arc<dyn Cluster> = if let Some(context) = &options.context {
+    let cluster: Arc<dyn RunnerFleet> = if let Some(context) = &options.context {
         runner::validate_namespace(context, &options.runner_namespace)?;
         Arc::new(super::cluster::Kube::selected(
             context,
@@ -1061,13 +1068,11 @@ fn run_with(
     if let Some((_, name)) = &repository_scope {
         observer.watched.insert(name.clone());
     }
+    let publisher = Credential::Projected("/var/run/forgejo-publisher/token".into());
     let mut controller = Controller {
         cluster,
         forgejo,
-        registry: Registry::with_publisher(
-            &options.url,
-            Credential::Projected("/var/run/forgejo-publisher/token".into()),
-        )?,
+        registry: Registry::with_publisher(&options.url, publisher)?,
         origin: options.url.clone(),
         token,
         egress_host: options.egress_host.clone(),
@@ -1299,7 +1304,7 @@ mod tests {
                 .iter()
                 .flat_map(|group| group["rules"].as_sequence().unwrap())
                 .find(|rule| rule["alert"].as_str() == Some(alert))
-                .unwrap_or_else(|| panic!("{alert} is declared"))
+                .expect(alert)
         };
         let expr = |alert: &str| rule(alert)["expr"].as_str().unwrap();
         for (alert, metric) in [
@@ -1545,6 +1550,9 @@ mod tests {
         fn network_policies(&self) -> Result<Value> {
             Ok(json!({"items": []}))
         }
+    }
+
+    impl RunnerFleet for LaunchCluster {
         fn runner_jobs(&self) -> Result<Vec<Value>> {
             let deleted = self.deleted.lock().unwrap();
             Ok(self
@@ -2193,6 +2201,8 @@ mod tests {
         drop(controller);
         let mut controller = idle_controller(&refused.uri());
         assert!(serve(&mut controller, true, Duration::ZERO, &mut pause).is_err());
+        // A standing controller keeps going past the same refusal until it is stopped.
+        serve(&mut controller, false, Duration::ZERO, &mut pause).unwrap();
         drop(controller);
         drop(server_runtime);
     }
@@ -2244,6 +2254,19 @@ mod tests {
             controller.observer.queued.iter().collect::<Vec<_>>(),
             [&("o/last".to_string(), 9)]
         );
+
+        // A repository the next complete listing leaves out is forgotten.
+        controller.observer.last_refresh = None;
+        controller.observer.with_cd.insert("o/gone".into(), true);
+        controller.observe();
+        assert!(!controller.observer.with_cd.contains_key("o/gone"));
+        assert_eq!(controller.observer.with_cd.len(), 51);
+
+        // Only a verified release counts as mirrored.
+        controller.note_mirrored("26.11.5".into(), Err(anyhow::anyhow!("checksum differs")));
+        assert!(controller.mirrored.is_empty());
+        controller.note_mirrored("26.11.5".into(), Ok(()));
+        assert!(controller.mirrored.contains("26.11.5"));
         drop(controller);
         drop(server_runtime);
     }
@@ -2336,10 +2359,14 @@ mod tests {
         let mut named = options(&server.uri());
         named.context = Some("example-context".into());
         named.dns_ip = "not-an-address".into();
-        let refused = run_with(&named, "operator".into(), &|_| {
-            anyhow::bail!("asked for the pod identity")
-        });
-        assert!(!refused.unwrap_err().to_string().contains("pod identity"));
+        let _restore = crate::test_env::RestoreEnv::of(["KUBERNETES_SERVICE_HOST"]);
+        std::env::remove_var("KUBERNETES_SERVICE_HOST");
+        let unmounted = pod_cluster("runners").err().unwrap().to_string();
+        assert!(unmounted.contains("run in-cluster"), "{unmounted}");
+        let refused = run_with(&named, "operator".into(), &pod_cluster)
+            .unwrap_err()
+            .to_string();
+        assert!(!refused.contains("run in-cluster"), "{refused}");
         let requests = server_runtime.block_on(server.received_requests()).unwrap();
         assert_eq!(requests.len(), 1, "only the repository identity is read");
         drop(server_runtime);

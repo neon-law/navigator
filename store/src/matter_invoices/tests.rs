@@ -561,6 +561,27 @@ async fn stripe_identity_refresh_status_and_hand_payments_follow_the_ledger() {
                 .contains("matter_invoice_stripe_identity"),
             "a repeated Stripe account is refused"
         );
+        // Two rows under one provider identity name no single invoice.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE matter_invoice DROP CONSTRAINT IF EXISTS matter_invoice_stripe_identity; \
+             DROP INDEX IF EXISTS matter_invoice_stripe_identity; \
+             INSERT INTO matter_invoice SELECT (jsonb_populate_record(m, jsonb_build_object( \
+               'id', gen_random_uuid(), 'project_id', '{other_project}'))).* \
+             FROM matter_invoice m WHERE id='{}'",
+            verified.id
+        )))
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert!(matches!(
+            for_stripe_account("acct_SyntheticA", "in_Hand").await,
+            Err(MatterInvoiceError::Conflict("Stripe invoice identity"))
+        ));
+        sqlx::query("DELETE FROM matter_invoice WHERE project_id=$1")
+            .bind(other_project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
 
         let aged = manual(Source::Stripe, "in_Aged", Status::Paid, 100);
         let aged = record_verified_stripe(project, matter.lawyer, &aged, "acct_Aged")

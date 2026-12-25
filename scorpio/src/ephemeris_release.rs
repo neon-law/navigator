@@ -269,23 +269,21 @@ impl Promotion {
         file.write_all(&bytes)?;
         file.sync_all()?;
         self.recheck(&release.reference)?;
-        if self.previous.is_some() {
-            fs::renameat(&self.root.0, stage.name.as_str(), &self.root.0, LATEST)?;
-        } else {
-            fs::renameat_with(
-                &self.root.0,
-                stage.name.as_str(),
-                &self.root.0,
-                LATEST,
-                RenameFlags::NOREPLACE,
-            )?;
-        }
+        publish_pointer(&self.root.0, &stage.name, self.previous.is_some())?;
         stage.active = false;
         self.root.0.sync_all().context(
             "latest-validated manifest was replaced, but directory durability is uncertain",
-        )?;
-        Ok(())
+        )
     }
+}
+
+/// Move the staged manifest into place. A first promotion never replaces a manifest that appeared
+/// after the recheck.
+fn publish_pointer(root: &File, stage: &str, replacing: bool) -> rustix::io::Result<()> {
+    if replacing {
+        return fs::renameat(root, stage, root, LATEST);
+    }
+    fs::renameat_with(root, stage, root, LATEST, RenameFlags::NOREPLACE)
 }
 
 struct Stage<'a> {
@@ -461,6 +459,19 @@ mod tests {
         assert!(error.to_string().contains("directory or bundle changed"));
         assert!(!root.join(LATEST).exists());
         assert_eq!(std::fs::read_dir(root).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn a_first_promotion_never_replaces_a_manifest_that_appeared_meanwhile() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = open_dir(fs::CWD, directory.path()).unwrap();
+        let latest = directory.path().join(LATEST);
+        std::fs::write(&latest, b"theirs").unwrap();
+        std::fs::write(directory.path().join("staged"), b"ours").unwrap();
+        assert_eq!(publish_pointer(&root, "staged", false), Err(Errno::EXIST));
+        assert_eq!(std::fs::read(&latest).unwrap(), b"theirs");
+        publish_pointer(&root, "staged", true).unwrap();
+        assert_eq!(std::fs::read(&latest).unwrap(), b"ours");
     }
 
     /// Promoting the current release again changes nothing, and a root that

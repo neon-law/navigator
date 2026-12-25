@@ -792,6 +792,14 @@ mod tests {
         file_outcome(pg, project, hearing.id, lawyer_id, Utc::now()).await;
     }
 
+    async fn send_all(delivery: &Delivery, pg: &PostgresDb, notices: &[Notice]) -> Vec<Outcome> {
+        let mut outcomes = Vec::new();
+        for notice in notices {
+            outcomes.push(delivery.send(pg, notice).await.unwrap());
+        }
+        outcomes
+    }
+
     #[tokio::test]
     async fn each_change_posts_once_to_its_project_channel_and_a_project_without_one_posts_nothing()
     {
@@ -820,14 +828,12 @@ mod tests {
                 bots: Arc::new(SharedSlackBot(slack.clone())),
                 portal_origin: Some("https://example.test".into()),
             };
-            let notices = candidates(&pg, started + LOOKBACK).await.unwrap();
-            let mut outcomes = Vec::new();
-            for notice in notices.iter().chain(&notices) {
-                outcomes.push(delivery.send(&pg, notice).await.unwrap());
-            }
+            let notices = candidates(&pg, Utc::now()).await.unwrap();
+            let mut outcomes = send_all(&delivery, &pg, &notices).await;
+            outcomes.extend(send_all(&delivery, &pg, &notices).await);
             let posted = slack.posted_messages();
-            assert_eq!(posted.len(), 4, "{posted:#?}");
-            assert!(posted.iter().all(|(channel, _)| channel == "CPRIVATE"));
+            let channels: Vec<_> = posted.iter().map(|(channel, _)| channel.as_str()).collect();
+            assert_eq!(channels, ["CPRIVATE"; 4], "{posted:#?}");
             assert!(posted[0]
                 .1
                 .starts_with("*Task created* — Call the clerk\nWhen: Monday, December 14, 2026 ("));
@@ -846,13 +852,8 @@ mod tests {
             assert!(posted[2].1.contains(&format!(
                 "https://example.test/app/projects/{code}/deadlines?item=deadline:"
             )));
-            assert_eq!(
-                outcomes
-                    .iter()
-                    .filter(|outcome| **outcome == Outcome::NoChannel)
-                    .count(),
-                8
-            );
+            outcomes.retain(|outcome| *outcome == Outcome::NoChannel);
+            assert_eq!(outcomes.len(), 8);
         })
         .await;
     }
@@ -884,7 +885,7 @@ mod tests {
             let pg = PostgresDb::application().await.unwrap();
             let started = Utc::now();
             record_fixture_changes(&db, &pg, project.id, lawyer_id, started).await;
-            let notices = candidates(&pg, started + LOOKBACK).await.unwrap();
+            let notices = candidates(&pg, Utc::now()).await.unwrap();
             let delivery = |error: fn() -> LaneError| Delivery {
                 store: db.clone(),
                 bots: Arc::new(RefusingBots(error)),
@@ -928,6 +929,14 @@ mod tests {
                     .await,
                 Err(NoticeError::Delivery)
             ));
+            sqlx::raw_sql(
+                "BEGIN; SET LOCAL session_replication_role = replica; \
+                 DELETE FROM project; COMMIT",
+            )
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert_eq!(refused.send(&pg, &notices[0]).await.unwrap(), Outcome::Gone);
         })
         .await;
     }
@@ -946,21 +955,21 @@ mod tests {
             projects::set_internal_slack_channel_id(&db, project.id, "CPRIVATE")
                 .await
                 .unwrap();
-            store::tasks::create(
-                &pg,
-                project.id,
-                lawyer_id,
-                &store::tasks::NewProjectTask {
+            let silent = seed_project_on_firm(&db, Some(firm_id), "Synthetic silence").await;
+            for project in [project.id, silent.id] {
+                let task = store::tasks::NewProjectTask {
                     title: "Call the clerk".into(),
                     body: None,
                     assignee_id: None,
                     due_on: None,
                     filing: None,
-                },
-            )
-            .await
-            .unwrap();
-            let first = candidates(&pg, Utc::now()).await.unwrap().remove(0);
+                };
+                store::tasks::create(&pg, project, lawyer_id, &task)
+                    .await
+                    .unwrap();
+            }
+            let mut notices = candidates(&pg, Utc::now()).await.unwrap();
+            let (first, quiet) = (notices.remove(0), notices.remove(0));
             let bots = Arc::new(RefusingBots(|| LaneError::Store("unavailable".into())));
             let dbos = crate::launched_dbos::launch(&pg, "project-change-outage-test");
             let (notice, sweep) = register_workflows(&dbos, db, bots, None).unwrap();
@@ -977,8 +986,12 @@ mod tests {
             let logs = crate::test_logs::capture();
             sweep.run(slot).await.unwrap();
             let logs = logs.text();
-            assert!(logs.contains("Project change notice failed"), "{logs}");
-            assert!(logs.contains(&first.key()), "{logs}");
+            let failed = |key: &str| {
+                logs.lines()
+                    .any(|line| line.contains("Project change notice failed") && line.contains(key))
+            };
+            assert!(failed(&first.key()), "{logs}");
+            assert!(!failed(&quiet.key()), "{logs}");
             crate::launched_dbos::release(dbos).await;
         })
         .await;

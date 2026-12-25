@@ -180,14 +180,8 @@ mod tests {
     #[test]
     fn fix_leaves_decimal_clause_digits_and_text_intact() {
         let body = "2.4 Consideration. The buyer pays.\n\n1.  First item\n";
-        let file = f(body);
-        let violations = M030ListMarkerSpace.lint(&file);
-        assert_eq!(violations.len(), 1, "{violations:?}");
-        let edit = M030ListMarkerSpace
-            .fix(&file, &violations[0])
-            .expect("the real list has a fix");
-        let mut once = file.contents.clone();
-        once.replace_range(edit.range, &edit.new_text);
+        assert_eq!(M030ListMarkerSpace.lint(&f(body)).len(), 1);
+        let once = fixed_all(body);
         assert_eq!(
             once,
             "2.4 Consideration. The buyer pays.\n\n1. First item\n"
@@ -200,9 +194,8 @@ mod tests {
         let file = f(body);
         let mut out = file.contents.clone();
         for violation in M030ListMarkerSpace.lint(&file) {
-            if let Some(edit) = M030ListMarkerSpace.fix(&file, &violation) {
-                out.replace_range(edit.range, &edit.new_text);
-            }
+            let edit = M030ListMarkerSpace.fix(&file, &violation).unwrap();
+            out.replace_range(edit.range, &edit.new_text);
         }
         out
     }

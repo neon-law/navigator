@@ -704,6 +704,54 @@ mod tests {
         assert_eq!(without_attribution(&message), "feat: x\n\nbody\n");
     }
 
+    /// Standard input is the draft when nothing else is named, and staged
+    /// changes that Git cannot list are an error.
+    #[test]
+    fn a_bare_check_reads_standard_input_and_staged_changes_need_a_repository() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_bare_check_reads_standard_input_and_staged_changes_need_a_repository"
+        )) {
+            return;
+        }
+        let typed = Sources::default().read().unwrap();
+        assert_eq!(typed, [(String::new(), String::new())]);
+        let bare = tempfile::tempdir().unwrap();
+        std::env::set_var("GIT_CEILING_DIRECTORIES", bare.path());
+        std::env::set_current_dir(bare.path()).unwrap();
+        let staged = Sources {
+            staged: true,
+            ..Sources::default()
+        };
+        assert!(staged.read().is_err());
+    }
+
+    /// A commit whose text Git no longer holds cannot be scanned as clean.
+    #[test]
+    fn a_commit_with_a_missing_object_stops_the_range() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let run = |args: &[&str]| git(root, args).unwrap().trim().to_owned();
+        run(&["init", "--quiet"]);
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.test"),
+            ("commit.gpgsign", "false"),
+        ] {
+            run(&["config", key, value]);
+        }
+        run(&["commit", "--quiet", "--allow-empty", "-m", "base"]);
+        std::fs::write(root.join("note.txt"), "synthetic\n").unwrap();
+        run(&["add", "note.txt"]);
+        run(&["commit", "--quiet", "-m", "note"]);
+        let whole = range_sections(root, "HEAD~1..HEAD", false).unwrap();
+        assert!(whole.iter().any(|(_, text)| text.contains("synthetic")));
+        let blob = run(&["rev-parse", "HEAD:note.txt"]);
+        let (fan, rest) = blob.split_at(2);
+        std::fs::remove_file(root.join(".git/objects").join(fan).join(rest)).unwrap();
+        assert!(range_sections(root, "HEAD~1..HEAD", false).is_err());
+    }
+
     #[test]
     fn an_unresolvable_range_is_an_error_not_a_clean_scan() {
         assert!(range_sections(Path::new("."), "no-such-ref-xyz..HEAD", false).is_err());

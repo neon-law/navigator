@@ -928,6 +928,13 @@ fn schedule_from_row(row: &sqlx::postgres::PgRow) -> Result<PlanFeeSchedule, Leg
 mod tests {
     use super::{LegalPlanError, NewLegalPlan, NewPlanFeeSchedule, PlanMatterType};
 
+    /// The field a refused plan, schedule or filing names.
+    fn refused_field(result: Result<(), LegalPlanError>) -> String {
+        let error = result.unwrap_err().to_string();
+        let field = error.strip_prefix("invalid Legal Plan: ");
+        field.expect("a field is named").to_owned()
+    }
+
     #[test]
     fn claim_filing_requires_a_destination_clean_text_and_distinct_proof() {
         use super::{ClaimFiling, ClaimProof};
@@ -946,10 +953,7 @@ mod tests {
         let refused = |change: fn(&mut ClaimFiling)| {
             let mut changed = filing.clone();
             change(&mut changed);
-            match changed.validate() {
-                Err(LegalPlanError::Invalid(field)) => field,
-                other => panic!("expected a refused field, got {other:?}"),
-            }
+            refused_field(changed.validate())
         };
         assert_eq!(refused(|f| f.file_with = "  ".into()), "file_with");
         assert_eq!(refused(|f| f.file_with = "x".repeat(321)), "file_with");
@@ -1066,13 +1070,7 @@ mod tests {
             } else {
                 bad.turnaround_sla_days = Some(-1);
             }
-            let error = bad.validate().unwrap_err();
-            match error {
-                LegalPlanError::Invalid(found) => {
-                    assert_eq!(found, field, "the invalid field is named");
-                }
-                _ => panic!("the SLA check failed, not something else"),
-            }
+            assert_eq!(refused_field(bad.validate()), field);
         }
     }
 
@@ -1135,13 +1133,7 @@ mod tests {
         ] {
             let mut bad = schedule(uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
             bad.state = state.into();
-            let error = bad.validate().unwrap_err();
-            match error {
-                LegalPlanError::Invalid(found) => {
-                    assert_eq!(found, field, "the invalid field is named");
-                }
-                _ => panic!("the state check failed, not something else"),
-            }
+            assert_eq!(refused_field(bad.validate()), field);
         }
         let mut no_fee = schedule(uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         no_fee.plan_fee_cents = -1;

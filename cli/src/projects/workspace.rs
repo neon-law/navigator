@@ -892,6 +892,15 @@ mod tests {
         Ok(())
     }
 
+    /// A Git read that does not answer names the sign-in to repeat.
+    #[tokio::test(start_paused = true)]
+    async fn a_forgejo_read_that_never_answers_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let remotes = serde_json::json!({"origin": "https://forge.example.test/firm/matter"});
+        let access = local_forgejo_access(Some(dir.path()), &remotes).await;
+        assert!(access.contains("Git check timed out"), "{access}");
+    }
+
     /// A configured Jujutsu checkout reports whether it trails fetched main.
     #[tokio::test]
     async fn inspection_reports_a_configured_checkout_against_fetched_main() {
@@ -909,7 +918,7 @@ mod tests {
         let checkout = workspace.path().join("sample-matter");
         std::fs::create_dir_all(checkout.join(".jj")).unwrap();
         std::fs::write(checkout.join("navigator.yaml"), "project: sample-matter\n").unwrap();
-        let _jj = super::super::test_login::jj_stand_in();
+        let stand_in = super::super::test_login::jj_stand_in();
         let status = serde_json::json!({
             "code": "sample-matter",
             "repository_remotes": {"origin": "ftp://forge.example.test/firm/sample-matter"},
@@ -963,6 +972,13 @@ mod tests {
         assert_eq!(
             inspect(&status).await["forgejo_local_access"],
             "Forgejo repository has an unsupported transport"
+        );
+        drop(stand_in);
+        let absent = workspace.path().join("no-jj");
+        let _jj = crate::test_paths::Override::new(&crate::test_paths::JJ, absent);
+        assert_eq!(
+            inspect(&status).await["checkout"],
+            "Jujutsu checkout is present; fetched main is unavailable"
         );
     }
 }

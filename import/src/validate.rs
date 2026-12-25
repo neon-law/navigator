@@ -173,7 +173,7 @@ pub fn canonical_url(input: &str) -> Result<String, String> {
     }
     let host = parsed
         .host_str()
-        .ok_or_else(|| "url has no host".to_string())?;
+        .expect("invariant: an http or https URL always names a host");
 
     let mut canonical = format!("https://{host}");
     if let Some(port) = parsed.port() {

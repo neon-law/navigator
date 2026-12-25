@@ -1,6 +1,6 @@
 //! Bounded snapshots for the independent Forgejo queue observer.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use opentelemetry::metrics::{Meter, ObservableGauge};
 use opentelemetry::KeyValue;
@@ -44,33 +44,31 @@ impl QueueMetrics {
             .f64_observable_gauge(WAITING_SECONDS)
             .with_unit("s")
             .with_callback(move |observer| {
-                if let Ok(snapshot) = waiting.lock() {
-                    for (run, age) in &snapshot.waiting {
-                        observer.observe(
-                            *age,
-                            &[
-                                waiting_repo.clone(),
-                                KeyValue::new("forgejo.run_number", run.to_string()),
-                            ],
-                        );
-                    }
+                let snapshot = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+                for (run, age) in &snapshot.waiting {
+                    observer.observe(
+                        *age,
+                        &[
+                            waiting_repo.clone(),
+                            KeyValue::new("forgejo.run_number", run.to_string()),
+                        ],
+                    );
                 }
             })
             .build();
         let failures = meter
             .u64_observable_gauge(RECENT_FAILURE)
             .with_callback(move |observer| {
-                if let Ok(snapshot) = failures.lock() {
-                    for (run, workflow) in &snapshot.failures {
-                        observer.observe(
-                            1,
-                            &[
-                                failure_repo.clone(),
-                                KeyValue::new("forgejo.run_number", run.to_string()),
-                                KeyValue::new("forgejo.workflow", *workflow),
-                            ],
-                        );
-                    }
+                let snapshot = failures.lock().unwrap_or_else(PoisonError::into_inner);
+                for (run, workflow) in &snapshot.failures {
+                    observer.observe(
+                        1,
+                        &[
+                            failure_repo.clone(),
+                            KeyValue::new("forgejo.run_number", run.to_string()),
+                            KeyValue::new("forgejo.workflow", *workflow),
+                        ],
+                    );
                 }
             })
             .build();
@@ -83,9 +81,8 @@ impl QueueMetrics {
 
     /// Replace the current sample, dropping runs no longer in the snapshot.
     pub fn replace(&self, snapshot: Snapshot) {
-        if let Ok(mut current) = self.snapshot.lock() {
-            *current = snapshot;
-        }
+        let mut current = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+        *current = snapshot;
     }
 }
 

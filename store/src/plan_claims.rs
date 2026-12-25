@@ -1857,10 +1857,9 @@ mod lifecycle_tests {
     }
 
     fn invalid(result: Result<(), ClaimError>) -> String {
-        match result {
-            Err(ClaimError::Invalid(message)) => message.to_owned(),
-            other => panic!("expected an invalid claim, got {other:?}"),
-        }
+        let refused = result.unwrap_err();
+        assert!(matches!(refused, ClaimError::Invalid(_)), "{refused:?}");
+        refused.to_string()
     }
 
     #[test]

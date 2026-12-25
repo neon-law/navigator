@@ -289,6 +289,24 @@ pub(crate) fn verify_review(text: &str, hash: &str) -> Result<()> {
 pub(crate) mod tests {
     use super::*;
 
+    /// The real tool `named` in the environment, or `stand_in` when none is. A named tool never falls back.
+    pub(crate) fn named_tool(
+        named: Option<std::ffi::OsString>,
+        stand_in: &Path,
+    ) -> std::ffi::OsString {
+        let tool = named.unwrap_or_else(|| stand_in.into());
+        eprintln!("running {}", tool.display());
+        tool
+    }
+
+    #[test]
+    fn a_named_tool_never_falls_back_to_its_stand_in() {
+        let stand_in = Path::new("stand-in");
+        assert_eq!(named_tool(None, stand_in), "stand-in");
+        let named = Some("/nonexistent/tool".into());
+        assert_eq!(named_tool(named, stand_in), "/nonexistent/tool");
+    }
+
     /// Write an executable shell script standing in for a local tool.
     pub(crate) fn fake_tool(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -329,17 +347,15 @@ printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt""#;
         output: PathBuf,
     }
 
+    const FFMPEG: &str = r#"for last; do :; done; printf 'RIFF' > "$last""#;
+
     /// A recording, a model, and a tool directory whose ffprobe reports `probe`.
     fn fixture(probe: &str, whisper: &str) -> Fixture {
         let scratch = tempfile::tempdir().unwrap();
         let tools = scratch.path().join("tools");
         std::fs::create_dir(&tools).unwrap();
         fake_tool(&tools, "ffprobe", &format!("printf '%s' '{probe}'"));
-        fake_tool(
-            &tools,
-            "ffmpeg",
-            r#"for last; do :; done; printf 'RIFF' > "$last""#,
-        );
+        fake_tool(&tools, "ffmpeg", FFMPEG);
         fake_tool(&tools, "whisper-cli", whisper);
         let source = scratch.path().join("recording.m4a");
         std::fs::write(&source, b"synthetic recording bytes").unwrap();
@@ -425,6 +441,9 @@ printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt""#;
             "{error}"
         );
         assert!(!fixture.output.exists());
+        fake_tool(&fixture.tools, "ffmpeg", "exit 1");
+        let error = transcribed(&fixture).unwrap_err().to_string();
+        assert!(error.contains("FFmpeg local audio conversion could not"));
         let missing = fixture.scratch.path().join("no-tools");
         let error = transcribe(&fixture.source, &fixture.model, &fixture.output, &missing)
             .unwrap_err()
@@ -523,19 +542,35 @@ printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt""#;
         std::env::set_current_dir(&root).unwrap();
         let refused = new_draft_path(&root.join("review.md")).unwrap_err();
         assert!(refused.to_string().contains("documents/"), "{refused}");
+        let init = ["init", "--quiet"];
+        assert!(crate::projects::lifecycle::git(&root, &init).is_ok());
+        std::fs::write(root.join(".gitignore"), "documents/\n").unwrap();
+        std::fs::create_dir(root.join("documents")).unwrap();
+        let kept = root.join("documents/review.md");
+        assert_eq!(new_draft_path(&kept).unwrap(), kept);
         let outside = tempfile::tempdir().unwrap();
         let elsewhere = new_draft_path(&outside.path().join("review.md")).unwrap();
         assert_eq!(elsewhere.file_name().unwrap(), "review.md");
     }
 
+    /// The pipeline runs over stand-ins everywhere, and over the installed
+    /// `FFmpeg` where there is one.
     #[test]
     fn local_audio_pipeline_binds_a_timecoded_draft_to_the_source() {
-        if ["ffmpeg", "ffprobe"]
+        let probe = format!("printf '%s' '{}'", AUDIO.replace("12.5", "30"));
+        let installed = ["ffmpeg", "ffprobe"]
             .iter()
-            .any(|program| Command::new(program).arg("-version").output().is_err())
+            .all(|program| Command::new(program).arg("-version").output().is_ok());
+        let real = (r#"exec ffmpeg "$@""#, r#"exec ffprobe "$@""#);
+        for (ffmpeg, ffprobe) in [(FFMPEG, probe.as_str())]
+            .into_iter()
+            .chain(installed.then_some(real))
         {
-            return;
+            binds_a_timecoded_draft(ffmpeg, ffprobe);
         }
+    }
+
+    fn binds_a_timecoded_draft(ffmpeg: &str, ffprobe: &str) {
         let scratch = tempfile::tempdir().unwrap();
         let source = scratch.path().join("recording.wav");
         let model = scratch.path().join("synthetic-model.bin");
@@ -543,8 +578,8 @@ printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt""#;
         let tools = scratch.path().join("tools");
         std::fs::create_dir(&tools).unwrap();
         fake_tool(&tools, "whisper-cli", WHISPER);
-        fake_tool(&tools, "ffmpeg", r#"exec ffmpeg "$@""#);
-        fake_tool(&tools, "ffprobe", r#"exec ffprobe "$@""#);
+        fake_tool(&tools, "ffmpeg", ffmpeg);
+        fake_tool(&tools, "ffprobe", ffprobe);
         let bytes = sine_wav(&source);
         let hash = model::documents::sha256_hex(&bytes);
         std::fs::write(&model, b"synthetic model fixture").unwrap();

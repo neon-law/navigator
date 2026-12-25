@@ -1394,9 +1394,7 @@ async fn plan_invoice_reconcile(
             None,
             &crate::matter_invoices::NewPayment {
                 amount_cents: amount_paid_cents - invoice.amount_paid_cents,
-                received_on: invoice
-                    .issued_on
-                    .unwrap_or_else(|| chrono::Utc::now().date_naive()),
+                received_on: invoice.issued_on.unwrap_or(chrono::Utc::now().date_naive()),
                 source: crate::matter_invoices::Source::Other,
                 external_id: Some(format!("{external_id}:paid:{amount_paid_cents}")),
                 payer: None,
@@ -2567,11 +2565,11 @@ mod tests {
         let project = crate::projects::find_by_code(application_store, scenario.project_code)
             .await
             .unwrap()
-            .unwrap_or_else(|| panic!("{} must exist after apply", scenario.project_code));
+            .expect(scenario.project_code);
         let client_id = crate::persons::find_by_email_ci(application_store, scenario.client_email)
             .await
             .unwrap()
-            .unwrap_or_else(|| panic!("{} must exist after apply", scenario.client_email))
+            .expect(scenario.client_email)
             .id;
         ResolvedScenario { project, client_id }
     }
@@ -2903,9 +2901,11 @@ mod tests {
             let storage = fs_storage().await;
             canonical(&application_store, &storage).await;
 
+            let disclosed: fn(&str) -> Option<String> = |_| Some("true".to_string());
+            verify_target(Some(" staging "), Production, disclosed).unwrap();
             let cases: [RefusalCase; 4] = [
                 (None, Production, undisclosed),
-                (Some("production"), Production, |_| Some("true".to_string())),
+                (Some("production"), Production, disclosed),
                 (Some(STAGING_TARGET), Production, undisclosed),
                 (Some(STAGING_TARGET), Dev, |_| Some("false".to_string())),
             ];
@@ -3233,13 +3233,11 @@ mod tests {
                 },
             )
             .await;
-            assert!(
-                matches!(
-                    refused,
-                    Err(crate::iolta_accounts::IoltaAccountError::JurisdictionTaken { .. })
-                ),
-                "a second account for a state that already mirrors one must be refused"
-            );
+            // A state that already mirrors one account takes no second.
+            assert!(matches!(
+                refused,
+                Err(crate::iolta_accounts::IoltaAccountError::JurisdictionTaken { .. })
+            ));
 
             let ca_trust_project =
                 crate::projects::find_by_code(&application_store, CA_TRUST_PROJECT_CODE)

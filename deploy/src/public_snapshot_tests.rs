@@ -558,16 +558,26 @@ fn a_non_utf8_path_fails_before_a_snapshot_repository_is_written() {
     use std::os::unix::ffi::OsStrExt;
 
     let source = source_repo();
-    let name = std::ffi::OsStr::from_bytes(b"bad-\xff.txt");
-    fs::write(source.path().join(name), b"x\n").unwrap();
-    let added = Command::new("git")
-        .arg("-C")
-        .arg(source.path())
-        .args(["add", "--"])
-        .arg(name)
-        .status()
-        .expect("git add");
-    assert!(added.success(), "git add accepted the path");
+    // macOS cannot store this name on disk, so only the index holds it, marked
+    // absent from the checkout as a sparse checkout would.
+    let blob = sh(
+        source.path(),
+        &["rev-parse", &format!("HEAD:{EXCLUDE_MANIFEST}")],
+    );
+    let entry = [b"100644,", blob.as_bytes(), b",bad-\xff.txt"].concat();
+    for args in [
+        [&b"--add"[..], b"--cacheinfo", &entry],
+        [b"--skip-worktree", b"--", b"bad-\xff.txt"],
+    ] {
+        let updated = Command::new("git")
+            .arg("-C")
+            .arg(source.path())
+            .arg("update-index")
+            .args(args.map(std::ffi::OsStr::from_bytes))
+            .status()
+            .expect("git update-index");
+        assert!(updated.success(), "the index accepted the path");
+    }
     sh(source.path(), &["commit", "--quiet", "-m", "non-utf8 path"]);
     sh(
         source.path(),

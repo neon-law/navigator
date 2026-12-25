@@ -1283,19 +1283,6 @@ mod tests {
         )
     }
 
-    fn lookup_with(entries: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
-        let owned: Vec<(String, String)> = entries
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect();
-        move |key: &str| {
-            owned
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value.clone())
-        }
-    }
-
     #[test]
     fn context_construction_demands_the_environments_messages_channel() {
         let (source, prose, email) = unreachable_dependencies();
@@ -1306,7 +1293,7 @@ mod tests {
                 email.clone(),
                 Arc::new(crate::CapturingSlackBot::new()),
                 simulated,
-                lookup_with(entries),
+                crate::test_lookup::lookup(entries),
             )
         };
         assert_eq!(

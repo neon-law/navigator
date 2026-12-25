@@ -49,19 +49,18 @@ type Finding = (&'static str, String);
 
 async fn verify(root: &str, orgs: &BTreeSet<String>, token: &str) -> Result<String, Finding> {
     let unreachable = |detail: String| ("unreachable", format!("{root} did not answer: {detail}"));
+    let failed = |error: reqwest::Error| unreachable(error.without_url().to_string());
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|error| unreachable(error.to_string()))?;
+        .map_err(failed)?;
     let get = |path: String| {
         http.get(format!("{root}/api/v1/{path}"))
             .bearer_auth(token)
             .send()
     };
-    let user = get("user".into())
-        .await
-        .map_err(|error| unreachable(error.without_url().to_string()))?;
+    let user = get("user".into()).await.map_err(failed)?;
     match user.status().as_u16() {
         200 => {}
         401 => return Err(revoked(root)),
@@ -77,7 +76,7 @@ async fn verify(root: &str, orgs: &BTreeSet<String>, token: &str) -> Result<Stri
     for org in orgs {
         let membership = get(format!("orgs/{org}/members/{login}"))
             .await
-            .map_err(|error| unreachable(error.without_url().to_string()))?;
+            .map_err(failed)?;
         match membership.status().as_u16() {
             204 => {}
             401 => return Err(revoked(root)),

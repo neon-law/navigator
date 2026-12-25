@@ -370,7 +370,7 @@ impl ImportSource for LinkedInAdapter {
             .from_reader(text.as_bytes());
         let headers = reader
             .headers()
-            .map_err(|error| ImportError::UnrecognizedExport(vec![error.to_string()]))?;
+            .expect("invariant: a flexible reader over UTF-8 text in memory reads every row");
         let header_names: Vec<String> = headers
             .iter()
             .map(str::trim)
@@ -398,9 +398,8 @@ impl ImportSource for LinkedInAdapter {
         let mut messages = Vec::new();
         for (index, record) in reader.records().enumerate() {
             let row = index + 1; // the header row is row 0
-            let record = record.map_err(|error| {
-                ImportError::UnrecognizedExport(vec![format!("row {row}: {error}")])
-            })?;
+            let record = record
+                .expect("invariant: a flexible reader over UTF-8 text in memory reads every row");
             let field = |at: Option<usize>| at.and_then(|i| record.get(i)).map(str::trim);
             let conversation_id = field(conversation_id_at)
                 .filter(|value| !value.is_empty())
@@ -664,6 +663,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sent_email_that_names_no_recipient_stays_with_the_mailbox() {
+        let raw = b"From: intake@example.com\r\n\
+                    Bcc: hidden@example.com\r\n\
+                    Date: Tue, 28 Oct 2026 15:00:00 +0000\r\n\
+                    \r\n\
+                    Filed this morning.";
+        let parsed = EmailAdapter.parse("intake@example.com", raw).unwrap();
+        assert_eq!(parsed[0].direction, Direction::Outbound);
+        assert_eq!(parsed[0].counterparty_address, "intake@example.com");
+    }
+
+    #[test]
     fn token_less_email_dedups_via_scoped_digest() {
         let raw = b"From: clerk@court.example\r\n\
                     To: nick@neonlaw.com\r\n\
@@ -796,12 +807,8 @@ mod tests {
         let error = LinkedInAdapter
             .parse(MAILBOX, bytes.as_bytes())
             .expect_err("unrecognized shape fails");
-        match error {
-            ImportError::UnrecognizedExport(headers) => {
-                assert!(headers.iter().any(|header| header == "who"));
-            }
-            other => panic!("wrong error: {other:?}"),
-        }
+        assert!(matches!(error, ImportError::UnrecognizedExport(headers)
+            if headers.iter().any(|header| header == "who")));
     }
 
     #[test]

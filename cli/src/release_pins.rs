@@ -358,9 +358,7 @@ mod tests {
     }
 
     fn read(relative: &str) -> String {
-        let path = repository_root().join(relative);
-        std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+        std::fs::read_to_string(repository_root().join(relative)).expect(relative)
     }
 
     /// The invariant itself, asked of the tree as committed. This is the
@@ -390,8 +388,7 @@ mod tests {
         let action = root.join(".github/actions/gate/action.yml");
         assert!(
             action.is_file(),
-            "{} is the composite action this test stands on",
-            action.display()
+            "{action:?} is the composite action this test stands on"
         );
 
         let entries: Vec<String> = SCANNED_ROOTS

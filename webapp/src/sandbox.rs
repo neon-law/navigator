@@ -267,6 +267,10 @@ pub fn page_html(view: &SandboxView) -> String {
 /// without standing up the server function — and so the wiring layer can
 /// mount exactly this body once the route lands.
 pub fn sandbox_body(view: &SandboxView) -> Element {
+    let remaining = view
+        .credit
+        .as_ref()
+        .map_or(0, |credit| credit.remaining_cents);
     rsx! {
         document::Title { "{PAGE_TITLE}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
@@ -290,33 +294,26 @@ pub fn sandbox_body(view: &SandboxView) -> Element {
 
             {transcript(&view.turns)}
 
-            match view.credit.as_ref() {
-                Some(credit) => {
-                    rsx! {
-                        {meter(credit)}
-                        match credit_state(view.credit.as_ref()) {
-                            CreditState::Active => rsx! { {composer(view)} },
-                            CreditState::LowBalance => rsx! {
-                                p { class: "status-chip status-chip--due legal-sandbox-low-balance",
-                                    "Your credit is running low — {format_cents(credit.remaining_cents)} left this month."
-                                }
-                                {composer(view)}
-                            },
-                            CreditState::Exhausted => rsx! {
-                                section { class: "legal-sandbox-exhausted portal-detail__section",
-                                    h2 { "This month's credit is spent" }
-                                    p {
-                                        "Your included $5.00 of model usage is used up. "
-                                        "Anything further is priced à la carte — reply to "
-                                        "your subscription receipt to be quoted for the overage."
-                                    }
-                                }
-                            },
-                            CreditState::Preview => rsx! {},
+            {view.credit.as_ref().map(meter)}
+            match credit_state(view.credit.as_ref()) {
+                CreditState::Active => composer(view),
+                CreditState::LowBalance => rsx! {
+                    p { class: "status-chip status-chip--due legal-sandbox-low-balance",
+                        "Your credit is running low — {format_cents(remaining)} left this month."
+                    }
+                    {composer(view)}
+                },
+                CreditState::Exhausted => rsx! {
+                    section { class: "legal-sandbox-exhausted portal-detail__section",
+                        h2 { "This month's credit is spent" }
+                        p {
+                            "Your included $5.00 of model usage is used up. "
+                            "Anything further is priced à la carte — reply to "
+                            "your subscription receipt to be quoted for the overage."
                         }
                     }
-                }
-                None => rsx! {
+                },
+                CreditState::Preview => rsx! {
                     section { class: "legal-sandbox-preview portal-detail__section",
                         h2 { "The Legal Sandbox is for current DeleteYourData.com subscribers" }
                         p {
@@ -367,6 +364,13 @@ mod tests {
     }
 
     // -- state classification ------------------------------------------------
+
+    #[test]
+    fn a_session_without_credit_previews_the_composer_and_no_meter() {
+        let preview = render(&view(None));
+        assert_ne!(preview, render(&view(Some(credit(500)))));
+        assert!(!preview.contains("role=\"meter\""), "{preview}");
+    }
 
     /// > 20% remaining is Active.
     #[test]

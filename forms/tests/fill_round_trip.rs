@@ -1684,6 +1684,15 @@ fn single_member_llc_leaves_empty_slots_and_their_titles_blank() {
     assert!(!resolved.contains_key("people__managing_members.1.name"));
 }
 
+/// The joint petition has its own counsel-review renderer, so the general
+/// fill path names that command instead of filling the form.
+#[test]
+fn a_form_with_its_own_renderer_is_refused_with_its_command() {
+    let refused = forms::fill_values(forms::WASHOE_D4, &BTreeMap::new());
+    let command = forms::project_review_command(forms::WASHOE_D4).unwrap();
+    assert!(refused.unwrap_err().to_string().contains(command));
+}
+
 /// Business trusts print `Trustee` in the title cells for each trustee
 /// row. Existing answers may predate the explicit `title` row part, so
 /// the form fill seam supplies the required filing label when a trustee

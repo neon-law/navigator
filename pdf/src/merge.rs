@@ -35,11 +35,11 @@ pub fn append_document(base: &[u8], addendum: &[u8]) -> Result<Vec<u8>, PdfError
     for page_id in src.get_pages().values().copied() {
         appended.push(copy_page(
             &src,
-            page_id,
+            src.get_dictionary(page_id)?,
             &mut doc,
             parent_pages,
             &mut mapping,
-        )?);
+        ));
     }
     if appended.is_empty() {
         return Ok(base.to_vec());
@@ -82,12 +82,11 @@ fn pages_node(doc: &Document) -> Result<ObjectId, PdfError> {
 /// keeps the geometry and resources it rendered with.
 pub(crate) fn copy_page(
     src: &Document,
-    page_id: ObjectId,
+    page_dict: &Dictionary,
     out: &mut Document,
     parent_pages: ObjectId,
     mapping: &mut BTreeMap<ObjectId, ObjectId>,
-) -> Result<ObjectId, lopdf::Error> {
-    let page_dict = src.get_dictionary(page_id)?;
+) -> ObjectId {
     let media = inherited(src, page_dict, b"MediaBox");
     let resources = inherited(src, page_dict, b"Resources");
     let rotate = inherited(src, page_dict, b"Rotate");
@@ -114,7 +113,7 @@ pub(crate) fn copy_page(
     }
     new_page.set("Type", Object::Name(b"Page".to_vec()));
     new_page.set("Parent", Object::Reference(parent_pages));
-    Ok(out.add_object(Object::Dictionary(new_page)))
+    out.add_object(Object::Dictionary(new_page))
 }
 
 #[cfg(test)]

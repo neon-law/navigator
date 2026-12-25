@@ -65,7 +65,8 @@ cue version
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 cargo test --locked -p hudson --bin hudson ordered_release
 cargo test --locked -p hudson --bin hudson a_dry_run_ship
-cargo test --locked -p hudson --bin hudson cue_ -- --ignored --nocapture
+NAVIGATOR_TEST_CUE="$scratch/bin/cue" cargo test --locked -p hudson --bin hudson \
+    cue_ -- --include-ignored --nocapture
 cargo build --locked -p hudson --bin hudson
 hudson="$(pwd)/target/debug/hudson"
 

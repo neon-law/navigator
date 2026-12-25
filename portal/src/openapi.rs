@@ -703,43 +703,35 @@ const DRAFT_ALIASES: [(&str, &str, &str, &str); 1] = [(
 /// `x-mcp-tool`.
 fn add_draft_aliases(document: &mut Value) {
     for (canonical, twin, canonical_id, twin_id) in DRAFT_ALIASES {
-        let Some(item) = document["paths"].get(canonical).cloned() else {
-            continue;
-        };
-        let mut item = item;
-        if let Some(operations) = item.as_object_mut() {
-            for operation in operations.values_mut() {
-                let Some(operation) = operation.as_object_mut() else {
-                    continue;
-                };
-                operation.remove("x-mcp-tool");
-                let summary = operation
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .map(|summary| {
-                        format!(
-                            "{} (Draft is Template: same as `{canonical}`)",
-                            summary.replace("Template", "Draft")
-                        )
-                    });
-                if let Some(summary) = summary {
-                    operation.insert("summary".into(), Value::String(summary));
-                }
-                operation.insert("operationId".into(), Value::String(twin_id.to_string()));
-            }
+        let mut item = document["paths"][canonical].clone();
+        for operation in operations(&mut item) {
+            operation.remove("x-mcp-tool");
+            let summary = operation
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(|summary| {
+                    format!(
+                        "{} (Draft is Template: same as `{canonical}`)",
+                        summary.replace("Template", "Draft")
+                    )
+                });
+            operation.extend(summary.map(|summary| ("summary".into(), Value::String(summary))));
+            operation.insert("operationId".into(), Value::String(twin_id.to_string()));
         }
-        if let Some(operations) = document["paths"][canonical].as_object_mut() {
-            for operation in operations.values_mut() {
-                if let Some(operation) = operation.as_object_mut() {
-                    operation.insert(
-                        "operationId".into(),
-                        Value::String(canonical_id.to_string()),
-                    );
-                }
-            }
+        for operation in operations(&mut document["paths"][canonical]) {
+            operation.insert(
+                "operationId".into(),
+                Value::String(canonical_id.to_string()),
+            );
         }
         document["paths"][twin] = item;
     }
+}
+
+/// The operations of one path item.
+fn operations(item: &mut Value) -> impl Iterator<Item = &mut serde_json::Map<String, Value>> {
+    let entries = item.as_object_mut().into_iter().flatten();
+    entries.filter_map(|(_, operation)| operation.as_object_mut())
 }
 
 fn add_inbox_attachment_operation(document: &mut Value) {
@@ -10107,9 +10099,12 @@ mod tests {
                 let Some(op) = methods.get(verb) else {
                     continue;
                 };
-                let responses = op["responses"]
-                    .as_object()
-                    .unwrap_or_else(|| panic!("{verb} {path} must declare OpenAPI responses"));
+                let responses = op["responses"].as_object();
+                assert!(
+                    responses.is_some(),
+                    "{verb} {path} must declare OpenAPI responses"
+                );
+                let responses = responses.unwrap();
                 assert!(
                     responses.contains_key("401"),
                     "{verb} {path} must document the unauthenticated response; API writes are never anonymous"

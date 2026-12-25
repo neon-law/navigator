@@ -341,6 +341,7 @@ pub struct FakeSlack {
     /// see (wrong workspace, or a scope the bot lacks), which is a real
     /// Slack refusal distinct from "unavailable".
     name_taken: Arc<Mutex<BTreeSet<String>>>,
+    created_as: Arc<Mutex<Option<String>>>,
 }
 
 impl FakeSlack {
@@ -396,6 +397,11 @@ impl FakeSlack {
             .lock()
             .expect("Slack fake lock poisoned")
             .insert(project_code.to_string());
+    }
+
+    /// Simulate Slack creating the next channel as `name` instead of the name it was asked for.
+    pub fn simulate_created_as(&self, name: &str) {
+        *self.created_as.lock().expect("Slack fake lock poisoned") = Some(name.to_string());
     }
 
     /// Simulate someone archiving the channel by hand in Slack. It keeps its
@@ -504,9 +510,14 @@ impl SlackService for FakeSlack {
         }
         let mut next_id = self.next_id.lock().expect("Slack fake lock poisoned");
         *next_id += 1;
+        let created_as = self
+            .created_as
+            .lock()
+            .expect("Slack fake lock poisoned")
+            .take();
         let channel = SlackChannel {
             id: format!("C{:016X}", *next_id),
-            name: project_code.to_string(),
+            name: created_as.unwrap_or(project_code.to_string()),
             is_archived: false,
             is_private: true,
         };
@@ -1228,12 +1239,21 @@ struct ResponseMetadata {
 #[cfg(test)]
 mod tests {
     use super::{
-        blocks_to_fallback_text, converge_recorded_channel, ensure_private_channel,
-        labels_slack_from_staging_from, outbound_slack_text, ChannelLifecycle, FakeSlack,
-        SlackClient, SlackError, SlackMemberId, SlackService, SLACK_STAGING_MARK,
+        blocks_to_fallback_text, converge_recorded_channel, labels_slack_from_staging_from,
+        outbound_slack_text, ChannelLifecycle, FakeSlack, SlackChannel, SlackClient, SlackError,
+        SlackMemberId, SlackService, SLACK_STAGING_MARK,
     };
     use wiremock::matchers::{body_partial_json, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// Every service goes through the same trait object, as the portal calls it.
+    async fn ensure(
+        service: &dyn SlackService,
+        channel_name: &str,
+        members: &[SlackMemberId],
+    ) -> Result<(SlackChannel, bool), SlackError> {
+        super::ensure_private_channel(service, channel_name, members).await
+    }
 
     #[tokio::test]
     async fn http_refusals_and_unacknowledged_uploads_surface_as_errors() {
@@ -1302,7 +1322,7 @@ mod tests {
         let slack = FakeSlack::default();
         slack.simulate_name_taken("sample-project");
         assert!(matches!(
-            ensure_private_channel(&slack, "sample-project", &[]).await,
+            ensure(&slack, "sample-project", &[]).await,
             Err(SlackError::NameTaken)
         ));
         assert!(matches!(
@@ -1370,7 +1390,7 @@ mod tests {
             .await;
         let client = SlackClient::with_base_url("test-token", server.uri());
         assert!(matches!(
-            ensure_private_channel(&client, "sample-project", &[]).await,
+            ensure(&client, "sample-project", &[]).await,
             Err(SlackError::Api)
         ));
     }
@@ -1423,12 +1443,8 @@ mod tests {
             SlackMemberId::new("U123").unwrap(),
             SlackMemberId::new("U456").unwrap(),
         ];
-        let (first, created) = ensure_private_channel(&slack, "sample-project", &members)
-            .await
-            .unwrap();
-        let (second, created_again) = ensure_private_channel(&slack, "sample-project", &members)
-            .await
-            .unwrap();
+        let (first, created) = ensure(&slack, "sample-project", &members).await.unwrap();
+        let (second, created_again) = ensure(&slack, "sample-project", &members).await.unwrap();
         assert_eq!(first, second);
         assert!(created, "the first ensure creates the Firm-private channel");
         assert!(
@@ -1441,14 +1457,23 @@ mod tests {
     #[tokio::test]
     async fn a_public_channel_with_the_project_name_is_refused() {
         let slack = FakeSlack::new();
-        let (channel, _) = ensure_private_channel(&slack, "sample-project", &[])
-            .await
-            .unwrap();
+        let (channel, _) = ensure(&slack, "sample-project", &[]).await.unwrap();
         slack.set_public(&channel.id);
         assert!(matches!(
-            ensure_private_channel(&slack, "sample-project", &[]).await,
+            ensure(&slack, "sample-project", &[]).await,
             Err(SlackError::NotPrivate)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_channel_created_under_another_name_receives_no_members() {
+        let slack = FakeSlack::new();
+        slack.simulate_created_as("another-project");
+        let members = [SlackMemberId::new("U123").unwrap()];
+        let refused = ensure(&slack, "sample-project", &members).await;
+        assert!(matches!(refused, Err(SlackError::Api)));
+        let created = slack.channel("another-project").unwrap();
+        assert!(slack.invited_members(&created.id).is_empty());
     }
 
     #[tokio::test]
@@ -1457,7 +1482,7 @@ mod tests {
         slack.set_unavailable(true);
         let member = SlackMemberId::new("U123").unwrap();
         assert!(matches!(
-            ensure_private_channel(&slack, "sample-project", &[member]).await,
+            ensure(&slack, "sample-project", &[member]).await,
             Err(SlackError::Transport)
         ));
         assert!(slack.messages().is_empty());
@@ -1553,9 +1578,7 @@ mod tests {
     #[tokio::test]
     async fn get_channel_sees_an_archived_or_renamed_channel_a_search_would_miss() {
         let slack = FakeSlack::new();
-        let (channel, _) = ensure_private_channel(&slack, "sample-project", &[])
-            .await
-            .unwrap();
+        let (channel, _) = ensure(&slack, "sample-project", &[]).await.unwrap();
 
         slack.archive(&channel.id);
         assert_eq!(
@@ -1571,9 +1594,7 @@ mod tests {
         assert_eq!(looked_up.name, "sample-project");
 
         let slack = FakeSlack::new();
-        let (channel, _) = ensure_private_channel(&slack, "renamed-project", &[])
-            .await
-            .unwrap();
+        let (channel, _) = ensure(&slack, "renamed-project", &[]).await.unwrap();
         slack.rename(&channel.id, "someone-renamed-this");
         assert_eq!(
             slack.find_private_channel("renamed-project").await.unwrap(),
@@ -1593,9 +1614,7 @@ mod tests {
     #[tokio::test]
     async fn rename_keeps_the_id_and_refuses_a_taken_name() {
         let slack = FakeSlack::new();
-        let (channel, _) = ensure_private_channel(&slack, "project-sample", &[])
-            .await
-            .unwrap();
+        let (channel, _) = ensure(&slack, "project-sample", &[]).await.unwrap();
         let renamed = slack
             .rename_channel(&channel.id, "navigator-sample")
             .await
@@ -1606,9 +1625,7 @@ mod tests {
             slack.find_private_channel("project-sample").await.unwrap(),
             None
         );
-        let (other, _) = ensure_private_channel(&slack, "navigator-other", &[])
-            .await
-            .unwrap();
+        let (other, _) = ensure(&slack, "navigator-other", &[]).await.unwrap();
         assert!(matches!(
             slack.rename_channel(&other.id, "navigator-sample").await,
             Err(SlackError::NameTaken)
@@ -1798,9 +1815,7 @@ mod tests {
     #[tokio::test]
     async fn a_recorded_channel_follows_the_projects_status_whatever_its_name() {
         let slack = FakeSlack::new();
-        let (channel, _) = ensure_private_channel(&slack, "navigator-sample", &[])
-            .await
-            .unwrap();
+        let (channel, _) = ensure(&slack, "navigator-sample", &[]).await.unwrap();
         slack.rename(&channel.id, "renamed-by-hand");
         let is_archived = || async {
             slack
@@ -2116,9 +2131,7 @@ mod tests {
     #[tokio::test]
     async fn only_a_changed_archive_state_is_reported_as_a_change() {
         let slack = FakeSlack::new();
-        let (channel, _) = ensure_private_channel(&slack, "navigator-sample", &[])
-            .await
-            .unwrap();
+        let (channel, _) = ensure(&slack, "navigator-sample", &[]).await.unwrap();
         assert!(!slack.set_archived(&channel.id, false).unwrap());
         assert!(slack.set_archived(&channel.id, true).unwrap());
         assert!(!slack.set_archived(&channel.id, true).unwrap());

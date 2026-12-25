@@ -650,7 +650,7 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/nef")
             .join(name);
-        std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+        std::fs::read(path).expect(name)
     }
 
     #[test]

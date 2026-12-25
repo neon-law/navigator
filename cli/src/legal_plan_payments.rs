@@ -71,7 +71,7 @@ fn body(input: &Path, write: bool) -> Result<Value> {
     let text = crate::files::read_to_string(input)?;
     let mut body: Value =
         serde_json::from_str(&text).map_err(|_| anyhow!("the remittance file must be JSON"))?;
-    let folder = input.parent().unwrap_or_else(|| Path::new("."));
+    let folder = input.parent().unwrap_or(Path::new("."));
     for payment in body["payments"]
         .as_array_mut()
         .ok_or_else(|| anyhow!("the remittance file needs a `payments` list"))?

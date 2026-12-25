@@ -335,9 +335,7 @@ mod tests {
         let source = tmpl(CLIENT_CHAIN, "Attn: {{person__client.name}}.");
         let violations = F122QuestionnaireStateIsRead.lint(&file(&source));
         assert!(
-            !violations
-                .iter()
-                .any(|v| v.message.contains("BEGIN") || v.message.contains("END")),
+            violations.is_empty(),
             "BEGIN and END are not questions; got {violations:?}"
         );
     }

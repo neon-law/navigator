@@ -518,71 +518,7 @@ pub async fn plan_setup(
     let mut plan = Vec::with_capacity(desired.len());
     let mut planned: Vec<&DesiredRecord> = Vec::new();
     for record in desired {
-        // Address records cannot safely coexist with a CNAME or DNSimple URL
-        // redirect at the same owner name. This matters during migrations:
-        // neonlaw.com historically carried `www URL`, while the GKE ingress
-        // needs `www A`. The reconciler is intentionally additive, so refuse
-        // and tell the operator to remove the old redirect rather than report
-        // a deployable host that still redirects elsewhere.
-        if matches!(record.record_type, RecordType::A | RecordType::Aaaa) {
-            let conflicting: Vec<&str> = existing
-                .iter()
-                .filter(|e| {
-                    e.name == record.name
-                        && matches!(e.record_type, RecordType::Cname | RecordType::Url)
-                })
-                .map(|e| e.record_type.as_str())
-                .collect();
-            if !conflicting.is_empty() {
-                return Err(DnsError::Conflict {
-                    name: if record.name.is_empty() {
-                        "the apex".to_string()
-                    } else {
-                        record.name.clone()
-                    },
-                    message: format!(
-                        "cannot add an {} record where {} record(s) already exist — delete them \
-                         first (see docs/dns.md)",
-                        record.record_type.as_str(),
-                        conflicting.join("/")
-                    ),
-                });
-            }
-        }
-        // A `URL` record (DNSimple's redirector) cannot coexist with
-        // address records on the same name: DNSimple rejects the pair, and
-        // a stale forwarding `A`/`AAAA` left from a prior setup would keep
-        // answering instead of the redirect. `run_setup` never deletes, so
-        // surface the conflict as an actionable error rather than creating
-        // a broken apex — migrating from address-based forwarding means
-        // removing those records first (see `docs/dns.md`).
-        if record.record_type == RecordType::Url {
-            let conflicting: Vec<&str> = existing
-                .iter()
-                .filter(|e| {
-                    e.name == record.name
-                        && matches!(
-                            e.record_type,
-                            RecordType::A | RecordType::Aaaa | RecordType::Cname
-                        )
-                })
-                .map(|e| e.record_type.as_str())
-                .collect();
-            if !conflicting.is_empty() {
-                return Err(DnsError::Conflict {
-                    name: if record.name.is_empty() {
-                        "the apex".to_string()
-                    } else {
-                        record.name.clone()
-                    },
-                    message: format!(
-                        "cannot add a URL redirect where {} record(s) already exist — delete them \
-                         first (see docs/dns.md)",
-                        conflicting.join("/")
-                    ),
-                });
-            }
-        }
+        refuse_conflicts(&existing, record)?;
         let here: Vec<&ExistingRecord> = existing
             .iter()
             .filter(|e| e.record_type == record.record_type && e.name == record.name)
@@ -649,6 +585,47 @@ pub async fn apply_setup(
         });
     }
     Ok(reports)
+}
+
+/// Refuse a record whose name already holds a type it cannot coexist with.
+///
+/// Address records cannot safely share a name with a CNAME or a DNSimple `URL`
+/// redirect: neonlaw.com historically carried `www URL`, while the GKE ingress
+/// needs `www A`. The other way round, DNSimple rejects a `URL` record beside
+/// address records, and a stale forwarding `A`/`AAAA` keeps answering instead
+/// of the redirect. The reconciler never deletes, so it names the conflict for
+/// the operator rather than reporting a host that still answers elsewhere.
+fn refuse_conflicts(existing: &[ExistingRecord], record: &DesiredRecord) -> Result<(), DnsError> {
+    let (blocked_by, adding): (&[RecordType], String) = match record.record_type {
+        RecordType::A | RecordType::Aaaa => (
+            &[RecordType::Cname, RecordType::Url],
+            format!("an {} record", record.record_type.as_str()),
+        ),
+        RecordType::Url => (
+            &[RecordType::A, RecordType::Aaaa, RecordType::Cname],
+            "a URL redirect".to_string(),
+        ),
+        _ => return Ok(()),
+    };
+    let conflicting: Vec<&str> = existing
+        .iter()
+        .filter(|e| e.name == record.name && blocked_by.contains(&e.record_type))
+        .map(|e| e.record_type.as_str())
+        .collect();
+    if conflicting.is_empty() {
+        return Ok(());
+    }
+    let name = match record.name.as_str() {
+        "" => "the apex",
+        name => name,
+    };
+    Err(DnsError::Conflict {
+        name: name.to_string(),
+        message: format!(
+            "cannot add {adding} where {} record(s) already exist — delete them first (see docs/dns.md)",
+            conflicting.join("/")
+        ),
+    })
 }
 
 /// Reconcile a desired record set against the zone, additively.
@@ -952,11 +929,12 @@ impl DnsimpleProvider {
     }
 
     fn record(&self, method: &'static str, url: &str, body: Option<String>) {
+        let shown = body.as_deref().unwrap_or("");
         tracing::info!(
             target: "devx::dns::dry_run",
             method = method,
             url = url,
-            body = body.as_deref().unwrap_or(""),
+            body = shown,
             "[dry-run] would call DNSimple",
         );
         self.recorded
@@ -1071,7 +1049,7 @@ impl DnsProvider for DnsimpleProvider {
             ttl: record.ttl,
         };
         let body_json = serde_json::to_string(&body)
-            .map_err(|e| DnsError::Http(format!("serialize body: {e}")))?;
+            .expect("invariant: a struct of strings and numbers serializes");
         if self.dry_run {
             self.record("POST", &url, Some(body_json));
             return Ok(0);
@@ -1118,7 +1096,7 @@ impl DnsProvider for DnsimpleProvider {
             ttl: record.ttl,
         };
         let body_json = serde_json::to_string(&body)
-            .map_err(|e| DnsError::Http(format!("serialize body: {e}")))?;
+            .expect("invariant: a struct of strings and numbers serializes");
         if self.dry_run {
             self.record("PATCH", &url, Some(body_json));
             return Ok(());
@@ -1222,7 +1200,7 @@ impl CertificateProvider for DnsimpleProvider {
             auto_renew,
         };
         let body_json = serde_json::to_string(&body)
-            .map_err(|e| DnsError::Http(format!("serialize body: {e}")))?;
+            .expect("invariant: a struct of strings and numbers serializes");
         if self.dry_run {
             self.record("POST", &url, Some(body_json));
             return Ok(ApexCertificate {
@@ -1299,7 +1277,7 @@ impl CertificateProvider for DnsimpleProvider {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1446,10 +1424,16 @@ mod tests {
 
     /// Programmable fake that records calls and returns canned data.
     #[derive(Default)]
-    struct FakeProvider {
-        existing: Vec<ExistingRecord>,
-        creates: Arc<Mutex<Vec<DesiredRecord>>>,
-        updates: Arc<Mutex<Vec<(u64, DesiredRecord)>>>,
+    pub(in crate::devx) struct FakeProvider {
+        pub(in crate::devx) existing: Vec<ExistingRecord>,
+        pub(in crate::devx) creates: Arc<Mutex<Vec<DesiredRecord>>>,
+        pub(in crate::devx) updates: Arc<Mutex<Vec<(u64, DesiredRecord)>>>,
+        pub(in crate::devx) certificate: Option<ApexCertificate>,
+        /// `Err(..)` simulates DNSimple refusing issuance because
+        /// domain-control validation has not completed yet.
+        pub(in crate::devx) issue_result: Option<Result<ApexCertificateState, String>>,
+        pub(in crate::devx) orders: Arc<Mutex<Vec<(String, bool)>>>,
+        pub(in crate::devx) issues: Arc<Mutex<Vec<(String, u64)>>>,
     }
 
     #[async_trait]
@@ -1820,9 +1804,10 @@ mod tests {
             .mount(&server)
             .await;
         let garbled = DnsimpleProvider::new("T", "123").with_base_url(server.uri());
-        let decode = |error: DnsError| match error {
-            DnsError::Http(message) => message,
-            other => panic!("expected a decode error, got {other}"),
+        let decode = |error: DnsError| {
+            let shown = error.to_string();
+            let message = shown.strip_prefix("http error: ");
+            message.expect("a decode error").to_owned()
         };
         assert!(
             decode(garbled.list_records("example.test").await.unwrap_err())
@@ -1969,13 +1954,10 @@ mod tests {
             .await;
         let provider = DnsimpleProvider::new("T", "123").with_base_url(server.uri());
         let err = provider.list_records("example.com").await.unwrap_err();
-        match err {
-            DnsError::Status { status, body, .. } => {
-                assert_eq!(status, 403);
-                assert!(body.contains("Forbidden"));
-            }
-            _ => panic!("expected Status, got {err:?}"),
-        }
+        assert!(
+            matches!(&err, DnsError::Status { status: 403, body, .. } if body.contains("Forbidden")),
+            "{err:?}"
+        );
     }
 
     // --- The apex redirect's own certificate ---------------------------
@@ -2021,25 +2003,13 @@ mod tests {
         }
     }
 
-    /// Programmable fake for [`ensure_apex_certificate`]'s decision logic —
-    /// the certificate-API sibling of `FakeProvider` above.
-    #[derive(Default)]
-    struct FakeCertificateProvider {
-        existing: Option<ApexCertificate>,
-        /// `Err(..)` simulates DNSimple refusing issuance because
-        /// domain-control validation has not completed yet.
-        issue_result: Option<Result<ApexCertificateState, String>>,
-        orders: Arc<Mutex<Vec<(String, bool)>>>,
-        issues: Arc<Mutex<Vec<(String, u64)>>>,
-    }
-
     #[async_trait]
-    impl CertificateProvider for FakeCertificateProvider {
+    impl CertificateProvider for FakeProvider {
         async fn latest_certificate(
             &self,
             _zone: &str,
         ) -> Result<Option<ApexCertificate>, DnsError> {
-            Ok(self.existing)
+            Ok(self.certificate)
         }
 
         async fn order_letsencrypt(
@@ -2076,7 +2046,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_apex_certificate_orders_one_when_none_exists() {
-        let fake = FakeCertificateProvider::default();
+        let fake = FakeProvider::default();
         let orders = fake.orders.clone();
         let report = ensure_apex_certificate(&fake, "example.com", true)
             .await
@@ -2092,8 +2062,8 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_apex_certificate_requests_issuance_of_a_pending_certificate() {
-        let fake = FakeCertificateProvider {
-            existing: Some(ApexCertificate {
+        let fake = FakeProvider {
+            certificate: Some(ApexCertificate {
                 id: 7,
                 state: ApexCertificateState::Pending,
             }),
@@ -2124,8 +2094,8 @@ mod tests {
         // the issue call. Repeat execution (rerunning `ops dns setup`) must
         // stay safe, so this is a report naming the remediation, not an
         // `Err` that would abort the whole zone reconciliation.
-        let fake = FakeCertificateProvider {
-            existing: Some(ApexCertificate {
+        let fake = FakeProvider {
+            certificate: Some(ApexCertificate {
                 id: 7,
                 state: ApexCertificateState::Pending,
             }),
@@ -2145,8 +2115,8 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_apex_certificate_reports_an_active_certificate_as_unchanged() {
-        let fake = FakeCertificateProvider {
-            existing: Some(ApexCertificate {
+        let fake = FakeProvider {
+            certificate: Some(ApexCertificate {
                 id: 9,
                 state: ApexCertificateState::Active,
             }),
@@ -2165,8 +2135,8 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_apex_certificate_flags_a_failed_certificate_for_remediation() {
-        let fake = FakeCertificateProvider {
-            existing: Some(ApexCertificate {
+        let fake = FakeProvider {
+            certificate: Some(ApexCertificate {
                 id: 11,
                 state: ApexCertificateState::Failed,
             }),
@@ -2184,8 +2154,8 @@ mod tests {
     async fn ensure_apex_certificate_is_idempotent_on_repeat_execution() {
         // Rerunning against an already-active certificate must be a pure
         // no-op both times — the same idempotence `run_setup` gives records.
-        let fake = FakeCertificateProvider {
-            existing: Some(ApexCertificate {
+        let fake = FakeProvider {
+            certificate: Some(ApexCertificate {
                 id: 9,
                 state: ApexCertificateState::Active,
             }),

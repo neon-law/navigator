@@ -477,15 +477,13 @@ async fn serve(
         let item =
             crate::cases::add_item(application_store, set.id, i32::try_from(index + 1)?, asked)
                 .await?;
-        if answer.is_some() || objections.is_some() {
-            crate::cases::answer_item(
-                application_store,
-                item.id,
-                answer.unwrap_or_default(),
-                *objections,
-            )
-            .await?;
-        }
+        crate::cases::answer_item(
+            application_store,
+            item.id,
+            answer.unwrap_or_default(),
+            *objections,
+        )
+        .await?;
     }
     Ok(())
 }

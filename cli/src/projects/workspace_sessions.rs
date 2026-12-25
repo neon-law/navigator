@@ -10,12 +10,18 @@ use crate::{credentials, login};
 
 const MIN_REMAINING_SECONDS: i64 = 5 * 60;
 
-pub(super) async fn check(root: &Path, extra_host: Option<&str>, dry_run: bool) -> Result<()> {
+/// A workspace that does not exist yet is created later; anything else must be a directory.
+fn require_directory(root: &Path) -> Result<()> {
     match std::fs::symlink_metadata(root) {
         Ok(metadata) => ensure!(metadata.is_dir(), "workspace is not a directory"),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
+    Ok(())
+}
+
+pub(super) async fn check(root: &Path, extra_host: Option<&str>, dry_run: bool) -> Result<()> {
+    require_directory(root)?;
     let hosts: BTreeSet<_> = super::workspace_skills::checkouts(root)
         .into_iter()
         .filter_map(|checkout| checkout.host)
@@ -44,9 +50,10 @@ pub(super) async fn check(root: &Path, extra_host: Option<&str>, dry_run: bool) 
         bail!("Navigator sessions need attention:\n{missing}");
     }
     eprintln!("Renewing Navigator sessions. Run these commands if interrupted:\n{missing}");
-    renew(hosts.iter().map(String::as_str), |session, now| {
-        session_issue(session, now).is_some()
-    })
+    renew(
+        hosts.iter().map(String::as_str).collect(),
+        &|session, now| session_issue(session, now).is_some(),
+    )
     .await?;
     let unresolved = needs_attention(&hosts)?;
     ensure!(
@@ -57,9 +64,9 @@ pub(super) async fn check(root: &Path, extra_host: Option<&str>, dry_run: bool) 
 }
 
 /// Check fresh session state before each browser sign-in and wait for its callback.
-pub(super) async fn renew<'a>(
-    hosts: impl Iterator<Item = &'a str>,
-    needs_login: impl Fn(Option<&credentials::HostCredential>, i64) -> bool,
+pub(super) async fn renew(
+    hosts: Vec<&str>,
+    needs_login: &(dyn Fn(Option<&credentials::HostCredential>, i64) -> bool + Sync),
 ) -> Result<()> {
     for host in hosts {
         let sessions = credentials::load(&credentials::default_credentials_path())?;
@@ -107,5 +114,35 @@ fn session_issue(session: Option<&credentials::HostCredential>, now: i64) -> Opt
         ..=0 => Some("session expired"),
         1..=MIN_REMAINING_SECONDS => Some("session expires within five minutes"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A host that takes no command-line sign-in is reported, and the next
+    /// host is still tried.
+    #[tokio::test]
+    async fn a_refused_sign_in_does_not_stop_the_other_hosts() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_refused_sign_in_does_not_stop_the_other_hosts"
+        )) {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        // No opener is on the path, so a sign-in cannot reach a browser.
+        std::env::set_var("PATH", home.path());
+        let sessions = home.path().join("credentials.json");
+        std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", sessions);
+        let first = wiremock::MockServer::start().await;
+        let second = wiremock::MockServer::start().await;
+        let hosts = [first.uri(), second.uri()];
+        let hosts = hosts.iter().map(String::as_str).collect();
+        super::renew(hosts, &|session, _| session.is_none())
+            .await
+            .unwrap();
+        for host in [first, second] {
+            assert!(!host.received_requests().await.unwrap().is_empty());
+        }
     }
 }

@@ -215,16 +215,13 @@ mod tests {
     #[test]
     fn every_registered_host_and_apex_resolves_to_its_brand() {
         for key in BrandKey::ALL.iter().copied() {
-            for host in key.hosts() {
+            for host in key.hosts().iter().copied().chain(key.apex()) {
                 assert_eq!(resolve_brand(None, Some(host)), Ok(key), "{host}");
                 assert_eq!(
                     resolve_brand(None, Some(&host.to_uppercase())),
                     Ok(key),
                     "{host}"
                 );
-            }
-            if let Some(apex) = key.apex() {
-                assert_eq!(resolve_brand(None, Some(apex)), Ok(key), "{apex}");
             }
         }
     }

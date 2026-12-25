@@ -419,6 +419,15 @@ mod tests {
                 .await
                 .unwrap();
             assert!(absent.is_none());
+
+            let contact = json!({"name": "Sample Contact", "email": email});
+            super::for_firm(&m.db, &contact, m.lawyer, m.firm)
+                .await
+                .unwrap();
+            let created = store::persons::find_by_email_ci(&m.db, &email)
+                .await
+                .unwrap();
+            assert_eq!(created.unwrap().name, "Sample Contact");
         })
         .await;
     }

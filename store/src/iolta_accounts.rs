@@ -271,10 +271,9 @@ pub async fn upsert(
         Err(error) if error.violates("iolta_account_jurisdiction_key") => {
             let existing = for_jurisdiction(db, input.jurisdiction_id)
                 .await?
-                .map_or_else(
-                    || input.external_account_id.clone(),
-                    |row| row.external_account_id,
-                );
+                .map_or(input.external_account_id.clone(), |row| {
+                    row.external_account_id
+                });
             return Err(IoltaAccountError::JurisdictionTaken {
                 jurisdiction_id: input.jurisdiction_id,
                 existing,

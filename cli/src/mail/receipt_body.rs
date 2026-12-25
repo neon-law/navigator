@@ -182,7 +182,8 @@ async fn print_pdf(chrome: &std::ffi::OsStr, html: &str) -> Result<Vec<u8>> {
     let output = profile.path().join("receipt.pdf");
     std::fs::write(&input, html)?;
     let url = url::Url::from_file_path(input)
-        .map_err(|()| anyhow::anyhow!("invalid receipt HTML path"))?;
+        .ok()
+        .context("invalid receipt HTML path")?;
     let status = tokio::time::timeout(
         Duration::from_secs(30),
         tokio::process::Command::new(chrome)
@@ -263,12 +264,19 @@ R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7
         assert!(chrome(None, true).to_str().unwrap().contains(".app/"));
     }
 
+    /// With `CHROME_BINARY` set, that browser prints; without it, a stand-in does.
     #[tokio::test]
-    #[ignore = "requires a local Chrome or Chromium executable"]
     async fn chrome_prints_a_readable_receipt_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let printed = pdf::render("Total USD 10.00").unwrap();
+        let stand_in = fake_chrome_printing(dir.path(), &printed);
+        let chrome = &crate::media_transcribe::tests::named_tool(
+            std::env::var_os("CHROME_BINARY"),
+            &stand_in,
+        );
         let html = print_html(HTML_RECEIPT).unwrap();
-        let first = render(&html).await.unwrap();
-        let second = render(&html).await.unwrap();
+        let first = print_pdf(chrome, &html).await.unwrap();
+        let second = print_pdf(chrome, &html).await.unwrap();
         assert_eq!(
             model::documents::sha256_hex(&first),
             model::documents::sha256_hex(&second)
@@ -277,10 +285,22 @@ R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7
         assert!(pdf.extract_text(&[1]).unwrap().contains("USD 10.00"));
     }
 
+    /// Chrome dates each print; a PDF without those dates is left as it is.
+    #[test]
+    fn a_pdf_without_an_information_dictionary_is_normalized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("printed.pdf");
+        let mut pdf = lopdf::Document::load_mem(&pdf::render("Paid").unwrap()).unwrap();
+        pdf.trailer.remove(b"Info");
+        pdf.save(&path).unwrap();
+        let normalized = lopdf::Document::load_mem(&normalize_pdf(&path).unwrap()).unwrap();
+        assert!(!normalized.trailer.has(b"Info"));
+        assert_eq!(normalized.get_pages().len(), 1);
+    }
+
     /// A Chrome stand-in that "prints" a PDF carrying volatile identifiers.
     fn fake_chrome(dir: &Path) -> std::path::PathBuf {
         use lopdf::{dictionary, Object};
-        let printed = dir.join("printed.pdf");
         let mut pdf = lopdf::Document::with_version("1.5");
         let pages = pdf.add_object(
             dictionary! { "Type" => "Pages", "Count" => 0, "Kids" => Vec::<Object>::new() },
@@ -300,7 +320,14 @@ R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7
                 Object::string_literal("volatile"),
             ],
         );
-        pdf.save(&printed).unwrap();
+        let mut printed = Vec::new();
+        pdf.save_to(&mut printed).unwrap();
+        fake_chrome_printing(dir, &printed)
+    }
+
+    fn fake_chrome_printing(dir: &Path, pdf: &[u8]) -> std::path::PathBuf {
+        let printed = dir.join("printed.pdf");
+        std::fs::write(&printed, pdf).unwrap();
         crate::media_transcribe::tests::fake_tool(
             dir,
             "chrome",

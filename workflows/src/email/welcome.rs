@@ -91,8 +91,7 @@ pub async fn trigger_welcome(
         .await?;
 
     let payload = EmailPayload::new(name.to_string(), email.to_string());
-    let payload_json = serde_json::to_string(&payload)
-        .map_err(|e| WorkflowRuntimeError::Transport(format!("payload encode: {e}")))?;
+    let payload_json = serde_json::json!(payload).to_string();
 
     runtime
         .signal_ephemeral(

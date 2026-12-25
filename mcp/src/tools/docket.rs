@@ -56,6 +56,21 @@ struct RecordArgs {
     document_id: Option<Uuid>,
 }
 
+/// The document is a live one of the same Project.
+async fn require_document(
+    db: &store::application_store::ApplicationStore,
+    project: Uuid,
+    document: Uuid,
+) -> Result<(), ToolError> {
+    let asset = store::assets::find_by_id(db, document)
+        .await
+        .map_err(|error| ToolError::Database(error.to_string()))?;
+    if !asset.is_some_and(|asset| asset.project_id == Some(project) && asset.deleted_at.is_none()) {
+        return Err(ToolError::NotFound("Project document.".into()));
+    }
+    Ok(())
+}
+
 async fn require_case(
     db: &ApplicationStore,
     identity: Identity,
@@ -132,14 +147,7 @@ pub(super) async fn record(
         })?;
     }
     if let Some(id) = args.document_id {
-        let asset = store::assets::find_by_id(db, id)
-            .await
-            .map_err(|error| ToolError::Database(error.to_string()))?;
-        if !asset.is_some_and(|asset| {
-            asset.project_id == Some(args.project_id) && asset.deleted_at.is_none()
-        }) {
-            return Err(ToolError::NotFound("Project document.".into()));
-        }
+        require_document(db, args.project_id, id).await?;
     }
     let entry = cases::record_requested_entry(
         db,
@@ -231,6 +239,12 @@ mod tests {
             store::test_support::accept_writes(&m.pg, "case_docket_entry").await;
             let empty = list(&m.db, who, m.firm, &scope).await.unwrap();
             assert_eq!(empty["structuredContent"]["entries"], json!([]));
+
+            entry.as_object_mut().unwrap().remove("document_id");
+            record(&m.db, who, m.firm, &entry).await.unwrap();
+            let listed = list(&m.db, who, m.firm, &scope).await.unwrap();
+            let entries = listed["structuredContent"]["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "a paper not yet on file still has its entry");
 
             store::test_support::hide_table(&m.pg, "case_docket_entry").await;
             assert!(matches!(

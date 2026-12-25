@@ -304,14 +304,10 @@ pub fn ExternalLink(
 /// reference every list page copies.
 #[component]
 fn DemoTableSection() -> Element {
-    let resource = use_server_future(load_demo_table)?;
+    crate::loaded_page(load_demo_table, |view| demo_table(&view))
+}
 
-    let view = match &*resource.read() {
-        Some(Ok(view)) => view.clone(),
-        Some(Err(_)) => return rsx! { p { "Failed to load the demo table." } },
-        None => return rsx! { p { "Loading…" } },
-    };
-
+fn demo_table(view: &DemoView) -> Element {
     let sort = SortState::parse(Some(&view.sort));
     let columns = vec![
         Column::sortable("name", "Name"),
@@ -695,11 +691,16 @@ const ICONS: &[(IconName, &str)] = &[
 /// The `/design` gallery component.
 #[allow(non_snake_case)]
 pub fn DesignGallery() -> Element {
-    let resource = use_server_future(design_chrome)?;
-    let (chrome, aster_asset_href, brands) = match &*resource.read() {
-        Some(Ok(content)) => content.clone(),
-        _ => return rsx! {},
-    };
+    crate::loaded_page(design_chrome, gallery_page)
+}
+
+fn gallery_page(
+    (chrome, aster_asset_href, brands): (
+        crate::public_chrome::PublicChrome,
+        String,
+        Vec<BrandPreview>,
+    ),
+) -> Element {
     let header = rsx! {
         crate::public_chrome::PublicHeader { chrome: chrome.clone(), menu_id: "design-site-menu".to_string() }
     };
@@ -2678,6 +2679,11 @@ mod tests {
         assert_eq!(order, vec!["Aries", "Scorpio", "Libra"]);
 
         sort_demo_rows(&mut rows, "role,-name");
+        let order: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(order, vec!["Scorpio", "Aries", "Libra"]);
+
+        // Rows the named field cannot tell apart keep the order they came in.
+        sort_demo_rows(&mut rows, "role");
         let order: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(order, vec!["Scorpio", "Aries", "Libra"]);
     }

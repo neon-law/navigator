@@ -117,17 +117,17 @@ impl PolicyClient {
                     stage: "evaluation",
                     message: error.to_string(),
                 })?;
-        let raw: serde_json::Value = serde_json::from_str(
-            &result
-                .to_json_str()
-                .map_err(|error| PolicyError::Result(error.to_string()))?,
-        )
-        .map_err(|error| PolicyError::Result(error.to_string()))?;
+        let raw: serde_json::Value =
+            serde_json::from_str(&result.to_json_str().map_err(unreadable)?).map_err(unreadable)?;
         Ok(PolicyDecision {
             allow: raw.as_bool().unwrap_or(false),
             raw,
         })
     }
+}
+
+fn unreadable(error: impl std::fmt::Display) -> PolicyError {
+    PolicyError::Result(error.to_string())
 }
 
 const fn policy_source() -> &'static str {
@@ -454,6 +454,37 @@ mod tests {
         ));
     }
 
+    /// A policy answer that cannot be read back is an error, which the middleware denies.
+    #[test]
+    fn an_answer_json_cannot_hold_is_an_error() {
+        let endless = "package navigator.authz\nimport rego.v1\nallow := 1e300 * 1e300";
+        let answer = PolicyClient::new(endless).unwrap().evaluate(&json!({}));
+        assert!(matches!(answer, Err(PolicyError::Result(_))));
+    }
+
+    /// A page the policy opens to everyone is served without a session.
+    #[tokio::test]
+    async fn an_allowed_request_without_a_session_is_served() {
+        use tower::ServiceExt as _;
+        let answered = async |policy: &str| {
+            let sessions = crate::session::SessionStore::new(crate::test_support::TEST_SESSION_KEY);
+            let layer = axum::middleware::from_fn_with_state(
+                (sessions, PolicyClient::new(policy).unwrap()),
+                super::require_policy,
+            );
+            let page = axum::routing::get(|| async { "open page" });
+            let app = axum::Router::new()
+                .route("/open", page)
+                .layer(layer)
+                .layer(tower_cookies::CookieManagerLayer::new());
+            let asked = axum::http::Request::get("/open").body(axum::body::Body::empty());
+            app.oneshot(asked.unwrap()).await.unwrap().status()
+        };
+        let policy = |allow| format!("package navigator.authz\nimport rego.v1\nallow := {allow}");
+        assert_eq!(answered(&policy(true)).await, axum::http::StatusCode::OK);
+        assert_ne!(answered(&policy(false)).await, axum::http::StatusCode::OK);
+    }
+
     #[test]
     fn an_input_too_deep_to_convert_is_an_error() {
         let mut input = json!(null);
@@ -487,8 +518,7 @@ mod tests {
             .join("..")
             .join("docs")
             .join("access-model.md");
-        let source = std::fs::read_to_string(&doc)
-            .unwrap_or_else(|error| panic!("read {}: {error}", doc.display()));
+        let source = std::fs::read_to_string(&doc).expect("docs/access-model.md is readable");
 
         let block = source
             .split("## How embedded Rego decides")

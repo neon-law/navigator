@@ -251,27 +251,24 @@ mod tests {
         // actually broken rather than on a synthetic fixture.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/content");
         let mut seen = 0;
+        let mut untitled: Vec<std::path::PathBuf> = Vec::new();
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().and_then(|x| x.to_str()) == Some("md") {
-                    let raw = fs::read_to_string(&path).expect("read content file");
-                    if !raw.starts_with("---") {
-                        continue; // not a frontmatter-bearing fragment
-                    }
-                    let parsed = parse(&raw, "fallback")
-                        .unwrap_or_else(|| panic!("{}: frontmatter not found", path.display()));
-                    assert!(!parsed.title.is_empty(), "{}: empty title", path.display());
-                    seen += 1;
-                }
+            let entries = fs::read_dir(&dir).unwrap().flatten();
+            let (folders, files): (Vec<_>, Vec<_>) = entries
+                .map(|entry| entry.path())
+                .partition(|path| path.is_dir());
+            stack.extend(folders);
+            let is_markdown =
+                |path: &std::path::PathBuf| path.extension().is_some_and(|x| x == "md");
+            for path in files.into_iter().filter(is_markdown) {
+                let raw = fs::read_to_string(&path).expect("read content file");
+                let title = parse(&raw, "").map(|parsed| parsed.title);
+                untitled.extend(title.is_none_or(|title| title.is_empty()).then_some(path));
+                seen += 1;
             }
         }
+        assert_eq!(untitled, [""; 0].map(std::path::PathBuf::from));
         // A floor, not a count. It dropped from nine when the nonprofit's
         // mission letter and its three governance documents were retired with
         // the rest of that surface; what it still catches is a walk that

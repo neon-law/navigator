@@ -58,6 +58,8 @@ pub mod specs;
 pub mod step;
 #[cfg(test)]
 mod test_logs;
+#[cfg(test)]
+mod test_lookup;
 pub mod trigger;
 
 pub use attest::{

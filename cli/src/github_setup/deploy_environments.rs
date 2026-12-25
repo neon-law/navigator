@@ -395,6 +395,23 @@ pub(super) mod tests {
         apply(&client(&server), "production-deploy").await.unwrap();
     }
 
+    /// An environment that already admits `main` alone gets no second policy.
+    #[tokio::test]
+    async fn apply_adds_no_policy_that_is_already_there() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let name = "production-deploy";
+        let policies = serde_json::json!([{"id": 1, "name": "main", "type": "branch"}]);
+        mount_branch_policies(&server, "acme/navigator", name, policies).await;
+        apply(&client(&server), name).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let methods: Vec<_> = requests.iter().map(|sent| sent.method.as_str()).collect();
+        assert_eq!(methods, ["PUT", "GET"]);
+    }
+
     #[tokio::test]
     async fn apply_refuses_an_environment_it_does_not_govern() {
         let server = MockServer::start().await;

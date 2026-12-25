@@ -6,7 +6,9 @@
 //! versioned, per-path `/notations` key. No real records or workflow instances
 //! are created. Record questions collect display values for the template.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 
@@ -94,39 +96,33 @@ pub fn QuestionnaireDemo(
     let total = total.get();
     let mut step = use_signal(|| 0_usize);
     let mut answers = use_signal(BTreeMap::<String, String>::new);
-    let mut storage = use_signal(PreviewStorage::default);
-    let mut restored = use_signal(|| false);
+    let storage = use_hook(|| Rc::new(RefCell::new(None::<PreviewStorage>)));
     let mut saved = use_signal(|| false);
     let restore_template = template_html.clone();
     let restore_questions = questions.clone();
+    // The first run restores this page's snapshot; every run, which follows
+    // each answer and step, saves the current one.
     use_effect(move || {
-        if *restored.peek() {
-            return;
-        }
-        let adapter = PreviewStorage::for_current_page();
-        if let Some(mut snapshot) = adapter.load(&restore_template) {
-            snapshot.answers.retain(|code, _| {
-                restore_questions
-                    .iter()
-                    .any(|question| question.code == *code)
-            });
-            step.set(snapshot.step.min(total - 1));
-            answers.set(snapshot.answers);
-        }
-        storage.set(adapter);
-        restored.set(true);
-    });
-    let save_template = template_html.clone();
-    use_effect(move || {
-        if !*restored.read() {
-            return;
-        }
+        let mut storage = storage.borrow_mut();
+        let adapter = storage.get_or_insert_with(|| {
+            let adapter = PreviewStorage::for_current_page();
+            if let Some(mut snapshot) = adapter.load(&restore_template) {
+                snapshot.answers.retain(|code, _| {
+                    restore_questions
+                        .iter()
+                        .any(|question| question.code == *code)
+                });
+                step.set(snapshot.step.min(total - 1));
+                answers.set(snapshot.answers);
+            }
+            adapter
+        });
         let snapshot = PreviewSnapshot {
-            template: save_template.clone(),
+            template: restore_template.clone(),
             step: *step.read(),
             answers: answers.read().clone(),
         };
-        saved.set(storage.peek().save(&snapshot));
+        saved.set(adapter.save(&snapshot));
     });
     let index = *step.read();
     let question = &questions[index];
@@ -764,19 +760,12 @@ mod tests {
         dioxus_ssr::render(&dom)
     }
 
-    /// After mounting, the demo restores from and saves to this page's
-    /// storage. A server render has no browser storage, so nothing is
-    /// restored and the progress note stays absent.
-    #[tokio::test]
-    async fn mounting_without_browser_storage_restores_and_saves_nothing() {
+    /// The demo after its mount effects have run.
+    async fn after_mounting(questions: Vec<DemoQuestion>) -> String {
         let mut dom = VirtualDom::new_with_props(
             QuestionnaireDemo,
             QuestionnaireDemoProps {
-                questions: vec![interactive(
-                    "custom_text",
-                    "Describe the matter.",
-                    Vec::new(),
-                )],
+                questions,
                 template_html: "<p>Sample</p>".to_string(),
                 embed_document: true,
                 firm_legal_name: None,
@@ -793,9 +782,48 @@ mod tests {
             }
             let _ = dom.render_immediate_to_vec();
         }
-        let out = dioxus_ssr::render(&dom);
+        dioxus_ssr::render(&dom)
+    }
+
+    /// After mounting, the demo restores from and saves to this page's
+    /// storage. A server render has no browser storage, so nothing is
+    /// restored and the progress note stays absent.
+    #[tokio::test]
+    async fn mounting_without_browser_storage_restores_and_saves_nothing() {
+        let question = interactive("custom_text", "Describe the matter.", Vec::new());
+        let out = after_mounting(vec![question]).await;
         assert!(out.contains("Describe the matter."), "{out}");
         assert!(out.contains("browser storage is unavailable"), "{out}");
+    }
+
+    /// A stored snapshot of the same notation comes back at its question,
+    /// without answers to questions the notation no longer asks.
+    #[tokio::test]
+    async fn mounting_restores_this_pages_answers_and_saves_them_again() {
+        use crate::notation_preview_storage::SYNTHETIC_PAGE;
+        let answers = [("custom_text__demo", "Tansy"), ("retired", "Prine")];
+        let stored = PreviewSnapshot {
+            template: "<p>Sample</p>".to_string(),
+            step: 9,
+            answers: answers
+                .map(|(code, said)| (code.into(), said.into()))
+                .into(),
+        };
+        SYNTHETIC_PAGE.set(Some(serde_json::to_string(&stored).unwrap()));
+        let out = after_mounting(vec![
+            interactive("custom_text", "Describe the matter.", Vec::new()),
+            interactive("custom_phone", "Best number?", Vec::new()),
+        ])
+        .await;
+        assert!(out.contains("Question 2 of 2"), "{out}");
+        assert!(!out.contains("browser storage is unavailable"), "{out}");
+        let saved: PreviewSnapshot = serde_json::from_str(&SYNTHETIC_PAGE.take().unwrap()).unwrap();
+        assert_eq!(saved.step, 1);
+        let kept: Vec<_> = saved.answers.into_iter().collect();
+        assert_eq!(
+            kept,
+            [("custom_text__demo".to_string(), "Tansy".to_string())]
+        );
     }
 
     #[test]
@@ -1143,6 +1171,9 @@ mod tests {
             Vec::new(),
         )]);
         assert!(page.html().contains("0 answered"));
+        // A row the page has not placed yet takes the focus mark without the focus.
+        page.keydown(0, Key::ArrowDown);
+        assert!(page.html().contains(r#"tabindex="0" title="Best number?""#));
         page.form("input", 0, "555-0100");
         let html = page.html();
         assert!(html.contains("1 answered"), "{html}");

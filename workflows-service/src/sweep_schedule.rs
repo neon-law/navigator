@@ -50,24 +50,43 @@ mod tests {
         ))
     }
 
+    fn synthetic(
+        dbos: &dbos::DBOS,
+        name: &'static str,
+        ran: tokio::sync::mpsc::UnboundedSender<DateTime<Utc>>,
+    ) -> WorkflowRef<DateTime<Utc>, (), EngineOnly> {
+        dbos.register_workflow(name, move |slot| {
+            ran.send(slot).unwrap();
+            std::future::ready(Ok(()))
+        })
+        .unwrap()
+    }
+
     #[tokio::test]
-    async fn a_refused_start_is_logged_and_the_schedule_keeps_running() {
-        let dbos = unlaunched();
-        let sweep = dbos
-            .register_workflow("SyntheticSweep", |_: DateTime<Utc>| async {
-                Ok::<(), dbos::Error<EngineOnly>>(())
+    async fn a_refused_start_is_logged_and_the_schedule_keeps_running_until_one_starts() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let dbos = crate::launched_dbos::launch(&pg, "sweep-schedule-test");
+            let (ran, mut slots) = tokio::sync::mpsc::unbounded_channel();
+            let sweep = synthetic(&dbos, "SyntheticSweep", ran);
+            let logs = crate::test_logs::capture();
+            let stop = dbos::CancellationToken::new();
+            let task = tokio::spawn(run(sweep, Duration::from_secs(1), stop.clone()));
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while logs.text().matches("sweep could not start").count() < 2 {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                dbos.launch().await.unwrap();
+                assert_eq!(slots.recv().await.unwrap().timestamp_subsec_nanos(), 0);
             })
+            .await
             .unwrap();
-        let logs = crate::test_logs::capture();
-        let stop = dbos::CancellationToken::new();
-        let task = tokio::spawn(run(sweep, Duration::from_millis(1_000), stop.clone()));
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
-        assert!(!task.is_finished());
-        stop.cancel();
-        task.await.unwrap();
-        let logs = logs.text();
-        assert!(logs.matches("sweep could not start").count() >= 2, "{logs}");
-        assert!(logs.contains("SyntheticSweep:"), "{logs}");
+            stop.cancel();
+            task.await.unwrap();
+            crate::launched_dbos::release(dbos).await;
+            assert!(logs.text().contains("SyntheticSweep:"), "{}", logs.text());
+        })
+        .await;
     }
 
     #[test]
@@ -88,10 +107,7 @@ mod tests {
             "DocumentIndexSweep",
         ] {
             let dbos = unlaunched();
-            dbos.register_workflow(name, |(): ()| async {
-                Ok::<(), dbos::Error<EngineOnly>>(())
-            })
-            .unwrap();
+            let _registered = synthetic(&dbos, name, tokio::sync::mpsc::unbounded_channel().0);
             let store = ApplicationStore::uninitialized;
             let register = || {
                 drop(crate::project_change_slack::register(

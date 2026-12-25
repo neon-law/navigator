@@ -18,6 +18,7 @@ use cloud::{
 pub struct CollisionStorage {
     objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     unlistable: bool,
+    unwritable: bool,
 }
 
 impl CollisionStorage {
@@ -34,6 +35,15 @@ impl CollisionStorage {
         Self {
             unlistable: true,
             ..Self::default()
+        }
+    }
+
+    /// The same objects behind a bucket that refuses every write.
+    #[must_use]
+    pub fn unwritable(&self) -> Self {
+        Self {
+            unwritable: true,
+            ..self.clone()
         }
     }
 
@@ -72,6 +82,9 @@ impl StorageService for CollisionStorage {
         bytes: &[u8],
         _content_type: &str,
     ) -> Result<ImmutableObject, StorageError> {
+        if self.unwritable {
+            return Err(StorageError::Unsupported("write"));
+        }
         let mut objects = self.objects.lock().unwrap();
         if objects.contains_key(key) {
             return Err(StorageError::Unsupported(

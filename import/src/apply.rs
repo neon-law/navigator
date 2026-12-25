@@ -144,10 +144,7 @@ impl ImportReport {
 /// organization and person is find-or-created and a per-row report comes
 /// back. Each row's outcome is also emitted as an OTel/tracing event so
 /// the import history lands in telemetry.
-pub async fn apply(
-    application_store: &ApplicationStore,
-    payload: &Payload,
-) -> anyhow::Result<ImportReport> {
+pub async fn apply(application_store: &ApplicationStore, payload: &Payload) -> ImportReport {
     let diagnostics = validate(payload);
     if diagnostics.iter().any(|d| d.severity == Severity::Error) {
         tracing::warn!(
@@ -155,11 +152,11 @@ pub async fn apply(
             errors = diagnostics.iter().filter(|d| d.severity == Severity::Error).count(),
             "bulk_import rejected: validation errors",
         );
-        return Ok(ImportReport {
+        return ImportReport {
             diagnostics,
             organizations: Vec::new(),
             people: Vec::new(),
-        });
+        };
     }
 
     let mut organizations = Vec::with_capacity(payload.organizations.len());
@@ -248,7 +245,7 @@ pub async fn apply(
         summary = %report.summary(),
         "bulk_import complete",
     );
-    Ok(report)
+    report
 }
 
 /// Find-or-create one `entities` row, keyed on

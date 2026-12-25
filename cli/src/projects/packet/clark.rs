@@ -5,7 +5,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -314,8 +314,7 @@ fn prepare_receipt(
         "{paper} is not an initial paper"
     );
     let bytes = read_pdf(folder, &args.submitted)?;
-    let text = pdf_extract::extract_text_from_mem_by_pages(&bytes)
-        .map_err(|error| anyhow!("read submitted caption: {error}"))?;
+    let text = crate::document_read::pdf_pages(&bytes).context("read submitted caption")?;
     ensure!(
         text.first()
             .is_some_and(|page| page.split_whitespace().any(|token| token == number)),
@@ -343,11 +342,9 @@ fn prepare_receipt(
         (None, None, true) => Disposition::Rejected,
         _ => bail!("record --rejected or provide --returned with --filed-on"),
     };
-    let id = message
-        .message_id()
-        .map_or_else(|| digest(&raw), |id| digest(id.as_bytes()));
+    let id = message.message_id().map_or(raw.as_slice(), str::as_bytes);
     Ok((
-        id,
+        digest(id),
         Receipt {
             paper,
             submitted: args.submitted.clone(),
@@ -486,15 +483,16 @@ fn review(folder: &Path, args: &ReviewArgs) -> Result<()> {
         .hearing
         .map_or_else(|| "No hearing time supplied".into(), pacific);
     // The packet viewer is local to the private documents directory.
-    let source = |path: &Path| -> Result<String> {
-        reqwest::Url::from_file_path(path)
-            .map(|url| url.to_string())
-            .map_err(|()| anyhow!("could not locate PDF for review"))
+    let source = |path: &Path| {
+        let url = reqwest::Url::from_file_path(path)
+            .expect("invariant: packet_path returns a canonical, absolute path");
+        super::view::escape(url.as_str())
     };
     let target = folder.join(EVIDENCE).join("review.html");
-    std::fs::write(&target, format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Review court return</title>         <style>main{{display:flex;gap:1rem}}section{{flex:1}}iframe{{width:100%;height:75vh;border:1px solid}}</style>         <h1>Review court return</h1><p>{hearing}</p><p>Returned SHA-256 {sha256}</p><main>         <section><h2>Submitted</h2><iframe title=\"Submitted PDF\" src=\"{}\"></iframe></section>         <section><h2>Court return, page {page}</h2><iframe title=\"Court-returned PDF\" src=\"{}#page={page}\"></iframe></section>         </main></html>", super::view::escape(&source(&submitted)?), super::view::escape(&source(&returned)?), page = args.page
-    ))?;
+    let page = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Review court return</title>         <style>main{{display:flex;gap:1rem}}section{{flex:1}}iframe{{width:100%;height:75vh;border:1px solid}}</style>         <h1>Review court return</h1><p>{hearing}</p><p>Returned SHA-256 {sha256}</p><main>         <section><h2>Submitted</h2><iframe title=\"Submitted PDF\" src=\"{}\"></iframe></section>         <section><h2>Court return, page {page}</h2><iframe title=\"Court-returned PDF\" src=\"{}#page={page}\"></iframe></section>         </main></html>", source(&submitted), source(&returned), page = args.page
+    );
+    crate::files::write(&target, page)?;
     println!(
         "Open {} and inspect the returned signature on page {}. SHA-256 {sha256}",
         target.display(),
@@ -784,12 +782,10 @@ fn checked_proposals(case: &NewCase, input: serde_json::Value) -> Result<Vec<ser
         if draft["category"] == "hearing" {
             let due: DateTime<Utc> = serde_json::from_value(draft["due_at"].clone())?;
             ensure!(due == confirmation.at, "propose the confirmed hearing time");
-            if case.hearings.len() > 1 {
-                ensure!(
-                    !row["target_deadline_id"].is_null(),
-                    "target the existing hearing Deadline when proposing a continuance"
-                );
-            }
+            ensure!(
+                case.hearings.len() < 2 || !row["target_deadline_id"].is_null(),
+                "target the existing hearing Deadline when proposing a continuance"
+            );
         } else {
             let title = draft["title"]
                 .as_str()
@@ -888,7 +884,15 @@ new_case:
         (id, receipt)
     }
 
+    /// The digest of the court's copy that an accepted receipt records.
+    fn accepted_sha256(receipt: &Receipt) -> String {
+        let disposition = serde_json::to_value(&receipt.disposition).unwrap();
+        let recorded = disposition.pointer("/accepted/sha256").unwrap();
+        recorded.as_str().unwrap().to_owned()
+    }
+
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn initial_service_assembles_only_reviewed_returns_and_preserves_the_first_assembly() {
         use model::project_service::ServiceMethod;
 
@@ -903,6 +907,10 @@ new_case:
             address: "Synthetic Delivery Address".into(),
             papers: vec![],
         });
+        let mut partly = manifest.recipients[0].clone();
+        partly.name = "Synthetic Petition Recipient".into();
+        partly.papers = vec!["petition".into()];
+        manifest.recipients.push(partly);
         std::fs::write(
             folder.join(super::super::MANIFEST),
             serde_yaml::to_string(&manifest).unwrap(),
@@ -932,9 +940,7 @@ new_case:
                 &submitted,
                 Some((&returned, &paper("Court returned"))),
             );
-            let Disposition::Accepted { sha256, .. } = saved.disposition else {
-                panic!("expected an accepted receipt");
-            };
+            let sha256 = accepted_sha256(&saved);
             let mut args = ReviewArgs {
                 receipt: id,
                 page: 1,
@@ -965,6 +971,8 @@ new_case:
                 std::fs::read(folder.join(format!("returned-{title}.pdf"))).unwrap()
             );
         }
+        assert!(assembly.join("recipient-2/petition.pdf").is_file());
+        assert!(!assembly.join("recipient-2/summons.pdf").exists());
         let first = assembly.join("recipient-1/petition.pdf");
         let original = std::fs::read(&first).unwrap();
         assert_ne!(run_service().await, ExitCode::SUCCESS);
@@ -1056,6 +1064,24 @@ new_case:
             &correction
         )
         .is_err());
+        let unnamable = folder.join("x".repeat(300));
+        assert!(save_once(&unnamable, &correction).is_err());
+        let unidentified = folder.join("unidentified.eml");
+        std::fs::write(
+            &unidentified,
+            "From: clerk@example.test\r\n\r\nRejected\r\n",
+        )
+        .unwrap();
+        let args = RecordArgs {
+            email: unidentified.clone(),
+            submitted: "petition.pdf".into(),
+            submitted_asset: Uuid::now_v7(),
+            returned: None,
+            filed_on: None,
+            rejected: true,
+        };
+        let (id, _) = prepare_receipt(&folder, &manifest, &args).unwrap();
+        assert_eq!(id, digest(&std::fs::read(unidentified).unwrap()));
     }
 
     #[test]
@@ -1082,6 +1108,11 @@ new_case:
             signed: false,
             unsigned: false,
         };
+        let viewer = folder.join(EVIDENCE).join("review.html");
+        std::fs::create_dir(&viewer).unwrap();
+        let blocked = review(&folder, &review_args).unwrap_err();
+        assert!(blocked.to_string().starts_with("write "), "{blocked}");
+        std::fs::remove_dir(&viewer).unwrap();
         review(&folder, &review_args).unwrap();
         let html = std::fs::read_to_string(folder.join(EVIDENCE).join("review.html")).unwrap();
         assert!(html.contains("unsigned.pdf#page=1"));
@@ -1475,9 +1506,7 @@ new_case:
                 &submitted,
                 Some((&format!("returned-{title}.pdf"), &paper("Court returned"))),
             );
-            let Disposition::Accepted { sha256, .. } = saved.disposition else {
-                panic!("expected an accepted receipt");
-            };
+            let sha256 = accepted_sha256(&saved);
             let args = ReviewArgs {
                 receipt: id.clone(),
                 page: 1,

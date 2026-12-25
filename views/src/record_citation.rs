@@ -384,10 +384,12 @@ fn deduplicate(
         };
         let shorthand_unresolved =
             matches!(reference, RecordRef::Shorthand { .. }) && citations.is_empty();
+        // The sentences partition the draft, so exactly one holds the citation's start.
         let sentence = sentences
             .iter()
-            .find(|sentence| sentence.contains(&candidate.span))
-            .map_or_else(|| text.trim().to_string(), |sentence| sentence.slice(text));
+            .filter(|sentence| sentence.contains(&candidate.span))
+            .map(|sentence| sentence.slice(text))
+            .collect();
         cursor = Some(candidate.span);
         citations.push(RecordCitation {
             span: candidate.span,

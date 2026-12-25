@@ -290,7 +290,7 @@ enum Command {
 }
 
 #[derive(Subcommand)]
-enum ReleaseCmd {
+pub(crate) enum ReleaseCmd {
     /// Open or resume reviews for signed release topics in `~/Navigator`.
     Review {
         #[arg(long)]
@@ -413,7 +413,16 @@ enum ForgejoReleaseCmd {
     },
 }
 
-async fn run_release(action: ReleaseCmd) -> ExitCode {
+/// The exit status of a check that ran and reached a verdict.
+pub(crate) fn passed(verdict: bool) -> ExitCode {
+    if verdict {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+pub(crate) async fn run_release(action: ReleaseCmd) -> ExitCode {
     match action {
         ReleaseCmd::ArchiveReceipt { action } => crate::archive_receipts::run(action).await,
         ReleaseCmd::Review {
@@ -427,8 +436,7 @@ async fn run_release(action: ReleaseCmd) -> ExitCode {
                 projects::release_review::run(&root, &tag, land, &staging_project, dry_run).await
             };
             match review.await {
-                Ok(true) => ExitCode::SUCCESS,
-                Ok(false) => ExitCode::FAILURE,
+                Ok(done) => passed(done),
                 Err(err) => {
                     eprintln!("navigator release review: {err:#}");
                     ExitCode::FAILURE
@@ -767,10 +775,15 @@ pub fn navigator_command() -> clap::Command {
 /// Run `navigator` on a thread with [`CLI_STACK_BYTES`] of stack.
 #[must_use]
 pub fn main() -> ExitCode {
+    on_cli_stack(run)
+}
+
+/// Run `command` on its own thread; a panic there is this thread's panic.
+fn on_cli_stack(command: fn() -> ExitCode) -> ExitCode {
     std::thread::Builder::new()
         .name("navigator".into())
         .stack_size(CLI_STACK_BYTES)
-        .spawn(run)
+        .spawn(command)
         .expect("spawn the CLI thread")
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -1171,7 +1184,7 @@ pub fn published_cli_version() -> &'static str {
         }
     }
     option_env!("NAVIGATOR_CLI_VERSION_IS_RELEASE")
-        .map(|_| env!("NAVIGATOR_CLI_VERSION"))
+        .and(Some(env!("NAVIGATOR_CLI_VERSION")))
         .unwrap_or_default()
 }
 
@@ -6319,10 +6332,10 @@ pub fn detect_mutable_tags(path: &std::path::Path, contents: &str) -> Vec<(usize
         }
         let reference = if is_yaml {
             yaml_image_entry(trimmed)
-        } else if is_containerfile {
-            containerfile_from_ref(trimmed).map(|r| (r, false))
         } else {
-            None
+            containerfile_from_ref(trimmed)
+                .filter(|_| is_containerfile)
+                .map(|r| (r, false))
         };
         if let Some((rest, is_list)) = reference {
             let refstr = rest
@@ -6910,12 +6923,8 @@ pub fn run_validate_scan(dir: &std::path::Path, errors_only: bool) -> ExitCode {
 /// Fixes safe local findings and reports what needs a human. The Project
 /// and document checks share the live gate in CI and local check mode.
 #[allow(clippy::fn_params_excessive_bools)] // One independent switch per CLI flag.
-pub async fn run_gate(ci: bool, check: bool, deep: bool, offline: bool) -> ExitCode {
-    run_gate_with_visibility(ci, check, deep, offline, false).await
-}
-
-#[allow(clippy::fn_params_excessive_bools)] // One independent switch per CLI flag.
-pub(crate) async fn run_gate_with_visibility(
+pub(crate) async fn run_gate(
+    dir: &Path,
     ci: bool,
     check: bool,
     deep: bool,
@@ -6928,15 +6937,6 @@ pub(crate) async fn run_gate_with_visibility(
         eprintln!("{refusal}");
         return ExitCode::from(2);
     }
-    let root = match gate_root() {
-        Ok(root) => root,
-        Err(message) => {
-            eprintln!("navigator: {message}");
-            return ExitCode::from(2);
-        }
-    };
-    let dir = root.as_path();
-
     if check {
         return run_document_check_gate(dir, ci, deep).await;
     }
@@ -6998,16 +6998,18 @@ fn run_repository_gate_with_visibility(
     // tree. Always run — only notation templates carry a `code`, so a
     // prose-only tree simply finds nothing.
     let cross_file = || -> std::io::Result<Vec<rules::Violation>> {
-        let mut found = rules::code_uniqueness_violations(dir, &markdown_filter)?;
-        // Cross-file `N124`: every notation template named by a services catalog
-        // must exist under `templates/notations/`.
-        found.extend(rules::service_template_violations(dir, &markdown_filter)?);
-        // Cross-file `N126`/`N127`: every `skills/` catalog entry must parse and
-        // declare a unique `(jurisdiction, practice_area)` pair.
-        found.extend(rules::project_skill_catalog_violations(
-            dir,
-            &markdown_filter,
-        )?);
+        let mut found = Vec::new();
+        for check in [
+            rules::code_uniqueness_violations,
+            // Cross-file `N124`: every notation template named by a services
+            // catalog must exist under `templates/notations/`.
+            rules::service_template_violations,
+            // Cross-file `N126`/`N127`: every `skills/` catalog entry must parse
+            // and declare a unique `(jurisdiction, practice_area)` pair.
+            rules::project_skill_catalog_violations,
+        ] {
+            found.extend(check(dir, &markdown_filter)?);
+        }
         Ok(found)
     };
     match cross_file() {
@@ -9365,7 +9367,7 @@ mod repository_gate_tests {
         std::fs::remove_dir(&folder).unwrap();
         let error = super::gate_root().unwrap_err();
         assert!(error.starts_with("read current directory: "), "{error}");
-        let gate = super::run_gate_with_visibility(false, false, false, true, false);
+        let gate = crate::projects::pinned_gate::dispatch_offline();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         assert_eq!(runtime.block_on(gate), ExitCode::from(2));
     }
@@ -9644,11 +9646,7 @@ mod signed_out_dispatch_tests {
         let root = tempfile::tempdir().unwrap();
         std::env::set_current_dir(root.path()).unwrap();
         let block = |gate| tokio::runtime::Runtime::new().unwrap().block_on(gate);
-        let gate = || {
-            block(super::run_gate_with_visibility(
-                false, false, false, true, false,
-            ))
-        };
+        let gate = || block(crate::projects::pinned_gate::dispatch_offline());
         assert_eq!(gate(), ExitCode::from(2));
         let git = |arguments: &[&str]| {
             let run = crate::projects::lifecycle::git(root.path(), arguments).unwrap();
@@ -9762,6 +9760,7 @@ mod signed_out_dispatch_tests {
             ("notes.txt", String::new()),
             ("plain.md", "No frontmatter.\n".into()),
             ("kindless.md", "---\ntitle: A\n---\n".into()),
+            ("prose.md", "---\nkind: letter\n---\n".into()),
             (
                 "formless.md",
                 format!("---\nkind: letter\noutput: {profile}\n---\n"),
@@ -9787,13 +9786,117 @@ mod signed_out_dispatch_tests {
         let blank = crate::forms_render::project_form_path(dir.path(), "sample_form").unwrap();
         std::fs::write(&blank, "not the pinned blank").unwrap();
         assert_eq!(blanks(&mut errors), [blank].into());
-        assert_eq!(errors.len(), 1);
+        let messages: Vec<_> = errors.iter().map(|error| &error.message).collect();
         assert!(
-            errors[0].message.contains("absent.md"),
-            "{}",
-            errors[0].message
+            matches!(messages[..], [message] if message.contains("absent.md")),
+            "{messages:?}"
         );
         assert_eq!(super::help_headline("  "), "");
+    }
+
+    /// A folder that cannot be listed is an error, and a file among the
+    /// Pointers that is not one is passed over.
+    #[test]
+    fn a_pointer_folder_is_read_whole_or_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("navigator.yaml"), "project: sample\n").unwrap();
+        let blobs = dir.path().join("blobs");
+        std::fs::create_dir(&blobs).unwrap();
+        std::fs::write(blobs.join("notes.txt"), "not a pointer").unwrap();
+        let pass = || super::document_pointer_pass(dir.path(), &std::collections::HashSet::new());
+        assert!(pass().unwrap().is_empty());
+        let _closed = crate::files::Locked::with_mode(&blobs, 0o000);
+        assert!(pass().is_err());
+    }
+
+    /// An advisory is printed by the full scan and left out of the errors.
+    #[test]
+    fn an_errors_only_scan_passes_over_advisories() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join("main.rs"), "").unwrap();
+        std::fs::write(
+            dir.path().join("docs/guide.md"),
+            "# Guide\n\nSee [it](../main.rs).\n",
+        )
+        .unwrap();
+        for errors_only in [false, true] {
+            let scan = super::run_validate_scan(dir.path(), errors_only);
+            assert_eq!(scan, ExitCode::SUCCESS);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "stopped")]
+    fn a_panicking_command_panics_its_caller() {
+        super::on_cli_stack(|| panic!("stopped"));
+    }
+
+    /// The parser never yields one import argument alone; the dispatcher
+    /// still refuses to guess which half is missing.
+    #[test]
+    #[should_panic(expected = "MODEL_NAME and SEED_FILE together")]
+    fn an_import_names_both_its_model_and_its_file() {
+        super::run_site(super::SiteCmd::Import {
+            model_name: Some("person".into()),
+            seed_file: None,
+            overwrite: false,
+            dry_run: true,
+            ci: false,
+            as_ci: false,
+            host: super::HostOpt { host: None },
+        });
+    }
+
+    /// `navigator journal` needs Mercury's CLI, and says so without one.
+    #[test]
+    fn the_journal_reports_an_absent_mercury_cli() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_journal_reports_an_absent_mercury_cli"
+        )) {
+            return;
+        }
+        let empty = tempfile::tempdir().unwrap();
+        std::env::set_var("PATH", empty.path());
+        let cli = Cli::try_parse_from(["navigator", "journal", "receipts", "missing"]).unwrap();
+        assert_eq!(super::dispatch(cli), ExitCode::FAILURE);
+    }
+
+    /// The child inspection prints its report and passes; a commit whose
+    /// Pointers cannot be read says so instead of naming repairs.
+    #[tokio::test]
+    async fn an_inspected_commit_reports_repairs_it_cannot_simulate() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_inspected_commit_reports_repairs_it_cannot_simulate"
+        )) {
+            return;
+        }
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let git = |args: &[&str]| crate::projects::lifecycle::git_text(root, args).unwrap();
+        git(&["init", "--quiet", "-b", "main"]);
+        let manifest = format!("version: {}\nproject: sample\n", crate::cli_version());
+        std::fs::write(root.join("navigator.yaml"), manifest).unwrap();
+        std::fs::create_dir(root.join("blobs")).unwrap();
+        std::fs::write(root.join("blobs/a.pdf.yaml"), [0xff]).unwrap();
+        git(&["add", "--all"]);
+        for (name, value) in [
+            ("user.name", "Synthetic"),
+            ("user.email", "synthetic@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&["config", name, value]);
+        }
+        git(&["commit", "--quiet", "-m", "Base"]);
+        let sha = git(&["rev-parse", "HEAD"]);
+        std::env::set_current_dir(root).unwrap();
+        let inspect = super::ReleaseCmd::InspectTree {
+            revision: sha,
+            repair: true,
+        };
+        assert_eq!(super::run_release(inspect).await, ExitCode::SUCCESS);
     }
 
     #[test]
@@ -9858,6 +9961,11 @@ mod signed_out_dispatch_tests {
             practice_area: "estates".into(),
         };
         assert_eq!(super::run_project_skill(pin).await, ExitCode::SUCCESS);
+        let unknown = super::ProjectSkillCmd::Use {
+            jurisdiction: "zz".into(),
+            practice_area: "zz".into(),
+        };
+        assert_ne!(super::run_project_skill(unknown).await, ExitCode::SUCCESS);
         let pinned = std::fs::read_to_string(&manifest).unwrap();
         assert!(pinned.contains("practice_area: estates"), "{pinned}");
         let status = super::run_project_skill(super::ProjectSkillCmd::Status).await;
@@ -10190,6 +10298,8 @@ mod signed_out_dispatch_tests {
                 "26.12.8",
             ],
             vec!["release", "inspect-tree", "--revision", "no-such-revision"],
+            vec!["release", "report", "--tag", "not-a-release"],
+            with(&["agenda"], &h),
             vec![
                 "release",
                 "version",
@@ -11059,7 +11169,7 @@ mod gate_entry_tests {
     async fn root_run_gates_refuse_outside_a_repository_root() {
         assert_eq!(super::run_tracked_files_gate(), ExitCode::from(2));
         assert_eq!(
-            super::run_gate(false, false, false, true).await,
+            crate::projects::pinned_gate::dispatch_offline().await,
             ExitCode::from(2)
         );
     }
@@ -11096,6 +11206,53 @@ mod gate_entry_tests {
     }
 
     /// A checkout whose reference is its own head changes no pointer.
+    /// `--errors-only` hides an advisory from the listing and changes no exit code.
+    #[test]
+    fn an_errors_only_scan_keeps_the_exit_code_of_the_full_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let glossary = dir.path().join("docs/glossary");
+        std::fs::create_dir_all(&glossary).unwrap();
+        std::fs::write(glossary.join("lib.rs"), "pub fn placeholder() {}\n").unwrap();
+        let advisory = "Body.\n\nSee [lib](lib.rs) for detail.\n";
+        std::fs::write(glossary.join("m_one.md"), advisory).unwrap();
+        for errors_only in [false, true] {
+            assert_eq!(
+                super::run_validate_scan(dir.path(), errors_only),
+                ExitCode::SUCCESS
+            );
+        }
+    }
+
+    /// The desktop application ships for macOS alone; elsewhere the command
+    /// says so and fails as a usage error.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_desktop_command_is_refused_where_there_is_no_application() {
+        let cli = <super::Cli as clap::Parser>::try_parse_from(["navigator", "desktop"]).unwrap();
+        assert_eq!(super::dispatch(cli), ExitCode::from(2));
+    }
+
+    #[tokio::test]
+    async fn the_coverage_board_prints_the_hearings_the_site_returns() {
+        use clap::Parser as _;
+        #[derive(clap::Parser)]
+        struct ProjectLine {
+            #[command(subcommand)]
+            action: super::ProjectsCmd,
+        }
+        let server = wiremock::MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let board = model::hearing_coverage::Board::default();
+        let board = serde_json::to_value(board).unwrap();
+        let route = model::hearing_coverage::API_PATH;
+        crate::projects::test_login::answer(&server, "GET", route, 200, board).await;
+        let host = server.uri();
+        let line = ["navigator", "deadline", "coverage", "--host", &host];
+        let action = ProjectLine::try_parse_from(line).unwrap().action;
+        let coverage = Box::pin(super::run_projects(action));
+        assert_eq!(coverage.await, ExitCode::SUCCESS);
+    }
+
     #[tokio::test]
     async fn a_changed_pointer_gate_with_no_pointer_changes_passes() {
         let (server, _login) = crate::projects::test_login::site(serde_json::json!([
@@ -11128,6 +11285,28 @@ mod gate_entry_tests {
             super::run_changed_pointer_gate(dir.path(), "HEAD").await,
             ExitCode::SUCCESS
         );
+        // The deep check reads the local bytes too, and a pin no catalog
+        // carries fails either check.
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            format!(
+                "{manifest}skills:\n  - jurisdiction: ZZ\n    practice_area: none\n    version: '1'\n"
+            ),
+        )
+        .unwrap();
+        let documents = format!("/app/api/projects/{}/documents", uuid::Uuid::from_u128(7));
+        crate::projects::test_login::answer(&server, "GET", &documents, 200, serde_json::json!([]))
+            .await;
+        let integrity = format!("{documents}/integrity");
+        let sound = serde_json::json!({"assets": []});
+        crate::projects::test_login::answer(&server, "GET", &integrity, 200, sound).await;
+        for deep in [true, false] {
+            assert_eq!(
+                super::run_document_check_gate(dir.path(), false, deep).await,
+                ExitCode::from(1)
+            );
+        }
+        std::fs::write(dir.path().join("navigator.yaml"), &manifest).unwrap();
 
         // A pointer the live Project does not hold fails the same gate.
         std::fs::create_dir_all(dir.path().join("blobs")).unwrap();

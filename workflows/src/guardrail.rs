@@ -289,8 +289,7 @@ END: {}
         // filing step without crossing lawyer_review. A future edit that
         // wires a submission step in ahead of review fails here.
         for (code, yaml) in crate::specs::BUNDLED_SPEC_YAML {
-            let spec = crate::workflow_spec_from_yaml(yaml)
-                .unwrap_or_else(|e| panic!("spec `{code}` workflow block must parse: {e}"));
+            let spec = crate::workflow_spec_from_yaml(yaml).expect(code);
             assert!(
                 super::lawyer_review_precedes_submission(&spec).is_ok(),
                 "spec `{code}` lets a submission fire before lawyer_review",
@@ -346,10 +345,8 @@ END: {}
             // Project-scoped onboarding letters (e.g. `onboarding__letter_transcript`) resolve
             // through the shared scoped fallback, not a bundled spec — so
             // gate on the *resolved* spec via `catalog_spec_yaml`.
-            let yaml = crate::catalog_spec_yaml(code)
-                .unwrap_or_else(|| panic!("engagement template `{code}` has a resolvable spec"));
-            let spec = crate::workflow_spec_from_yaml(yaml)
-                .unwrap_or_else(|e| panic!("spec `{code}` workflow block must parse: {e}"));
+            let yaml = crate::catalog_spec_yaml(code).expect(code);
+            let spec = crate::workflow_spec_from_yaml(yaml).expect(code);
             assert!(
                 super::lawyer_review_precedes_signature(&spec).is_ok(),
                 "engagement spec `{code}` lets a document reach signature before lawyer_review",

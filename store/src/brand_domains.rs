@@ -327,8 +327,7 @@ mod tests {
     #[test]
     fn every_compiled_website_url_is_already_canonical() {
         for key in crate::firms::CLOSED_BRAND_KEYS {
-            let url = crate::seed::compiled_brand_website_url(key)
-                .unwrap_or_else(|| panic!("{key} has a compiled website URL"));
+            let url = crate::seed::compiled_brand_website_url(key).expect(key);
             assert_eq!(canonical_website_url(url).as_deref(), Ok(url), "{key}");
         }
     }

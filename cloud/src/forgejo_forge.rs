@@ -38,6 +38,11 @@ pub const DEFAULT_BRANCH: &str = "main";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const USER_AGENT: &str = concat!("neon-law-navigator/", env!("CARGO_PKG_VERSION"));
 
+/// The error for a request that `action` needed and that brought no answer.
+fn unanswered(action: &'static str) -> impl Fn(reqwest::Error) -> ForgeError {
+    move |source| ForgeError::Request { action, source }
+}
+
 /// One Firm's Forgejo namespace and credential.
 #[derive(Clone)]
 pub struct ForgejoForge {
@@ -499,7 +504,7 @@ impl ForgejoForge {
         response: Result<reqwest::Response, reqwest::Error>,
         action: &'static str,
     ) -> Result<reqwest::Response, ForgeError> {
-        let response = response.map_err(|source| ForgeError::Request { action, source })?;
+        let response = response.map_err(unanswered(action))?;
         match response.status().as_u16() {
             200..=299 => Ok(response),
             401 => Err(ForgeError::Authentication),
@@ -1602,7 +1607,7 @@ mod tests {
             requests
                 .iter()
                 .position(|request| request.method.as_str() == verb && request.url.path() == route)
-                .unwrap_or_else(|| panic!("{verb} {route} was never received"))
+                .expect(route)
         };
         assert!(
             index_of("POST", &format!("{api}/contents"))
@@ -2281,10 +2286,10 @@ mod tests {
         let mut unnamed = row(10, "unnamed-project");
         unnamed["name"] = serde_json::Value::Null;
         for (body, expected) in [
-            (public, "not private"),
-            (foreign, "foreign"),
+            (public, "is not private"),
+            (foreign, "is not this Firm's repository"),
             (unidentified, "incomplete"),
-            (unnamed, "unnamed"),
+            (unnamed, "lacks repository names"),
         ] {
             let refusing = MockServer::start().await;
             let mut body = body;
@@ -2301,12 +2306,7 @@ mod tests {
                 .backup_inventory()
                 .await
                 .unwrap_err();
-            match (expected, error) {
-                ("not private", ForgeError::NotPrivate { .. })
-                | ("foreign", ForgeError::ForeignRepository { .. })
-                | ("incomplete" | "unnamed", ForgeError::Unsupported(_)) => {}
-                (_, other) => panic!("{expected}: {other}"),
-            }
+            assert!(error.to_string().contains(expected), "{expected}: {error}");
         }
     }
 

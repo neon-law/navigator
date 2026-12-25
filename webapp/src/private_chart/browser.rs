@@ -60,7 +60,11 @@ impl Runtime {
             }
         }
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        let _ = (event, state, ready);
+        {
+            let _ = (event, state);
+            let mut ready = ready;
+            ready.set(true);
+        }
     }
 
     pub fn submit(
@@ -297,6 +301,6 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Private calculation requires the browser."));
-        assert!(html.contains("ready: false pending: false"), "{html}");
+        assert!(html.contains("ready: true pending: false"), "{html}");
     }
 }

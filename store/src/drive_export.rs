@@ -696,11 +696,15 @@ fn holds(item: &ExportItem, asset: &Asset) -> bool {
 }
 
 fn is_transient(error: &DriveError) -> bool {
-    match error {
-        DriveError::Api { status, .. } => *status == 429 || *status >= 500,
-        DriveError::Request { .. } | DriveError::Response { .. } => true,
-        _ => false,
-    }
+    matches!(
+        error,
+        DriveError::Request { .. }
+            | DriveError::Response { .. }
+            | DriveError::Api {
+                status: 429 | 500..,
+                ..
+            }
+    )
 }
 
 /// Ask for the documents `asset_ids` belong to to leave every export drive.

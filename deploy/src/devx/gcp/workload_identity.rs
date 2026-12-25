@@ -466,18 +466,12 @@ mod tests {
         };
         assert!(classify(result(0, ""), "bind").is_ok());
         assert!(classify(result(1, "ERROR: Resource already exists"), "bind").is_ok());
-        match classify(result(2, "PERMISSION_DENIED"), "bind") {
-            Err(SetupError::ShellFailed {
-                operation,
-                exit,
-                stderr,
-                ..
-            }) => assert_eq!(
-                (operation, exit, stderr.as_str()),
-                ("bind", 2, "PERMISSION_DENIED")
-            ),
-            other => panic!("expected a shell failure, got {other:?}"),
-        }
+        let error = classify(result(2, "PERMISSION_DENIED"), "bind").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "bind failed: `gcloud iam service-accounts add-iam-policy-binding` exited 2: \
+             PERMISSION_DENIED"
+        );
     }
 
     #[test]

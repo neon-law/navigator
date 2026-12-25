@@ -475,7 +475,6 @@ async fn the_inbox_drafts_a_reply_only_for_a_lawyer_who_may_send_it_and_meters_t
             .await
             .unwrap();
         assert_eq!(thread.messages.len(), 1);
-
         let spent = before - 10_000;
         let hold =
             store::daily_chat_allowance::reserve(&pg, owner_id, firm, spent, chrono::Utc::now())
@@ -491,6 +490,16 @@ async fn the_inbox_drafts_a_reply_only_for_a_lawyer_who_may_send_it_and_meters_t
             .await
             .contains("It resets at midnight Pacific time."));
 
+        let other = session(person(&pg, Role::Owner).await, Role::Owner);
+        let lost = store::faulty_postgres::answers_as_the_pool_closes(&pg, &|| {
+            Box::pin(async {
+                let answer = post_json(&router, &sessions, &other, &path, &ask, true).await;
+                answer.status() == StatusCode::INTERNAL_SERVER_ERROR
+            })
+        })
+        .await;
+        assert!(lost.contains(&true));
+
         // Another lawyer's untouched allowance meets no model, then a failed one.
         let peer = session(person(&pg, Role::Owner).await, Role::Owner);
         for (model, status) in [
@@ -503,6 +512,58 @@ async fn the_inbox_drafts_a_reply_only_for_a_lawyer_who_may_send_it_and_meters_t
             let (router, sessions) = self::router(model).await;
             let refused = post_json(&router, &sessions, &peer, &path, &ask, true).await;
             assert_eq!(refused.status(), status);
+        }
+    })
+    .await;
+}
+
+/// Finishes without a word, or deletes the chat it was asked to answer.
+struct Silent {
+    deletes: Option<PostgresDb>,
+}
+
+#[async_trait::async_trait]
+impl AgentRouter for Silent {
+    async fn next_step(&self, _: &[Turn], _: &[Value]) -> Result<Step, RouterError> {
+        if let Some(pg) = &self.deletes {
+            sqlx::query("DELETE FROM assistant_chat")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            return Ok(Step::Done("Too late.".into()));
+        }
+        Ok(Step::Done("  ".into()))
+    }
+}
+
+/// An empty completion is answered in plain words, and an answer to a chat
+/// deleted while it was written has nowhere to go.
+#[tokio::test]
+async fn an_empty_completion_is_explained_and_a_deleted_chat_takes_no_answer() {
+    store::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let owner = session(person(&pg, Role::Client).await, Role::Client);
+        store::test_support::seed_compiled_brands_postgres(&ApplicationStore::uninitialized())
+            .await;
+        fund_client(&pg, owner.person_id.unwrap()).await;
+        for deletes in [None, Some(pg.clone())] {
+            let deleted = deletes.is_some();
+            let (router, sessions) = router(Arc::new(Silent { deletes })).await;
+            let href = new_chat(&router, &sessions, &owner).await;
+            let action = format!("{href}/turns");
+            let prompt = Some(prompt_form(&owner, "Synthetic"));
+            let response = send(&router, &sessions, &owner, &action, prompt).await;
+            if deleted {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                continue;
+            }
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            let turns = store::assistant_chat::turns(&pg, owner.person_id.unwrap(), chat_id(&href))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(turns.len(), 2);
+            assert!(!turns[1].content.trim().is_empty());
         }
     })
     .await;

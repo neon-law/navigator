@@ -255,10 +255,9 @@ trailer
     #[test]
     fn accepts_the_image_codecs_scanned_pages_carry() {
         for codec in ["DCTDecode", "JPXDecode", "CCITTFaxDecode", "JBIG2Decode"] {
-            validate_pdf(&pdf_with_stream(&format!(
-                "/Type /XObject /Subtype /Image /Filter /{codec}"
-            )))
-            .unwrap_or_else(|error| panic!("{codec}: {error}"));
+            let scanned =
+                pdf_with_stream(&format!("/Type /XObject /Subtype /Image /Filter /{codec}"));
+            assert_eq!(validate_pdf(&scanned), Ok(()), "{codec}");
         }
     }
 
@@ -271,11 +270,9 @@ trailer
             "/Subtype /Image /Filter /UnknownDecode",
             "/Subtype /Image /Filter [/DCTDecode /UnknownDecode]",
         ] {
+            let refused = validate_pdf(&pdf_with_stream(dictionary));
             assert!(
-                matches!(
-                    validate_pdf(&pdf_with_stream(dictionary)),
-                    Err(PdfSafetyError::Parse(_))
-                ),
+                matches!(refused, Err(PdfSafetyError::Parse(_))),
                 "{dictionary}"
             );
         }

@@ -434,8 +434,8 @@ fn resolve_template(base: &Path, file: &Path) -> Result<Resolved> {
         }
         searched.push(root.display().to_string());
         if project_repository {
-            let entries = std::fs::read_dir(&root)
-                .with_context(|| format!("reading Project blueprints in {}", root.display()))?;
+            let reading = format!("reading Project blueprints in {}", root.display());
+            let entries = std::fs::read_dir(&root).context(reading)?;
             let mut count = 0;
             for entry in entries {
                 let entry = entry?;
@@ -911,6 +911,18 @@ mod tests {
     /// a draft to, and the command refuses rather than falling back to a
     /// local render.
     #[test]
+    fn a_push_refuses_a_template_that_is_no_longer_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = super::Resolved {
+            path: dir.path().join("gone.md"),
+            src: String::new(),
+            bundled: false,
+        };
+        let refused = super::ensure_remote_preview_source(&gone).unwrap_err();
+        assert!(refused.to_string().contains("resolving the template at"));
+    }
+
+    #[test]
     fn preview_refuses_outside_a_project_repository() {
         let dir = tempfile::tempdir().expect("tempdir");
 
@@ -1112,10 +1124,7 @@ mod tests {
         let found = resolve_template(dir.path(), Path::new("memo")).expect("bundled memo");
         assert!(found.bundled);
         assert!(!found.path.ends_with("only_firm.md"));
-        let violations = lint(&found);
-        assert!(violations
-            .iter()
-            .all(|violation| !violation.message.is_empty()));
+        assert_eq!(lint(&found).len(), 0);
         let summary = render_summary(&local_doc(&found, "memo"), &found, None);
         assert!(summary.contains("(bundled in this binary)"), "{summary}");
     }

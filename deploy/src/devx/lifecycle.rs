@@ -720,14 +720,12 @@ mod tests {
         assert!(verbs[2].contains("delete --ignore-not-found namespace navigator"));
     }
 
-    #[test]
-    fn reset_recreates_and_restamps_only_after_a_successful_teardown() {
-        let mut cluster = FakeCluster::managed();
+    /// Reset the fixture namespace, counting how often it was rebuilt.
+    fn reset_fixture(cluster: &mut FakeCluster) -> (Result<()>, usize) {
         let boundary = kind_boundary_argv("kind-navigator", "navigator");
         let mut recreated = 0;
-
-        reset(
-            &mut cluster,
+        let outcome = reset(
+            cluster,
             DeploymentEnvironment::Dev,
             "kind-navigator",
             "navigator",
@@ -737,8 +735,15 @@ mod tests {
                 recreated += 1;
                 Ok(())
             },
-        )
-        .unwrap();
+        );
+        (outcome, recreated)
+    }
+
+    #[test]
+    fn reset_recreates_and_restamps_only_after_a_successful_teardown() {
+        let mut cluster = FakeCluster::managed();
+        let (outcome, recreated) = reset_fixture(&mut cluster);
+        outcome.unwrap();
 
         assert_eq!(recreated, 1);
         let verbs = cluster.verbs();
@@ -757,22 +762,8 @@ mod tests {
     #[test]
     fn reset_does_not_recreate_when_the_target_is_refused() {
         let mut cluster = FakeCluster::with_json(UNMANAGED_JSON);
-        let boundary = kind_boundary_argv("kind-navigator", "navigator");
-        let mut recreated = 0;
-
-        assert!(reset(
-            &mut cluster,
-            DeploymentEnvironment::Dev,
-            "kind-navigator",
-            "navigator",
-            &boundary,
-            "stg-new",
-            |_| {
-                recreated += 1;
-                Ok(())
-            },
-        )
-        .is_err());
+        let (outcome, recreated) = reset_fixture(&mut cluster);
+        assert!(outcome.is_err());
 
         assert_eq!(recreated, 0, "a refused reset must not rebuild anything");
         assert!(cluster.deletes().is_empty());

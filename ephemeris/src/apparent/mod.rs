@@ -298,11 +298,9 @@ mod tests {
             )],
         );
         let ephemeris = Ephemeris::new(vec![earth]);
+        let refused = apparent_geocentric(&ephemeris, Body::Earth, TdbSeconds(DAY / 2.0));
         assert!(
-            matches!(
-                apparent_geocentric(&ephemeris, Body::Earth, TdbSeconds(DAY / 2.0)),
-                Err(EphemerisError::EarthAsGeocentricTarget)
-            ),
+            matches!(refused, Err(EphemerisError::EarthAsGeocentricTarget)),
             "the observer has no direction from itself"
         );
     }

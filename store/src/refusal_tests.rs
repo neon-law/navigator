@@ -12,6 +12,7 @@ use crate::postgres::PostgresDb;
 use crate::test_support::{hide_table, restore_table, until_blocked_by, with_postgres};
 
 mod declined;
+mod overtaken;
 mod storage;
 mod stored;
 
@@ -188,7 +189,7 @@ async fn an_unwritable_catalog_is_an_error_and_not_a_found_row() {
 
 #[tokio::test]
 async fn an_archive_receipt_holding_an_unknown_value_is_refused_by_column() {
-    use crate::archive_receipts::{latest, request, ReceiptError};
+    use crate::archive_receipts::{claim_next, latest, request, ReceiptError};
     use model::archive_receipts::Phase;
     with_postgres(async {
         let pg = PostgresDb::application().await.unwrap();
@@ -224,6 +225,14 @@ async fn an_archive_receipt_holding_an_unknown_value_is_refused_by_column() {
                 Err(ReceiptError::Store(sqlx::Error::ColumnDecode { index, .. })) if index == column
             ));
         }
+        sqlx::raw_sql("UPDATE archive_receipt SET state='pending', phase='midway'")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            claim_next(&pg, now).await,
+            Err(ReceiptError::Store(sqlx::Error::ColumnDecode { index, .. })) if index == "phase"
+        ));
     })
     .await;
 }
@@ -364,6 +373,20 @@ async fn a_request_naming_nothing_on_record_is_refused_and_writes_nothing() {
                 .await,
             Err(crate::social_oauth_attempts::SocialOAuthAttemptError::UnsupportedProvider)
         ));
+        crate::test_support::hide_table(&pg, "person_firm_role").await;
+        assert!(matches!(
+            crate::social_oauth_attempts::begin(
+                &db,
+                Role::Lawyer,
+                person,
+                "sample-brand",
+                "x",
+                now
+            )
+            .await,
+            Err(crate::social_oauth_attempts::SocialOAuthAttemptError::Db(_))
+        ));
+        crate::test_support::restore_table(&pg, "person_firm_role").await;
         assert!(matches!(
             crate::social_oauth_attempts::consume(&db, "short", now).await,
             Err(crate::social_oauth_attempts::SocialOAuthAttemptError::InvalidState)
@@ -676,6 +699,7 @@ async fn an_hourly_rate_is_never_recorded_over_another_or_past_a_refused_write()
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn a_proposal_changed_while_it_is_approved_is_reviewed_again() {
     use crate::billing_annotations::Decision;
     use crate::time_proposals::{
@@ -756,6 +780,36 @@ async fn a_proposal_changed_while_it_is_approved_is_reviewed_again() {
             .await
             .unwrap();
     assert_eq!(reviewer, fixture.admin);
+
+    // Two reviewers approve at once: both hear the one approval.
+    let request = NewProposal {
+        request_id: Uuid::new_v4(),
+        ..request
+    };
+    let id = add(&pg, project, lawyer, &request).await.unwrap().id;
+    let mut tx = pg.pool().begin().await.unwrap();
+    sqlx::query("SELECT id FROM time_entry_proposal WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let both_wait = async {
+        let waiting = "SELECT count(*) FROM pg_stat_activity \
+                       WHERE datname=current_database() AND wait_event_type='Lock'";
+        while count(&pg, waiting).await < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        tx.commit().await.unwrap();
+    };
+    let (first, second, ()) = tokio::join!(
+        approve(&pg, project, lawyer, id, &approval),
+        approve(&pg, project, lawyer, id, &approval),
+        both_wait
+    );
+    for answer in [first, second] {
+        assert_eq!(answer.unwrap().status, "approved");
+    }
+    assert_eq!(count(&pg, "SELECT count(*) FROM time_entry").await, 1);
     pg.pool().close().await;
 }
 

@@ -834,6 +834,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_exported_whatsapp_timeline_renders_in_place_of_the_empty_state() {
+        let html = render(SectionView::WhatsAppTimeline(Some(
+            "<p>Synthetic message</p>".into(),
+        )));
+        assert!(html.contains("<p>Synthetic message</p>"), "{html}");
+        assert!(!html.contains("matter-section__empty"), "{html}");
+    }
+
+    #[test]
     fn a_list_section_with_rows_renders_them_instead_of_the_empty_state() {
         let html = render(SectionView::KeyDatesStrip(vec![SectionRow {
             label: "2026-11-02 17:00 -08:00".into(),

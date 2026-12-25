@@ -150,9 +150,10 @@ async fn write_bytes(path: &Path, key: &str, bytes: &[u8]) -> Result<(), Storage
     // to mirror the prefix-based layout GCS uses in production.
     // Ensure the parent directory exists before creating the file —
     // GCS doesn't need it, but a posix filesystem does.
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).await.map_err(io_error(key))?;
-    }
+    let parent = path
+        .parent()
+        .expect("invariant: an object path is joined to the storage root");
+    fs::create_dir_all(parent).await.map_err(io_error(key))?;
     let tmp = path.with_extension(format!(
         "tmp-{}-{}-{}",
         std::process::id(),
@@ -236,10 +237,11 @@ mod tests {
     #[tokio::test]
     async fn get_returns_not_found_for_missing_key() {
         let (s, _dir) = fs().await;
-        match s.get("nope").await {
-            Err(StorageError::NotFound(k)) => assert_eq!(k, "nope"),
-            other => panic!("expected NotFound, got {other:?}"),
-        }
+        let missing = s.get("nope").await.unwrap_err();
+        assert!(
+            matches!(&missing, StorageError::NotFound(k) if k == "nope"),
+            "{missing:?}"
+        );
     }
 
     #[tokio::test]
@@ -340,41 +342,34 @@ mod tests {
     #[tokio::test]
     async fn signed_url_is_unsupported_for_filesystem_backend() {
         let (s, _dir) = fs().await;
-        match s.signed_url("any", super::Duration::from_mins(1)).await {
-            Err(StorageError::Unsupported(_)) => {}
-            other => panic!("expected Unsupported, got {other:?}"),
-        }
+        let refused = s.signed_url("any", super::Duration::from_mins(1)).await;
+        assert!(
+            matches!(&refused, Err(StorageError::Unsupported(_))),
+            "{refused:?}"
+        );
     }
 
     #[tokio::test]
     async fn filesystem_refusals_name_the_key_and_listing_skips_what_is_not_an_object() {
         let (s, dir) = fs().await;
-        let io_key = |result: Result<(), StorageError>| match result {
-            Err(StorageError::Io { key, .. }) => key,
-            other => panic!("expected an I/O refusal, got {other:?}"),
+        let refused_at = |result: Result<(), StorageError>, expected: &str| {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(&error, StorageError::Io { key, .. } if key == expected),
+                "{error:?}"
+            );
         };
         // A key whose parent is a file cannot be created, read, or measured.
         std::fs::write(dir.path().join("plain"), b"x").unwrap();
-        assert_eq!(
-            io_key(s.put("plain/child", b"x", "text/plain").await),
-            "plain/child"
-        );
-        assert_eq!(
-            io_key(s.get("plain/child").await.map(|_| ())),
-            "plain/child"
-        );
-        assert_eq!(
-            io_key(s.head("plain/child").await.map(|_| ())),
-            "plain/child"
-        );
+        let child = "plain/child";
+        refused_at(s.put(child, b"x", "text/plain").await, child);
+        refused_at(s.get(child).await.map(drop), child);
+        refused_at(s.head(child).await.map(drop), child);
         // A directory where the object file belongs cannot be replaced, read, or removed.
         std::fs::create_dir_all(dir.path().join("occupied.bin/inside")).unwrap();
-        assert_eq!(
-            io_key(s.put("occupied", b"x", "text/plain").await),
-            "occupied"
-        );
-        assert_eq!(io_key(s.get("occupied").await.map(|_| ())), "occupied");
-        assert_eq!(io_key(s.delete("occupied").await), "occupied");
+        refused_at(s.put("occupied", b"x", "text/plain").await, "occupied");
+        refused_at(s.get("occupied").await.map(drop), "occupied");
+        refused_at(s.delete("occupied").await, "occupied");
 
         s.put("docs/kept", b"bytes", "text/plain").await.unwrap();
         std::fs::write(dir.path().join("docs/notes.txt"), b"not an object").unwrap();
