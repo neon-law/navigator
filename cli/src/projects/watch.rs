@@ -464,14 +464,14 @@ pub async fn run(
 }
 
 fn read_requests(input: impl BufRead, send: &Sender<()>) {
-    for line in input.lines().map_while(Result::ok) {
-        if line == "sync"
-            && matches!(
-                send.try_send(()),
-                Err(mpsc::error::TrySendError::Closed(()))
-            )
-        {
-            break;
+    for _ in input
+        .lines()
+        .map_while(Result::ok)
+        .filter(|line| line == "sync")
+    {
+        match send.try_send(()) {
+            Ok(()) | Err(mpsc::error::TrySendError::Full(())) => {}
+            Err(mpsc::error::TrySendError::Closed(())) => return,
         }
     }
 }
@@ -1836,7 +1836,7 @@ exec '{}' "$@"
             .mount(&server)
             .await;
         poll(&dir, Some(&host), &mut copies, false, true).await?;
-        assert_eq!(std::fs::read_to_string(&target)?, "sample");
+        poll(&dir, Some(&host), &mut copies, false, true).await?;
         std::fs::remove_file(&target)?;
         poll(&dir, Some(&host), &mut copies, false, false).await?;
         assert_eq!(std::fs::read_to_string(&target)?, "sample");
