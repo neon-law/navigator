@@ -683,9 +683,18 @@ pub(crate) async fn show(
             }
         }
         dated.sort_by_key(|(date, _, _)| std::cmp::Reverse(*date));
-        let history: Vec<_> = dated.into_iter().map(|(_, _, fact)| fact).collect();
+        let mut history: Vec<_> = dated.into_iter().map(|(_, _, fact)| fact).collect();
         if let Some(report) = &work.report {
             let source = Some("Outcome report".into());
+            history.insert(
+                0,
+                Fact {
+                    label: row.starts_at.format("%B %-d, %Y").to_string(),
+                    value: Some("View filed report".into()),
+                    source: source.clone(),
+                    href: Some(format!("#{}", webapp::hearing_coverage::OUTCOME_REPORT_ID)),
+                },
+            );
             outcome.extend([
                 fact(
                     "Appearance",

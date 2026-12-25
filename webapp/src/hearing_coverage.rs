@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::app_chrome::HEARINGS_PATH;
 use crate::components::{Choice, Field, FormCard};
 
+pub const OUTCOME_REPORT_ID: &str = "hearing-outcome-report";
+
 #[cfg(feature = "server")]
 pub struct Reader {
     pub board: Box<dyn Fn(Viewer, model::hearing_coverage::Filter) -> Read<Board> + Send + Sync>,
@@ -429,9 +431,10 @@ fn section_card(section: &Section, heading: &str, forms: Option<&HearingForms>) 
     let title = match section.title.as_str() {
         "After" => "Outcome report",
         "Bring and say" => "Preparation",
-        "History" => "Earlier dates",
         title => title,
     };
+    let report_id =
+        (section.title == "After" && !section.facts.is_empty()).then_some(OUTCOME_REPORT_ID);
     // The page's heading already says what the event is.
     let (known, missing): (Vec<_>, Vec<_>) = section
         .facts
@@ -456,7 +459,7 @@ fn section_card(section: &Section, heading: &str, forms: Option<&HearingForms>) 
     };
     let empty = known.is_empty() && missing.is_empty() && prompt.is_none() && form.is_none();
     rsx! {
-        section { class: "card",
+        section { class: "card", id: report_id,
             div { class: "card-head", h2 { "{title}" } }
             div { class: "card-body",
                 if let Some(prompt) = prompt { p { class: "muted small", "{prompt}" } }

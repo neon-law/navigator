@@ -4678,6 +4678,10 @@ a.lawyer-detail__fact-value:focus-visible {
   padding: 1rem 5rem 1rem 1rem;
 }
 
+#hearing-outcome-report {
+  scroll-margin-top: calc(var(--topbar) + 1rem);
+}
+
 /* Lawyer workbench (`/lawyer`) — the project KPI overview, the calendar
    placeholder, and the administrative directory. */
 .project-kpi-overview {
