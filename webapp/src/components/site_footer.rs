@@ -657,6 +657,8 @@ pub fn SiteFooterLegal(
                             "© {copyright_year} "
                             if copyright_href.is_empty() {
                                 "{copyright_holder}"
+                            } else if crate::components::is_external_href(&copyright_href) {
+                                ExternalLink { href: copyright_href, "{copyright_holder}" }
                             } else {
                                 a { href: "{copyright_href}", "{copyright_holder}" }
                             }

@@ -86,22 +86,12 @@ pub struct ChromeMembership {
     pub logo_href: String,
 }
 
-/// How the public header behaves when the page scrolls.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HeaderPosition {
-    #[default]
-    Static,
-    Sticky,
-}
-
 /// The public-page chrome: everything the [`crate::components::SiteHeader`] and
 /// [`crate::components::SiteFooterLegal`] need, resolved from the process brand
 /// per request so the wasm client never links the view layer.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct PublicChrome {
     pub brand_name: String,
-    #[serde(default)]
-    pub header_position: HeaderPosition,
     pub home_href: String,
     pub logo_href: String,
     /// The absolute URL of the brand's raster mark, for `og:image` — scrapers
@@ -236,7 +226,6 @@ pub fn PublicHeader(
             destinations: links(&chrome.destinations),
             utility: links(&chrome.utility),
             menu_id,
-            sticky: chrome.header_position == HeaderPosition::Sticky,
             // A signed-in reader (the utility group offers Sign out) is already
             // a client or the firm, so the header drops the call button.
             phone: if chrome.utility.iter().any(|link| link.href == "/auth/logout") {
@@ -293,10 +282,14 @@ pub fn PublicFooter(chrome: PublicChrome) -> Element {
             membership_badge_href: chrome.membership_badge_href.clone(),
             tagline: chrome.tagline,
             attribution: if practice_footer { String::new() } else { chrome.attribution.clone() },
-            copyright_href: if practice_footer && chrome.site_operator.is_empty() {
-                chrome.firm_home_href.clone()
-            } else {
+            // On the firm's own site the link stays in the site; every other
+            // Brand's opens the firm's site as an external link.
+            copyright_href: if !practice_footer || !chrome.site_operator.is_empty() {
                 String::new()
+            } else if chrome.firm_home_href == chrome.canonical_origin {
+                chrome.home_href.clone()
+            } else {
+                chrome.firm_home_href.clone()
             },
             disclaimer: chrome.disclaimer.clone(),
             copyright_year: chrome.copyright_year,
@@ -462,12 +455,6 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
 
     PublicChrome {
         brand_name: brand.site_name.to_string(),
-        header_position: match views::brand::brand_key() {
-            views::brand::BrandKey::Daybridge | views::brand::BrandKey::Vesta => {
-                HeaderPosition::Sticky
-            }
-            _ => HeaderPosition::Static,
-        },
         home_href: brand.home_href.to_string(),
         logo_href: brand.logo_href.to_string(),
         social_image: social_image_url(brand),
@@ -1080,6 +1067,40 @@ mod tests {
         }
         let out = ssr(app);
         assert!(out.contains("© 2026 Guieb &#38; Shook P.C."), "{out}");
+    }
+
+    /// A Brand credited to Guieb & Shook P.C. links the firm's site as an
+    /// external link; the firm's own site links its own home in place.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_copyright_links_guieb_shook_externally_from_other_brands() {
+        use views::brand::BrandKey;
+
+        for key in BrandKey::LIVE {
+            let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
+            let mut chrome =
+                views::brand::scope(branding, async { chrome_for(&branding.firm, Vec::new()) })
+                    .await;
+            let model = crate::firm_footer::compiled_firm_footer_model(*key, 2026);
+            apply_resolved_firm_footer(&mut chrome, &model);
+            let html = render_chrome(chrome);
+            let copyright = html
+                .split(r#"class="site-footer__copyright""#)
+                .nth(1)
+                .and_then(|rest| rest.split("</p>").next())
+                .expect("the copyright renders");
+            let external = copyright.contains(r#"href="https://www.guiebshook.com""#)
+                && copyright.contains(r#"target="_blank" rel="noopener noreferrer""#);
+            let credits_firm = branding.firm.site_operator.is_empty();
+            assert_eq!(
+                external,
+                credits_firm && *key != BrandKey::GuiebShook,
+                "{key:?}: {copyright}"
+            );
+            if *key == BrandKey::GuiebShook {
+                assert!(copyright.contains(r#"<a href="/">"#), "{copyright}");
+            }
+        }
     }
 
     /// A different header renders the one shared footer, byte-identical to the

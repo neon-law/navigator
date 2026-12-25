@@ -104,7 +104,6 @@ pub fn SiteHeader(
     #[props(default)] utility: Vec<SiteNavLink>,
     #[props(default = "site-menu".to_string())] menu_id: String,
     #[props(default)] phone: String,
-    #[props(default)] sticky: bool,
     /// Lead with "Star this Repo" instead of the voice line; the inner value
     /// is the star count when one is known.
     #[props(default)]
@@ -136,7 +135,7 @@ pub fn SiteHeader(
             name: "viewport",
             content: "width=device-width, initial-scale=1",
         }
-        header { class: if sticky { "site-header site-header--sticky" } else { "site-header" },
+        header { class: "site-header",
             nav { class: "site-header__nav", "aria-label": "Primary",
                 a {
                     class: "site-header__brand",

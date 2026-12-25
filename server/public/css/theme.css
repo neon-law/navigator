@@ -662,8 +662,7 @@ a.nav-pagination__link:hover {
 /* The glossary: one page, every term, with a side index of in-page links.
  * Wide viewports pin the index beside the terms so a reader can jump
  * anywhere without scrolling back up; narrow viewports stack it above the
- * terms as a scrollable panel. `scroll-margin-top` keeps an anchored term's
- * heading clear of the sticky site header. */
+ * terms as a scrollable panel. */
 .glossary {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -735,7 +734,6 @@ a.nav-pagination__link:hover {
   padding-top: 1.5rem;
   margin-top: 1.5rem;
   border-top: 1px solid color-mix(in oklab, var(--nav-color-text) 12%, transparent);
-  scroll-margin-top: 5rem;
 }
 
 .glossary__term-title {
@@ -819,9 +817,9 @@ a.nav-pagination__link:hover {
 
   .glossary__index {
     position: sticky;
-    top: 5rem;
+    top: var(--public-header-clearance);
     align-self: start;
-    max-height: calc(100vh - 6rem);
+    max-height: calc(100vh - var(--public-header-clearance) - 1rem);
   }
 }
 
@@ -1068,18 +1066,39 @@ a.nav-pagination__link:hover {
   background: var(--nav-color-surface);
 }
 
-.site-header--sticky {
+/* The header stays in view on every public page, and an in-page link glides
+   to its target and stops below the header. */
+.public-shell > .site-header {
   position: sticky;
   inset-block-start: 0;
   z-index: 20;
   box-shadow: 0 1px var(--nav-color-border);
 }
 
-html:has(.site-header--sticky) {
-  scroll-padding-block-start: 5rem;
+/* The gallery's nested shell is a specimen, not the page's own header. */
+.public-shell-showcase .public-shell > .site-header {
+  position: static;
 }
 
-.site-header--sticky .site-header__nav:has(.site-header__toggle:checked) {
+html:has(.public-shell) {
+  --public-header-clearance: 5rem;
+  scroll-padding-block-start: var(--public-header-clearance);
+}
+
+/* Below this width a long header wraps to two or three rows. */
+@media (max-width: 72rem) {
+  html:has(.public-shell) {
+    --public-header-clearance: 8rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:has(.public-shell) {
+    scroll-behavior: smooth;
+  }
+}
+
+.public-shell > .site-header .site-header__nav:has(.site-header__toggle:checked) {
   max-height: 100dvh;
   overflow-y: auto;
 }

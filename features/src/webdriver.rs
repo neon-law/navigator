@@ -150,6 +150,9 @@ async fn new_client_with(scheme: Option<ColorScheme>, enhancements: Enhancements
         "--no-sandbox",
         "--disable-dev-shm-usage",
         "--window-size=1280,800",
+        // Public pages scroll smoothly; WebDriver measures a click target
+        // while that scroll is still moving and then misses it.
+        "--force-prefers-reduced-motion",
     ];
     if !headed {
         args.push("--headless=new");
