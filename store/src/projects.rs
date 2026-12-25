@@ -1799,37 +1799,16 @@ async fn transition_on_postgres(
         now,
     )
     .await?;
-    if transition == Transition::Close
-        && row.status == "open"
-        && reason == Some(ClosureReason::EngagementCompleted)
-    {
-        let blockers = crate::closeout_checks::legal_plan_payment_blockers(&mut tx, id)
-            .await
-            .map_err(lifecycle_db_error)?;
-        if !blockers.is_empty() {
-            return Err(ProjectTransitionError::LegalPlanPaymentPending(blockers));
-        }
-    }
     if transition == Transition::Close {
-        if let (Some(actor), Some(disposition)) = (attesting_person_id, close_deadlines) {
-            crate::tasks::close_for_project(&mut tx, id, actor, now)
-                .await
-                .map_err(lifecycle_db_error)?;
-            crate::postgres::project_deadlines::close_for_project(
-                &mut tx,
-                id,
-                actor,
-                disposition,
-                now,
-            )
-            .await
-            .map_err(lifecycle_db_error)?;
-        } else if has_open_work_on(&mut tx, id)
-            .await
-            .map_err(lifecycle_db_error)?
-        {
-            return Err(ProjectTransitionError::CloseWorkUnconfirmed);
-        }
+        let routine = row.status == "open" && reason == Some(ClosureReason::EngagementCompleted);
+        close_project_work(
+            &mut tx,
+            id,
+            routine,
+            attesting_person_id.zip(close_deadlines),
+            now,
+        )
+        .await?;
     }
     let target = transition.target_status();
     if row.status != target || row.closed_at != closed_at || row.closure_reason != closure_reason {
@@ -1877,6 +1856,34 @@ async fn transition_on_postgres(
         .await
         .map_err(lifecycle_db_error)?
         .ok_or_else(|| ProjectCommandError::NotFound.into())
+}
+
+async fn close_project_work(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    routine: bool,
+    confirmation: Option<(Uuid, DeadlineClose)>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), ProjectTransitionError> {
+    if routine {
+        let blockers = crate::closeout_checks::legal_plan_payment_blockers(tx, id)
+            .await
+            .map_err(lifecycle_db_error)?;
+        if !blockers.is_empty() {
+            return Err(ProjectTransitionError::LegalPlanPaymentPending(blockers));
+        }
+    }
+    if let Some((actor, disposition)) = confirmation {
+        crate::tasks::close_for_project(tx, id, actor, now)
+            .await
+            .map_err(lifecycle_db_error)?;
+        crate::postgres::project_deadlines::close_for_project(tx, id, actor, disposition, now)
+            .await
+            .map_err(lifecycle_db_error)?;
+    } else if has_open_work_on(tx, id).await.map_err(lifecycle_db_error)? {
+        return Err(ProjectTransitionError::CloseWorkUnconfirmed);
+    }
+    Ok(())
 }
 
 async fn has_open_work_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<bool, sqlx::Error> {
