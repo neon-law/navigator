@@ -1225,9 +1225,12 @@ mod tests {
         answer(&site, "GET", &route, 200, row).await;
         let cancel = format!("{route}/{deadline}/cancel");
         answer(&site, "POST", &cancel, 200, serde_json::json!({})).await;
-        plan_deadlines(Some(&site.uri()), "matter", None, false)
-            .await
-            .unwrap();
+        // A dry run names each Deadline without asking or changing it.
+        for dry_run in [true, false] {
+            plan_deadlines(Some(&site.uri()), "matter", None, dry_run)
+                .await
+                .unwrap();
+        }
         let requests = site.received_requests().await.unwrap();
         let cancelled = requests
             .iter()

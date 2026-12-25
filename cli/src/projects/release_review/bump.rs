@@ -437,6 +437,21 @@ async fn bump(
     .await
 }
 
+/// Record why each Project outside this rollout was left out.
+fn record_skipped(
+    ledger: &Ledger,
+    root: &Path,
+    skipped: &BTreeMap<String, String>,
+    excluded: &[String],
+) {
+    let skipped = skipped.iter().map(|(code, why)| (code, why.as_str()));
+    let excluded = excluded.iter().map(|code| (code, "excluded from rollout"));
+    for (code, reason) in skipped.chain(excluded) {
+        let row = json!({"status":"skipped","reason":reason});
+        ledger.record_observation(&root.join(code), &row);
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // The sequence orders rollout side effects.
 async fn bump_approved(
     root: &Path,
@@ -533,18 +548,7 @@ async fn bump_approved(
         "staging":fleet.staging.file_name().and_then(|name| name.to_str())}),
     )?;
     ledger.start_scratch()?;
-    for (code, reason) in &skipped {
-        ledger.record_observation(
-            &fleet.root.join(code),
-            &json!({"status":"skipped","reason":reason}),
-        );
-    }
-    for code in excluded {
-        ledger.record_observation(
-            &fleet.root.join(code),
-            &json!({"status":"skipped","reason":"excluded from rollout"}),
-        );
-    }
+    record_skipped(&ledger, &fleet.root, &skipped, excluded);
     ledger.approved_head = approved_head.map(str::to_owned);
     ledger.upstream = upstream;
     if !draft {
@@ -3545,6 +3549,30 @@ pub(super) mod tests {
             upstream,
         )
         .await
+    }
+
+    /// The saved report says why a Project is absent. A checkout that is gone
+    /// is named and stops nothing.
+    #[test]
+    fn a_project_outside_the_rollout_keeps_its_reason() -> Result<()> {
+        let (home, root) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ledger = Ledger::open(home.path(), "26.12.3")?;
+        for code in ["closed-matter", "excluded-matter"] {
+            fs::create_dir(root.path().join(code))?;
+        }
+        let skipped = BTreeMap::from([("closed-matter".to_owned(), "closed".to_owned())]);
+        let excluded = ["absent-matter", "excluded-matter"].map(str::to_owned);
+        record_skipped(&ledger, root.path(), &skipped, &excluded);
+        let directory = Ledger::directory(home.path(), "26.12.3")?;
+        for (code, reason) in [
+            ("closed-matter", "closed"),
+            ("excluded-matter", "excluded from rollout"),
+        ] {
+            let saved = Ledger::read_observation(&directory, &root.path().join(code))?;
+            assert_eq!(saved["status"], "skipped");
+            assert_eq!(saved["reason"], reason);
+        }
+        Ok(())
     }
 
     /// The rollout order: Project teams, the release registry, the staging

@@ -10298,6 +10298,7 @@ mod signed_out_dispatch_tests {
                 "26.12.8",
             ],
             vec!["release", "inspect-tree", "--revision", "no-such-revision"],
+            vec!["release", "report", "--tag", "not-a-release"],
             vec![
                 "release",
                 "version",
