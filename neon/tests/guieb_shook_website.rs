@@ -553,9 +553,8 @@ async fn cinch_serves_its_one_page_only_on_its_own_host() {
         r#"id="cinch-home""#,
         "separate, independent CPA firm",
         &format!("Their fees vary and are not included in our {price}."),
-        "Open your matter to share a testimonial.",
         "fractional general counsel",
-        "Kubernetes and managed cloud services both feed ongoing compliance",
+        "Kubernetes and approved vendors both feed ongoing compliance",
         r#"href="https://www.guiebshook.com/practice/corporate-governance""#,
         r#"role="status""#,
         r#"href="/public/css/cinch.css""#,
@@ -567,7 +566,28 @@ async fn cinch_serves_its_one_page_only_on_its_own_host() {
     ] {
         assert!(html.contains(expected), "{expected}");
     }
+    let after_fit_link = html
+        .split_once(r##"href="#fit""##)
+        .and_then(|(_, rest)| rest.split_once("</a>"))
+        .expect("hero qualification link")
+        .1;
+    assert!(after_fit_link.starts_with(r#"<p class="cinch-hero__note">"#));
+    let cpa_note = after_fit_link.split_once("</p>").expect("hero CPA note").0;
+    assert!(cpa_note.contains("CPA services are billed separately."));
+    let cloud_figure = html
+        .split_once(r#"class="cinch-cloud""#)
+        .and_then(|(_, rest)| rest.split_once("</figure>"))
+        .expect("Cinch cloud illustration")
+        .0;
+    let (diagram, caption) = cloud_figure.split_once("</svg>").expect("cloud diagram");
+    assert!(diagram.contains("Approved vendors"));
+    for example in ["AWS SageMaker", "GCP Cloud Run", "Databricks", "and more"] {
+        assert!(diagram.contains(example), "missing {example} in diagram");
+        assert!(caption.contains(example), "missing {example} in caption");
+    }
     assert_eq!(html.matches(r#"class="cinch-card""#).count(), 4);
+    assert!(!html.contains(r#"id="testimonials""#));
+    assert!(html.contains(r#"href="/testimonials""#));
     assert!(html.contains("ongoing retainer with Guieb &#38; Shook"));
     assert!(
         html.split('$').skip(1).all(|rest| {

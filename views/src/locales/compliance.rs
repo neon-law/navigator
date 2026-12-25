@@ -47,7 +47,7 @@ pub struct CounselCopy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudCopy {
     pub alt: String,
-    /// Each setup's name and the line under it, top to bottom.
+    /// Each setup's name and supporting copy, top to bottom.
     pub sources: [[String; 2]; 2],
     pub target: String,
     pub caption: String,
@@ -61,6 +61,7 @@ pub struct CloudCopy {
 pub struct ComplianceCopy {
     pub price: String,
     pub fit_label: String,
+    pub cpa_note: String,
     pub booking_label: String,
     pub hero_alt: String,
     /// The four framework labels drawn on the hero's boxes, top to bottom.
@@ -72,8 +73,6 @@ pub struct ComplianceCopy {
     pub auditor_note: String,
     pub fit: FitCheckCopy,
     pub testimonials_heading: String,
-    /// Shown under the heading until a testimonial is published.
-    pub testimonials_invitation: String,
     /// The long-term extension of the one-time project.
     pub counsel: CounselCopy,
     pub cloud: CloudCopy,

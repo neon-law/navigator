@@ -10,6 +10,7 @@ contact_label: Book a call
 compliance:
   price: "$5,950"
   fit_label: See if you qualify
+  cpa_note: CPA services are billed separately.
   booking_label: Book a call
   hero_alt: >-
     Four stacked boxes labelled SOC 2, ISO 27001, HIPAA and CCPA, held together
@@ -72,7 +73,6 @@ compliance:
         You would likely need some cleanup first, or a separate quote. We can
         talk it through on a call.
   testimonials_heading: Testimonials
-  testimonials_invitation: Worked with us? Open your matter to share a testimonial.
   counsel:
     eyebrow: One-time project, long-term counsel
     heading: Cinch gets you ready. Guieb & Shook stays with you.
@@ -83,14 +83,18 @@ compliance:
     cta_label: Visit Guieb & Shook
   cloud:
     alt: >-
-      Kubernetes and managed cloud services both feed ongoing compliance
+      Kubernetes and approved vendors both feed ongoing compliance
     sources:
       - [Kubernetes, Your own clusters]
-      - [Managed services, Like AWS SageMaker]
+      - - Approved vendors
+        - |-
+          AWS SageMaker,
+          GCP Cloud Run, Databricks,
+          and more
     target: Ongoing compliance
     caption: >-
-      Built for cloud-native. Run Kubernetes, or managed services that already
-      work for you, like AWS SageMaker.
+      Built for cloud-native. Run Kubernetes or use approved services like
+      AWS SageMaker, GCP Cloud Run, Databricks, and more.
   closing_heading: Talk it through with us
   closing_body: >-
     Tell us what you run and which reports your customers are asking for.

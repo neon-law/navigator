@@ -124,6 +124,7 @@ pub struct CloudContent {
 pub struct ComplianceContent {
     pub price: String,
     pub fit_label: String,
+    pub cpa_note: String,
     pub booking_href: String,
     pub booking_label: String,
     pub hero_alt: String,
@@ -133,7 +134,6 @@ pub struct ComplianceContent {
     pub auditor_note: String,
     pub fit: FitCheckContent,
     pub testimonials_heading: String,
-    pub testimonials_invitation: String,
     pub counsel: SiblingPractice,
     pub cloud: CloudContent,
     pub closing_heading: String,
@@ -200,7 +200,7 @@ fn Strapped(alt: String, labels: [String; 4]) -> Element {
 /// holds it still for a reader who asks for reduced motion.
 #[component]
 fn CloudFlow(cloud: CloudContent) -> Element {
-    let [kubernetes, managed] = cloud.sources;
+    let [kubernetes, [vendors, examples]] = cloud.sources;
     rsx! {
         figure { class: "cinch-cloud",
             svg { view_box: "0 0 560 300", role: "img", "aria-label": "{cloud.alt}",
@@ -222,10 +222,12 @@ fn CloudFlow(cloud: CloudContent) -> Element {
                     }
                 }
                 rect { class: "cinch-cloud__box", x: "2", y: "168", width: "230", height: "120", rx: "12" }
-                text { class: "cinch-cloud__name", x: "20", y: "202", "{managed[0]}" }
-                text { x: "20", y: "226", "{managed[1]}" }
-                rect { class: "cinch-cloud__track", x: "20", y: "250", width: "134", height: "14", rx: "7" }
-                rect { class: "cinch-cloud__bar", x: "20", y: "250", width: "134", height: "14", rx: "7" }
+                text { class: "cinch-cloud__name", x: "20", y: "198", "{vendors}" }
+                for (index, line) in examples.lines().enumerate() {
+                    text { x: "20", y: "{219 + index * 19}", "{line}" }
+                }
+                rect { class: "cinch-cloud__track", x: "20", y: "269", width: "134", height: "8", rx: "4" }
+                rect { class: "cinch-cloud__bar", x: "20", y: "269", width: "134", height: "8", rx: "4" }
                 rect { class: "cinch-cloud__box cinch-cloud__box--target", x: "350", y: "70", width: "208", height: "160", rx: "12" }
                 text { class: "cinch-cloud__name", x: "368", y: "106", "{cloud.target}" }
                 for (index, y) in [130, 160, 190].into_iter().enumerate() {
@@ -298,6 +300,7 @@ pub(super) fn ComplianceHome(
                         p { class: "cinch-price", "{compliance.price}" }
                         p { class: "cinch-lead", "{content.lead}" }
                         a { class: "cinch-btn", href: "#fit", "{compliance.fit_label}" }
+                        p { class: "cinch-hero__note", "{compliance.cpa_note}" }
                     }
                     Strapped {
                         alt: compliance.hero_alt.clone(),
@@ -331,11 +334,9 @@ pub(super) fn ComplianceHome(
                     }
                 }
             }
-            section { class: "cinch-band", id: "testimonials",
-                h2 { "{compliance.testimonials_heading}" }
-                if testimonials.is_empty() {
-                    p { class: "cinch-note", "{compliance.testimonials_invitation}" }
-                } else {
+            if testimonials.len() >= 3 {
+                section { class: "cinch-band", id: "testimonials", "aria-labelledby": "cinch-testimonials-title",
+                    h2 { id: "cinch-testimonials-title", "{compliance.testimonials_heading}" }
                     div { class: "cinch-testimonials", TestimonialCards { cards: testimonials } }
                 }
             }
@@ -355,6 +356,44 @@ pub(super) fn ComplianceHome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn testimonials_get_a_homepage_section_starting_at_three() {
+        let testimonial = TestimonialCard {
+            quote: "We knew what to prepare for the audit.".into(),
+            attribution: "Sample Client".into(),
+            detail: None,
+            profile_image_url: None,
+            product_label: None,
+        };
+        for count in [2, 3] {
+            let mut dom = VirtualDom::new_with_props(
+                ComplianceHome,
+                ComplianceHomeProps {
+                    content: HomeContent::default(),
+                    compliance: ComplianceContent {
+                        testimonials_heading: "Testimonials".into(),
+                        ..Default::default()
+                    },
+                    testimonials: vec![testimonial.clone(); count],
+                },
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            let section = html
+                .split_once(r#"id="testimonials""#)
+                .and_then(|(_, rest)| rest.split_once("</section>"))
+                .map(|(section, _)| section);
+            if count == 3 {
+                let section = section.expect("testimonials section");
+                assert!(section.contains("Testimonials"));
+                assert_eq!(section.matches(&testimonial.quote).count(), count);
+            } else {
+                assert!(section.is_none());
+                assert!(!html.contains(&testimonial.quote));
+            }
+        }
+    }
 
     fn questions() -> Vec<FitQuestion> {
         let question = |options: &[&str], decisive| FitQuestion {
