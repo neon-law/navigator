@@ -42,6 +42,9 @@ pub enum PersonCmd {
         person_id: uuid::Uuid,
         #[arg(long)]
         email: String,
+        /// Attest that you verified the corrected primary address with this Person.
+        #[arg(long)]
+        attest: bool,
         #[command(flatten)]
         host: crate::HostOpt,
     },
@@ -156,8 +159,9 @@ pub async fn run(action: PersonCmd) -> ExitCode {
         PersonCmd::SetEmail {
             person_id,
             email,
+            attest,
             host,
-        } => set_email(host.host.as_deref(), person_id, &email).await,
+        } => set_email(host.host.as_deref(), person_id, &email, attest).await,
         PersonCmd::SetAttorneyEmail {
             person_id,
             email,
@@ -186,10 +190,20 @@ pub async fn run(action: PersonCmd) -> ExitCode {
     }
 }
 
-async fn set_email(host: Option<&str>, person_id: uuid::Uuid, email: &str) -> ExitCode {
+async fn set_email(
+    host: Option<&str>,
+    person_id: uuid::Uuid,
+    email: &str,
+    attest: bool,
+) -> ExitCode {
     let result: Result<()> = async {
         let session = crate::remote::resolve(host)?;
-        let person = patch_person(&session, person_id, serde_json::json!({"email": email}))
+        let path = if attest {
+            format!("{person_id}/primary-email")
+        } else {
+            person_id.to_string()
+        };
+        let person = patch_person_path(&session, &path, serde_json::json!({"email": email}))
             .await
             .context("update primary email")?;
         anyhow::ensure!(
@@ -270,15 +284,23 @@ async fn set_role(
 }
 
 async fn patch_person(
-    (base, token): &(String, String),
+    session: &(String, String),
     person_id: uuid::Uuid,
     patch: serde_json::Value,
 ) -> Result<serde_json::Value> {
+    patch_person_path(session, &person_id.to_string(), patch).await
+}
+
+async fn patch_person_path(
+    (base, token): &(String, String),
+    path: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value> {
     let response = reqwest::Client::new()
-        .patch(format!("{base}/app/api/people/{person_id}"))
+        .patch(format!("{base}/app/api/people/{path}"))
         .timeout(std::time::Duration::from_secs(30))
         .bearer_auth(token)
-        .json(&patch)
+        .json(&payload)
         .send()
         .await?;
     let status = response.status();
@@ -712,6 +734,7 @@ mod tests {
         let set = |person_id| PersonCmd::SetEmail {
             person_id,
             email: " new@example.test ".into(),
+            attest: false,
             host: host(&server),
         };
         assert_eq!(run(set(person)).await, ExitCode::SUCCESS);
@@ -731,6 +754,27 @@ mod tests {
         let before = firms().await;
         assert_eq!(run(set(client)).await, ExitCode::SUCCESS);
         assert_eq!(firms().await, before);
+
+        let verified = uuid::Uuid::new_v4();
+        Mock::given(method("PATCH"))
+            .and(path(format!("/app/api/people/{verified}/primary-email")))
+            .and(body_json(json!({"email":"verified@example.test"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":verified, "email":"verified@example.test", "role":"client"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            run(PersonCmd::SetEmail {
+                person_id: verified,
+                email: "verified@example.test".into(),
+                attest: true,
+                host: host(&server),
+            })
+            .await,
+            ExitCode::SUCCESS
+        );
     }
 
     #[tokio::test]

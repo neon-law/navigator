@@ -25,7 +25,25 @@ pub async fn update_person(
     input: &UpdatePersonCommand,
     ctx: &UpdateContext<'_>,
 ) -> Result<store::persons::Person, PeopleCommandError> {
-    let person = store::people_commands::update_person(db, id, input, ctx).await?;
+    update_person_with_email_attestation(db, id, input, ctx, false).await
+}
+
+/// Record a verified correction and reconcile its existing linked Customers.
+pub(crate) async fn update_person_with_email_attestation(
+    db: &store::application_store::ApplicationStore,
+    id: uuid::Uuid,
+    input: &UpdatePersonCommand,
+    ctx: &UpdateContext<'_>,
+    attest_primary_email: bool,
+) -> Result<store::persons::Person, PeopleCommandError> {
+    let person = store::people_commands::update_person_with_email_attestation(
+        db,
+        id,
+        input,
+        ctx,
+        attest_primary_email,
+    )
+    .await?;
     if input.name.is_some() || input.email.is_some() {
         crate::stripe_customers_api::sync_linked(db, person.id).await;
     }

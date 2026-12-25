@@ -571,6 +571,15 @@ pub(crate) async fn edit(
     id: Uuid,
     input: &PersonEdit,
 ) -> Result<Option<Person>, PersonError> {
+    edit_with_email_attestation(pg, id, input, None).await
+}
+
+pub(crate) async fn edit_with_email_attestation(
+    pg: &PostgresDb,
+    id: Uuid,
+    input: &PersonEdit,
+    attested_by: Option<Uuid>,
+) -> Result<Option<Person>, PersonError> {
     let mut tx = person_transaction(pg, id).await?;
     // Serialize edits to a Person before deciding which mailbox claim to move.
     // Reading before the transaction can leave a stale claim if two email edits
@@ -669,8 +678,33 @@ pub(crate) async fn edit(
             .await
             .map_err(database)?;
     }
+    if let Some(actor) = attested_by.filter(|_| moving_email.is_some()) {
+        record_primary_email_attestation(&mut tx, id, actor).await?;
+    }
     tx.commit().await.map_err(database)?;
     Ok(Some(row))
+}
+
+async fn record_primary_email_attestation(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    actor: Uuid,
+) -> Result<(), PersonError> {
+    crate::relationship_logs::record_on(
+        &mut **tx,
+        Uuid::now_v7(),
+        &crate::relationship_logs::NewRelationshipLog {
+            actor_person_id: Some(actor),
+            subject_type: crate::relationship_logs::PERSON_SUBJECT.into(),
+            subject_id: id,
+            action: "person primary email corrected".into(),
+            detail: "The Admin attested to verifying the corrected address with the Person.".into(),
+            project_id: None,
+        },
+    )
+    .await
+    .map_err(database)?;
+    Ok(())
 }
 
 pub(crate) async fn update_contact(

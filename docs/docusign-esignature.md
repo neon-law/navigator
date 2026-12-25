@@ -239,12 +239,14 @@ navigator project envelope register "$envelope_id" --host "$host" --project "$pr
   --draft drafts/onboarding__letter.md
 ```
 
-The Project's client DRI must be among the signers. Navigator links the envelope to the Draft's Notation and records the
-provider's signer status and timestamps on the matter. Refresh known envelopes from the Firm's DocuSign account with
-`navigator project envelope status <code> --json --host <host>`. `navigator project status <code>` reads the saved
-status. A pending envelope keeps a pitch pending. On completion, Navigator files the signed PDF and Certificate of
-Completion with their DocuSign envelope ID and records the provider's completion date. A verified Connect completion
-updates the linked envelope, and rerunning the command refreshes it directly from DocuSign.
+New registration requires the Project's client DRI's primary signing address and, when the Draft has a Firm signer, the
+Project's signing lawyer. A refusal names the roles that need review. An Admin can verify the client's corrected address
+with `navigator site person set-email <person-id> --email <address> --attest`. Navigator links an accepted envelope to
+the Draft's Notation and records the provider's signer status and timestamps. Refresh known envelopes from the Firm's
+account with `navigator project envelope status <code> --json --host <host>`. `navigator project status <code>` reads
+the saved status. A pending envelope keeps a pitch pending. On completion, Navigator files the signed PDF and
+Certificate of Completion with their DocuSign envelope ID and records the provider's completion date. A verified Connect
+completion updates the linked envelope, and rerunning the command refreshes it directly from DocuSign.
 
 ## Void an envelope
 

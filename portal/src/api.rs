@@ -232,6 +232,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ("POST", "/app/api/people/merge", post(merge_people)),
         ("GET", "/app/api/people/{id}", get(get_person)),
         ("PATCH", "/app/api/people/{id}", patch(update_person)),
+        ("PATCH", "/app/api/people/{id}/primary-email", patch(attest_primary_email)),
         ("DELETE", "/app/api/people/{id}", delete(delete_person)),
         ("POST", "/app/api/people/{id}/welcome", post(send_welcome)),
         // A Firm user's own SSH public keys (ENG-1219); revocation also
@@ -2280,14 +2281,52 @@ async fn update_person(
     Path(id): Path<Uuid>,
     JsonOrForm(input): JsonOrForm<crate::people_commands::UpdatePersonCommand>,
 ) -> Response {
+    update_person_response(&state, &session, id, &input, false).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrimaryEmailCorrection {
+    email: String,
+}
+
+/// The Admin has verified the corrected primary mailbox with the Person.
+async fn attest_primary_email(
+    State(state): State<ApiState>,
+    AdminSession(session): AdminSession,
+    Path(id): Path<Uuid>,
+    Json(input): Json<PrimaryEmailCorrection>,
+) -> Response {
+    let command = crate::people_commands::UpdatePersonCommand {
+        email: Some(input.email),
+        ..crate::people_commands::UpdatePersonCommand::default()
+    };
+    update_person_response(&state, &session, id, &command, true).await
+}
+
+async fn update_person_response(
+    state: &ApiState,
+    session: &SessionData,
+    id: Uuid,
+    input: &crate::people_commands::UpdatePersonCommand,
+    attest_primary_email: bool,
+) -> Response {
     let ctx = UpdateContext {
         bootstrap_owner_email: state.bootstrap_owner_email.as_deref(),
         actor_role: session.role,
-        may_change_roles: may_change_roles(&session),
+        may_change_roles: may_change_roles(session),
         actor_person_id: session.person_id,
         target_on_scoped_matter: false,
     };
-    match crate::people_commands::update_person(&state.application_store, id, &input, &ctx).await {
+    match crate::people_commands::update_person_with_email_attestation(
+        &state.application_store,
+        id,
+        input,
+        &ctx,
+        attest_primary_email,
+    )
+    .await
+    {
         Ok(updated) => Json(updated).into_response(),
         Err(e) => mutation_error(e),
     }
@@ -5740,6 +5779,14 @@ struct OpenProjectRequest {
     closed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+#[derive(serde::Serialize)]
+struct OpenedProject {
+    #[serde(flatten)]
+    matter: store::projects::Project,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_signature_warning: Option<&'static str>,
+}
+
 /// `POST /app/api/projects` — open a matter. Lawyer-tier only, which at this firm
 /// means an attorney: the `LawyerSession` gate is therefore the "an attorney is
 /// acting" check, and the session's person is the attester recorded on the
@@ -5810,7 +5857,30 @@ async fn open_project(
     };
     let matter = store::projects::open_matter(&state.application_store, &command).await?;
     store::project_surfaces::reconcile_after_open(&state.application_store, matter.id).await;
-    Ok((StatusCode::CREATED, Json(matter)).into_response())
+
+    let client_signature_warning = if matter.status == "open" {
+        match store::persons::find_by_id(&state.application_store, command.client_id).await {
+            Ok(Some(person)) => {
+                crate::signature_flow::client_signature_warning(
+                    &state.application_store,
+                    matter.id,
+                    &person.email,
+                )
+                .await
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(OpenedProject {
+            matter,
+            client_signature_warning,
+        }),
+    )
+        .into_response())
 }
 
 /// Validate explicit ownership before the matter-open command writes anything.
@@ -7439,24 +7509,9 @@ async fn adopt_envelope(
         .await
         .map_err(internal)?;
     validate(&envelope)?;
-    let mut client_is_signer = false;
-    for signer in &envelope.signers {
-        if store::persons::find_by_any_email(db, &signer.email)
-            .await?
-            .is_some_and(|person| person.id == client)
-        {
-            client_is_signer = true;
-            break;
-        }
-    }
-    if !client_is_signer {
-        return Err(ApiError::EnvelopeAdoption(
-            "The Project's client DRI is not an envelope signer",
-        ));
-    }
-
     let envelope_id = input.envelope_id;
-    let notation = resolve_adoption_notation(&state, provider, &project, client, input).await?;
+    let notation =
+        resolve_adoption_notation(&state, provider, &project, client, &envelope, input).await?;
     reconcile(db, &state.storage, provider, notation.id, &envelope).await?;
     if notation.superseded_at.is_some() {
         // A replacement envelope for a voided or deleted one: the Notation
@@ -7519,6 +7574,7 @@ async fn resolve_adoption_notation(
     provider: &dyn crate::signature::SignatureProvider,
     project: &store::projects::Project,
     client: Uuid,
+    envelope: &crate::signature::ExternalEnvelope,
     input: AdoptEnvelopeRequest,
 ) -> Result<store::notations::Notation, ApiError> {
     use crate::signature_adoption::internal;
@@ -7547,6 +7603,15 @@ async fn resolve_adoption_notation(
         }
         Some(notation)
     } else {
+        crate::signature_adoption::require_current_signers(
+            db,
+            id,
+            client,
+            provider,
+            envelope,
+            (&input.template_code, &input.source),
+        )
+        .await?;
         None
     };
 
@@ -13252,6 +13317,7 @@ pub enum ApiError {
     Project(store::projects::ProjectCommandError),
     PitchArtifactConflict,
     EnvelopeAdoption(&'static str),
+    EnvelopeSignerMismatch(Vec<&'static str>),
     OpenMatter(store::projects::OpenMatterError),
     AddParticipant(store::participation::AddParticipantError),
     UpdateParticipant(store::participation::UpdateParticipantError),
@@ -14459,6 +14525,17 @@ impl IntoResponse for ApiError {
                 )
                     .into_response()
             }
+            Self::EnvelopeSignerMismatch(mismatches) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({
+                    "error": "envelope_signer_mismatch",
+                    "message": format!(
+                        "Verify the {} signer addresses before registering this envelope. Compare the provider's recipients with the current Person records.",
+                        mismatches.join(" and ")
+                    ),
+                    "mismatches": mismatches,
+                })),
+            ).into_response(),
             Self::EnvelopeAdoption(message) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(serde_json::json!({"error": "envelope_adoption", "message": message})),

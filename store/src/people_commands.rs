@@ -604,6 +604,17 @@ pub async fn update_person(
     input: &UpdatePersonCommand,
     ctx: &UpdateContext<'_>,
 ) -> Result<Person, PeopleCommandError> {
+    update_person_with_email_attestation(db, id, input, ctx, false).await
+}
+
+/// Edit a Person and record the correcting Admin's primary email attestation.
+pub async fn update_person_with_email_attestation(
+    db: &ApplicationStore,
+    id: Uuid,
+    input: &UpdatePersonCommand,
+    ctx: &UpdateContext<'_>,
+    attest_primary_email: bool,
+) -> Result<Person, PeopleCommandError> {
     let existing = persons::find_by_id(db, id)
         .await
         .map_err(PeopleCommandError::Db)?
@@ -665,9 +676,13 @@ pub async fn update_person(
         requested
     };
     let attorney_email = attorney_email_edit(input, &existing, new_role, ctx, id)?;
+    let attested_by = if attest_primary_email {
+        Some(primary_email_attester(input, ctx)?)
+    } else {
+        None
+    };
 
-    let updated = persons::edit(
-        db,
+    let updated = persons::edit_with_email_attestation(
         id,
         &PersonEdit {
             name: Some(name),
@@ -697,6 +712,7 @@ pub async fn update_person(
                 .map(|part| none_if_blank(part.as_deref())),
             attorney_email,
         },
+        attested_by,
     )
     .await
     .map_err(classify_write)?
@@ -713,6 +729,22 @@ pub async fn update_person(
         .map_err(classify_external_identity)?;
     }
     Ok(updated)
+}
+
+fn primary_email_attester(
+    input: &UpdatePersonCommand,
+    ctx: &UpdateContext<'_>,
+) -> Result<Uuid, PeopleCommandError> {
+    if input.email.is_none() {
+        return Err(PeopleCommandError::Invalid(
+            "An email is required for the primary email attestation.",
+        ));
+    }
+    ctx.actor_person_id
+        .filter(|_| ctx.actor_role.is_admin_tier())
+        .ok_or(PeopleCommandError::Blocked(
+            "Only a signed-in Admin can attest to a primary email correction.",
+        ))
 }
 
 /// Delete one Person by id. Only **client** records are deletable: a
@@ -1086,6 +1118,65 @@ mod tests {
             update_person(&db, stranger.id, &new_email, &admin)
                 .await
                 .expect("an Admin may change an email");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_admin_attests_a_primary_email_correction_and_a_retry_reuses_the_audit() {
+        use super::{update_person_with_email_attestation, PeopleCommandError, UpdateContext};
+        use crate::persons::Role;
+
+        crate::test_support::with_native_application_fixture(|db, _| async move {
+            let admin = crate::persons::create(
+                &db,
+                &crate::persons::NewPerson::with_role(
+                    "Synthetic Admin",
+                    "attesting-admin@example.test",
+                    Role::Admin,
+                ),
+            )
+            .await
+            .unwrap();
+            let person = crate::persons::create(
+                &db,
+                &crate::persons::NewPerson::with_role(
+                    "Synthetic Client",
+                    "placeholder@example.test",
+                    Role::Client,
+                ),
+            )
+            .await
+            .unwrap();
+            let input = UpdatePersonCommand {
+                email: Some("verified-client@example.test".into()),
+                ..UpdatePersonCommand::default()
+            };
+            let mut ctx = UpdateContext {
+                bootstrap_owner_email: None,
+                actor_role: Role::Lawyer,
+                may_change_roles: false,
+                actor_person_id: Some(admin.id),
+                target_on_scoped_matter: false,
+            };
+            assert!(matches!(
+                update_person_with_email_attestation(&db, person.id, &input, &ctx, true).await,
+                Err(PeopleCommandError::Blocked(_))
+            ));
+            ctx.actor_role = Role::Admin;
+            for _ in 0..2 {
+                let saved =
+                    update_person_with_email_attestation(&db, person.id, &input, &ctx, true)
+                        .await
+                        .unwrap();
+                assert_eq!(saved.email, "verified-client@example.test");
+            }
+            let history = crate::relationship_logs::for_subject(&db, "person", person.id)
+                .await
+                .unwrap();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].actor_person_id, Some(admin.id));
+            assert_eq!(history[0].action, "person primary email corrected");
         })
         .await;
     }

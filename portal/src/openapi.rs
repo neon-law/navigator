@@ -1255,6 +1255,30 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/people/{id}/primary-email": {
+          "patch": {
+            "summary": "Correct and attest to a Person's primary email",
+            "description": "A signed-in Admin verifies the corrected address with the Person. Records the actor and attestation on a changed address. A repeated correction records no further event.",
+            "parameters": [{ "name": "id", "in": "path", "required": true,
+              "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": {
+              "required": true,
+              "content": { "application/json": { "schema": { "type": "object", "required": ["email"],
+                "properties": { "email": { "type": "string", "format": "email" } } } } }
+            },
+            "responses": {
+              "200": { "description": "Updated Person" },
+              "401": { "description": "No authenticated session", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "403": { "description": "Admin authority required", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "404": { "description": "Person not found" },
+              "409": { "description": "Address already belongs to another Person or the Person edit is blocked" }
+            }
+          }
+        },
         "/app/api/people/{id}/welcome": {
           "post": {
             "summary": "Send this person the welcome email",

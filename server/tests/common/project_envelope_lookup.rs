@@ -784,7 +784,10 @@ async fn mount_adoptable(
     for (suffix, body) in [
         (
             "/recipients",
-            json!({"signers":[{"name":"Synthetic Client","email":"fixture-client@example.test","status":"sent","routingOrder":"1"}]}),
+            json!({"signers":[
+                {"name":"Synthetic Client","email":"fixture-client@example.test","status":"sent","routingOrder":"1"},
+                {"name":"Synthetic Lawyer","email":"firm@example.test","status":"sent","routingOrder":"2"}
+            ]}),
         ),
         ("/custom_fields", json!({"textCustomFields":[]})),
         (
@@ -795,6 +798,7 @@ async fn mount_adoptable(
         Mock::given(method("GET"))
             .and(path(format!("{prefix}{suffix}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .with_priority(2)
             .mount(http)
             .await;
     }
@@ -814,7 +818,7 @@ async fn a_replacement_envelope_is_adopted_after_a_delete_or_void() {
         account.to_string(),
         "local-test",
         "firm@example.test",
-        "Test Firm",
+        "Synthetic Signing Lawyer",
     );
     let Some(fx) = Fixture::new(Some(Arc::new(FixtureConnection(provider)))).await else {
         return;
@@ -871,6 +875,43 @@ async fn a_replacement_envelope_is_adopted_after_a_delete_or_void() {
             .await
             .unwrap()
     };
+
+    // A linked alias is not the verified signing mailbox and an unrelated
+    // recipient cannot countersign for the Firm.
+    sqlx::query(
+        "INSERT INTO person_mailbox(id, person_id) VALUES ('former-signer@example.test', $1)",
+    )
+    .bind(fx.client)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mismatched = Uuid::now_v7();
+    mount_adoptable(&http, account, mismatched, ("sent", 2), "sent").await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v2.1/accounts/{account}/envelopes/{mismatched}/recipients")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"signers": [
+            {"name":"Synthetic Client","email":"former-signer@example.test","status":"sent","routingOrder":"1"},
+            {"name":"Synthetic Other","email":"wrong-firm@example.test","status":"sent","routingOrder":"2"}
+        ]})))
+        .with_priority(1)
+        .mount(&http)
+        .await;
+    let refusal = adopt(mismatched).await;
+    assert_eq!(refusal.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let refusal = json(refusal).await;
+    assert_eq!(refusal["error"], "envelope_signer_mismatch");
+    assert_eq!(refusal["mismatches"], json!(["client", "firm"]));
+    assert!(http
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+    let writes: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM signature) + (SELECT count(*) FROM notation) + (SELECT count(*) FROM project_envelope)")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(writes, 0);
 
     // The first envelope is adopted, then its draft is deleted in DocuSign.
     let (first, second, third) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
@@ -933,6 +974,20 @@ async fn a_replacement_envelope_is_adopted_after_a_delete_or_void() {
     assert_eq!(notation_of(third).await, notation);
     assert!(!superseded(notation).await);
     assert_eq!(supersede().await.status(), StatusCode::CONFLICT);
+
+    // A later address correction does not erase the provider's recorded signers.
+    sqlx::query("UPDATE person SET email='new-client@example.test' WHERE id=$1")
+        .bind(fx.client)
+        .execute(pool)
+        .await
+        .unwrap();
+    let route = format!("/app/api/projects/{}/envelopes/{third}", fx.project);
+    let response = fx.get(&route, Some(Role::Lawyer), Some(fx.lawyer)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json(response).await["signers"][0]["email"],
+        "fixture-client@example.test"
+    );
 }
 
 async fn post_json(
