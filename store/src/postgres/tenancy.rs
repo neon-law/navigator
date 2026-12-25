@@ -71,6 +71,7 @@ fn firm(row: &sqlx::postgres::PgRow) -> Result<firms::Firm, TenancyError> {
         entity_id: row.try_get("entity_id")?,
         portal_theme_brand_key: row.try_get("portal_theme_brand_key")?,
         approved_email_domain: row.try_get("approved_email_domain")?,
+        plan_contact_email: row.try_get("plan_contact_email")?,
         inserted_at: time(row.try_get("inserted_at")?),
         updated_at: time(row.try_get("updated_at")?),
     })
@@ -109,7 +110,7 @@ pub(crate) async fn find_firm_on(
     id: Uuid,
 ) -> Result<Option<firms::Firm>, TenancyError> {
     let row = sqlx::query(
-        "SELECT id,name,slug,status,entity_id,portal_theme_brand_key,approved_email_domain,inserted_at,updated_at FROM firm WHERE id=$1",
+        "SELECT id,name,slug,status,entity_id,portal_theme_brand_key,approved_email_domain,plan_contact_email,inserted_at,updated_at FROM firm WHERE id=$1",
     )
     .bind(id)
     .fetch_optional(pg.pool())
@@ -152,7 +153,7 @@ pub(crate) async fn create_firm_on(
     let id = Uuid::new_v4();
     let membership_id = Uuid::new_v4();
     let mut tx = pg.pool().begin().await?;
-    let row = sqlx::query("INSERT INTO firm (id,name,slug,status,entity_id) VALUES ($1,$2,$3,$4,$5) RETURNING id,name,slug,status,entity_id,portal_theme_brand_key,approved_email_domain,inserted_at,updated_at")
+    let row = sqlx::query("INSERT INTO firm (id,name,slug,status,entity_id) VALUES ($1,$2,$3,$4,$5) RETURNING id,name,slug,status,entity_id,portal_theme_brand_key,approved_email_domain,plan_contact_email,inserted_at,updated_at")
         .bind(id).bind(&input.name).bind(&slug).bind(&input.status).bind(input.entity_id)
         .fetch_one(&mut *tx).await.map_err(|error| {
             match error.as_database_error().and_then(sqlx::error::DatabaseError::constraint) {
@@ -207,17 +208,20 @@ pub async fn update_firm(
             return Err(firms::FirmError::ThemeBrandNotOwned(firm_id, key.clone()));
         }
     }
-    let row = sqlx::query("UPDATE firm SET name=CASE WHEN $2 THEN $3 ELSE name END, status=CASE WHEN $4 THEN $5 ELSE status END, entity_id=CASE WHEN $6 THEN $7 ELSE entity_id END, portal_theme_brand_key=CASE WHEN $8 THEN $9 ELSE portal_theme_brand_key END, approved_email_domain=COALESCE($10,approved_email_domain), updated_at=now() WHERE id=$1 RETURNING id,name,slug,status,entity_id,portal_theme_brand_key,approved_email_domain,inserted_at,updated_at")
+    let row = sqlx::query("UPDATE firm SET name=CASE WHEN $2 THEN $3 ELSE name END, status=CASE WHEN $4 THEN $5 ELSE status END, entity_id=CASE WHEN $6 THEN $7 ELSE entity_id END, portal_theme_brand_key=CASE WHEN $8 THEN $9 ELSE portal_theme_brand_key END, approved_email_domain=COALESCE($10,approved_email_domain), plan_contact_email=CASE WHEN $11 THEN $12 ELSE plan_contact_email END, updated_at=now() WHERE id=$1 RETURNING id,name,slug,status,entity_id,portal_theme_brand_key,approved_email_domain,plan_contact_email,inserted_at,updated_at")
         .bind(firm_id)
         .bind(input.name.is_some()).bind(input.name.as_deref())
         .bind(input.status.is_some()).bind(input.status.as_deref())
         .bind(input.entity_id.is_some()).bind(input.entity_id)
         .bind(input.portal_theme_brand_key.is_some()).bind(input.portal_theme_brand_key.clone().flatten())
         .bind(input.approved_email_domain.as_deref().map(str::trim).map(str::to_ascii_lowercase))
+        .bind(input.plan_contact_email.is_some())
+        .bind(input.plan_contact_email.clone().flatten().map(|email| email.trim().to_ascii_lowercase()))
         .fetch_one(pg.pool()).await.map_err(|error| {
             match error.as_database_error().and_then(sqlx::error::DatabaseError::constraint) {
                 Some("firm_entity") => firms::FirmError::DuplicateEntity,
                 Some("firm_approved_email_domain_format") => firms::FirmError::InvalidApprovedEmailDomain,
+                Some("firm_plan_contact_email_format") => firms::FirmError::InvalidPlanContactEmail,
                 _ => firms::FirmError::Postgres(TenancyError::Query(error)),
             }
         })?;
@@ -315,7 +319,7 @@ where
 pub async fn all_firms() -> Result<Vec<firms::Firm>, TenancyError> {
     let pg = db().await?;
     sqlx::query(
-        "SELECT id,name,slug,status,entity_id,portal_theme_brand_key,approved_email_domain,inserted_at,updated_at FROM firm ORDER BY name,id",
+        "SELECT id,name,slug,status,entity_id,portal_theme_brand_key,approved_email_domain,plan_contact_email,inserted_at,updated_at FROM firm ORDER BY name,id",
     )
     .fetch_all(pg.pool())
     .await?
@@ -326,7 +330,7 @@ pub async fn all_firms() -> Result<Vec<firms::Firm>, TenancyError> {
 
 pub async fn firm_by_entity(entity_id: Uuid) -> Result<Option<firms::Firm>, TenancyError> {
     let pg = db().await?;
-    let row = sqlx::query("SELECT id,name,slug,status,entity_id,portal_theme_brand_key,approved_email_domain,inserted_at,updated_at FROM firm WHERE entity_id=$1 LIMIT 1")
+    let row = sqlx::query("SELECT id,name,slug,status,entity_id,portal_theme_brand_key,approved_email_domain,plan_contact_email,inserted_at,updated_at FROM firm WHERE entity_id=$1 LIMIT 1")
         .bind(entity_id).fetch_optional(pg.pool()).await?;
     row.as_ref().map(firm).transpose()
 }

@@ -173,6 +173,34 @@ pub(super) async fn set_claim_filing(
     )
 }
 
+/// A plan's logo: the public asset's key, or `null` to clear it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PlanLogo {
+    logo_object_key: Option<String>,
+}
+
+/// `PUT /app/api/firms/{id}/legal-plans/{plan_id}/logo` — set the logo every
+/// matter linked to the plan shows its lawyers.
+pub(super) async fn set_logo(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((firm, plan)): Path<(Uuid, Uuid)>,
+    Json(logo): Json<PlanLogo>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &session, firm, FirmCapability::ManageLegalPlans).await?;
+    let pg = match plan_store().await {
+        Ok(pg) => pg,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    Ok(
+        match legal_plans::set_logo(&pg, firm, plan, logo.logo_object_key.as_deref()).await {
+            Ok(plan) => Json(plan).into_response(),
+            Err(e) => plan_error(&e),
+        },
+    )
+}
+
 /// The plan one Project is paid through: the Firm's plan row (portal,
 /// contact, service levels) beside the matter's own plan columns.
 #[derive(Debug, Serialize)]
@@ -180,6 +208,8 @@ struct ProjectPlan {
     project_id: Uuid,
     code: String,
     legal_plan: Option<LegalPlan>,
+    /// The Firm's one sending address for this matter; null without a plan.
+    plan_contact_email: Option<String>,
     benefit_terms: Option<PlanBenefitTerms>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verified_hourly_ceiling_cents: Option<i64>,
@@ -212,7 +242,7 @@ pub(super) async fn firm_project(
 /// The matter's plan columns beside its Firm plan row. PostgreSQL is read
 /// only for a matter that links a plan.
 async fn project_plan_view(firm: Uuid, project: Project) -> Result<ProjectPlan, Response> {
-    let (legal_plan, benefit_terms) = if let Some(id) = project.legal_plan_id {
+    let (legal_plan, plan_contact_email, benefit_terms) = if let Some(id) = project.legal_plan_id {
         let pg = plan_store().await?;
         let legal_plan = legal_plans::find(&pg, firm, id)
             .await
@@ -220,14 +250,18 @@ async fn project_plan_view(firm: Uuid, project: Project) -> Result<ProjectPlan, 
         let benefit_terms = legal_plans::project_benefit_terms(&pg, firm, project.id)
             .await
             .map_err(|e| plan_error(&e))?;
-        (legal_plan, benefit_terms)
+        let plan_contact_email = legal_plans::contact_email(&pg, firm)
+            .await
+            .map_err(|e| plan_error(&e))?;
+        (legal_plan, plan_contact_email, benefit_terms)
     } else {
-        (None, None)
+        (None, None, None)
     };
     Ok(ProjectPlan {
         project_id: project.id,
         code: project.code,
         legal_plan,
+        plan_contact_email,
         verified_hourly_ceiling_cents: benefit_terms
             .as_ref()
             .and_then(legal_plans::verified_hourly_ceiling),

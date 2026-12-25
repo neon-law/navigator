@@ -178,6 +178,7 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
             }
             // The stage strip is held back until each matter type has its own stage list (Waleed, 2026-12-02): one
             // firm-wide list fits litigation and misreads a transactional matter.
+            if let Some(plan) = &view.plan { {crate::plan_header::plan_header(plan)} }
             {tab_strip(&code, &strip, current_page, count)}
         }
     }

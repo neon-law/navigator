@@ -76,6 +76,24 @@ directory. A Firm member without directory access can run `list` with the UUID.
 
 `create` needs the `manage_legal_plans` capability, which only Owner and an Admin of the Firm hold.
 
+Upload the plan's logo as a site asset, then name its key. Every tab of the plan's matters shows it:
+
+```bash
+navigator site asset upload --host <host> <file> --key brand/plans/<plan>.svg
+navigator legal-plans --firm <firm> logo --plan <plan> --asset brand/plans/<plan>.svg
+```
+
+Record the one address the Firm writes from on every plan matter:
+
+```bash
+navigator site firm plan-contact-email <firm-slug> contact@example.com --host <host>
+```
+
+`navigator mail draft` then writes that address in `From:` when the Project has a Legal Plan. Add it first in Gmail
+under Settings > Accounts > Send mail as. Without that, Gmail would send from the lawyer's own address, so the command
+saves no draft and says why. When Navigator cannot be reached to check the Project, the command warns and the draft
+keeps the lawyer's own address.
+
 ## Configure filing rules and rates from a private checkout
 
 An Owner or Firm Admin keeps one YAML file per plan in the Firm's private [Firm Library](glossary/firm-library.md)
@@ -519,6 +537,11 @@ the same sent message adds nothing. Another message is refused. A plan matter cl
 only after delivery is filed.
 
 ## Correspondence
+
+The matter's Communications tab lists its history with the plan: each claim filing, decision, and payment, and each
+filed email with one of the plan's recorded addresses or another address on the same domain. An address on a public mail
+service, such as Gmail, matches only exactly. The draft button opens the lawyer's own mail program, which chooses the
+sender, so the tab names the address to choose.
 
 Plan email is matter correspondence, so log it as a [Communication](glossary/communication.md) on the Project. Each
 email is one row with `--source-ref gmail:<message id>`, so re-saving the same message returns the existing row:

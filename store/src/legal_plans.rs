@@ -126,6 +126,69 @@ pub struct LegalPlan {
     /// Where and how the plan takes its claims, when the Firm has said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_filing: Option<ClaimFiling>,
+    /// The plan's logo: an object the public assets route serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_object_key: Option<String>,
+}
+
+/// The email addresses written anywhere in `text`, lowercased.
+fn addresses(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| c.is_whitespace() || ",;:<>()\"".contains(c))
+        .filter(|word| {
+            word.split_once('@')
+                .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
+        })
+        .map(|word| word.trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// Mail domains anyone can hold an address on. A plan reachable at one is
+/// matched by its exact address only.
+const PUBLIC_MAIL_DOMAINS: [&str; 7] = [
+    "gmail.com",
+    "googlemail.com",
+    "outlook.com",
+    "hotmail.com",
+    "yahoo.com",
+    "icloud.com",
+    "aol.com",
+];
+
+impl LegalPlan {
+    /// The addresses the Firm has recorded for this plan, contact first.
+    fn recorded_addresses(&self) -> impl Iterator<Item = String> + '_ {
+        let filing = self.claim_filing.as_ref();
+        self.contact
+            .as_deref()
+            .into_iter()
+            .chain(filing.map(|filing| filing.file_with.as_str()))
+            .chain(filing.and_then(|filing| filing.invoice_to.as_deref()))
+            .flat_map(addresses)
+    }
+
+    /// Where the Firm writes to the plan: its first recorded address.
+    #[must_use]
+    pub fn email(&self) -> Option<String> {
+        self.recorded_addresses().next()
+    }
+
+    /// Whether `counterparty`, a stored email header value, is the plan: one
+    /// of its recorded addresses, or another address on the same domain.
+    #[must_use]
+    pub fn wrote(&self, counterparty: &str) -> bool {
+        let known: Vec<String> = self.recorded_addresses().collect();
+        addresses(counterparty).any(|address| {
+            let domain = address.rsplit('@').next().unwrap_or_default();
+            known.iter().any(|plan| {
+                let plan_domain = plan.rsplit('@').next().unwrap_or_default();
+                *plan == address
+                    || !PUBLIC_MAIL_DOMAINS.contains(&plan_domain)
+                        && (domain == plan_domain
+                            || domain
+                                .strip_suffix(plan_domain)
+                                .is_some_and(|host| host.ends_with('.')))
+            })
+        })
+    }
 }
 
 /// Proof a plan asks to accompany a claim.
@@ -215,6 +278,67 @@ pub async fn set_claim_filing(
     if updated.rows_affected() == 0 {
         return Err(LegalPlanError::NotFound);
     }
+    find(pg, firm_id, plan_id)
+        .await?
+        .ok_or(LegalPlanError::NotFound)
+}
+
+/// Whether `key` names an image the public assets bucket serves for a Brand
+/// or plan mark.
+fn logo_key_is_valid(key: &str) -> bool {
+    let image = std::path::Path::new(key)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| matches!(extension, "svg" | "png" | "webp" | "jpg" | "jpeg"));
+    image
+        && key.len() <= 200
+        && key.starts_with("brand/")
+        && key.split('/').all(|segment| {
+            !segment.is_empty()
+                && !segment.starts_with('.')
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
+}
+
+/// The one address the Firm writes from on a matter a plan pays for.
+///
+/// # Errors
+/// [`LegalPlanError::Database`] on a database failure.
+pub async fn contact_email(
+    pg: &PostgresDb,
+    firm_id: Uuid,
+) -> Result<Option<String>, LegalPlanError> {
+    Ok(
+        sqlx::query_scalar("SELECT plan_contact_email FROM firm WHERE id=$1")
+            .bind(firm_id)
+            .fetch_optional(&pg.0)
+            .await?
+            .flatten(),
+    )
+}
+
+/// Set a plan's logo to an uploaded public asset, or clear it with `None`.
+///
+/// # Errors
+/// [`LegalPlanError::Invalid`] for a key that is not a `brand/` image;
+/// [`LegalPlanError::NotFound`] for a plan of another Firm.
+pub async fn set_logo(
+    pg: &PostgresDb,
+    firm_id: Uuid,
+    plan_id: Uuid,
+    logo_object_key: Option<&str>,
+) -> Result<LegalPlan, LegalPlanError> {
+    if logo_object_key.is_some_and(|key| !logo_key_is_valid(key)) {
+        return Err(LegalPlanError::Invalid("logo_object_key"));
+    }
+    sqlx::query("UPDATE legal_plan SET logo_object_key=$3 WHERE firm_id=$1 AND id=$2")
+        .bind(firm_id)
+        .bind(plan_id)
+        .bind(logo_object_key)
+        .execute(&pg.0)
+        .await?;
     find(pg, firm_id, plan_id)
         .await?
         .ok_or(LegalPlanError::NotFound)
@@ -511,7 +635,7 @@ pub(crate) async fn filing_rule(
 pub async fn list(pg: &PostgresDb, firm_id: Uuid) -> Result<Vec<LegalPlan>, LegalPlanError> {
     sqlx::query(
         "SELECT id,firm_id,name,contact,portal,acceptance_sla_hours,turnaround_sla_days, \
-         reporting_requirements,inserted_at,claim_filing FROM legal_plan WHERE firm_id=$1 ORDER BY name, id",
+         reporting_requirements,inserted_at,claim_filing,logo_object_key FROM legal_plan WHERE firm_id=$1 ORDER BY name, id",
     )
     .bind(firm_id)
     .fetch_all(&pg.0)
@@ -534,7 +658,7 @@ pub async fn find(
 ) -> Result<Option<LegalPlan>, LegalPlanError> {
     sqlx::query(
         "SELECT id,firm_id,name,contact,portal,acceptance_sla_hours,turnaround_sla_days, \
-         reporting_requirements,inserted_at,claim_filing FROM legal_plan WHERE firm_id=$1 AND id=$2",
+         reporting_requirements,inserted_at,claim_filing,logo_object_key FROM legal_plan WHERE firm_id=$1 AND id=$2",
     )
     .bind(firm_id)
     .bind(plan_id)
@@ -557,7 +681,7 @@ pub async fn find_by_name(
 ) -> Result<Option<LegalPlan>, LegalPlanError> {
     let exact = sqlx::query(
         "SELECT id,firm_id,name,contact,portal,acceptance_sla_hours,turnaround_sla_days, \
-         reporting_requirements,inserted_at,claim_filing FROM legal_plan \
+         reporting_requirements,inserted_at,claim_filing,logo_object_key FROM legal_plan \
          WHERE firm_id=$1 AND lower(name)=lower($2)",
     )
     .bind(firm_id)
@@ -666,6 +790,7 @@ fn plan_from_row(row: &sqlx::postgres::PgRow) -> Result<LegalPlan, LegalPlanErro
         claim_filing: row
             .try_get::<Option<sqlx::types::Json<ClaimFiling>>, _>("claim_filing")?
             .map(|filing| filing.0),
+        logo_object_key: row.try_get("logo_object_key")?,
     })
 }
 
@@ -978,6 +1103,65 @@ mod tests {
             ..filing
         };
         assert_eq!(bare.subject_for("CASE-7"), None);
+    }
+
+    #[test]
+    fn a_plan_is_known_by_its_recorded_addresses_and_their_domains() {
+        let shared = |name: &str| format!("{name}@{}", super::PUBLIC_MAIL_DOMAINS[0]);
+        let desk = shared("example.plan");
+        let plan = super::LegalPlan {
+            id: uuid::Uuid::nil(),
+            firm_id: uuid::Uuid::nil(),
+            name: "Example Plan".into(),
+            contact: Some(format!("Support@Plan.example; desk: {desk}, 555-0100")),
+            portal: None,
+            acceptance_sla_hours: None,
+            turnaround_sla_days: None,
+            reporting_requirements: None,
+            inserted_at: chrono::Utc::now(),
+            claim_filing: Some(super::ClaimFiling {
+                file_with: "https://claims.plan.example".into(),
+                subject: None,
+                invoice_to: Some("invoices@billing.example".into()),
+                form_title: None,
+                proof: Vec::new(),
+            }),
+            logo_object_key: None,
+        };
+        assert_eq!(plan.email().as_deref(), Some("support@plan.example"));
+        for plan_mail in [
+            "Plan Desk <service@plan.example>",
+            "news@mail.plan.example",
+            "anyone@billing.example",
+            desk.as_str(),
+        ] {
+            assert!(plan.wrote(plan_mail), "{plan_mail}");
+        }
+        for other in [
+            shared("member").as_str(),
+            "x@notplan.example",
+            "Example Plan",
+            "@plan.example",
+        ] {
+            assert!(!plan.wrote(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_plan_logo_is_an_image_in_the_brand_lane() {
+        for key in ["brand/plans/example.svg", "brand/example-plan_2.png"] {
+            assert!(super::logo_key_is_valid(key), "{key}");
+        }
+        for key in [
+            "img/example.svg",
+            "brand/example.html",
+            "brand/../example.svg",
+            "brand//example.svg",
+            "brand/exam ple.svg",
+            "brand/example",
+        ] {
+            assert!(!super::logo_key_is_valid(key), "{key}");
+        }
     }
 
     #[test]

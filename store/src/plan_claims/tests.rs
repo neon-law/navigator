@@ -695,6 +695,23 @@ async fn grouped_plan_work_has_one_filing_receipt_and_payment() {
             (paid.net_cents(), paid.state.outstanding()),
             (6_000, Some(0))
         );
+        let shown: Vec<_> = exchanges(&pg, project, firm)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.to_plan, row.what, row.cents, row.reference))
+            .collect();
+        let shown_row = |to_plan, what, reference: &str| {
+            (to_plan, what, Some(6_000), Some(reference.to_owned()))
+        };
+        assert_eq!(
+            shown,
+            [
+                shown_row(true, "Claim filed", "SAMPLE-GROUP"),
+                shown_row(false, "Claim approved", "SAMPLE-DECISION"),
+                shown_row(false, "Payment received", "SAMPLE-PAYMENT"),
+            ]
+        );
         let report = worklist(&pg, firm, Some(&[project])).await.unwrap();
         assert_eq!(
             report.plans["ARAG"]
@@ -1909,4 +1926,45 @@ async fn every_refused_claim_statement_reaches_the_caller() {
         .await;
     })
     .await;
+}
+
+#[test]
+fn every_exchange_names_its_direction_amount_and_reference() {
+    let reference = || "SAMPLE-1".to_owned();
+    let shown = [
+        Event::Submission {
+            provider_reference: None,
+            sent_message_id: None,
+            claimed_cents: None,
+        },
+        Event::Correction {
+            provider_reference: reference(),
+            claimed_cents: Some(5),
+        },
+        Event::Denial {
+            reference: reference(),
+        },
+        Event::Reversal {
+            reference: reference(),
+            cents: 7,
+        },
+        Event::Prepared,
+    ]
+    .iter()
+    .map(|event| {
+        event
+            .exchange()
+            .map(|(to_plan, what, cents, reference)| (to_plan, what, cents, reference.is_some()))
+    })
+    .collect::<Vec<_>>();
+    assert_eq!(
+        shown,
+        [
+            Some((true, "Claim filed", None, false)),
+            Some((true, "Corrected claim filed", Some(5), true)),
+            Some((false, "Claim denied", None, true)),
+            Some((false, "Payment reversed", Some(7), true)),
+            None,
+        ]
+    );
 }

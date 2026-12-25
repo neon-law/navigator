@@ -68,6 +68,8 @@ pub struct MatterBillable {
     /// The member's to pay; never part of the plan amount.
     pub expenses_cents: Option<i64>,
     pub claimed_cents: Option<i64>,
+    /// Confirmed cash the plan has paid, net of reversals.
+    pub paid_cents: i64,
     pub status: BillableStatus,
     pub missing_terms: Vec<&'static str>,
 }
@@ -213,6 +215,7 @@ pub fn assess(matter: PlanMatter) -> MatterBillable {
         member_cents: amounts.map(|(_, member)| member),
         expenses_cents: matter.expenses_cents,
         claimed_cents: matter.claimed_cents,
+        paid_cents: matter.paid_cents,
         status,
         missing_terms,
     }
@@ -696,6 +699,7 @@ mod tests {
         }
 
         #[tokio::test]
+        #[allow(clippy::too_many_lines)] // One report read across two Firms, every column named.
         async fn the_firm_s_plan_matters_carry_their_time_claims_and_unbilled_costs() {
             let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
@@ -767,6 +771,7 @@ mod tests {
                         member_cents: Some(30_000),
                         expenses_cents: Some(2_000),
                         claimed_cents: Some(30_000),
+                        paid_cents: 5_000,
                         status: BillableStatus::ReadyToClaim,
                         missing_terms: Vec::new(),
                     },
@@ -779,6 +784,7 @@ mod tests {
                         member_cents: None,
                         expenses_cents: None,
                         claimed_cents: None,
+                        paid_cents: 0,
                         status: BillableStatus::MissingTerms,
                         missing_terms: vec!["cap", "plan rate", "claimed amount"],
                     },

@@ -40,7 +40,8 @@ fn firm_refusal(error: &FirmError) -> Response {
         | FirmError::NotAMember(_, _) => ApiError::NotFound.into_response(),
         FirmError::InvalidCalendarOwner
         | FirmError::GmailCalendarOwner
-        | FirmError::InvalidApprovedEmailDomain => {
+        | FirmError::InvalidApprovedEmailDomain
+        | FirmError::InvalidPlanContactEmail => {
             ApiError::MalformedBody(error.user_message()).into_response()
         }
         FirmError::BrandHasProjects
@@ -265,10 +266,15 @@ pub(crate) struct EditFirm {
     #[serde(default, deserialize_with = "crate::api::present_string")]
     portal_theme_brand_key: Option<Option<String>>,
     approved_email_domain: Option<String>,
+    /// Absent leaves the plan contact address alone; `null` clears it.
+    #[expect(clippy::option_option, reason = "absent and null mean different edits")]
+    #[serde(default, deserialize_with = "crate::api::present_string")]
+    plan_contact_email: Option<Option<String>>,
 }
 
 /// `PATCH /app/api/firms/{id}` — rename a Firm, or set or clear its Portal
-/// Theme Brand. Only an Owner can set its approved email domain.
+/// Theme Brand or plan contact address. Only an Owner can set its approved
+/// email domain.
 pub(crate) async fn update(
     State(state): State<ApiState>,
     AdminSession(session): AdminSession,
@@ -285,9 +291,11 @@ pub(crate) async fn update(
     if name.is_none()
         && input.portal_theme_brand_key.is_none()
         && input.approved_email_domain.is_none()
+        && input.plan_contact_email.is_none()
     {
         return ApiError::MalformedBody(
-            "Supply a name, portal_theme_brand_key, or approved_email_domain.".into(),
+            "Supply a name, portal_theme_brand_key, approved_email_domain, or plan_contact_email."
+                .into(),
         )
         .into_response();
     }
@@ -295,6 +303,7 @@ pub(crate) async fn update(
         name: name.map(str::to_string),
         portal_theme_brand_key: input.portal_theme_brand_key,
         approved_email_domain: input.approved_email_domain,
+        plan_contact_email: input.plan_contact_email,
         ..store::firms::FirmEdit::default()
     };
     match store::firms::update(
@@ -312,6 +321,7 @@ pub(crate) async fn update(
             "slug": firm.slug,
             "portal_theme_brand_key": firm.portal_theme_brand_key,
             "approved_email_domain": firm.approved_email_domain,
+            "plan_contact_email": firm.plan_contact_email,
         }))
         .into_response(),
         Err(error) => firm_refusal(&error),

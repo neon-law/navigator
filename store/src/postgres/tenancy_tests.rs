@@ -1430,6 +1430,23 @@ async fn tenancy_wrappers_refuse_bad_firm_and_brand_edits() {
             tenancy::update_firm(Role::Owner, Some(owner.id), firm_a, &domain("not a domain!")).await,
             Err(FirmError::InvalidApprovedEmailDomain)
         ));
+        let contact = |value: Option<&str>| crate::firms::FirmEdit {
+            plan_contact_email: Some(value.map(str::to_owned)),
+            ..Default::default()
+        };
+        assert!(matches!(
+            tenancy::update_firm(Role::Admin, Some(admin_a), firm_a, &contact(Some("no at sign"))).await,
+            Err(FirmError::InvalidPlanContactEmail)
+        ));
+        for (value, stored) in [
+            (Some(" Contact@Example.com "), Some("contact@example.com")),
+            (None, None),
+        ] {
+            let firm = tenancy::update_firm(Role::Admin, Some(admin_a), firm_a, &contact(value))
+                .await
+                .unwrap();
+            assert_eq!(firm.plan_contact_email.as_deref(), stored);
+        }
         let entity_b = tenancy::find_firm(firm_b).await.unwrap().unwrap().entity_id;
         let taken = crate::firms::FirmEdit {
             entity_id: entity_b,

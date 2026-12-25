@@ -83,6 +83,9 @@ pub struct Firm {
     pub portal_theme_brand_key: Option<String>,
     /// The exact primary email domain required for new firm-side assignments, when configured.
     pub approved_email_domain: Option<String>,
+    /// The one address the Firm writes from on every matter a Legal Plan
+    /// pays for, whatever Brand the matter wears.
+    pub plan_contact_email: Option<String>,
     pub inserted_at: String,
     pub updated_at: String,
 }
@@ -297,6 +300,8 @@ pub enum FirmError {
     ThemeBrandNotOwned(Uuid, String),
     #[error("Enter a valid email domain, such as example.com, without an @ sign.")]
     InvalidApprovedEmailDomain,
+    #[error("Enter a valid plan contact address, such as contact@example.com.")]
+    InvalidPlanContactEmail,
     #[error("Firm-side assignments require a primary email on the Firm’s approved domain.")]
     UnapprovedEmailDomain,
 }
@@ -362,6 +367,7 @@ impl FirmError {
             | Self::InvalidDeadlineSchedulingPolicy
             | Self::InvalidDeadlineEffortDefaults
             | Self::InvalidApprovedEmailDomain
+            | Self::InvalidPlanContactEmail
             | Self::UnapprovedEmailDomain
             | Self::InvalidCalendarOwner
             | Self::GmailCalendarOwner
@@ -456,6 +462,8 @@ pub struct FirmEdit {
     pub portal_theme_brand_key: Option<Option<String>>,
     /// The exact primary email domain required for new firm-side assignments.
     pub approved_email_domain: Option<String>,
+    /// `Some(None)` clears [`Firm::plan_contact_email`].
+    pub plan_contact_email: Option<Option<String>>,
 }
 
 /// Gate a Firm-scoped settings/membership/brand write through

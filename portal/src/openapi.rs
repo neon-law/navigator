@@ -2260,6 +2260,15 @@ fn canonical_document(base: &str) -> Value {
             "responses": { "200": { "description": "The plan with its filing rules" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Plan or Firm outside the caller's capability" }, "422": { "description": "Invalid filing rules" } }
           }
         },
+        "/app/api/firms/{id}/legal-plans/{plan_id}/logo": {
+          "put": {
+            "summary": "Set or clear a plan's logo",
+            "description": "Names an image already published to the public assets bucket under `brand/`; `null` clears it. Lawyers see it on every matter linked to the plan. Requires plan-management capability on the Firm; otherwise 404.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "plan_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["logo_object_key"], "properties": { "logo_object_key": { "type": ["string", "null"] } } } } } },
+            "responses": { "200": { "description": "The plan with its logo" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Plan or Firm outside the caller's capability" }, "422": { "description": "Not an image key under `brand/`" } }
+          }
+        },
         "/app/api/firms/{id}/legal-plans/{plan_id}/claim-forms": {
           "get": {
             "summary": "List the Firm's active and previous ARAG claim form versions",
@@ -2298,8 +2307,10 @@ fn canonical_document(base: &str) -> Value {
                   "acceptance_sla_hours": { "type": ["integer", "null"] },
                   "turnaround_sla_days": { "type": ["integer", "null"] },
                   "reporting_requirements": { "type": ["string", "null"] },
+                  "logo_object_key": { "type": "string", "description": "The plan's logo, served at `/assets/{key}`; absent when none is set." },
                   "inserted_at": { "type": "string", "format": "date-time" }
                 } }, { "type": "null" }] },
+                "plan_contact_email": { "type": ["string", "null"], "description": "The one address the Firm writes from on this matter; null without a plan or when the Firm sets none." },
                 "plan_case_number": { "type": ["string", "null"], "description": "The plan's own number for this referral (ARAG CaseAssist, LegalEASE member case), verbatim." },
                 "plan_member_id": { "type": ["string", "null"] },
                 "benefit_code": { "type": ["string", "null"] },
@@ -2357,8 +2368,10 @@ fn canonical_document(base: &str) -> Value {
                   "acceptance_sla_hours": { "type": ["integer", "null"] },
                   "turnaround_sla_days": { "type": ["integer", "null"] },
                   "reporting_requirements": { "type": ["string", "null"] },
+                  "logo_object_key": { "type": "string", "description": "The plan's logo, served at `/assets/{key}`; absent when none is set." },
                   "inserted_at": { "type": "string", "format": "date-time" }
                 } }, { "type": "null" }] },
+                "plan_contact_email": { "type": ["string", "null"], "description": "The one address the Firm writes from on this matter; null without a plan or when the Firm sets none." },
                 "plan_case_number": { "type": ["string", "null"], "description": "The plan's own number for this referral (ARAG CaseAssist, LegalEASE member case), verbatim." },
                 "plan_member_id": { "type": ["string", "null"] },
                 "benefit_code": { "type": ["string", "null"] },

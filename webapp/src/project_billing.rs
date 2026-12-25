@@ -82,19 +82,12 @@ pub(crate) async fn read_claims(
 ) -> Result<(Option<LegalPlanView>, Vec<PlanClaimRow>), ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use crate::portal_project_detail::format_usd;
-    use store::firm_capability::FirmCapability;
 
-    let Some(firm) = project.firm_id.filter(|_| viewer.is_firm_side()) else {
+    let Some(firm) =
+        crate::plan_header::plan_firm(application_store, project, viewer, role, person).await?
+    else {
         return Ok((None, Vec::new()));
     };
-    if !FirmCapability::ViewDirectory
-        .resolve(application_store, role, person, firm)
-        .await
-        .map_err(server_error)?
-        .is_allowed()
-    {
-        return Ok((None, Vec::new()));
-    }
     let legal_plan = match project.legal_plan_id {
         Some(plan) => Some(
             legal_plan_view(pg, firm, plan, project)

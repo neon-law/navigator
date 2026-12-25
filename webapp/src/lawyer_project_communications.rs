@@ -272,6 +272,7 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
                 }
                 a { class: "btn", href: "/app/projects/{view.code}/inbox", "Matter inbox" }
             }
+            if let Some(plan) = &view.plan { {crate::plan_header::plan_log(plan, &view.plan_log)} }
             div { class: "card",
                 form { method: "post", action: "/app/projects/{view.code}/communications/note", "aria-label": "Add a note",
                     style: "padding:14px 16px;border-bottom:1px solid var(--rule);display:flex;flex-direction:column;gap:8px",
@@ -305,6 +306,12 @@ pub fn communications_tab(view: &LawyerDetailView) -> Element {
                 }
             }
             for message in &view.communications {
+                {communication_dialog(view, message)}
+            }
+            // A plan email outside this page of the feed still opens from the plan's history.
+            for message in view.plan_log.iter().filter_map(|row| row.message.as_ref())
+                .filter(|message| view.communications.iter().all(|shown| shown.id != message.id))
+            {
                 {communication_dialog(view, message)}
             }
             if view.communications_total > 0 {

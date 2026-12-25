@@ -34,6 +34,22 @@ async fn enroll_fixture_history(pg: &PostgresDb, with_notation: bool) {
     }
 }
 
+async fn router(
+    provider: Option<std::sync::Arc<dyn portal::signature::SignatureProvider>>,
+) -> axum::Router {
+    let state = AppState {
+        sessions: SessionStore::new(portal::test_support::TEST_SESSION_KEY),
+        signature_provider: provider.unwrap_or_else(|| {
+            std::sync::Arc::new(portal::signature::FakeSignatureProvider::new())
+        }),
+        ..portal::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await
+    };
+    server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR))
+}
+
 impl Fixture {
     async fn new(
         provider: Option<std::sync::Arc<dyn portal::signature::SignatureProvider>>,
@@ -102,18 +118,8 @@ impl Fixture {
             .bind(project).bind(entity).execute(pg.pool()).await.unwrap();
         sqlx::query("INSERT INTO person(id,name,email,role) VALUES ($1,'Synthetic Lawyer','lawyer@example.com','lawyer'),($2,'Synthetic Owner','owner@example.test','owner'),($3,'Synthetic Client','fixture-client@example.test','client')")
             .bind(lawyer).bind(owner).bind(client).execute(pg.pool()).await.unwrap();
-        let state = AppState {
-            sessions: SessionStore::new(portal::test_support::TEST_SESSION_KEY),
-            signature_provider: provider.unwrap_or_else(|| {
-                std::sync::Arc::new(portal::signature::FakeSignatureProvider::new())
-            }),
-            ..portal::test_support::app_state(
-                store::application_store::ApplicationStore::uninitialized(),
-            )
-            .await
-        };
         Some(Self {
-            app: server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR)),
+            app: router(provider).await,
             pg,
             project,
             lawyer,
@@ -1936,4 +1942,177 @@ async fn project_open_names_the_approved_domain_rule_until_the_domain_matches() 
     assert!(opened["client_signature_warning"]
         .as_str()
         .is_some_and(|warning| warning.contains("verify the client's personal email")));
+}
+
+async fn approve_claim(fixture: &Fixture, firm: Uuid, claim: Uuid, today: chrono::NaiveDate) {
+    store::plan_claims::record(
+        &fixture.pg,
+        fixture.project,
+        firm,
+        fixture.lawyer,
+        "UTC".parse().unwrap(),
+        store::plan_claims::Change {
+            claim_id: claim,
+            event_id: Uuid::now_v7(),
+            occurred_on: today,
+            event: store::plan_claims::Event::Approval {
+                reference: "synthetic-decision".into(),
+                cents: 10_000,
+            },
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn check_plan_matter_pages() {
+    let pg = PostgresDb::application().await.unwrap();
+    let ids = |table: &'static str| sqlx::query_scalar::<_, Uuid>(table).fetch_one(pg.pool());
+    let lawyer = ids("SELECT id FROM person WHERE email='lawyer@example.com'")
+        .await
+        .unwrap();
+    let fx = Fixture {
+        app: router(None).await,
+        project: ids("SELECT id FROM project").await.unwrap(),
+        lawyer,
+        owner: lawyer,
+        client: lawyer,
+        pg: pg.clone(),
+    };
+    let page = async |tab: &str| {
+        let path = format!("/app/projects/synthetic-onboarding{tab}");
+        let response = fx.get(&path, Some(Role::Lawyer), Some(lawyer)).await;
+        let status = response.status();
+        let html = String::from_utf8(
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert_eq!(status, StatusCode::OK, "{path}: {html}");
+        html
+    };
+    for tab in ["", "/tasks", "/billing", "/communications"] {
+        let html = page(tab).await;
+        for part in [
+            "/assets/brand/plans/sample.svg",
+            "contact@firm.example",
+            "Plan pays up to",
+            "$400.00",
+        ] {
+            assert!(html.contains(part), "{tab} lacks {part}");
+        }
+        assert_eq!(
+            html.contains("Claim approved"),
+            tab == "/communications",
+            "{tab}"
+        );
+    }
+
+    sqlx::query("DELETE FROM person_firm_role WHERE person_id=$1")
+        .bind(lawyer)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    assert!(!page("").await.contains("Plan pays up to"));
+}
+
+#[tokio::test]
+async fn a_plan_matter_shows_its_plan_and_billing_on_every_tab_and_its_history_on_one() {
+    use crate::json as json_body;
+    use serde_json::json;
+
+    // Dioxus renders in its own tasks, so the pages need the database in the process
+    // environment. A child process renders them.
+    const CHILD: &str = "NAVIGATOR_PLAN_MATTER_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        check_plan_matter_pages().await;
+        return;
+    }
+    let fx = Fixture::new(None).await.unwrap();
+    fx.participate().await;
+    let today = chrono::Utc::now().date_naive();
+    let (firm, claim) = fx
+        .add_submitted_plan_claim("Example Plan", "arag_advice_only", today)
+        .await;
+    let pool = fx.pg.pool();
+    for (statement, id) in [
+        (
+            "INSERT INTO person_firm_role(person_id,firm_id,membership) SELECT $1,id,'admin' FROM firm WHERE slug='synthetic-firm'",
+            fx.lawyer,
+        ),
+        (
+            "UPDATE firm SET plan_contact_email='contact@firm.example' WHERE id=$1",
+            firm,
+        ),
+        (
+            "UPDATE project SET benefit_code='SAMPLE', plan_cap_shape='flat_fee', plan_cap_cents=40000 WHERE id=$1",
+            fx.project,
+        ),
+    ] {
+        sqlx::query(statement).bind(id).execute(pool).await.unwrap();
+    }
+    let plan: Uuid =
+        sqlx::query_scalar("UPDATE legal_plan SET contact='desk@plan.example' RETURNING id")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    approve_claim(&fx, firm, claim, today).await;
+
+    let logo_path = format!("/app/api/firms/{firm}/legal-plans/{plan}/logo");
+    let refused = fx
+        .write(
+            "PUT",
+            &logo_path,
+            fx.lawyer,
+            json!({"logo_object_key": "elsewhere/plan.svg"}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let saved = fx
+        .write(
+            "PUT",
+            &logo_path,
+            fx.lawyer,
+            json!({"logo_object_key": "brand/plans/sample.svg"}),
+        )
+        .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let linked = fx
+        .get(
+            &format!("/app/api/projects/{}/legal-plan", fx.project),
+            Some(Role::Lawyer),
+            Some(fx.lawyer),
+        )
+        .await;
+    assert_eq!(
+        json_body(linked).await["plan_contact_email"],
+        "contact@firm.example"
+    );
+
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let rendered = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_plan_matter_shows_its_plan_and_billing_on_every_tab_and_its_history_on_one",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("NAVIGATOR_POSTGRES_HOST", "127.0.0.1")
+        .env(
+            "NAVIGATOR_POSTGRES_PORT",
+            store::test_support::postgres_test_port().to_string(),
+        )
+        .env("NAVIGATOR_POSTGRES_DATABASE", database)
+        .env("NAVIGATOR_POSTGRES_USER", "postgres")
+        .env("NAVIGATOR_POSTGRES_PASSWORD", "synthetic")
+        .env("NAVIGATOR_POSTGRES_SSLMODE", "disable")
+        .status()
+        .await
+        .unwrap();
+    assert!(rendered.success(), "the matter's pages");
 }
