@@ -250,9 +250,11 @@ completion updates the linked envelope, and rerunning the command refreshes it d
 
 ## Void an envelope
 
-Void an envelope that is out for signature, for example after a pitch is declined. DocuSign emails the reason to every
-recipient. A held draft moves to DocuSign's recycle bin. Repeating a void reads the provider's current status. Completed
-and declined envelopes return `envelope_closed`.
+Before approving a void, use `navigator project envelope read` to review the provider state and the signers it affects.
+DocuSign emails the reason to each recipient when it voids an envelope out for signature. A held draft moves to
+DocuSign's recycle bin. Navigator records the acknowledged result and preserves signer evidence on a verified Project
+Envelope. A retry reads the provider state and reuses a recorded void while the provider catches up. Completed and
+declined envelopes return `envelope_closed`.
 
 ```bash
 navigator project envelope void "$envelope_id_or_link" --reason "Engagement declined" --host "$host"

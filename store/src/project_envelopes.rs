@@ -79,6 +79,8 @@ pub async fn observe(
                 'serviceProofApproval',project_envelope.evidence->'serviceProofApproval'))
              ELSE '{}'::jsonb END
          WHERE project_envelope.observed_at<=excluded.observed_at
+           AND (COALESCE(project_envelope.evidence->>'status','') NOT IN ('voided','deleted')
+             OR project_envelope.evidence->>'status'=excluded.evidence->>'status')
            AND (NOT (project_envelope.evidence ? 'serviceProofReview')
              OR CASE project_envelope.evidence->>'status'
                WHEN 'created' THEN true
@@ -209,6 +211,26 @@ pub async fn packet_binding(
             retainer,
         }),
     )
+}
+
+/// The signed Firm account's saved envelope and the Project that owns it.
+pub async fn for_account(
+    db: &PostgresDb,
+    firm: Uuid,
+    account: Uuid,
+    envelope: Uuid,
+) -> Result<Option<(Uuid, ExternalEnvelope)>, sqlx::Error> {
+    let saved: Option<(Uuid, Json<ExternalEnvelope>)> = sqlx::query_as(
+        "SELECT p.id, e.evidence FROM project_envelope e
+         JOIN project p ON p.id=e.project_id AND p.firm_id=e.firm_id
+         WHERE e.firm_id=$1 AND e.account_id=$2 AND e.envelope_id=$3",
+    )
+    .bind(firm)
+    .bind(account)
+    .bind(envelope)
+    .fetch_optional(db.pool())
+    .await?;
+    Ok(saved.map(|(id, evidence)| (id, evidence.0)))
 }
 
 pub async fn for_project(

@@ -214,6 +214,9 @@ pub(super) async fn void(
     Path(envelope_id): Path<Uuid>,
     Json(input): Json<VoidRequest>,
 ) -> Result<Response, ApiError> {
+    use crate::signature_adoption::internal;
+    use store::project_envelopes;
+
     let reason = input.reason.trim();
     if reason.is_empty() || reason.chars().count() > VOID_REASON_MAX {
         return Ok(refusal(
@@ -222,24 +225,48 @@ pub(super) async fn void(
             &format!("Give a reason of 1 to {VOID_REASON_MAX} characters; DocuSign shows it to the recipients"),
         ));
     }
-    let (firm, provider, envelope) = match locate(&state, &lawyer, envelope_id).await? {
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(internal)?;
+    let lane = store::notation_machine_state::acquire_lane(&pg, envelope_id)
+        .await
+        .map_err(internal)?;
+    let (firm, provider, mut envelope) = match locate(&state, &lawyer, envelope_id).await? {
         Ok(found) => found,
         Err(refusal) => return Ok(refusal),
     };
-    // Security review S8: only someone on the envelope's matter may void it.
-    if let (_, Ok(id)) = envelope_matter(&state, firm, &provider, &envelope, envelope_id).await? {
-        if !participates_as_firm(&state, &lawyer, id).await {
+    let account = provider.account_id().parse().map_err(internal)?;
+    let saved = project_envelopes::for_account(&pg, firm, account, envelope_id)
+        .await
+        .map_err(internal)?;
+    let project = match saved.as_ref() {
+        Some((project, _)) => Some(*project),
+        None => envelope_matter(&state, firm, &provider, &envelope, envelope_id)
+            .await?
+            .1
+            .ok(),
+    };
+    // Only someone on the envelope's identified Project may void it.
+    if let Some(project) = project {
+        if !participates_as_firm(&state, &lawyer, project).await {
             return Err(ApiError::NotFound);
         }
     }
-    let outcome = match envelope.status.as_str() {
-        "voided" => Ok("voided"),
-        "created" => provider.delete_draft(envelope_id).await.map(|()| "deleted"),
-        "sent" | "delivered" | "correct" => provider
-            .void_envelope(envelope_id, reason)
-            .await
-            .map(|()| "voided"),
-        status => {
+    let saved_status = saved.as_ref().map(|(_, record)| record.status.as_str());
+    let (status, observe) = match (envelope.status.as_str(), saved_status) {
+        ("voided", _) => ("voided", true),
+        ("created" | "deleted", Some("deleted")) => ("deleted", false),
+        ("sent" | "delivered" | "correct", Some("voided")) => ("voided", false),
+        ("created", _) => {
+            provider.delete_draft(envelope_id).await.map_err(ApiError::SignatureUnavailable)?;
+            ("deleted", true)
+        }
+        ("sent" | "delivered" | "correct", _) => {
+            provider.void_envelope(envelope_id, reason).await.map_err(ApiError::SignatureUnavailable)?;
+            envelope.voided_reason = Some(reason.to_owned());
+            ("voided", true)
+        }
+        (status, _) => {
             return Ok(refusal(
                 StatusCode::CONFLICT,
                 "envelope_closed",
@@ -247,7 +274,12 @@ pub(super) async fn void(
             ))
         }
     };
-    let status = outcome.map_err(ApiError::SignatureUnavailable)?;
+    if let Some(project) = project.filter(|_| observe) {
+        envelope.status = status.to_owned();
+        project_envelopes::observe(&pg, firm, account, project, chrono::Utc::now(), &envelope)
+            .await
+            .map_err(internal)?;
+    }
     // Record the void on the Notation that holds the envelope, superseding
     // an onboarding notation so the matter can open its replacement.
     store::signatures::stamp_voided(
@@ -256,7 +288,8 @@ pub(super) async fn void(
         &envelope_id.to_string(),
     )
     .await
-    .map_err(crate::signature_adoption::internal)?;
+    .map_err(internal)?;
+    lane.commit().await.map_err(internal)?;
     Ok(Json(json!({"envelopeId": envelope_id, "status": status})).into_response())
 }
 
