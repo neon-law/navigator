@@ -24,8 +24,10 @@ This document is the canonical narrative for the system. The Rust modules link b
 
 Every identity provider knows one callback, the origin of `OAUTH_REDIRECT_URI`. That origin is the firm's host: the only
 host that serves the workspace (`/app`) and `navigator site login` (`/auth/cli/…`). Every other host answers both with
-Not Found (404). Each brand host keeps its own sign-in page, session, and client pages (`/portal`), so a client signed
-in on `www.daybridgedivorce.com` has a session there and nowhere else. No provider needs one redirect URI per host.
+Not Found (404). Among the registered Brand hosts, only `www.neonlaw.com` (staging) and `www.guiebshook.com`
+(production) can be that origin: every other one refuses the workspace whatever the callback says. Each brand host keeps
+its own sign-in page, session, and client pages (`/portal`), so a client signed in on `www.daybridgedivorce.com` has a
+session there and nowhere else. No provider needs one redirect URI per host.
 
 `/auth/login` on a live brand host renders that brand's own sign-in page, so a Vesta client never sees a Neon Law page.
 With one provider and no password door, it answers 303 to its own `/auth/login/oidc` instead. Password sign-in completes

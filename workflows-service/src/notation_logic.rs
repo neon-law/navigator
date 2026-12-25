@@ -378,7 +378,12 @@ async fn lawyer_review_message(
     let branding = key.resolve_branding(&brand::DEFAULT_BRANDING);
     let contact = contact.as_deref().unwrap_or(branding.firm_email);
     let copy = review_copy(ReviewNotificationHop::Lawyer);
-    let link = format!("{base}/app/lawyer/notations/{notation_id}/review");
+    // The workspace answers only on the deployment's own address; the Brand host
+    // still signs the message.
+    let link = format!(
+        "{}/app/lawyer/notations/{notation_id}/review",
+        deployment.trim_end_matches('/')
+    );
     let body = format!("{}\n\n{link}", copy.body);
     let html = brand::scope(branding, async {
         workflows::email::layout::render_email_html_with_contact(

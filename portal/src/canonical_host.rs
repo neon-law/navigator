@@ -31,7 +31,8 @@
 //!
 //! When browser OAuth is configured, the callback origin is the firm's host:
 //! the only host that serves the workspace (`/app`) and the CLI's sign-in
-//! (`/auth/cli/…`). Every other host answers both `404`. A brand host keeps
+//! (`/auth/cli/…`). Every other host answers both `404`. Among registered Brand
+//! hosts only [`model::brand_hosts::APP`] can be that origin. A brand host keeps
 //! its client pages (`/portal`), session, and branded `/auth/login` page;
 //! only its provider redirect (`/auth/login/{provider}`) detours through the
 //! callback origin and is handed back (see [`crate::host_handoff`]). Any other
@@ -213,6 +214,10 @@ fn is_firm_host_only(path: &str) -> bool {
 /// Where a sign-in entry, `/app`, or the CLI's sign-in goes instead of being
 /// served here. `None` serves the request.
 fn sign_in_detour(cfg: &CanonicalHost, host: &str, uri: &axum::http::Uri) -> Option<Response> {
+    // Configuration cannot move the workspace onto another Brand's domain.
+    if is_firm_host_only(uri.path()) && model::brand_hosts::refuses_app(strip_port(host)) {
+        return Some((StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response());
+    }
     let origin = cfg.sign_in_origin.as_ref()?;
     if cfg.is_sign_in_host(host) {
         return None;
@@ -721,6 +726,40 @@ mod tests {
                     StatusCode::NOT_FOUND,
                     "{host}{path}"
                 );
+            }
+        }
+    }
+
+    /// The workspace has two hosted addresses, one per tier. A callback set to
+    /// another Brand's domain, or none at all, does not open a third.
+    #[tokio::test]
+    async fn no_configuration_serves_the_workspace_on_a_third_brand_host() {
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use axum::{middleware, Router};
+        use tower::ServiceExt as _;
+
+        for (key, host) in views::brand::live_brand_hosts() {
+            let expected = if matches!(host, "www.neonlaw.com" | "www.guiebshook.com") {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            let callback = format!("https://{host}/auth/callback");
+            for callback in [Some(callback.as_str()), None] {
+                let config = CanonicalHost::new(Some(host.into())).with_sign_in_origin(callback);
+                let app = Router::new()
+                    .fallback(|| async { StatusCode::NO_CONTENT })
+                    .layer(middleware::from_fn_with_state(
+                        config,
+                        super::resolve_brand_and_enforce_host,
+                    ));
+                let request = Request::get("/app/lawyer")
+                    .header(header::HOST, host)
+                    .body(Body::empty())
+                    .unwrap();
+                let status = app.oneshot(request).await.unwrap().status();
+                assert_eq!(status, expected, "{} {callback:?}", key.as_str());
             }
         }
     }

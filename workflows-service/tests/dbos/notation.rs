@@ -225,12 +225,15 @@ async fn persisted_review_hops_journal_the_actor_and_capture_both_notifications(
         assert_eq!(fixture.email.captured().len(), 1);
         let mail = &fixture.email.captured()[0];
         let origin = brand.public_home_href();
-        let url = format!("{origin}/app/lawyer/notations/{}/review", fixture.id);
+        let url = format!(
+            "{}/app/lawyer/notations/{}/review",
+            workflows::email::base_url_from_env(),
+            fixture.id
+        );
         assert!(mail.body.contains(&url));
         let html = mail.html_body.as_deref().unwrap();
         assert!(html.contains(&url));
         assert!(html.contains(&format!("{origin}/public/brand/vesta.png")));
-        assert!(!html.contains("your-domain.example"));
         let branding = brand.resolve_branding(&views::brand::DEFAULT_BRANDING);
         assert!(html.contains(branding.firm_email));
         assert_eq!(

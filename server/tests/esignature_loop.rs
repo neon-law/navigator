@@ -36,6 +36,8 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use workflows::{InMemoryRuntime, MachineKind, StateMachineRuntime};
 
+/// Production serves `/app` here whatever Brand the Project wears.
+const WORKSPACE_HOST: &str = "www.guiebshook.com";
 const TEMPLATE_CODE: &str = "onboarding__letter";
 const DECLARATION_COURT: &str = "Superior Court of Washington";
 const HMAC_KEY: &str = "loop-test-hmac-key";
@@ -610,7 +612,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
             let browser_get = |uri: &str| {
                 Request::builder()
                     .uri(uri)
-                    .header("host", brand.canonical_host())
+                    .header("host", WORKSPACE_HOST)
                     .header("authorization", &lawyer_bearer)
                     .extension(pg.clone())
                     .body(Body::empty())
@@ -734,7 +736,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
                 .oneshot(
                     Request::builder()
                         .uri(format!("/app/lawyer/notations/{nid}/sender-view"))
-                        .header("host", brand.canonical_host())
+                        .header("host", WORKSPACE_HOST)
                         .header("authorization", &lawyer_bearer)
                         .body(Body::empty())
                         .unwrap(),
@@ -779,12 +781,12 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
                 let payload: serde_json::Value = serde_json::from_slice(&sender.body).unwrap();
                 url::Url::parse(payload["returnUrl"].as_str().unwrap()).unwrap()
             };
-            assert_eq!(return_url.host_str(), Some(brand.canonical_host()));
+            assert_eq!(return_url.host_str(), Some(WORKSPACE_HOST));
             return_url.query_pairs_mut().append_pair("event", "send");
             let return_request = || {
                 Request::builder()
                     .uri(&return_url[url::Position::BeforePath..])
-                    .header("host", brand.canonical_host())
+                    .header("host", WORKSPACE_HOST)
                     .header("authorization", &lawyer_bearer)
                     .body(Body::empty())
                     .unwrap()
@@ -809,7 +811,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
                     .oneshot(
                         Request::builder()
                             .uri(format!("/app/api/notations/{nid}/signature"))
-                            .header("host", brand.canonical_host())
+                            .header("host", WORKSPACE_HOST)
                             .header("authorization", &lawyer_bearer)
                             .body(Body::empty())
                             .unwrap(),

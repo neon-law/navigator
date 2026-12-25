@@ -229,6 +229,13 @@ pub enum FirmError {
     DuplicateMembership,
     #[error("that entity already has a firm")]
     DuplicateEntity,
+    /// Staging and production hold the two seeded Firms and no other.
+    #[error(
+        "Staging and production hold only {0} and {1}.",
+        crate::seed::FIRM_ENTITY_NAME,
+        crate::seed::NEON_LAW_FIRM_NAME
+    )]
+    HostedFirmsAreFixed,
     /// The Firm's name derives no valid slug: nothing slug-shaped is left
     /// once it is folded to ASCII, or the result is reserved
     /// ([`slug::is_valid`]).
@@ -347,7 +354,8 @@ impl FirmError {
             Self::ThemeBrandNotOwned(_, _) => {
                 "The portal theme must be one of this firm's own brands.".to_string()
             }
-            Self::BrandHasProjects
+            Self::HostedFirmsAreFixed
+            | Self::BrandHasProjects
             | Self::CalendarSettingsUnavailable
             | Self::DriveSettingsUnavailable
             | Self::InvalidExportDrive
@@ -389,11 +397,29 @@ impl FirmError {
 /// derives an invalid or reserved slug is refused as
 /// [`FirmError::InvalidSlug`], and one whose slug another Firm already holds
 /// as [`FirmError::DuplicateSlug`]; no suffix is added to make it fit.
+///
+/// On our staging and production hosts only the two seeded Firms may exist;
+/// any other name is refused as [`FirmError::HostedFirmsAreFixed`].
 pub async fn create(
     _application_store: &ApplicationStore,
     input: &NewFirm,
 ) -> Result<Firm, FirmError> {
+    require_hosted_firm(std::env::var("CANONICAL_HOST").ok().as_deref(), &input.name)?;
     Box::pin(crate::postgres::tenancy::create_firm(input)).await
+}
+
+fn require_hosted_firm(canonical_host: Option<&str>, name: &str) -> Result<(), FirmError> {
+    let hosted = canonical_host.is_some_and(|host| model::brand_hosts::staging(host).is_some());
+    if hosted
+        && ![
+            crate::seed::FIRM_ENTITY_NAME,
+            crate::seed::NEON_LAW_FIRM_NAME,
+        ]
+        .contains(&name)
+    {
+        return Err(FirmError::HostedFirmsAreFixed);
+    }
+    Ok(())
 }
 
 /// Find the firm identified by `id`.

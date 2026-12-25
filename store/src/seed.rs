@@ -131,7 +131,7 @@ pub const FIRM_ENTITY_NAMES: &[&str] = &[FIRM_ENTITY_NAME];
 /// The Neon Law Firm: a Firm separate from the Firm anchor. On staging with
 /// simulated matters it is active and owns the [`NEON_LAW_BRAND`]; elsewhere
 /// it stays suspended and the canonical practice keeps that Brand.
-const NEON_LAW_FIRM_NAME: &str = "Neon Law";
+pub(crate) const NEON_LAW_FIRM_NAME: &str = "Neon Law";
 const SIMULATED_ENTITY_TYPE: &str = "Simulated Organization";
 const NEON_LAW_FIRM_ENTITY_ID: Uuid = uuid::uuid!("e2926a11-65a6-4e94-802c-241df3f3d116");
 /// The Brand the Neon Law Firm owns on simulated staging (Nick, 2026-12-15).
