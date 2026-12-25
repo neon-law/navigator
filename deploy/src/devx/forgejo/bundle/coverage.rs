@@ -60,7 +60,10 @@ pub(in crate::devx) fn verify_backups(host: &str, firm: Uuid) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(verify_firm(host, firm, archive_storage()))
+    runtime.block_on(async {
+        let storage = archive_storage();
+        verify_firm(host, firm, storage).await
+    })
 }
 
 async fn verify_firm(

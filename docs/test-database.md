@@ -14,10 +14,14 @@ journal tests` step in `.github/workflows/ci.yml`):
 ```bash
 docker run -d --name test-postgres --shm-size=256m -p 127.0.0.1:25432:5432 \
   -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=smoke \
-  ghcr.io/neon-law/navigator/postgres@sha256:0e2bfda88a5f7f06e4ef26a6bed48637f3b20e14a3ecd3912ccceb7ba770603f \
-  postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+  ghcr.io/neon-law/navigator/postgres@sha256:0d12232c1da964df264f3f572f67f0bdc1699132ba15c41a8adf4789467ca128 \
+  postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+  -c max_locks_per_transaction=1024
 docker exec -i test-postgres psql -U postgres -d smoke -v ON_ERROR_STOP=1 < store/postgres/schema.sql
 ```
+
+Each test builds the schema in one transaction that takes about 4,000 locks. With PostgreSQL's default lock table,
+several tests at once fail with `out of shared memory`, so the server starts with a larger one.
 
 The shared unit-test server hosts isolated test databases. `PostgresFixture::create` uses the native creation capability
 and embedded migrations to record a fresh [Database Origin](glossary/database-origin.md) before any data. It writes no

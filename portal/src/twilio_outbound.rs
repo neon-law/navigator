@@ -1157,7 +1157,7 @@ mod tests {
             // A credential that opens to nothing never signs a call.
             let sent = server.received_requests().await.unwrap().len();
             let context = cloud::KmsContext::new(firm, "twilio", "twilio_auth_token");
-            let data_key = [7_u8; 32];
+            let data_key: [u8; 32] = rand::random();
             let sealed = cloud::seal(b" ", &data_key, &context).unwrap();
             let wrapped = cloud::RuntimeKms::wrap_data_key(kms.as_ref(), &data_key, &context)
                 .await
