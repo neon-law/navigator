@@ -36,6 +36,12 @@ reason = "The same published New York office line, in the sign-in brand settings
 
 [[allow]]
 class = "phone"
+match = "9296796909"
+paths = ["deploy/twilio/shared-line.js", "docs/third-party-integrations.md"]
+reason = "The same published New York office line, as a destination in the shared voice line's call menu."
+
+[[allow]]
+class = "phone"
 match = "(?:8662724529|8662085143)"
 paths = ["docs/legal-plans.md", ".github/pii/allowlist.toml"]
 reason = "Legal-plan provider-support lines published on araglegal.com/attorneys and legaleaseplan.com/provider-info."

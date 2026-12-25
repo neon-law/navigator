@@ -287,10 +287,40 @@ role in the Inbox. Owners and Admins can open the linked Person record from the 
 authorized viewer can link an unknown number there by entering the Person's primary email or alias. A phone is an
 address, not proof of identity, and grants nothing.
 
-A receiving number answers calls with its [Call Script](glossary/call-script.md), run by the number's Twilio Studio
-Flow. Reconcile it with `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN` in the environment, or pass `--project-id
-<gcp-project>` to read both from that deployment's Secret Manager for the one run, in memory, with nothing written to
-disk:
+### The shared voice line
+
+A receiving number answers calls with its [Call Script](glossary/call-script.md). Callers to +1 510 800 2090, the voice
+line several Brands share, hear this menu:
+
+| Key | Brand | What happens |
+| --- | --- | --- |
+| 1 | Guieb & Shook | Connects to +1 929 679 6909, which answers with its own menu |
+| 2 | Daybridge Divorce | Rings the forwarding phone, then takes a message |
+| 3 | Vesta Estate Planning | Rings the forwarding phone, then takes a message |
+| 4 | Cinch Compliance | Takes a message |
+| 5 | Abhaya Immigration | Takes a message |
+| 6 | Signals | Takes a message |
+
+A caller who presses nothing hears the menu twice and then leaves a message. The person who picks up a forwarded call
+hears the Brand's name and presses 1 to accept, so a cell phone's own voicemail never takes the call.
+
+[`deploy/twilio/shared-line.js`](../deploy/twilio/shared-line.js) is the source of the menu. It runs as the protected
+Twilio Function `/shared-line` in the `office-line` service. The same service holds `/ivr`, which answers +1 929 679
+6909 and records and emails the messages for both lines. To change the menu:
+
+1. Change `shared-line.js` and the table above in one pull request.
+2. In the Twilio console, open **Functions & assets**, **Services**, **office-line**. Paste the file over `/shared-line`
+   and save it.
+3. Keep the forwarding phone in the service's `SHARED_LINE_FORWARD_TO` environment variable, never in this repository.
+4. Select **Deploy all**. The number's voice configuration already names `/shared-line`.
+5. Call the line and press each key.
+
+### A line run by a Studio Flow
+
+`hudson ops call-script` manages the Call Script of a number answered by a Twilio Studio Flow. It refuses a number
+answered by a Function, such as the shared voice line. Run it with `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN` in the
+environment, or pass `--project-id <gcp-project>` to read both from that deployment's Secret Manager for the one run, in
+memory, with nothing written to disk:
 
 ```bash
 hudson ops call-script \
