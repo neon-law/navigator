@@ -354,6 +354,14 @@ selected local day. It defaults to today. `navigator calendar --date` shows the 
 a Gmail draft on a line beginning with `Gmail draft ID:`, the agenda lists the recorded identifier. The report shows the
 recorded Deadline owner and any Task next action with its assignee. Pass `--json` for structured output.
 
+### Reserve time for one Deadline
+
+Use `navigator project calendar work-block <deadline-id> --project <code> --start <RFC3339> --timezone <IANA-zone>
+--minutes <duration> --dry-run` to preview a private work block. The signed-in Deadline owner can apply it by omitting
+`--dry-run`. The command returns the block's times, event ID and available Calendar link. Add `--ics <path>` to save a
+private iCalendar copy. The block keeps the Deadline's due date intact and has no guests. A retry or reschedule reuses
+the event. Review a block changed directly in Calendar before using Navigator to reschedule it.
+
 ### Booking availability
 
 Create the booking calendar as a private secondary Google Calendar in the attorney's Workspace account with the

@@ -1,5 +1,6 @@
 //! Read personal and Project Calendars through the Navigator site API.
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -221,12 +222,78 @@ enum ProjectAction {
         #[arg(required = true)]
         files: Vec<std::path::PathBuf>,
     },
+    /// Preview or save a private work block associated with one Deadline.
+    WorkBlock(WorkBlock),
     /// Provision only this Project's shared Calendar.
     Ensure {
         /// Inspect the planned outcome without applying changes.
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+#[derive(Args)]
+struct WorkBlock {
+    /// Deadline to prepare for.
+    deadline: uuid::Uuid,
+    /// Start of the work block in RFC 3339.
+    #[arg(long)]
+    start: Instant,
+    /// IANA time zone for the block's local times.
+    #[arg(long)]
+    timezone: chrono_tz::Tz,
+    /// Duration in minutes.
+    #[arg(long)]
+    minutes: i64,
+    /// Show the block and any existing event without writing to Calendar.
+    #[arg(long)]
+    dry_run: bool,
+    /// Also save a private iCalendar copy.
+    #[arg(long)]
+    ics: Option<PathBuf>,
+}
+
+impl WorkBlock {
+    async fn run(self, host: Option<&str>, code: &str) -> ExitCode {
+        let result = async {
+            let (base, token) = remote::resolve(host)?;
+            let project = super::surfaces::resolve_project_id(&base, &token, code).await?;
+            let report = post(
+                &base,
+                &token,
+                &format!(
+                    "/app/api/projects/{project}/deadlines/{}/work-block",
+                    self.deadline
+                ),
+                json!({
+                    "start": self.start,
+                    "timezone": self.timezone.name(),
+                    "minutes": self.minutes,
+                    "dry_run": self.dry_run,
+                }),
+            )
+            .await?;
+            Ok((base, report))
+        }
+        .await;
+        let command = "navigator project calendar work-block";
+        let (base, report) = match result {
+            Ok(readback) => readback,
+            Err(error) => return finish(command, Err(error), true),
+        };
+        if let Some(path) = &self.ics {
+            let export = super::ics::work_block(&base, self.deadline, &report)
+                .context("render the work block from its readback")
+                .and_then(|calendar| {
+                    std::fs::write(path, calendar).context("save the work block's iCalendar copy")
+                });
+            if let Err(error) = export {
+                println!("{report}");
+                return finish(command, Err(error), true);
+            }
+        }
+        finish(command, Ok(report), true)
+    }
 }
 
 impl PersonalCalendarArgs {
@@ -350,6 +417,7 @@ impl ProjectCalendarArgs {
             ProjectAction::ReconcileInvitation { files, .. } => {
                 invitation::run(host, project, files).await
             }
+            ProjectAction::WorkBlock(block) => block.run(host, &target_code).await,
             ProjectAction::Ensure { dry_run } => {
                 ensure_project_calendar(host, &target_code, dry_run).await
             }
@@ -717,6 +785,85 @@ mod tests {
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
             .mount(server)
             .await;
+    }
+
+    #[tokio::test]
+    async fn work_block_requests_only_the_selected_deadline_and_can_export_a_private_ics() {
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let project_id = uuid::Uuid::from_u128(1);
+        let deadline_id = uuid::Uuid::from_u128(2).to_string();
+        let route = format!("/app/api/projects/{project_id}/deadlines/{deadline_id}/work-block");
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": project_id, "code": "matter"}
+            ])))
+            .expect(4)
+            .mount(&server)
+            .await;
+        for dry_run in [true, false] {
+            Mock::given(method("POST"))
+                .and(path(&route))
+                .and(body_partial_json(json!({
+                    "start": "2031-03-09T00:30:00-08:00", "timezone": "America/Los_Angeles",
+                    "minutes": 120, "dry_run": dry_run,
+                })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "deadline_id": deadline_id,
+                    "start": "2031-03-09T00:30:00-08:00",
+                    "end": "2031-03-09T03:30:00-07:00",
+                    "summary": "matter: Focus — Synthetic filing",
+                    "event_id": if dry_run { None } else { Some("synthetic") },
+                    "event_url": if dry_run { None } else { Some("https://example.test/synthetic") },
+                })))
+                .expect(if dry_run { 1 } else { 2 })
+                .mount(&server)
+                .await;
+        }
+        let fixture = tempfile::tempdir().unwrap();
+        let ics = fixture.path().join("focus.ics");
+        let base = [
+            "work-block",
+            &deadline_id,
+            "--start",
+            "2031-03-09T00:30:00-08:00",
+            "--timezone",
+            "America/Los_Angeles",
+            "--minutes",
+            "120",
+        ];
+        let mut preview = base.to_vec();
+        preview.push("--dry-run");
+        assert_eq!(project(&server, &preview).await, ExitCode::SUCCESS);
+        let mut failed_export = base.to_vec();
+        failed_export.extend(["--ics", fixture.path().to_str().unwrap()]);
+        assert_eq!(project(&server, &failed_export).await, ExitCode::FAILURE);
+        let mut apply = base.to_vec();
+        apply.extend(["--ics", ics.to_str().unwrap()]);
+        assert_eq!(project(&server, &apply).await, ExitCode::SUCCESS);
+        let saved = std::fs::read_to_string(ics).unwrap();
+        assert!(saved.contains("DTSTART:20310309T083000Z"));
+        assert!(saved.contains("DTEND:20310309T103000Z"));
+        assert!(saved.contains("CLASS:PRIVATE"));
+        assert!(saved.contains(&format!("UID:focus-{deadline_id}@")));
+
+        Mock::given(method("POST"))
+            .and(path(&route))
+            .and(body_partial_json(json!({"minutes": 0})))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error": "work block needs a positive duration"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut refused = base;
+        refused[7] = "0";
+        let mut refused = refused.to_vec();
+        let unwritten = fixture.path().join("refused.ics");
+        refused.extend(["--ics", unwritten.to_str().unwrap()]);
+        assert_eq!(project(&server, &refused).await, ExitCode::FAILURE);
+        assert!(!unwritten.exists());
     }
 
     #[tokio::test]

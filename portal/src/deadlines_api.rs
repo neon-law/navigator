@@ -156,6 +156,28 @@ async fn disposition_actor(
     Ok(actor)
 }
 
+/// Preview or save the signed-in Deadline owner's one private work block.
+pub(crate) async fn work_block(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, deadline_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<crate::deadline_scheduling::WorkBlockRequest>,
+) -> Result<Response, ApiError> {
+    if session.scope.is_some() || session.source == crate::session::SessionSource::Ci {
+        return Err(ApiError::Forbidden);
+    }
+    let person = disposition_actor(&state, &session, project_id).await?;
+    let report = crate::deadline_scheduling::selected_work_block(
+        &state,
+        person,
+        project_id,
+        deadline_id,
+        input,
+    )
+    .await?;
+    Ok(Json(report).into_response())
+}
+
 #[derive(Deserialize)]
 pub(crate) struct DispositionQuery {
     #[serde(default)]

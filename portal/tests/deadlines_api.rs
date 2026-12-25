@@ -218,6 +218,74 @@ async fn send(
 }
 
 #[tokio::test]
+async fn a_work_block_needs_the_deadline_owner_and_a_registered_private_calendar() {
+    with_postgres(async {
+        let calendar = cloud::FakeCalendar::default();
+        let fixture = fixture_for_calendar(None, true, Some(calendar)).await;
+        let deadlines = format!("/app/api/projects/{}/deadlines", fixture.project_id);
+        let mut input: Value = serde_json::from_slice(&body("Synthetic agreement § 1")).unwrap();
+        input["owner_person_id"] = json!(fixture.participant.person_id);
+        let (status, created) = send(
+            &fixture.app,
+            "POST",
+            &deadlines,
+            &fixture.participant,
+            serde_json::to_vec(&input).unwrap(),
+        )
+        .await;
+        assert_eq!(status, 201, "{created}");
+        let id = created["id"].as_str().unwrap();
+        let request = || {
+            serde_json::to_vec(&json!({
+                "start": "2031-03-09T00:30:00-08:00",
+                "timezone": "America/Los_Angeles",
+                "minutes": 120,
+                "dry_run": true,
+            }))
+            .unwrap()
+        };
+        let route = format!("{deadlines}/{id}/work-block");
+        let (status, _) = send(&fixture.app, "POST", &route, &fixture.outsider, request()).await;
+        assert_eq!(status, 404);
+        let (status, _) = send(
+            &fixture.app,
+            "POST",
+            &format!(
+                "/app/api/projects/{}/deadlines/{id}/work-block",
+                fixture.other_project_id
+            ),
+            &fixture.participant,
+            request(),
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, response) = send(
+            &fixture.app,
+            "POST",
+            &route,
+            &fixture.participant,
+            request(),
+        )
+        .await;
+        assert_eq!(status, 400, "{response}");
+        assert!(response
+            .to_string()
+            .contains("register a private booking calendar"));
+        let (status, listed) = send(
+            &fixture.app,
+            "GET",
+            &deadlines,
+            &fixture.participant,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(status, 200, "{listed}");
+        assert_eq!(listed[0]["due_at"], created["due_at"]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn deferring_an_overdue_contract_is_confirmed_and_replay_keeps_one_history_change() {
     with_postgres(async {
         let fixture = fixture().await;

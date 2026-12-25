@@ -266,6 +266,7 @@ fn send_updates(has_guests: bool) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEvent {
     pub id: String,
+    pub html_link: Option<String>,
     /// Present only when the event still matches Navigator’s last confirmed write.
     writable_etag: Option<String>,
     attendees: Vec<serde_json::Value>,
@@ -328,6 +329,14 @@ pub struct GoogleEdit {
 }
 
 impl StoredEvent {
+    /// True when this event names a guest other than its organizer.
+    #[must_use]
+    pub fn has_guests(&self) -> bool {
+        self.attendees
+            .iter()
+            .any(|attendee| attendee["organizer"] != true)
+    }
+
     /// Whether the event still holds Navigator's last write.
     #[must_use]
     pub fn sync_state(&self) -> SyncState {
@@ -778,6 +787,16 @@ pub trait CalendarService: Send + Sync {
         event: &CalendarEvent,
     ) -> Result<StoredEvent, CalendarError>;
 
+    /// Insert a private solo work block under a caller-chosen Calendar event ID.
+    async fn insert_named_work_block(
+        &self,
+        _calendar_id: &str,
+        _event_id: &str,
+        _event: &CalendarEvent,
+    ) -> Result<StoredEvent, CalendarError> {
+        Err(CalendarError::UnverifiedEvent)
+    }
+
     /// Update a verified mirror at its last observed version.
     async fn patch_event(
         &self,
@@ -1166,6 +1185,64 @@ impl GoogleCalendar {
             .as_ref()
             .ok_or(CalendarError::UnverifiedEvent)?;
         Ok(stored)
+    }
+
+    async fn insert(
+        &self,
+        calendar_id: &str,
+        event: &CalendarEvent,
+        event_id: Option<&str>,
+    ) -> Result<StoredEvent, CalendarError> {
+        let action = "inserting an event";
+        let token = self.token().await?;
+        let guests = invited_guests(&event.private_properties);
+        let mut body = serde_json::json!(event_body(event));
+        if let Some(id) = event_id {
+            body["id"] = id.into();
+        }
+        let stored = Self::checked(
+            self.http
+                .post(self.url(&["calendars", calendar_id, "events"]))
+                .bearer_auth(token)
+                .query(&[("sendUpdates", send_updates(!guests.is_empty()))])
+                .json(&body)
+                .send()
+                .await,
+            action,
+        )?
+        .json::<serde_json::Value>()
+        .await
+        .map_err(CalendarError::response(action))?;
+        if event_id.is_some_and(|id| stored["id"] != id) {
+            return Err(CalendarError::UnverifiedEvent);
+        }
+        verify_guest_write(&stored, &event.private_properties)?;
+        self.baseline_event(calendar_id, stored).await
+    }
+
+    async fn event_resource(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+    ) -> Result<Option<serde_json::Value>, CalendarError> {
+        let action = "reading an event";
+        let token = self.token().await?;
+        let response = self
+            .http
+            .get(self.url(&["calendars", calendar_id, "events", event_id]))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(CalendarError::request(action))?;
+        match response.status().as_u16() {
+            404 | 410 => Ok(None),
+            status if (200..300).contains(&status) => response
+                .json()
+                .await
+                .map(Some)
+                .map_err(CalendarError::response(action)),
+            status => Err(CalendarError::Api { action, status }),
+        }
     }
 
     async fn list_events<T: serde::de::DeserializeOwned>(
@@ -1892,24 +1969,35 @@ impl CalendarService for GoogleCalendar {
         calendar_id: &str,
         event: &CalendarEvent,
     ) -> Result<StoredEvent, CalendarError> {
-        let action = "inserting an event";
-        let token = self.token().await?;
-        let guests = invited_guests(&event.private_properties);
-        let stored = Self::checked(
-            self.http
-                .post(self.url(&["calendars", calendar_id, "events"]))
-                .bearer_auth(token)
-                .query(&[("sendUpdates", send_updates(!guests.is_empty()))])
-                .json(&event_body(event))
-                .send()
-                .await,
-            action,
-        )?
-        .json::<serde_json::Value>()
-        .await
-        .map_err(CalendarError::response(action))?;
-        verify_guest_write(&stored, &event.private_properties)?;
-        self.baseline_event(calendar_id, stored).await
+        self.insert(calendar_id, event, None).await
+    }
+
+    async fn insert_named_work_block(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+        event: &CalendarEvent,
+    ) -> Result<StoredEvent, CalendarError> {
+        match self.insert(calendar_id, event, Some(event_id)).await {
+            Err(CalendarError::Api {
+                action: "inserting an event",
+                status: 409,
+            }) => {
+                let resource = self
+                    .event_resource(calendar_id, event_id)
+                    .await?
+                    .ok_or(CalendarError::UnverifiedEvent)?;
+                let stored = stored_event(&resource)?;
+                if stored.id != event_id || !matches_named_work_block(&resource, &stored, event) {
+                    return Err(CalendarError::UnverifiedEvent);
+                }
+                if stored.has_baseline() {
+                    return Ok(stored);
+                }
+                self.baseline_event(calendar_id, resource).await
+            }
+            result => result,
+        }
     }
 
     async fn patch_event(
@@ -2047,26 +2135,11 @@ impl CalendarService for GoogleCalendar {
         calendar_id: &str,
         event_id: &str,
     ) -> Result<Option<StoredEvent>, CalendarError> {
-        let action = "reading an event";
-        let token = self.token().await?;
-        let response = self
-            .http
-            .get(self.url(&["calendars", calendar_id, "events", event_id]))
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(CalendarError::request(action))?;
-        match response.status().as_u16() {
-            404 | 410 => Ok(None),
-            status if (200..300).contains(&status) => {
-                let resource = response
-                    .json::<serde_json::Value>()
-                    .await
-                    .map_err(CalendarError::response(action))?;
-                stored_event(&resource).map(Some)
-            }
-            status => Err(CalendarError::Api { action, status }),
-        }
+        self.event_resource(calendar_id, event_id)
+            .await?
+            .as_ref()
+            .map(stored_event)
+            .transpose()
     }
 
     async fn watch_events(
@@ -2706,6 +2779,32 @@ fn unstamped_booking_hold(
             ))
 }
 
+fn matches_named_work_block(
+    resource: &serde_json::Value,
+    stored: &StoredEvent,
+    event: &CalendarEvent,
+) -> bool {
+    let markers_match = stored
+        .private_properties
+        .iter()
+        .filter(|(key, _)| ![BASELINE, CONTENT_BASELINE].contains(&key.as_str()))
+        .eq(event.private_properties.iter());
+    markers_match
+        && (!stored.has_baseline() || stored.can_write())
+        && !contains_meeting_material(resource)
+        && resource["status"] == "confirmed"
+        && resource["visibility"] == "private"
+        && resource["transparency"].as_str().unwrap_or("opaque") == "opaque"
+        && resource["summary"].as_str() == Some(event.summary.as_str())
+        && resource["description"].as_str() == event.description.as_deref()
+        && resource["location"].as_str() == event.location.as_deref()
+        && resource["colorId"].as_str() == event.color_id.as_deref()
+        && resource["recurrence"].is_null()
+        && resource["recurringEventId"].is_null()
+        && event.slot().matches(resource)
+        && event_reminders(resource).as_ref() == Some(&event.reminder_minutes)
+}
+
 fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarError> {
     let id = resource["id"]
         .as_str()
@@ -2745,6 +2844,10 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
         .map(str::to_owned);
     Ok(StoredEvent {
         id: id.to_string(),
+        html_link: resource["htmlLink"]
+            .as_str()
+            .filter(|link| link.starts_with("https://"))
+            .map(str::to_owned),
         private_properties,
         writable_etag,
         reminders: event_reminders(resource),
@@ -2861,6 +2964,7 @@ fn deadline_slot_match(
 fn fake_event_resource(id: &str, event: &CalendarEvent) -> serde_json::Value {
     let mut resource = serde_json::json!(event_body(event));
     resource["id"] = id.into();
+    resource["htmlLink"] = format!("https://calendar.example.test/event/{id}").into();
     resource["etag"] = event_fingerprint(&resource).into();
     resource
 }
@@ -2921,6 +3025,48 @@ fn fake_now(state: &FakeCalendarState) -> DateTime<chrono::Utc> {
     latest.map_or(now, |latest| {
         now.max(latest + chrono::Duration::milliseconds(1))
     })
+}
+
+fn insert_fake_event(
+    state: &mut FakeCalendarState,
+    calendar_id: &str,
+    event_id: Option<&str>,
+    event: &CalendarEvent,
+) -> Result<StoredEvent, CalendarError> {
+    let action = "inserting an event";
+    if calendar_id != "primary" && !state.calendars.contains_key(calendar_id) {
+        return Err(CalendarError::Api {
+            action,
+            status: 404,
+        });
+    }
+    let id = event_id.map_or_else(
+        || {
+            state.next_id += 1;
+            format!("e_{}", state.next_id)
+        },
+        str::to_owned,
+    );
+    if state
+        .events
+        .get(calendar_id)
+        .is_some_and(|events| events.contains_key(&id))
+    {
+        return Err(CalendarError::Api {
+            action,
+            status: 409,
+        });
+    }
+    let (event, mut stored) = fake_mirror_write(&id, event.clone());
+    let now = fake_now(state);
+    state.touched.insert(id.clone(), now);
+    stored.updated = Some(now);
+    state
+        .events
+        .entry(calendar_id.to_string())
+        .or_default()
+        .insert(id, event);
+    Ok(stored)
 }
 
 fn fake_stored(state: &FakeCalendarState, id: &str, event: &CalendarEvent) -> StoredEvent {
@@ -3492,24 +3638,17 @@ impl CalendarService for FakeCalendar {
         event: &CalendarEvent,
     ) -> Result<StoredEvent, CalendarError> {
         let mut state = self.state.lock().expect("fake calendar mutex poisoned");
-        if calendar_id != "primary" && !state.calendars.contains_key(calendar_id) {
-            return Err(CalendarError::Api {
-                action: "inserting an event",
-                status: 404,
-            });
-        }
-        state.next_id += 1;
-        let id = format!("e_{}", state.next_id);
-        let (event, mut stored) = fake_mirror_write(&id, event.clone());
-        let now = fake_now(&state);
-        state.touched.insert(id.clone(), now);
-        stored.updated = Some(now);
-        state
-            .events
-            .entry(calendar_id.to_string())
-            .or_default()
-            .insert(id, event);
-        Ok(stored)
+        insert_fake_event(&mut state, calendar_id, None, event)
+    }
+
+    async fn insert_named_work_block(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+        event: &CalendarEvent,
+    ) -> Result<StoredEvent, CalendarError> {
+        let mut state = self.state.lock().expect("fake calendar mutex poisoned");
+        insert_fake_event(&mut state, calendar_id, Some(event_id), event)
     }
 
     async fn patch_event(
@@ -4166,6 +4305,119 @@ mod tests {
 
     fn google(server: &MockServer) -> GoogleCalendar {
         GoogleCalendar::from_parts(Arc::new(StaticToken), &server.uri(), "owner@calendar.test")
+    }
+
+    #[tokio::test]
+    async fn a_named_work_block_recovers_a_committed_insert_after_its_response_is_lost() {
+        let server = MockServer::start().await;
+        let calendar = google(&server);
+        let id = "focus00000000000000000000000000000042";
+        let mut block = event();
+        block.timing = super::EventTiming::BusyUntil(block.start + chrono::TimeDelta::hours(1));
+        let mut created = serde_json::json!(event_body(&block));
+        created["id"] = id.into();
+        let booking_request = created.clone();
+        created["etag"] = "first".into();
+        created["htmlLink"] = "https://calendar.example.test/synthetic".into();
+        let mut baselined = created.clone();
+        let private = &mut baselined["extendedProperties"]["private"];
+        private[super::BASELINE] = super::event_fingerprint(&created).into();
+        private[super::CONTENT_BASELINE] = super::content_fingerprint(&created).into();
+
+        for (status, priority) in [(500, 1), (409, 2), (200, 3)] {
+            let response = ResponseTemplate::new(status).set_body_json(serde_json::json!({
+                "id": "unrelated"
+            }));
+            Mock::given(method("POST"))
+                .and(path("/calendars/cal/events"))
+                .and(body_json(&booking_request))
+                .and(query_param("sendUpdates", "none"))
+                .respond_with(response)
+                .with_priority(priority)
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let event_path = format!("/calendars/cal/events/{id}");
+        Mock::given(method("GET"))
+            .and(path(&event_path))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&created))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(&event_path))
+            .and(header("if-match", "first"))
+            .and(body_json(
+                serde_json::json!({"extendedProperties": {"private": {
+                    (super::BASELINE): super::event_fingerprint(&created),
+                    (super::CONTENT_BASELINE): super::content_fingerprint(&created),
+                }}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(baselined))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert!(matches!(
+            calendar.insert_named_work_block("cal", id, &block).await,
+            Err(CalendarError::Api { status: 500, .. })
+        ));
+        let saved = calendar
+            .insert_named_work_block("cal", id, &block)
+            .await
+            .unwrap();
+        assert_eq!(saved.id, id);
+        assert!(saved.can_write());
+        assert_eq!(
+            saved.html_link.as_deref(),
+            Some("https://calendar.example.test/synthetic")
+        );
+        assert!(matches!(
+            calendar.insert_named_work_block("cal", id, &block).await,
+            Err(CalendarError::UnverifiedEvent)
+        ));
+
+        created["summary"] = "Lawyer edited".into();
+        let edited = super::stored_event(&created).unwrap();
+        assert!(!super::matches_named_work_block(&created, &edited, &block));
+    }
+
+    #[tokio::test]
+    async fn exact_event_reads_distinguish_absence_and_failure_and_keep_guest_evidence() {
+        let server = MockServer::start().await;
+        let calendar = google(&server);
+        for (id, status, body) in [
+            ("absent", 404, serde_json::Value::Null),
+            ("unavailable", 503, serde_json::Value::Null),
+            (
+                "host",
+                200,
+                serde_json::json!({"id":"host", "attendees":[{"organizer":true}]}),
+            ),
+            (
+                "guest",
+                200,
+                serde_json::json!({"id":"guest", "attendees":[{"email":"guest@example.test"}]}),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/calendars/cal/events/{id}")))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        assert!(calendar.event("cal", "absent").await.unwrap().is_none());
+        assert!(matches!(
+            calendar.event("cal", "unavailable").await,
+            Err(CalendarError::Api { status: 503, .. })
+        ));
+        for (id, has_guests) in [("host", false), ("guest", true)] {
+            let saved = calendar.event("cal", id).await.unwrap().unwrap();
+            assert_eq!(saved.has_guests(), has_guests);
+        }
     }
 
     #[tokio::test]
@@ -5155,6 +5407,7 @@ mod tests {
         StoredEvent {
             attendees: Vec::new(),
             id: "evt_1".into(),
+            html_link: None,
             private_properties: BTreeMap::new(),
             writable_etag: Some("original".into()),
             reminders: None,

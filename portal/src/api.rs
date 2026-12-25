@@ -858,6 +858,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             get(crate::deadlines_api::list_deadlines),
         ),
         (
+            "POST",
+            "/app/api/projects/{id}/deadlines/{deadline_id}/work-block",
+            post(crate::deadlines_api::work_block),
+        ),
+        (
             "GET",
             "/app/api/projects/{id}/handoffs",
             get(crate::handoffs_api::preview),

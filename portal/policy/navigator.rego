@@ -786,10 +786,20 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "deadlines"
-    input.path[6] in {"complete", "cancel", "reopen", "triage", "task-disposition"}
+    input.path[6] in {"complete", "cancel", "reopen", "triage", "task-disposition", "work-block"}
     count(input.path) == 7
     input.method == "POST"
     is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    input.session.source == "ci"
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "deadlines"
+    input.path[6] == "work-block"
+    count(input.path) == 7
 }
 
 route_allow if {

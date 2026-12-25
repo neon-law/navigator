@@ -5008,6 +5008,32 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/deadlines/{deadline_id}/work-block": {
+          "post": {
+            "summary": "Preview or save a private work block for a Deadline",
+            "description": "The signed-in Firm-side Deadline owner can place one Busy block on their verified private booking calendar. No guests are invited. A repeat reuses the same event. The Deadline's due date is preserved.",
+            "parameters": [
+              {"name":"id", "in":"path", "required":true, "schema":{"type":"string", "format":"uuid"}},
+              {"name":"deadline_id", "in":"path", "required":true, "schema":{"type":"string", "format":"uuid"}}
+            ],
+            "requestBody": {"required":true, "content":{"application/json":{"schema":{
+              "type":"object", "additionalProperties":false, "required":["start","timezone","minutes"],
+              "properties":{
+                "start":{"type":"string","format":"date-time"},
+                "timezone":{"type":"string","description":"An IANA time zone"},
+                "minutes":{"type":"integer","minimum":1},
+                "dry_run":{"type":"boolean","default":false}
+              }
+            }}}},
+            "responses": {
+              "200": {"description":"Proposed block or verified Calendar event, including its ID and link when available"},
+              "400": {"description":"Invalid duration, unavailable private booking calendar, or event to review"},
+              "401": {"description":"No authenticated session", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+              "403": {"description":"An unrestricted interactive Lawyer session with a verified mailbox is required", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},
+              "404": {"description":"No eligible open Deadline on the authorized Project", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}
+            }
+          }
+        },
         "/app/api/projects/{id}/deadlines/{deadline_id}/complete": {
           "post": {
             "summary": "Complete a deadline",
