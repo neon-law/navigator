@@ -1,6 +1,6 @@
 ---
 title: "Navigator Desktop"
-description: "Navigator Desktop is the Mac app for the Navigator Folder. It opens on Chats."
+description: "Navigator Desktop is the Mac app for the Navigator Folder, and it opens on Chats."
 ---
 
 Navigator Desktop is the Mac app for the [Navigator Folder](navigator-folder.md). Open it with `navigator desktop`. It
