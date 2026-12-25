@@ -15,11 +15,10 @@ A Person can participate in more than one Firm or Project; their system `role` i
 | Jurisdiction, Entity Type, Clause | Catalog | Shared lookup; authorized catalog mutation |
 | DBOS system records | Infrastructure | DBOS-owned schema and execution access |
 
-The current Surreal schema permits optional `project.firm_id` and optional `brand.firm_id`. The former is a migration
-input, not permission for a new unowned Project. Backfill the owning Firm from the persisted Brand assignment, review
-any ambiguous assignment, and only then enforce non-null ownership in PostgreSQL. The Brand glossary requires every live
-Brand row to have a Firm. An optional SQL field is an incomplete target constraint. Quarantine any unowned Brand during
-backfill rather than granting it global visibility.
+`project.firm_id` and `brand.firm_id` are nullable. A missing value is an incomplete record, not permission for an
+unowned Project or Brand: the Brand glossary requires every live Brand row to have a Firm. A Project that names both
+must name a pair in `firm_brand`, through the `project_firm_brand_fk` foreign key. Quarantine an unowned Brand rather
+than granting it global visibility.
 
 A Project move must supply the target Firm and Brand together. Reject an unknown Firm, a Brand the target Firm does not
 wear, and a cross-Firm update by an actor lacking the target Firm's capability. Never infer a Firm from the actor's only
@@ -32,7 +31,6 @@ also prove they belong together. The application must not rely on row-level secu
 background connections can bypass it. See [access model](access-model.md) for route admission, Firm capabilities, and
 Project participation.
 
-The complete per-table scope matrix is [ownership matrix](../store/postgres/ownership.json). It names every source
-table's ownership path, migration slice and required parity scenario. Fields missing from the source, including Firm
-ownership on accounting or graph records, are explicit backfill requirements. Schema tests reject unclassified source
-tables and obsolete matrix entries.
+The complete per-table scope matrix is [ownership matrix](../store/postgres/ownership.json). It names every table's
+ownership path, migration slice and required parity scenario. Schema tests reject unclassified tables and obsolete
+matrix entries.

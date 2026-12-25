@@ -106,6 +106,11 @@ Look for:
 - authorization, participation scope, client-data exposure, and public-repository safety;
 - durable-execution replay safety, persistence, idempotency, and retry behavior when applicable;
 - covering tests that exercise the changed behavior rather than merely compile it;
+- a new coverage exclusion, a lowered floor, or a test that runs lines and asserts nothing about them (see
+  [Coverage](../../../docs/rust-programming.md#coverage));
+- a second copy of an existing helper or rule, or new logic in a language other than Rust;
+- a Rust file whose `//!` header is missing or no longer says [where the file
+  fits](../../../docs/rust-programming.md#say-where-a-file-fits);
 - documentation or agent-contract claims that agree with the current implementation and its validator.
 
 For documentation or contract changes, search the repository for the terms, paths, and claims being corrected. An

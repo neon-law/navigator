@@ -9,6 +9,6 @@ account code. Its optional external item and template codes preserve the associa
 
 The table is `product`.
 
-The first [Mirror Backfill](mirror-backfill.md) copies it by source UUID. Purchases use [Offerings](offering.md).
+Purchases use [Offerings](offering.md).
 
 Schema: [`product`](../../store/postgres/schema.sql).

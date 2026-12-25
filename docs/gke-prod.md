@@ -182,13 +182,12 @@ re-roll, a rehearsal, or a rollback — following [`manual-roll.md`](manual-roll
 `workflows-service` to the published tag. It sets the pod count of `web` and `workflows-service` from the row's
 `NAVIGATOR_SIMULATED_MATTERS`: one pod each on a row with simulated matters, two each behind a PodDisruptionBudget on a
 production row (see [Replicas](environments.md#replicas)). `NAVIGATOR_GIT_REPO_ROOT` points the repository store at
-`/var/lib/navigator/repos`, a per-pod `emptyDir`. Nothing in `web` commits there now that Project repositories live on
-the forge, so the directory pins `web` to no disk, and `/app/readyz` keeps the storage check enabled. `web` rolls with a
-surge pod (`maxSurge: 1`, `maxUnavailable: 0`), so a roll no longer takes the load balancer down. The pod template
-carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, because Autopilot's scale-down had been evicting the
-pod every one to two hours to consolidate nodes. A release roll or a GKE node upgrade still moves the pod. The 2Gi
-`navigator-web-repos` claim that used to back the directory is no longer rendered, and `kubectl apply` never prunes, so
-an operator deletes the leftover claim once by hand.
+`/var/lib/navigator/repos`, a per-pod `emptyDir`. Project repositories live on the forge and nothing in `web` commits
+there, so the directory pins `web` to no disk, and `/app/readyz` keeps the storage check enabled. `web` rolls with a
+surge pod (`maxSurge: 1`, `maxUnavailable: 0`), so a roll keeps the load balancer up. The pod template carries
+`cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, because Autopilot's scale-down otherwise evicts the pod to
+consolidate nodes. A release roll or a GKE node upgrade still moves the pod. `kubectl apply` never prunes, so an
+operator deletes any leftover `navigator-web-repos` claim by hand.
 
 The published images live in a **private Artifact Registry repository**, at `<deployment>` —
 `cli::devx::registry::DEFAULT_REGISTRY`, which a fork overrides with `NAVIGATOR_IMAGE_REGISTRY`. `ops ship` renders that
@@ -203,11 +202,10 @@ source to roll to, or back to, an older release. See [GitOps](gitops.md#keyless-
 A release version is whatever `semver` parses, and `YY.M.D` — optionally with a prerelease such as `-hotfix.N` — is the
 convention. The one rule `deploy.yml` enforces is ORDERING: `navigator release check` refuses a version that is not
 newer than every release tag already published. Nothing checks the calendar, because a bump is authored days before it
-merges; and nothing checks provenance, because a push to `main` is the only thing that publishes. The legacy
-four-component `YY.M.D.H` form is retired: Cargo cannot parse it as a version, so no release has been able to carry it
-since the tag started coming from `[workspace.package].version`. See
-[GitOps](gitops.md#one-workflow-owns-publishing--deployyml). Rolling a published version onto the cluster is always `ops
-ship`, above, run by a person. To exercise the pipeline without publishing, push a `kind-ci/**` branch.
+merges; and nothing checks provenance, because a push to `main` is the only thing that publishes. Cargo cannot parse a
+four-component `YY.M.D.H` version, so do not use one. See [GitOps](gitops.md#one-workflow-owns-publishing--deployyml).
+Rolling a published version onto the cluster is always `ops ship`, above, run by a person. To exercise the pipeline
+without publishing, push a `kind-ci/**` branch.
 
 ## Manifest delivery
 

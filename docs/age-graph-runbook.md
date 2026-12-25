@@ -1,25 +1,22 @@
-# Apache AGE graph: provisioning and cutover runbook
+# Apache AGE graph runbook
 
-This runbook provisions the `navigator_graph` relationship graph in a deployment and moves the conflict check onto it.
-It is a procedure for a human operator; nothing in it is applied automatically. **Production provisioning needs Nick's
-explicit go-ahead** — staging first, then production, in that order, per
-[deploy-staging](../.agents/skills/deploy-staging/SKILL.md) and
+This runbook provisions the `navigator_graph` relationship graph that the conflict check reads. It is a procedure for a
+human operator; nothing in it is applied automatically. **Production provisioning needs Nick's explicit go-ahead** —
+staging first, then production, in that order, per [deploy-staging](../.agents/skills/deploy-staging/SKILL.md) and
 [deploy-production](../.agents/skills/deploy-production/SKILL.md).
 
-The design behind this procedure: the [relationship graph migration
-design](https://app.obvious.ai/p/surreal-graph-migration-PD4XHRyh) and the [Cypher parity
-probe](age-cypher-parity-probe.md). The image facts live in [images/postgres/README.md](../images/postgres/README.md);
-the retained StatefulSet in [docs/postgres-kubernetes.md](postgres-kubernetes.md).
+[AGE Cypher constraints](age-cypher-parity-probe.md) says how graph queries are shaped. The image facts live in
+[images/postgres/README.md](../images/postgres/README.md); the retained StatefulSet in
+[docs/postgres-kubernetes.md](postgres-kubernetes.md).
 
 ## 0. What you are provisioning
 
 One Apache AGE graph, `navigator_graph`, in the existing PostgreSQL 18.7 cluster. The engine pair (PostgreSQL 18.7 + AGE
 1.8.0) ships inside the digest-pinned `navigator/postgres` image — there is nothing to install at the filesystem level.
-A deployment moves onto the graph in four steps: extension and roles, migrations, graph parity, then the web rollout
-that reads and writes the graph. Each step verifies before the next begins.
+Provisioning takes four steps: extension and roles, migrations, graph parity, then the web rollout. Each step verifies
+before the next begins.
 
-The write posture after cutover: PostgreSQL holds `entity_role`, `relationship`, and their AGE edges. It also holds the
-append-only `relationship_log`.
+PostgreSQL holds `entity_role`, `relationship`, and their AGE edges. It also holds the append-only `relationship_log`.
 
 ## 1. Extension and roles (privileged init, superuser)
 
@@ -41,7 +38,7 @@ kubectl --namespace navigator wait --for=condition=complete job/navigator-postgr
 Verify before moving on (psql as the superuser, or any session that reads `pg_*`):
 
 ```sql
-SELECT extname, extversion FROM pg_extension WHERE extname = 'age';   -- age | 1.6.0
+SELECT extname, extversion FROM pg_extension WHERE extname = 'age';   -- age | 1.8.0
 SELECT rolname, rolconfig FROM pg_roles
 WHERE rolname IN ('navigator_owner', 'navigator_app');                -- session_preload_libraries = age
 ```
@@ -52,12 +49,15 @@ extension by hand; the next `roles.sql` run would then converge around it and hi
 ## 2. Migrations (as `navigator_owner`)
 
 `navigator-migrate` is the one operator entrypoint for schema; it reads the same discrete `NAVIGATOR_POSTGRES_*`
-variables `web` does and is carried by the app image at `/app/navigator-migrate`. Two graph migrations are in scope:
+variables `web` does and is carried by the app image at `/app/navigator-migrate`. The migrations that create the graph
+are:
 
 - `20261031010000_create_navigator_graph.sql` — the graph, its nine labels, property indexes, and the three loader
   functions;
-- `20261031020000_graph_conflict_names_and_runtime_grants.sql` — the conflict-name frontier reader, the vertex-ensure
-  function, and the runtime DML/graph grants for `navigator_app`.
+- `20261031025000_graph_conflict_names_and_runtime_grants.sql` — the conflict-name frontier reader, the vertex-ensure
+  function, and the runtime DML/graph grants for `navigator_app`;
+- `20261031020000_create_graph_view_readers.sql` and `20261129010400_filter_graph_traversal.sql` — the expand functions,
+  limited to the reading Firm. The conflict check calls `graph_lawyer_expand`.
 
 ```bash
 cargo run -p store --bin navigator-migrate        # every pending migration, then verifies
@@ -73,7 +73,7 @@ SELECT name FROM ag_catalog.ag_label ORDER BY name;                    -- nine l
 SELECT proname FROM pg_proc
 WHERE proname IN ('graph_load_vertices', 'graph_load_edges',
                   'graph_conflict_edges', 'graph_conflict_frontier',
-                  'graph_ensure_vertices');                            -- five functions
+                  'graph_ensure_vertices', 'graph_lawyer_expand');     -- six functions
 ```
 
 ## 3. Verify graph parity
@@ -84,36 +84,33 @@ Use the `navigator_app` login and its [PostgreSQL connection settings](postgres-
 hudson ops postgres graph parity
 ```
 
-## 4. Staging soak, then production cutover
+## 4. Staging, then production
 
-Wherever PostgreSQL is configured, it holds the graph: `entity_role`, `relationship`, `project_reference`, `disclosure`,
-and `relationship_log` are written and read there, the edges land in `navigator_graph`, and the conflict check walks it
-in AGE. There is no switch. Cut a deployment over by rolling its `web` after steps 1–3 are done. Only a deployment
-without PostgreSQL keeps these tables in SurrealDB.
+`web` writes and reads `entity_role`, `relationship`, `project_reference`, `disclosure`, and `relationship_log` in
+PostgreSQL, and the conflict check walks their edges in `navigator_graph`. Roll `web` after steps 1–3 are done.
 
-Staging soaks first: seed the sample matters, open matters through the real flows, and watch the conflict findings on
-the pre-matter checks (the intake walk, project conflict scans). CI runs the findings-level dual-engine parity suite on
-every change — identical conflict findings on shared fixtures are a merge gate, and the [Cypher parity
-probe](age-cypher-parity-probe.md) records the AGE constraints the traversal respects (no multi-type edge patterns,
-hop-by-hop expansion, `size()`/`id(e)` forms).
-
-Then production, with Nick's go-ahead, in the same order: roles Job, migrations, backfill, web rollout.
+Run staging first: seed the sample matters, open matters through the real flows, and watch the conflict findings on the
+pre-matter checks (the intake walk, project conflict scans). Then run production, with Nick's go-ahead, in the same
+order: roles Job, migrations, graph parity, web rollout.
 
 ## 5. Recovery
 
-From the cutover, SurrealDB's graph tables receive nothing. The mirror backfill (step 3) still copies their Surreal-era
-rows into PostgreSQL — the Relationship Log through the born-in-PostgreSQL arm, since no write mirror ever covered it —
-but a row SurrealDB lacks never deletes an authoritative one. An unusable PostgreSQL fails the write and the check
-loudly — that is the designed behavior, not a bug to route around.
+An unusable PostgreSQL fails the write and the check loudly. That is the designed behavior, not a fault to route around.
 
-If the problem is the AGE *data* rather than the relational rows, the fix is a rebuild: re-run the graph projection
-(step 3). The projection is a derived copy; a wholesale rebuild is the deduplicator of last resort, and the conflict
-check reads edges by id, which a rebuild renumbers.
+If the problem is the AGE *data* rather than the relational rows, rebuild the projection with the migration login, which
+also verifies it:
+
+```bash
+hudson ops postgres graph rebuild
+```
+
+The projection is a derived copy of the relational rows. The conflict check reads edges by id, and a rebuild renumbers
+them.
 
 ## 6. PostgreSQL major upgrades
 
 Use the [major-upgrade runbook](postgres-kubernetes.md#postgresql-major-upgrades) in copy mode with AGE 1.8.0. Prepare
-AGE in each graph database before `pg_upgrade` , then run the release's finish SQL. `age_finish_pg_upgrade()` resolves
+AGE in each graph database before `pg_upgrade`, then run the release's finish SQL. `age_finish_pg_upgrade()` resolves
 target catalog OIDs. Keep the source directory for rollback until database, extension, and graph verification pass.
 
 Native logical recovery checks the target's label IDs before copying raw graph rows. A target with different label IDs
@@ -121,10 +118,6 @@ requires a verified remap.
 
 ## 7. What this runbook does not do
 
-- It does not apply anything to production. The branch that introduced this procedure staged no production change;
-  every production step above is a human decision with Nick's go-ahead.
-- It does not provision the AGE extension on an image that predates the graph work. Verify the deployment runs a
-  digest-pinned image built after `images/postgres/` gained the AGE recipe.
-- It does not schedule SurrealDB's removal. The graph tables are retired from the *write path*; the Surreal store keeps
-  serving the rest of the application until the remaining table migrations complete, per the [design
-  document](https://app.obvious.ai/p/surreal-graph-migration-PD4XHRyh)'s sequencing.
+- It does not apply anything to production. Every production step above is a human decision with Nick's go-ahead.
+- It does not provision the AGE extension on an image without the AGE recipe. Verify the deployment runs a digest-pinned
+  image built from `images/postgres/`.

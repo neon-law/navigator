@@ -2,7 +2,7 @@
 
 These overlays run Navigator's PostgreSQL database. The release workflow applies the server, client roles, and
 migrations before Forgejo or Navigator workloads. Ordinary application and worker startup require completed PostgreSQL
-authority history. Explicit captured import and recovery commands retain their compatibility connections.
+authority history. Recovery commands open their own explicit connections.
 
 | Overlay | Applies | When |
 | --- | --- | --- |
@@ -79,8 +79,8 @@ that signs in as the bootstrap superuser.
 
 | Login | Used by | May |
 | --- | --- | --- |
-| `navigator_owner` | Migration Job, Mirror Backfill | Own the database and schema, run DDL, rebuild the graph |
-| `navigator_app` | `web`, worker, mirror Job | Connect; `SELECT`, `INSERT`, `UPDATE`, `DELETE` rows and use sequences |
+| `navigator_owner` | Migration Job, graph rebuild | Own the database and schema, run DDL, rebuild the graph |
+| `navigator_app` | `web`, worker | Connect; `SELECT`, `INSERT`, `UPDATE`, `DELETE` rows and use sequences |
 | `navigator_backup` | WAL archive, base backups | `REPLICATION` only; no database privileges |
 | `navigator_dbos` | `web` with DBOS on | Own `dbos`; database `CONNECT` and `CREATE`; nothing on `public` |
 | `navigator_archive` | `web` with Archives on DBOS | `pg_read_all_data`; `CONNECT` on both databases; no writes |

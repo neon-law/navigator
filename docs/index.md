@@ -16,10 +16,11 @@ cannot decay the way the old seven-line stub did.
 
 ## Engineering practice
 
-- [`rust-programming.md`](rust-programming.md) — the workspace's Rust conventions and error-handling rules.
+- [`rust-programming.md`](rust-programming.md) — the workspace's Rust conventions: errors, file headers, shared code,
+  100% coverage, and refactoring.
 - [`code-graph.md`](code-graph.md) — the shared SpannerCG code graph agents query over MCP, and how CI keeps it current.
 - [`observability.md`](observability.md) — how Navigator emits and reads telemetry.
-- [`test-database.md`](test-database.md) — the one-engine-per-test SurrealDB contract.
+- [`test-database.md`](test-database.md) — the disposable PostgreSQL fixture tests run against.
 - [`licensing.md`](licensing.md) — the MIT OR Apache-2.0 grant and what it means operationally.
 - [`licensing/redistribution-audit.md`](licensing/redistribution-audit.md) — redistribution evidence and
   rights-review gaps.
@@ -36,10 +37,9 @@ cannot decay the way the old seven-line stub did.
 - [PostgreSQL ownership](postgres-tenancy.md) — per-table scope and ownership checks.
 - [PostgreSQL tooling](postgres-tooling.md) — SQLx access and explicit timestamped migration execution.
 - [PostgreSQL compatibility](postgres-compatibility.md) — application, extension and durable-state recovery tests.
-- [AGE Cypher-parity probe](age-cypher-parity-probe.md) — the conflict-check traversals proven as openCypher on the
-  pinned PostgreSQL 16.15 + AGE 1.6.0 image, with parity gaps and the upgrade-path implication.
-- [AGE graph runbook](age-graph-runbook.md) — provisioning, migrations, backfill and parity, staging and production
-  sequencing, and the frozen-Surreal rollback hazard for the AGE-authoritative graph.
+- [AGE Cypher constraints](age-cypher-parity-probe.md) — how graph queries are shaped, and the Cypher forms AGE rejects.
+- [AGE graph runbook](age-graph-runbook.md) — provisioning, migrations, parity, rebuild, and staging and production
+  order.
 - [Project recovery archives](project-recovery-archives.md) — the archived-projects lane, verified generations,
   and restore.
 - [DBOS durability](dbos-durability.md) — DBOS system schema, and the effect-key rule.

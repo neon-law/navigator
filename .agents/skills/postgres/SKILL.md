@@ -10,9 +10,9 @@ description: >-
 Ground in the code, its tests, and the [glossary](../../../docs/glossary) first.
 
 Use PostgreSQL relational models and ordered SQLx migrations for new storage work. Prefer supported PostgreSQL writes
-through the domain accessor. [Storage models and writes](../../../docs/storage-models.md) records authority selection
-for People and the AGE graph, PostgreSQL-native domains, and cutover limits. A mirror alone does not transfer write
-authority. The schema and parity inventory live under `store/postgres/`.
+through the domain accessor. PostgreSQL is the only application store; [Storage models and
+writes](../../../docs/storage-models.md) names the accessor for each domain. The schema and parity inventory live under
+`store/postgres/`.
 
 Apply migrations through the target's authority boundary before application boot. Fresh native creation and its explicit
 bound upgrade own their migration step; do not run an independent migrator around that upgrade intent. Captured
@@ -40,10 +40,10 @@ deployments use `navigator-migrate` ([tooling](../../../docs/postgres-tooling.md
 
 The image is `postgres:18.7-bookworm` (pinned by digest) plus two extensions built from checksummed source:
 
-- **Apache AGE 1.8.0** for graph queries, which replace SurrealDB's record links and graph edges.
+- **Apache AGE 1.8.0** for graph queries.
 - **pgvector 1.0.0** for embeddings.
 
-Stock PostgreSQL supplies `citext`, `pg_trgm`, and full-text search. **DBOS** is the durable-execution target. It is an
+Stock PostgreSQL supplies `citext`, `pg_trgm`, and full-text search. **DBOS** runs durable workflows. It is an
 application dependency, not part of the image.
 
 ## Rules
@@ -59,8 +59,8 @@ application dependency, not part of the image.
   `navigator.neonlaw.org/postgres-client: "true"` label, and never share the bootstrap superuser.
 - **Never delete the PVC or namespace in a rollout.** GKE storage is `Retain`. Deleting `data-navigator-postgres-0`
   releases the disk, and getting it back needs a recovery procedure.
-- **No new SurrealDB-only design.** A new table should be relational: nouns become tables, named from the glossary. Use
-  AGE only where you need a graph traversal, not as a stand-in for SurrealDB's document model.
+- **Design tables relationally.** Nouns become tables, named from the glossary. Use AGE only where you need a graph
+  traversal.
 
 ## Build and run locally
 
@@ -79,15 +79,13 @@ set -a; source .devx/env; set +a
 
 Use the application-role connection in `.devx/env`; it verifies the loopback server against the task-owned CA. A fresh
 KIND tier creates a unique PostgreSQL database and records its [Database
-Origin](../../../docs/glossary/database-origin.md) before seeding through admitted accessors. It cohosts DBOS in `web`
-without creating Source services. Repeated startup verifies the same origin; unknown or partial authority requires
-explicit recovery, never synthetic captured receipts or a replacement database.
+Origin](../../../docs/glossary/database-origin.md) before seeding through admitted accessors. It cohosts DBOS in `web`.
+Repeated startup verifies the same origin; unknown or partial authority requires explicit recovery, never synthetic
+receipts or a replacement database.
 
-Existing legacy KIND descriptors and the explicit host-process `--runtime native` topology retain their compatibility
-contracts. Captured bootstrap holds writers, verifies a real export, and enrolls scopes before seeding. The native
-deploy browser gate provisions through the ordinary quickstart CLI, then requires exact-image nonroot, admission,
-persisted DBOS workflow replay across host/image restart and hydrated-browser acceptance without Source. Focused unit
-fixtures are separate from either application topology and do not certify those complete gates.
+The deploy browser gate provisions through the ordinary quickstart CLI, then requires exact-image nonroot, admission,
+persisted DBOS workflow replay across host/image restart, and hydrated-browser acceptance. Focused unit fixtures do not
+certify that gate.
 
 See [kind-local-dev](../kind-local-dev/SKILL.md) for profile and retry boundaries. Tear down only your own tier with
 `cargo run -p hudson -- dev worktree-env down --path "$PWD"`. Initialization or passing fixture checks do not certify
@@ -99,8 +97,8 @@ The standalone persistence and restore drill remains in `k8s/overlays/kind-postg
 ## What is still open
 
 Runtime roles, AGE and DBOS grants, mandatory application admission, migration Jobs, WAL archiving, base backups, and
-restore drills are defined in [`docs/postgres-kubernetes.md`](../../../docs/postgres-kubernetes.md). Captured Source
-enrollment follows [`docs/postgres-tooling.md`](../../../docs/postgres-tooling.md); production transfer and recovery
+restore drills are defined in [`docs/postgres-kubernetes.md`](../../../docs/postgres-kubernetes.md). Application
+admission follows [`docs/postgres-tooling.md`](../../../docs/postgres-tooling.md); production transfer and recovery
 acceptance require actual operator evidence. Failover and major-version upgrades require their own operational
 decisions. Do not choose them in passing: coordinate with the user or
 [author-linear-issue](../author-linear-issue/SKILL.md).

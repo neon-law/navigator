@@ -1,13 +1,13 @@
 ---
 title: "Portal"
 description: >-
-  A Portal was a per-Project client-facing application, now deprecated in favour of Matter Pages.
+  A Portal is a deprecated per-Project client-facing application whose place Matter Pages take.
 ---
 
-**Deprecated.** A Portal was the one front-end application a [Project](project.md) once built from its own
-[Repository](repository.md) and Navigator served beside the matter page. Navigator no longer builds, publishes, or
-serves one. Use [Matter Page](matter-page.md) instead: a Project declares each client-facing screen as a `pages:` entry
-in its `navigator.yaml`, and Navigator renders it from [Sections](section.md) through the reader's own [Lens](lens.md).
+**Deprecated.** Navigator does not build, publish, or serve a separate front-end application for a [Project](project.md)
+from its [Repository](repository.md). Use [Matter Page](matter-page.md) instead: a Project declares each client-facing
+screen as a `pages:` entry in its `navigator.yaml`, and Navigator renders it from [Sections](section.md) through the
+reader's own [Lens](lens.md).
 
 Code: `store::access::ClientPortal`.
 

@@ -66,7 +66,7 @@ kind and the keys it must carry:
   and `workflow:` machines plus `title`, `code`, `respondent_type`, `jurisdiction`, and `confidential`, and the missing
   ones are flagged. Lives under `templates/notations/forms/` or `templates/notations/neon_law/`; a `templates/` file
   with no `kind:` is just prose until it declares one.
-- **Blog post** — `kind: post`. Posts are no longer Markdown files in Git: they are rows in the `blog_post` table,
+- **Blog post** — `kind: post`. Posts are not Markdown files in Git: they are rows in the `blog_post` table,
   seeded from `store/seeds/neon/Post.yaml`. The rules below still check any `kind: post` file you write.
 - **Workshop page** — `kind: workshop`. Lives under `server/content/workshops/`. Needs `title` and `description`.
 - **GitHub notation** — `kind: github`. Lives at `templates/github/create_issue.md` or

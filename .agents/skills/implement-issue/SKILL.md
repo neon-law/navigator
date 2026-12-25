@@ -61,7 +61,11 @@ legal, product, or operator decision.
 ## Implement with TDD
 
 Add or adjust the covering test first and watch it fail for the intended reason. Implement only enough to pass it, then
-run the focused test and the applicable repository gate.
+run the focused test and the applicable repository gate. Every line you add needs a test that checks its behavior; CI
+requires [100% line coverage](../../../docs/rust-programming.md#coverage).
+
+Extend the helper that exists instead of writing a second one. Give each new Rust file a header that [says where it
+fits](../../../docs/rust-programming.md#say-where-a-file-fits), and correct any header the change makes false.
 
 Use the workspace's established seams and specialized skills. When the issue changes a route, authorization boundary,
 workflow, or user-visible behavior, test that surface, not an incidental helper.

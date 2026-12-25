@@ -2,14 +2,14 @@
 name: random-refactor
 description: >-
   Review one tracked Rust file, chosen at random or named by the user, against workspace conventions, the standard
-  library, and its siblings, then make at most one evidence-backed edit. Use for an untargeted quality pass.
+  library, and its siblings, then make at most one evidence-backed refactor. Use for an untargeted quality pass.
 ---
 
 # `/random-refactor`: one file, three comparisons, then the smallest honest edit
 
 Read [`docs/public-contributor-safety.md`](../../../docs/public-contributor-safety.md),
-[`docs/rust-programming.md`](../../../docs/rust-programming.md), and [`rust`](../rust/SKILL.md) first. Code is the
-source of truth; comments, docs, tests, Presentations, and Workshops describe today; git holds rejected alternatives.
+[`docs/rust-programming.md`](../../../docs/rust-programming.md), and [`rust`](../rust/SKILL.md) first; the edit follows
+its [refactoring steps](../../../docs/rust-programming.md#refactoring). Code is the source of truth; git holds the past.
 One pass over one file: not a sweep, and not a substitute for [`implement-issue`](../implement-issue/SKILL.md),
 [`review`](../review/SKILL.md), or [`author-docs`](../author-docs/SKILL.md). Keep this file short.
 
@@ -44,8 +44,7 @@ Guidelines](https://microsoft.github.io/rust-guidelines/) (`M-UPSTREAM-GUIDELINE
 
 Identify the file's public types, error enum, traits, Axum extractors, store module, or CLI subcommand. Search the
 workspace for the same names, the `thiserror`/`anyhow` split, extractor order, and test layout. Cite at least two
-siblings as `path:line`. A one-off that duplicates a helper two crates over is a finding; a one-off that is the helper
-is not.
+siblings as `path:line`. A copy of a helper two crates over is a finding; two rules that only look alike are not.
 
 ## 4. Answer every review question with evidence
 
@@ -53,15 +52,16 @@ Each answer needs `path:line`. "Seems fine" is not an answer.
 
 - **Is this actually needed?** Delete the unused path and its seam, rather than documenting why it remains.
 - **Does it describe only the present?** (`M-NO-META-DESIGN-DOCUMENTATION`). Remove chronology; keep the live why.
+- **Is it said once?** Name the owner of each rule, constant, and helper here. A second copy is a finding.
 - **Is it tested?** Name the covering test, or rustc coverage's missed lines. Book ch.11: unit tests.
   Public API: `tests/` (`M-INTEGRATION-TESTS`). Observable behavior (`M-DESIGN-FOR-AI`, `M-TAUTOLOGICAL-TESTS`).
-- **Is it documented?** Module docs and `docs/` describe today. Do not doc a private helper whose name is the contract.
+- **Is it documented?** The `//!` header [says where it fits](../../../docs/rust-programming.md#say-where-a-file-fits).
+  Do not doc a private helper whose name is the contract.
 - **If applicable, is it featured in our Presentations or Workshops?** Search `server/content/workshops/navigator/`
   (`RUST_IN_PEACE.md` is the presentations catalog). A cited code slide is the source: update it with the file. Leave
   spoken workshop words alone; see [`authoring-slides`](../authoring-slides/SKILL.md).
 
-No `unwrap` / `expect` / `panic!` outside `main()` and tests, no `unsafe`, Axum body extractors last. `5xx` logs via
-`tracing` (`M-LOG-STRUCTURED`); `4xx` does not.
+Check the panic, `unsafe`, extractor, and logging (`M-LOG-STRUCTURED`) rules in `docs/rust-programming.md`.
 
 ## 5. Write the report, then take one action
 
@@ -73,11 +73,11 @@ take exactly one action and keep the covering test green.
 - **Clear, small, evidence-backed findings:** one finding, one seam. The seam may span the files a removal or a
   covering test needs (a removal removes the whole seam, per `rust`), never a second finding. Covering test first,
   present tense. Run `cargo fmt`, the focused test, `rtk cargo clippy -p <crate> --all-targets -- -D warnings`, and
-  `cargo run -p cli --quiet -- project gate`. A deletion lands only with coverage re-verified; the floor never drops.
-  The only number that may *raise* the floor is the latest CI Lines TOTAL after `Coverage for the required source
-  scope` (`coverage floor`, [rustc instrument-coverage](https://doc.rust-lang.org/rustc/instrument-coverage.html)), not
-  the expanded workspace table and not Regions: move `required_line_coverage`, `AGENTS.md`, `docs/agent-workflows.md`,
-  and `docs/oss-install.md` together when that print leaves 0.3pt headroom. Never from a local `llvm-cov`.
+  `navigator validate`.
+- **Hold the coverage floor at 100%** ([rustc
+  instrument-coverage](https://doc.rust-lang.org/rustc/instrument-coverage.html)). Never lower `required_line_coverage`
+  or add an exclusion; re-verify coverage when a test goes. Covering a file listed in
+  `.github/coverage-baseline-exclusions.txt` and removing its entry is one good finding.
 - **Teaching-surface drift only:** fix the doc, comment, or test. Do not rewrite workshop spoken words.
 
 Open the change through [`create-pr`](../create-pr/SKILL.md): the report, minus anything private, is the PR body.

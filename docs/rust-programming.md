@@ -14,6 +14,8 @@ Navigator is application code. The public Rust guides come first; advice for pub
 
 ## Workspace defaults
 
+- Write new code in Rust. SQL migrations, Rego policy, stylesheets, and deployment YAML keep their own formats. Fix a
+  defect in an existing shell, Ruby, or JavaScript file in place; put new logic in `navigator`, `hudson`, or `webapp`.
 - `rust-toolchain.toml` and the workspace `Cargo.toml` set the toolchain, edition, and lints. Every member
   crate declares `[lints] workspace = true`.
 - `unsafe_code = "forbid"`; clippy pedantic runs with `-D warnings`. When a lint can enforce a rule, enable the lint
@@ -41,6 +43,35 @@ Use `cargo build -p cli` for the Navigator CLI and `cargo build -p desktop` for 
   ownership is unnecessary.
 - A public function returns a named struct, not a tuple, when two fields share a type.
 - One concept per file, named for its primary item. Re-export with `mod` plus `pub use`.
+
+## Say where a file fits
+
+Every Rust file outside a test module opens with a `//!` header. A reader who opens only that file learns:
+
+1. **What it owns:** the one concept, by its [glossary](glossary/README.md) name.
+2. **Where it sits:** its layer, and the modules that call it or that it calls, as intra-doc links such as
+   [`crate::inbox`].
+3. **What it leaves to a neighbor,** when a reader could reasonably look for it here.
+
+```rust
+//! The triage row for one inbound Message: its privilege label and its suggested Project.
+//!
+//! [`crate::inbox`] owns the Conversation and its Messages. The portal's inbox API calls this module, and
+//! `webapp/src/inbox_triage.rs` renders the result.
+```
+
+Three sentences usually suffice. Add a header to a file you change that lacks one, and correct a header your change
+makes false. A crate's `lib.rs` header maps its modules; [`workspace-layout.md`](workspace-layout.md) maps the crates.
+
+## Do not repeat yourself
+
+- Before writing a helper, look for it in the standard library, then in the workspace with `spannercg explore <words>`
+  (see [the code graph](code-graph.md)). Extend the one that exists.
+- Each rule, constant, query, and validation has one owner. Put it in the lowest crate every caller already depends on.
+- Merge copies that must change together. Leave alone code that only looks alike: two rules that can change separately
+  are two rules.
+- Write a function before a macro. Call the function itself instead of adding a wrapper that only forwards.
+- Prose follows the same rule. State a fact in one document or header and link to it from the others.
 
 ## Comments describe the present
 
@@ -70,9 +101,9 @@ DBOS workflow code follows the [durability rules](dbos-durability.md).
 ## The store
 
 - A new application table is relational and named from the glossary. It starts as one top-level `store::<table>`
-  module, with a Surreal schema update and `SCHEMA_VERSION` bump in the same commit. Keep source and mirror write paths
-  explicit. Every write maintains `inserted_at` / `updated_at`. Re-seeding inserts missing rows idempotently and never
-  updates live production rows.
+  module, with an ordered migration under `store/postgres/migrations/` and the matching `store/postgres/schema.sql`
+  update in the same commit. Every write maintains `inserted_at` / `updated_at`. Re-seeding inserts missing rows
+  idempotently and never updates live production rows.
 
 ## Service lifecycle
 
@@ -88,6 +119,53 @@ DBOS workflow code follows the [durability rules](dbos-durability.md).
 - An `assert!` carries a message when its expression does not name the case under test.
 - Run focused tests while implementing. Before a PR, run `navigator validate`, or `cargo run -p cli --quiet --
   validate` when `navigator` is not on `PATH`. CI runs the workspace suite.
+
+## Coverage
+
+CI requires 100% line coverage on the required source scope: every measured workspace file except the live KIND and
+browser drivers named in `.github/workflows/ci.yml` and the files listed in `.github/coverage-baseline-exclusions.txt`.
+A new, moved, or renamed file is in the scope.
+
+- Never lower `required_line_coverage`, add an exclusion, widen the live-driver list, or turn coverage off for an item.
+  Remove a file's exclusion when its lines are covered.
+- Cover a missed line with a test of the behavior it serves, or delete the line when nothing can reach it. A test that
+  runs a line and asserts nothing about it does not count.
+- "Only happens live" is a missing seam. Pass in the client, clock, or renderer, and make the fake fail.
+- Each closure counts as its own function, so a `with_context(|| …)` needs a test that makes the call fail.
+- Do not give a function separate `#[cfg(test)]` and `#[cfg(not(test))]` bodies. The production body can never run
+  under test.
+- A test passes every time. Fix a flaky test at its cause; add no retry, sleep, or wider tolerance.
+
+When the floor fails, CI prints each missed line as `file:line`. To list one crate's missed lines while writing:
+
+```bash
+cargo llvm-cov nextest -p <crate> --json --output-path target/coverage.json
+ruby .github/scripts/missed-lines.rb target/coverage.json .github/coverage-baseline-exclusions.txt "$PWD/"
+```
+
+This run sees only that crate's own tests, so lines that another crate's tests cover are listed too. CI's workspace
+total decides.
+
+## Refactoring
+
+A refactor changes structure and leaves behavior alone. It earns its place by removing a duplicate, deleting dead code,
+or making a file easier to place.
+
+1. **Prove the behavior first.** Run the tests that cover the code. If a path you will move has no test, write that
+   test and see it pass before the change.
+2. **Know who depends on it.** Run `spannercg callers <symbol>` and `spannercg impact <symbol>`.
+3. **Take one step per commit:** one move, extraction, merge, or deletion. A behavior change goes in its own commit
+   with its own test.
+4. **Keep the assertions.** A refactor may move a test or change how it is set up. If an assertion has to change, so
+   did the behavior.
+5. **Finish the seam.** Migrate every caller and delete the old path in the same change, with the types, fixtures,
+   tests, copy, and docs only it used. `git grep` for the old name finds no obsolete reference.
+6. **Update the headers** of the files that gained or lost a responsibility.
+7. **Hold coverage at 100%.** Moving code out of an excluded file puts it in the required scope, so cover it in the
+   same change. Deleting a test needs the lines it covered to stay covered or go with it.
+
+Stop when the next step needs a new abstraction with one caller, or a decision the code does not settle.
+[`random-refactor`](../.agents/skills/random-refactor/SKILL.md) applies these steps to one file.
 
 ## Dependencies and assets
 
