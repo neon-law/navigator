@@ -5062,10 +5062,19 @@ async fn assert_fi_project_batches_reuse_the_selected_thread(f: &Fixture, kind: 
 }
 
 async fn assert_fi_group_audit_and_messages(f: &Fixture, conversation: Uuid) {
-    for _ in 0..2 {
+    for _ in 0..5 {
         let assignment = crate::inbox::assign(&f.db, f.owner, conversation, f.project)
             .await
             .unwrap();
+        // An immediate repeat must not meet the lock this call took.
+        let held: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_locks JOIN pg_database d ON d.oid=database \
+             WHERE locktype='advisory' AND d.datname=current_database()",
+        )
+        .fetch_one(f.pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(held, 0, "assignment returns after its locks are released");
         assert_eq!(assignment.from_project_id, None);
         assert_eq!(assignment.actor_person_id, f.owner);
     }

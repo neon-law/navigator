@@ -10299,6 +10299,7 @@ mod signed_out_dispatch_tests {
             ],
             vec!["release", "inspect-tree", "--revision", "no-such-revision"],
             vec!["release", "report", "--tag", "not-a-release"],
+            with(&["agenda"], &h),
             vec![
                 "release",
                 "version",

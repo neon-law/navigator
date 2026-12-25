@@ -1152,13 +1152,19 @@ pub(crate) async fn assign_on(
     conversation_id: Uuid,
     project_id: Uuid,
 ) -> Result<Assignment, InboxError> {
-    let _fi_guard = fi_assignment_guard_on(pg, conversation_id).await?;
-    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
-    let conversation = conversation_by_id_on(pg, conversation_id)
-        .await?
-        .ok_or(InboxError::NotFound)?;
-    inbox::require_assignment_authorization(db, actor_id, conversation.firm_id, project_id).await?;
-    assign_write_on(pg, db, actor_id, &conversation, project_id).await
+    let guard = fi_assignment_guard_on(pg, conversation_id).await?;
+    let assigned = async {
+        require_mailbox_access_on(pg, actor_id, conversation_id).await?;
+        let conversation = conversation_by_id_on(pg, conversation_id)
+            .await?
+            .ok_or(InboxError::NotFound)?;
+        let firm = conversation.firm_id;
+        inbox::require_assignment_authorization(db, actor_id, firm, project_id).await?;
+        assign_write_on(pg, db, actor_id, &conversation, project_id).await
+    }
+    .await;
+    release_fi_guard(guard).await;
+    assigned
 }
 
 /// Apply the review queue's existing Firm and Project participation rules
@@ -1171,28 +1177,42 @@ pub(crate) async fn assign_for_triage_review_on(
     project_id: Uuid,
 ) -> Result<Assignment, InboxError> {
     let actor = inbox::load_person(db, actor_id).await?;
-    let _fi_guard = fi_assignment_guard_on(pg, conversation_id).await?;
-    require_mailbox_access_on(pg, actor_id, conversation_id).await?;
-    let conversation = conversation_by_id_on(pg, conversation_id)
-        .await?
-        .ok_or(InboxError::NotFound)?;
-    let project = crate::projects::find_by_id(db, project_id)
-        .await?
-        .ok_or(InboxError::NotFound)?;
-    if project.firm_id != Some(conversation.firm_id) {
-        return Err(InboxError::CrossFirm);
-    }
-    if !inbox::triage_reviewer_may_assign(db, &actor, project_id).await? {
-        return Err(InboxError::Denied);
-    }
-    if matches!(actor.role, Role::Lawyer | Role::Clerk) {
-        if let Some(source_project) = conversation.project_id {
-            if !inbox::triage_reviewer_may_assign(db, &actor, source_project).await? {
-                return Err(InboxError::Denied);
+    let guard = fi_assignment_guard_on(pg, conversation_id).await?;
+    let assigned = async {
+        require_mailbox_access_on(pg, actor_id, conversation_id).await?;
+        let conversation = conversation_by_id_on(pg, conversation_id)
+            .await?
+            .ok_or(InboxError::NotFound)?;
+        let project = crate::projects::find_by_id(db, project_id)
+            .await?
+            .ok_or(InboxError::NotFound)?;
+        if project.firm_id != Some(conversation.firm_id) {
+            return Err(InboxError::CrossFirm);
+        }
+        if !inbox::triage_reviewer_may_assign(db, &actor, project_id).await? {
+            return Err(InboxError::Denied);
+        }
+        if matches!(actor.role, Role::Lawyer | Role::Clerk) {
+            if let Some(source_project) = conversation.project_id {
+                if !inbox::triage_reviewer_may_assign(db, &actor, source_project).await? {
+                    return Err(InboxError::Denied);
+                }
             }
         }
+        assign_write_on(pg, db, actor_id, &conversation, project_id).await
     }
-    assign_write_on(pg, db, actor_id, &conversation, project_id).await
+    .await;
+    release_fi_guard(guard).await;
+    assigned
+}
+
+/// Release the import lock before the assignment returns. A dropped transaction
+/// rolls back later, so an immediate retry could meet its own lock. The guard
+/// wrote nothing, and a failed rollback closes the connection and its lock.
+async fn release_fi_guard(guard: Option<sqlx::Transaction<'_, sqlx::Postgres>>) {
+    if let Some(guard) = guard {
+        let _ = guard.rollback().await;
+    }
 }
 
 async fn fi_assignment_guard_on(

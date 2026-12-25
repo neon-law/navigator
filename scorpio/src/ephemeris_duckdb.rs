@@ -824,11 +824,8 @@ impl Tool {
             .join(" ");
         let query = format!("SELECT * FROM ephemeris_reference_table ORDER BY reference_calendar,CASE body {order} END;");
         let rows: Vec<NativeRow> = self.json(home, setup, &query).await?;
-        compare_rows(
-            &rows,
-            reference.batch,
-            &(0..reference.batch.num_rows()).collect::<Vec<_>>(),
-        )?;
+        let every = (0..reference.batch.num_rows()).collect::<Vec<_>>();
+        compare_rows(&rows, reference.batch, &every)?;
         let rows: Vec<NativeRow> = self.json(home, setup, &reference.query()).await?;
         let selected = (0..body.len())
             .filter(|i| body.value(*i) == "moon")

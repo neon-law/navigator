@@ -3416,11 +3416,8 @@ fn ensure_pull_batch_targets_are_distinct(root: &Path, staged: &[StagedPull]) ->
             if !metadata.is_dir() {
                 return Err(anyhow!("pull destination collides with a planned file"));
             }
-            reserve_spelling(
-                &mut directories,
-                (metadata.dev(), metadata.ino()),
-                &spelling,
-            )?;
+            let identity = (metadata.dev(), metadata.ino());
+            reserve_spelling(&mut directories, identity, &spelling)?;
         }
         let file = parent.join(file_name.as_os_str());
         std::fs::OpenOptions::new()
