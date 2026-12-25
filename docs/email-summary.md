@@ -73,7 +73,7 @@ followed by the classifier if needed.
 
 Add `--explain` to print the decision-tree steps that ran for each message. Each step also writes one `inbox triage
 step` log inside the message's `inbox triage` span. The log carries `message_id`, `step`, `triage_method`, `outcome`,
-`reason`, `project_id`, `jurisdiction`, `court`, `court_state`, `sender_rule`, and `jev_options`, so OpenObserve can
+`reason`, `project_id`, `jurisdiction`, `court`, `court_state`, `sender_rule`, and `jev_options`, so a log query can
 count outcomes by jurisdiction and court and join a message's steps by trace ID. `jurisdiction` and `court` read
 `unknown` until a court rule tags them. `jev_options` counts the choices offered to the classifier, or reads zero if the
 classifier received no question. No step log carries a sender address, subject, or case number.

@@ -51,15 +51,14 @@ client over stdio. Wire every new service binary; leave a new CLI stdout-only.
 
 ## Where it lands
 
-Logs go to Cloud Logging and a **BigQuery sink**. Traces and metrics go to Cloud Trace and Monitoring via the **OTel
-Collector**, whose **fail-closed redaction processor** (`allow_all_keys: false`) is the last line enforcing the
-no-content rule. Telemetry is the operational half; the Iceberg archive is the data half. The landing map, sink, and
-collector config live in [`docs/observability.md`](../../../docs/observability.md#where-it-lands-direct-openobserve).
+Logs go to Cloud Logging and a **BigQuery sink**. Traces and metrics go through the **OTel Collector** to Dash0, or to
+Cloud Trace and Monitoring when the deployment declares no Dash0. The collector's **fail-closed redaction processor**
+(`allow_all_keys: false`) is the last line enforcing the no-content rule. Telemetry is the operational half; the Iceberg
+archive is the data half. The landing map, sink, and collector config live in
+[`docs/observability.md`](../../../docs/observability.md#where-it-lands-one-backend-per-signal).
 
-**Locally**, OTLP export goes to an in-cluster **OpenObserve**. `hudson dev up` wires host and in-cluster `web` to it
-and writes the UI URL, OTLP endpoint, credentials, organization, and stream into `.devx/env`, on per-worktree ports. To
-see what you emitted, follow
-[`docs/observability.md`](../../../docs/observability.md#seeing-telemetry-locally-openobserve).
+**Locally**, and in CI, every process logs to the console and exports nothing. See
+[`docs/observability.md`](../../../docs/observability.md#seeing-telemetry-locally).
 
 ## Debugging a missing periodic job
 

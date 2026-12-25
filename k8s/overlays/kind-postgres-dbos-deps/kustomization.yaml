@@ -7,7 +7,6 @@ resources:
   - ../../base
   - ../../base/rauthy
   - ../../base/clamav
-  - ../../base/openobserve
   - ../kind/rauthy
   - ../kind/seaweedfs
   - ../kind/postgres

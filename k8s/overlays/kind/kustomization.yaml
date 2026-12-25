@@ -11,7 +11,6 @@ resources:
   - ../../staging
   - seaweedfs
   - rauthy
-  - staging-coordinates.yaml
 
 patches:
   - path: web-rauthy-loopback.yaml

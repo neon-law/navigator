@@ -339,8 +339,6 @@ pub(super) fn demo_environment(
             "http://navigator-seaweedfs:8333",
         ),
         ("NAVIGATOR_CLAMD_ADDR", "clamav:3310"),
-        ("NAVIGATOR_OPENOBSERVE_URL", "http://openobserve:5080"),
-        ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://openobserve:5081"),
         (
             "NAVIGATOR_FORGEJO_ROOT_URL",
             "http://navigator-forgejo:3000",

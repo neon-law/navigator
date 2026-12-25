@@ -1,5 +1,5 @@
 // devx — developer-experience tool that brings up Neon Law Navigator
-// dependency stack (SeaweedFS, Rauthy, PostgreSQL, OpenObserve, and
+// dependency stack (SeaweedFS, Rauthy, PostgreSQL, and
 // ClamAV) inside a KIND cluster while leaving the `web` binary on the host so
 // it can be restarted in-process during a Rust edit-compile
 // loop.
@@ -184,20 +184,12 @@ fn delete_your_data_port_env_var() -> &'static str {
         .expect("DeleteYourData is a registered non-default key and always has a local port var")
 }
 
-// OpenObserve's UI (5080) and direct OTLP gRPC ingest port (5081) are
-// port-forwarded to the host for the operator and host-side `web` process.
-const DEFAULT_OPENOBSERVE_HOST_PORT: u16 = 5080;
-const DEFAULT_OPENOBSERVE_OTLP_HOST_PORT: u16 = 5081;
 // The opt-in KIND Forgejo's browser origin; `ROOT_URL` and the host
 // port-forward `dev forgejo up` opens both use it.
 const DEFAULT_FORGEJO_HOST_PORT: u16 = 3300;
 // The retained PostgreSQL server `dev forgejo up` deploys, forwarded to the
 // host so a local client can connect beside Forgejo.
 const DEFAULT_POSTGRES_HOST_PORT: u16 = 15_432;
-const KIND_OPENOBSERVE_USERNAME: &str = "root@example.com";
-const KIND_OPENOBSERVE_PASSWORD: &str = "NavigatorKindOpenObserve1!";
-const KIND_OPENOBSERVE_ORGANIZATION: &str = "default";
-const KIND_OPENOBSERVE_STREAM: &str = "default";
 
 /// Every KIND/local knob `devx` reads, resolved once in `main()` and
 /// threaded into the subcommands. Each field falls back to a
@@ -218,8 +210,6 @@ struct KindConfig {
     seaweedfs_s3_port: u16,
     web_port: u16,
     delete_your_data_web_port: u16,
-    openobserve_port: u16,
-    openobserve_otlp_port: u16,
     forgejo_port: u16,
     postgres_port: u16,
 }
@@ -260,14 +250,6 @@ impl KindConfig {
             delete_your_data_web_port: env_port(
                 delete_your_data_port_env_var(),
                 DEFAULT_LOCAL_DELETE_YOUR_DATA_WEB_PORT,
-            ),
-            openobserve_port: env_port(
-                "NAVIGATOR_KIND_OPENOBSERVE_PORT",
-                DEFAULT_OPENOBSERVE_HOST_PORT,
-            ),
-            openobserve_otlp_port: env_port(
-                "NAVIGATOR_KIND_OPENOBSERVE_OTLP_PORT",
-                DEFAULT_OPENOBSERVE_OTLP_HOST_PORT,
             ),
             forgejo_port: env_port("NAVIGATOR_KIND_FORGEJO_PORT", DEFAULT_FORGEJO_HOST_PORT),
             postgres_port: env_port("NAVIGATOR_KIND_POSTGRES_PORT", DEFAULT_POSTGRES_HOST_PORT),
@@ -2502,14 +2484,6 @@ fn render_env_for(cfg: &KindConfig, db_name: &str, web_port: u16, root: &Path) -
             delete_your_data_port_env_var(),
             cfg.delete_your_data_web_port.to_string(),
         ),
-        (
-            "NAVIGATOR_KIND_OPENOBSERVE_PORT",
-            cfg.openobserve_port.to_string(),
-        ),
-        (
-            "NAVIGATOR_KIND_OPENOBSERVE_OTLP_PORT",
-            cfg.openobserve_otlp_port.to_string(),
-        ),
         // The opt-in `dev forgejo up` reads these from the sourced tier, so a
         // worktree's Forgejo forward and PostgreSQL mapping move with its slot.
         ("NAVIGATOR_KIND_FORGEJO_PORT", cfg.forgejo_port.to_string()),
@@ -2661,33 +2635,6 @@ fn render_env_for(cfg: &KindConfig, db_name: &str, web_port: u16, root: &Path) -
         ),
         ("SENDGRID_API_KEY", "SG.kind-stub".into()),
         ("SENDGRID_INBOUND_SECRET", "kind-stub".into()),
-        // OpenObserve's direct OTLP sink is port-forwarded to the host. To
-        // run `web` with plain stdout and no export, set an empty endpoint in
-        // `.env`, which loads before this generated file.
-        (
-            "OTEL_EXPORTER_OTLP_ENDPOINT",
-            format!("http://localhost:{}", cfg.openobserve_otlp_port),
-        ),
-        (
-            "NAVIGATOR_OPENOBSERVE_URL",
-            format!("http://localhost:{}", cfg.openobserve_port),
-        ),
-        (
-            "NAVIGATOR_OPENOBSERVE_USERNAME",
-            KIND_OPENOBSERVE_USERNAME.into(),
-        ),
-        (
-            "NAVIGATOR_OPENOBSERVE_PASSWORD",
-            KIND_OPENOBSERVE_PASSWORD.into(),
-        ),
-        (
-            "NAVIGATOR_OPENOBSERVE_ORGANIZATION",
-            KIND_OPENOBSERVE_ORGANIZATION.into(),
-        ),
-        (
-            "NAVIGATOR_OPENOBSERVE_STREAM",
-            KIND_OPENOBSERVE_STREAM.into(),
-        ),
     ];
     let mut out = String::new();
     let _ = writeln!(
@@ -3044,8 +2991,6 @@ mod tests {
         "NAVIGATOR_KIND_SEAWEEDFS_S3_PORT",
         "NAVIGATOR_KIND_WEB_PORT",
         "NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT",
-        "NAVIGATOR_KIND_OPENOBSERVE_PORT",
-        "NAVIGATOR_KIND_OPENOBSERVE_OTLP_PORT",
     ];
 
     // Process env is global; `from_env` reads all of it. Serialize the
@@ -3080,8 +3025,6 @@ mod tests {
             seaweedfs_s3_port: DEFAULT_SEAWEEDFS_S3_HOST_PORT,
             web_port: DEFAULT_LOCAL_WEB_PORT,
             delete_your_data_web_port: DEFAULT_LOCAL_DELETE_YOUR_DATA_WEB_PORT,
-            openobserve_port: DEFAULT_OPENOBSERVE_HOST_PORT,
-            openobserve_otlp_port: DEFAULT_OPENOBSERVE_OTLP_HOST_PORT,
             forgejo_port: DEFAULT_FORGEJO_HOST_PORT,
             postgres_port: DEFAULT_POSTGRES_HOST_PORT,
         }
@@ -3153,56 +3096,6 @@ mod tests {
         assert_eq!(cfg.deps_overlay, "my/deps");
         assert_eq!(cfg.full_overlay, "my/full");
         assert_eq!(cfg.gke_overlay, "my/gke");
-    }
-
-    /// An overlay in this repository, built the way `dev deploy` applies it.
-    ///
-    /// Straight off disk, unlike the GKE pair in `ship.rs`: the KIND
-    /// overlays carry no `${}` substitutions and are applied with
-    /// `apply -k <path>`, so the on-disk tree already IS what gets applied.
-    /// There is nothing for an embed-and-render step to add.
-    fn kind_overlay(name: &str) -> String {
-        let overlay = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../k8s/overlays")).join(name);
-        ship::kustomize_build(&overlay)
-            .unwrap_or_else(|err| panic!("k8s/overlays/{name} builds: {err:#}"))
-    }
-
-    #[test]
-    fn kind_deps_use_direct_openobserve_without_lgtm() {
-        let manifests = kind_overlay("kind-deps");
-
-        assert!(
-            !manifests.contains("grafana/otel-lgtm"),
-            "the KIND dependency tier exports to OpenObserve directly, with no LGTM image"
-        );
-        assert!(
-            !manifests.contains("name: lgtm"),
-            "no LGTM Service or Deployment belongs in the KIND dependency tier"
-        );
-
-        let service = ship::manifest_doc(&manifests, "Service", "openobserve");
-        assert_eq!(service["spec"]["ports"][0]["port"].as_u64(), Some(5080));
-        assert_eq!(service["spec"]["ports"][1]["port"].as_u64(), Some(5081));
-
-        let deployment = ship::manifest_doc(&manifests, "Deployment", "openobserve");
-        let container = &deployment["spec"]["template"]["spec"]["containers"][0];
-        assert!(
-            container["image"]
-                .as_str()
-                .is_some_and(|image| image.starts_with("o2cr.ai/openobserve/openobserve@sha256:")),
-            "OpenObserve must be pinned by immutable digest"
-        );
-        let env = container["env"].as_sequence().expect("OpenObserve has env");
-        assert!(
-            env.iter()
-                .any(|entry| entry["name"].as_str() == Some("ZO_GRPC_PORT")
-                    && entry["value"].as_str() == Some("5081")),
-            "OpenObserve must expose direct OTLP gRPC on 5081"
-        );
-        assert!(
-            manifests.contains("openobserve_endpoint: http://openobserve:5081"),
-            "the staging coordinates must point binaries directly at OpenObserve"
-        );
     }
 
     #[test]
@@ -3402,8 +3295,6 @@ mod tests {
         cfg.clamav_port = 23310;
         cfg.rauthy_port = 31080;
         cfg.seaweedfs_s3_port = 31900;
-        cfg.openobserve_port = 15_080;
-        cfg.openobserve_otlp_port = 15_081;
         cfg.forgejo_port = 21_437;
         cfg.postgres_port = 21_537;
         let root = Path::new("/ws");
@@ -3422,11 +3313,8 @@ mod tests {
             "NAVIGATOR_GIT_REPO_ROOT='{}'",
             root.join(".devx").join("repos").join("navigator").display()
         )));
-        assert!(env.contains("OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:15081"));
-        assert!(env.contains("NAVIGATOR_OPENOBSERVE_URL=http://localhost:15080"));
-        assert!(env.contains("NAVIGATOR_OPENOBSERVE_USERNAME=root@example.com"));
-        assert!(env.contains("NAVIGATOR_OPENOBSERVE_PASSWORD=NavigatorKindOpenObserve1!"));
-        assert!(env.contains("NAVIGATOR_OPENOBSERVE_ORGANIZATION=default"));
+        // No endpoint: a host process logs to the console and exports nothing.
+        assert!(!env.contains("OTEL_EXPORTER_OTLP_ENDPOINT"));
         assert!(env.contains("NAVIGATOR_CLAMD_ADDR=127.0.0.1:23310"));
         assert!(env.contains("OAUTH_ISSUER_URL=http://localhost:31080/auth/v1/"));
         assert!(env.contains("NAVIGATOR_STORAGE_ENDPOINT=http://localhost:31900"));

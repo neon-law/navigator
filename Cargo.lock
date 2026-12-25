@@ -12360,7 +12360,6 @@ checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 name = "telemetry"
 version = "26.12.25"
 dependencies = [
- "base64 0.23.1",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",

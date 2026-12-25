@@ -1,11 +1,11 @@
 # OpenTelemetry Collector — the telemetry seam every Neon Law Navigator binary speaks to.
 #
 # Binaries set OTEL_EXPORTER_OTLP_ENDPOINT to this Service and emit OTLP traces,
-# metrics, AND logs (see telemetry/src/lib.rs — logs now export over OTLP too,
-# while still dual-emitting to stdout). The Collector always exports to Google
-# Cloud (Cloud Trace + Cloud Monitoring + Cloud Logging). The renderer adds the
-# Dash0 exporter only when the selected deployment supplies all three DASH0_*
-# values. Swapping backends is a config change here, never a Rust change.
+# metrics, AND logs (see telemetry/src/lib.rs — logs export over OTLP too, while
+# still dual-emitting to stdout). Logs always go to Google Cloud Logging. Traces
+# and metrics go to Dash0 when the selected deployment supplies all three
+# DASH0_* values, and to Cloud Trace and Cloud Monitoring otherwise. Swapping
+# backends is a config change here, never a Rust change.
 #
 # Logs DUAL-PATH: each binary keeps writing structured JSON to stdout (Cloud
 # Logging already collects that), AND ships logs over OTLP through this
@@ -62,8 +62,8 @@ data:
       # self-scraped from the `telemetry.metrics` endpoint below (ENG-710).
       # Google Managed Prometheus already scrapes :8888 directly into Cloud
       # Monitoring; this receiver feeds the SAME metrics into this collector's
-      # own metrics pipeline so they redact and fan out to Dash0 exactly like
-      # every other signal, instead of reaching Cloud Monitoring only.
+      # own metrics pipeline so they redact and reach Dash0 like every other
+      # metric.
       prometheus/self:
         config:
           scrape_configs:
@@ -452,13 +452,13 @@ data:
                   - otel.scope.version
                   - otel.status_code
                 aggregation_type: sum
-      # Dash0-only noise filter. These are successful operational or static
+      # Trace noise filter. These are successful operational or static
       # HTTP requests that carry no application decision. The status guard
       # keeps every 4xx/5xx response; a span whose status attribute is absent
       # is also kept, because an ordering comparison against nil is false and
       # so the drop condition never matches. error_mode=ignore covers the
       # remaining evaluation errors (a non-string route reaching IsMatch).
-      filter/dash0_noise:
+      filter/noise:
         error_mode: ignore
         traces:
           span:
@@ -472,13 +472,12 @@ data:
             - 'attributes["http.route"] == "/llms.txt" and attributes["http.response.status_code"] < 400'
             - 'IsMatch(attributes["http.route"], "^/(assets|public)/") and attributes["http.response.status_code"] < 400'
       # Tail sampling (TRACES only — sampling is a trace concept). The live
-      # Cloud Trace view is the SAMPLED, lossy stream; the Iceberg lake (Step 5)
+      # trace view is the SAMPLED, lossy stream; the Iceberg lake (Step 5)
       # receives the FULL unsampled stream and is the integrity source. So
       # keep-rules favour signal: always keep errors and audit-tagged traces;
-      # probabilistically sample the rest to cap Cloud Trace ingestion cost.
+      # probabilistically sample the rest to cap ingestion cost.
       #
-      # This processor keeps the existing Google Cloud behavior. The separate
-      # Dash0 processor below reads its rate from the deployment environment.
+      # The rate comes from the deployment environment.
       #
       # NOTE on replicas: tail sampling needs all spans of a trace at one
       # collector instance. A single emitting process holds a sticky gRPC
@@ -488,7 +487,7 @@ data:
       # because the unsampled lake is the source of truth and ERROR spans are
       # kept on whichever replica sees them. The 2-tier loadbalancing-exporter
       # upgrade is the future fix if exactness on the live view is needed.
-      tail_sampling/googlecloud:
+      tail_sampling:
         decision_wait: 10s
         num_traces: 50000
         policies:
@@ -509,29 +508,7 @@ data:
           - name: probabilistic-rest
             type: probabilistic
             probabilistic:
-              sampling_percentage: 20
-      tail_sampling/dash0:
-        decision_wait: 10s
-        num_traces: 50000
-        policies:
-          - name: keep-errors
-            type: status_code
-            status_code:
-              status_codes: [ERROR]
-          - name: keep-audit
-            type: boolean_attribute
-            boolean_attribute:
-              key: audit
-              value: true
-          - name: keep-navigator
-            type: boolean_attribute
-            boolean_attribute:
-              key: navigator.keep
-              value: true
-          - name: probabilistic-rest
-            type: probabilistic
-            probabilistic:
-              sampling_percentage: ${env:DASH0_TRACE_SAMPLING_PERCENTAGE}
+              sampling_percentage: ${env:TRACE_SAMPLING_PERCENTAGE}
       batch:
         timeout: 10s
     exporters:
@@ -550,12 +527,8 @@ data:
       pipelines:
         traces:
           receivers: [otlp]
-          processors: [memory_limiter, resourcedetection, redaction, tail_sampling/googlecloud, batch]
-          exporters: [googlecloud]
-        traces/dash0:
-          receivers: [otlp]
-          processors: [memory_limiter, resourcedetection, redaction, filter/dash0_noise, tail_sampling/dash0, batch]
-          exporters: [otlp/dash0]
+          processors: [memory_limiter, resourcedetection, redaction, filter/noise, tail_sampling, batch]
+          exporters: [googlecloud, otlp/dash0]
         metrics:
           receivers: [otlp, prometheus/self, prometheus/forgejo]
           processors: [memory_limiter, resourcedetection, transform/metric_identity, redaction, transform/drop_redaction_keys, metricstransform, batch]
@@ -563,7 +536,7 @@ data:
         logs:
           receivers: [otlp]
           processors: [memory_limiter, resourcedetection, redaction, batch]
-          exporters: [googlecloud, otlp/dash0]
+          exporters: [googlecloud]
       # Expose the collector's OWN metrics (otelcol_exporter_send_failed_*,
       # otelcol_processor_dropped_*, …) on :8888 so Google Managed Prometheus
       # can scrape them — the "telemetry is silently being lost" signal that
@@ -608,15 +581,15 @@ spec:
                 fieldRef:
                   fieldPath: status.podIP
             # Render-time opt-in coordinates. The renderer removes these two
-            # entries, the exporter, and the pipeline fan-out when absent.
+            # entries and the exporter when absent.
             - name: DASH0_ENDPOINT
               value: YOUR_DASH0_ENDPOINT
             - name: DASH0_DATASET
               value: YOUR_DASH0_DATASET
-            # Dash0-only trace sampling. The selected deployment may set a
-            # different rate without changing the Google Cloud trace lane.
-            - name: DASH0_TRACE_SAMPLING_PERCENTAGE
-              value: "YOUR_DASH0_TRACE_SAMPLING_PERCENTAGE"
+            # The share of ordinary traces to keep. The selected deployment
+            # may set a different rate.
+            - name: TRACE_SAMPLING_PERCENTAGE
+              value: "YOUR_TRACE_SAMPLING_PERCENTAGE"
             # `optional: true` is the repository-wide rule for every
             # `secretKeyRef` against the selected deployment Secret (see
             # docs/cronjobs.md): a missing key must never block a pod from

@@ -273,7 +273,7 @@ values = [
   "desktop", "code", "sendgrid", "nat", "run", "sandbox", "signer", "matter",
   "inbox", "firm", "admin", "webhook", "json", "pdf", "typst", "acroform",
   "rauthy", "prospective", "handoff", "markdown", "ddl", "erd", "ci", "cronjob", "cronjobs", "case",
-  "keychain", "smoke", "blacksmith", "openobserve", "ssr", "dev", "deliverables",
+  "keychain", "smoke", "blacksmith", "ssr", "dev", "deliverables",
   "blog", "scheduler", "canary", "batch", "upload", "drive", "practice",
   "letter", "closing", "participant", "duces", "tecum", "scope", "go-live",
   "chooser",

@@ -19,7 +19,6 @@ resources:
   - ../../staging
   - ../kind/seaweedfs
   - ../kind/rauthy
-  - staging-coordinates.yaml
 
 patches:
   - target:

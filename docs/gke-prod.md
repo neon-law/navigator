@@ -52,7 +52,7 @@ Deployment decisions are summarized here and in [`cloud-operations.md`](cloud-op
 | Secrets | Secret Manager + CSI | `examples/deploy/k8s/gke/secrets/` |
 | Image registry | Artifact Registry (`<registry-project>`) | `examples/deploy/k8s/gke/patches/web-image.yaml` |
 | Delivery | `ship` renders + applies the embedded tree | [Manifest delivery](#manifest-delivery) |
-| Logs / metrics / traces | Cloud Logging + GMP + Cloud Trace | (auto, no manifest) |
+| Logs / metrics / traces | [OpenTelemetry collector](observability.md) | `examples/deploy/k8s/observability/` |
 | Long-term log archive | Cloud Logging sink → GCS | (gcloud-provisioned; see below) |
 
 ## Bootstrap

@@ -1478,7 +1478,6 @@ development with no `.env`; add only the sandbox values you actually intend to o
 | Web port | `NAVIGATOR_KIND_WEB_PORT` | `3001` |
 | PostgreSQL host port | `NAVIGATOR_KIND_POSTGRES_PORT` | `15432` |
 | `delete-your-data` web port | `NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT` | `3011`; bound alongside `PORT` |
-| Observability | `NAVIGATOR_KIND_OPENOBSERVE_PORT`, `NAVIGATOR_KIND_OPENOBSERVE_OTLP_PORT` | `5080`, `5081` |
 | Documents key | `NAVIGATOR_SEAWEEDFS_ACCESS_KEY` | runtime-generated lane key |
 | Documents secret | `NAVIGATOR_SEAWEEDFS_SECRET_KEY` | runtime-generated lane key |
 | Assets key | `NAVIGATOR_SEAWEEDFS_ASSETS_ACCESS_KEY` | runtime-generated lane key |
@@ -1536,9 +1535,6 @@ overrides. Keep generated credentials out of source control.
 | Attachment scanner | `NAVIGATOR_CLAMD_ADDR` |
 | Harness-only integration placeholders | `SENDGRID_API_KEY`, `SENDGRID_INBOUND_SECRET` |
 | Harness sink URL | `SENDGRID_BASE_URL`, `NAVIGATOR_SENDGRID_HARNESS_SECRET` |
-| Telemetry endpoint and UI | `OTEL_EXPORTER_OTLP_ENDPOINT`, `NAVIGATOR_OPENOBSERVE_URL` |
-| Telemetry credentials | `NAVIGATOR_OPENOBSERVE_USERNAME`, `NAVIGATOR_OPENOBSERVE_PASSWORD` |
-| Telemetry routing | `NAVIGATOR_OPENOBSERVE_ORGANIZATION`, `NAVIGATOR_OPENOBSERVE_STREAM` |
 
 ---
 

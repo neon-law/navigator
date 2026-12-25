@@ -4,8 +4,8 @@ This page describes the common cloud operating model. Public docs are the shared
 should read first.
 
 Neon Law Navigator is GCP-wired and provider-agnostic. The production path uses GKE Autopilot, PostgreSQL, GCS, Secret
-Manager, OpenObserve for direct OTLP telemetry, BigQuery billing export, and DBOS. The application code keeps the cloud
-boundary behind traits, protocols, and env vars: `cloud::StorageService`, PostgreSQL, OIDC, embedded Rego, DBOS,
+Manager, an OpenTelemetry collector for telemetry, BigQuery billing export, and DBOS. The application code keeps the
+cloud boundary behind traits, protocols, and env vars: `cloud::StorageService`, PostgreSQL, OIDC, embedded Rego, DBOS,
 SendGrid, Kubernetes, and `portal::agent_router::AgentRouter`.
 
 ## Coverage
@@ -18,7 +18,7 @@ SendGrid, Kubernetes, and `portal::agent_router::AgentRouter`.
   truth: [`gke-prod.md`](gke-prod.md#manifest-delivery); [`deploy/gke-ship-example.md`](deploy/gke-ship-example.md) is a
   short worked example.
 - **GCP spend** — source of truth: this page. **Prod DB access** — source of truth: this page.
-  **Observability/OpenObserve** — source of truth: [`observability.md`](observability.md) and
+  **Observability** — source of truth: [`observability.md`](observability.md) and
   [`durable-workflows.md`](durable-workflows.md).
 - **OIDC/embedded Rego/Rauthy** — source of truth: [`oidc.md`](oidc.md), [`access-model.md`](access-model.md), and
   [`open-admin-server`](../.agents/skills/open-admin-server/SKILL.md).
@@ -53,7 +53,7 @@ cargo run -p neon                                  # Ctrl-C and re-run to iterat
 cargo run --release -p hudson -- dev down                # full teardown — only for a clean rebuild, not routine cleanup
 ```
 
-`dev up` brings up PostgreSQL, Rauthy, SeaweedFS, and OpenObserve in KIND. It writes `.devx/env` for the host-side `web`
+`dev up` brings up PostgreSQL, Rauthy, SeaweedFS, and ClamAV in KIND. It writes `.devx/env` for the host-side `web`
 process. The cluster is a **persistent dev fixture**: leave it up between sessions and re-run `dev up` to restore
 port-forwards after a sleep or reboot (it reuses the existing cluster). See
 [`kind-local-dev`](../.agents/skills/kind-local-dev/SKILL.md).
@@ -271,9 +271,9 @@ The load-bearing rule is:
 
 Safe telemetry fields include ids, service names, outcomes, durations, status codes, and counts. Unsafe fields include
 client names, email addresses, answer bodies, document bodies, privileged facts, and full request or tool arguments.
-This rule applies in local and Cloud OpenObserve, Cloud Logging, BigQuery, and any future sink.
+This rule applies in the console, Dash0, Cloud Logging, BigQuery, and any future sink.
 
-Use `hudson ops doctor`, OpenObserve, DBOS execution records, and the six-hourly Heartbeat Slack line to debug missing
+Use `hudson ops doctor`, Dash0, DBOS execution records, and the six-hourly Heartbeat Slack line to debug missing
 periodic jobs or durable workflow failures. The architecture details live in [`observability.md`](observability.md) and
 [`durable-workflows.md`](durable-workflows.md).
 
@@ -291,7 +291,7 @@ Logs and backups are kept for different reasons, so they have separate windows. 
 | Cloud Logging `_Default` | Container stdout | 180 days, set by `ops gcp setup` stage 17 |
 | `<project>-logs` bucket | Log sink export, ship transcripts | 180 days, set by `ops gcp setup` stage 17 |
 | Cloud Logging `_Required` | GCP admin audit logs | 400 days, locked by Google |
-| Cloud OpenObserve | Searchable logs, traces, metrics | Set by the operator; match 180 days |
+| Dash0 | Traces and metrics | Set by the operator; match 180 days |
 
 The window lives in one constant, `LOG_RETENTION_DAYS` in `deploy/src/devx/gcp/logging.rs`. Rerun setup after changing
 it. To check a project without rerunning setup:

@@ -880,7 +880,7 @@ fn log_assign_decision(
 
 /// One `inbox triage step` log per decision-tree step (LAW-748), emitted
 /// inside the message's `inbox triage` span so the trace id joins a
-/// message's steps. Flat attributes, not one JSON string, so OpenObserve can
+/// message's steps. Flat attributes, not one JSON string, so a log query can
 /// group and count by `jurisdiction`, `court`, `step` and `outcome`.
 ///
 /// Identifiers and bounded enums only. A sender address, subject, case
