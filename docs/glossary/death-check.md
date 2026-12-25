@@ -1,6 +1,6 @@
 ---
 title: "Death Check"
-description: "A Death Check starts a Vesta estate plan's triggers when the client dies. It is not currently offered."
+description: "A Death Check, not currently offered, starts a Vesta estate plan's triggers when the client dies."
 ---
 
 A service that sets the triggers in a [Vesta Estate Planning](vesta-estate-planning.md) estate plan in motion when the
