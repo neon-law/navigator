@@ -47,9 +47,8 @@ identities, and phones. The people directory reads the `person_directory` and `f
 ## Tenancy
 
 `store::postgres::tenancy` owns Firms, Brands, Firm Brands, Firm memberships, Projects, and Project participation.
-Identity and tenancy require their exact scoped handoffs; application writes create no SurrealDB compatibility copy. An
-Attorney Calendar (`person_calendar`) is PostgreSQL-native. A lawyer-tier sign-in records the Workspace address as
-primary when the Person exists and has no primary calendar.
+Identity and tenancy require their exact scoped handoffs. An Attorney Calendar (`person_calendar`) is PostgreSQL-native.
+A lawyer-tier sign-in records the Workspace address as primary when the Person exists and has no primary calendar.
 
 The Project list and single-code integration lookup read the live `project_list` view. It joins each Person’s
 participation to the Project. The caller filters by Person and participation side before returning Project rows.
@@ -67,7 +66,7 @@ migrations, backfill, and parity.
 PostgreSQL commits each [Project Status Transition](glossary/project-status-transition.md) with the Project's current
 status and retention start. Historical enrollment checks the transition chain and terminal projection while preserving
 native lifecycle decisions and unrelated Project fields, without inferring timestamp witnesses. Lifecycle commands
-return PostgreSQL failures and create no SurrealDB projection.
+return PostgreSQL failures.
 
 ## Matter records
 

@@ -45,7 +45,7 @@ cargo run -p hudson -- dev serve
 ```
 
 Read the app URL from `.devx/env` (`PORT` or `NAV_BASE_URL`); do not assume a fixed port. Keep `dev serve` running while
-editing: it rebuilds and restarts `neon` after Rust or catalog changes. On a SurrealDB connection failure, verify the
+editing: it rebuilds and restarts `neon` after Rust or catalog changes. On a PostgreSQL connection failure, verify the
 environment was exported and the worktree's port-forward is alive before changing application code.
 
 ## Exercise authenticated flows

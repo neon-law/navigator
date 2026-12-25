@@ -97,21 +97,18 @@ application roles through the same fixture seam as Forgejo. `.devx/env` contains
 `verify-full` connection; `.devx/postgres/ca.crt` is the trusted certificate. KIND maps its PostgreSQL NodePort to
 loopback directly so closing one database session cannot interrupt another pooled connection. Keep these files private.
 
-Fresh initialization records the creation-time Database Origin, then seeds through admitted application accessors. It
-does not fabricate a Source receipt or import an empty legacy engine. The complete native development harness uses the
-existing capturing/stub providers under its explicit profile guards; captures prove no external delivery or production
-cutover.
+Fresh initialization records the creation-time Database Origin, then seeds through admitted application accessors. The
+complete native development harness uses the existing capturing/stub providers under its explicit profile guards;
+captures prove no external delivery or production cutover.
 
-### Captured compatibility and the deploy browser gate
+### The deploy browser gate
 
-Captured legacy bootstrap holds web and worker writers, verifies an actual strict Source export, and enrolls the
-required PostgreSQL scopes before seeding. Existing valid enrollment is reused; nonempty or partial history requires
-explicit recovery. It never resets retained history or replaces receipts.
+Nonempty or partial history requires explicit recovery. Startup never resets retained history or replaces receipts.
 
 The `.github/workflows/deploy.yml` browser gate provisions its native tier through the ordinary quickstart CLI, then
 requires exact-image nonroot, native admission, persisted DBOS workflow replay across host/image restart, and all three
-hydrated browser suites. Independent practice previews use owned PostgreSQL fixtures. Explicit compatibility suites
-retain their own Source fixtures; a focused local pass does not certify the full gate.
+hydrated browser suites. Independent practice previews use owned PostgreSQL fixtures. A focused local pass does not
+certify the full gate.
 
 Forgejo is opt-in: `cargo run -p hudson -- dev forgejo up` reuses the retained PostgreSQL server and adds Forgejo and an
 Actions runner to the sourced tier, signing in through Rauthy; `dev forgejo smoke` proves it. See

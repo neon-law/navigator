@@ -1,6 +1,7 @@
 # Workspace layout
 
-The repository is one Cargo workspace. `Cargo.toml` is the authoritative member list.
+The repository is one Cargo workspace. `Cargo.toml` is the authoritative member list. This page places each crate; the
+`//!` header at the top of a file [places that file](rust-programming.md#say-where-a-file-fits).
 
 - Rust owns the server, rules, notation/templates, workflows, forms, billing, storage, authorization, persistence, and
   CLI. `navigator` owns every machine-bound flow; add no shell scripts or Makefile.

@@ -184,8 +184,6 @@ the firm production root is separate as well. The selected Drive root never cros
 
 `cloud::drive`'s `DriveWorkspace` and `cloud::workspace`'s `GoogleWorkspace` each carry a single variant, `NeonLaw`, so
 a deployment resolves both its shared-drive and root-folder keys against the firm's `NAVIGATOR_DRIVE_NEON_LAW_*` prefix.
-The unreached second variant that used to sit beside it — a nonprofit attachment nothing in the running code ever
-reached — is gone.
 
 The selected Workspace block in each deployment's config is:
 

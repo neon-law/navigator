@@ -74,8 +74,8 @@ requests only, squash only, auto-merge, automatic head-branch deletion, and squa
 pull request.
 
 GitHub `neon-law` is Navigator's public organization: Navigator, its Homebrew tap, the Zed LSP extension, the
-`navigator/postgres` image, and the sample matters live there. `neon-law-source-code`, where Navigator used to live, now
-holds only the published `navigator-ux`, so it keeps the public default too.
+`navigator/postgres` image, and the sample matters live there. `neon-law-source-code` holds only the published
+`navigator-ux`, so it keeps the public default too.
 
 The private client-matter repositories still in `neon-law` are moving to Forgejo. Until they are gone, an interim guard
 keyed on **live** visibility keeps them private in posture: a repository GitHub reports as private is reconciled with
@@ -315,8 +315,8 @@ both report zero while every `rust` run restores a full match. The `gate` job ru
 entry lives in GitHub's own store and counts against the 10 GB quota. Grep the job for `Cache hit`, `No cache found`,
 and `full match` instead — that is the only authoritative signal.
 
-`ci.yml`'s content validation no longer inspects commit signatures. The founder removed that requirement on 2026-10-30:
-Obvious autobuild pushes unsigned commits, so the check blocked every armed auto-merge from firing.
+`ci.yml`'s content validation does not inspect commit signatures, because Obvious autobuild pushes unsigned commits and
+a signature check would block their auto-merge.
 
 | Workflow | Trigger | Job |
 | --- | --- | --- |

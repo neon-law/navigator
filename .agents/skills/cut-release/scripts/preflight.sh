@@ -4,7 +4,7 @@
 #
 #   preflight.sh [remote]
 #
-# IT TAKES NO VERSION, and that is the change. The version is whatever
+# IT TAKES NO VERSION. The version is whatever
 # `[workspace.package].version` says: `navigator release version` wrote it, this script
 # checks it, `ci.yml` checks it again on the pull request, and `deploy.yml` reads
 # it on merge. One value, read in four places, named in one.
@@ -12,7 +12,7 @@
 # Read-only and safely repeatable. It writes nothing, so a failed run costs a
 # rerun.
 #
-# WHAT IT NO LONGER DOES, because the pipeline stopped asking:
+# WHAT IT LEAVES TO THE PIPELINE:
 #
 #   - validate a `YY.M.D` shape or its date. The shape is semver's, checked by
 #     `navigator release check`; the calendar is a convention with no enforcement.

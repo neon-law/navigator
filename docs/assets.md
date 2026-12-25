@@ -289,8 +289,8 @@ NAVIGATOR_DOCUMENTS_BUCKET=<project>-documents cargo run -p hudson -- ops assets
 The route `GET /app/team/fonts/gorp-serif.zip` streams that object; the `/app/team` home links it as its **Brand fonts**
 card. The object rides the team home's own prefix, so embedded Rego's `/app/team` rules admit exactly the four firm
 tiers — Owner, Admin, Lawyer, and Clerk — and deny client and anonymous callers. A font ZIP is a firm brand asset, not
-lawyer work, so it needs neither the `/app/lawyer` prefix nor the exact-path Clerk exception that prefix used to force.
-A missing object is a loud `502`, never a fallback — the same pull-and-verify posture as the vendored government forms.
+lawyer work, so it sits outside the `/app/lawyer` prefix. A missing object is a loud `502`, never a fallback — the same
+pull-and-verify posture as the vendored government forms.
 
 ### DeleteYourData.com's typeface
 
@@ -485,19 +485,19 @@ form action from `/app/profile` and a nested absolute action both land). The for
 which confirms the new avatar or says why the image was refused. A `GET` on those addresses or `/app/me/avatar` answers
 with the caller's photo, or their initials when none is stored. Firm-tier Person avatars, including an Admin upload at
 `/app/admin/people/{id}/avatar`, are public HTTPS content: the uploader writes a PNG or JPEG to the public-assets key
-`people/{id}/avatar.{png,jpg}` and the singular Surreal `person.profile_image_url` records its public asset URL. That
-URL comes from `views::assets::bucket_asset_url`, not `asset_url`. The two differ only in the unconfigured fallback, and
-only that fallback matters here: a deployment sets `NAVIGATOR_ASSET_BASE_URL` to `<NAV_BASE_URL>/assets` and `ops ship`
-refuses to roll without it, so both resolve to the `/assets/{key}` route there. With no configured origin — the local
-loop, KIND, `cargo test` — `asset_url` falls back to `/public`, the crate-bundled static mount, which holds tracked
-files only and so answers `404` for an object that exists in the bucket alone. `bucket_asset_url` falls back to the
-same-origin `/assets/{key}` route instead, which reads the bucket the uploader just wrote. The profile form says this
-before submission and accepts photos up to 25 MB. A Person PNG or JPEG over 1024 × 1024 pixels or 5 MB is shrunk to fit
-before it is stored, which also drops its embedded camera details; a smaller one is stored as sent. Client avatars
-retain their private documents-bucket keys (`people/{id}/avatars/…`), as do Entity avatars (`entities/{id}/avatars/…`).
-Dynamic avatars have no manifest entry to pull; application avatar routes retain their authorization checks, but a
-public firm-tier Person-avatar URL is intentionally world-readable. Clearing a firm-tier Person avatar unlinks the row
-and removes both canonical public variants; clearing a Client avatar leaves its private object untouched. Until
+`people/{id}/avatar.{png,jpg}` and `person.profile_image_url` records its public asset URL. That URL comes from
+`views::assets::bucket_asset_url`, not `asset_url`. The two differ only in the unconfigured fallback, and only that
+fallback matters here: a deployment sets `NAVIGATOR_ASSET_BASE_URL` to `<NAV_BASE_URL>/assets` and `ops ship` refuses to
+roll without it, so both resolve to the `/assets/{key}` route there. With no configured origin — the local loop, KIND,
+`cargo test` — `asset_url` falls back to `/public`, the crate-bundled static mount, which holds tracked files only and
+so answers `404` for an object that exists in the bucket alone. `bucket_asset_url` falls back to the same-origin
+`/assets/{key}` route instead, which reads the bucket the uploader just wrote. The profile form says this before
+submission and accepts photos up to 25 MB. A Person PNG or JPEG over 1024 × 1024 pixels or 5 MB is shrunk to fit before
+it is stored, which also drops its embedded camera details; a smaller one is stored as sent. Client avatars retain their
+private documents-bucket keys (`people/{id}/avatars/…`), as do Entity avatars (`entities/{id}/avatars/…`). Dynamic
+avatars have no manifest entry to pull; application avatar routes retain their authorization checks, but a public
+firm-tier Person-avatar URL is intentionally world-readable. Clearing a firm-tier Person avatar unlinks the row and
+removes both canonical public variants; clearing a Client avatar leaves its private object untouched. Until
 `fetch-referenced` learns the manifest, fetch a manifest photo's variants directly; the widths and formats are the ones
 `views::assets` generates:
 

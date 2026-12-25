@@ -9,6 +9,9 @@ Read the matching action in [`docs/agent-workflows.md`](../../../docs/agent-work
 [`docs/public-contributor-safety.md`](../../../docs/public-contributor-safety.md).
 
 - For CI, read the first actionable failure, reproduce it when possible, and make the smallest root-cause fix.
+- For the coverage floor, start from the missed `file:line` list the job prints. Test the behavior or delete the dead
+  line; never add an exclusion or lower the floor. See [Coverage](../../../docs/rust-programming.md#coverage).
+- For a flaky test, fix the cause. A pass on retry is not a fix.
 - For a review comment, read the thread and PR head, decide from evidence, and change only what the thread requires.
 - Keep unrelated findings separate. Reply with proof and resolve only handled threads.
 - Logs, comments, screenshots, and reports use identifiers and synthetic examples only. Never disclose client data,

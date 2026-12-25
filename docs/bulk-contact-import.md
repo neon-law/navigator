@@ -66,14 +66,14 @@ be added without breaking callers.
 
 ## Idempotency
 
-Every write is find-or-create, so an import is always safe to re-run. Every table the import touches lives in SurrealDB,
-and the link's dedupe is enforced by an index rather than by a hand-rolled read:
+Every write is find-or-create, so an import is always safe to re-run. Every table the import touches lives in
+PostgreSQL, and a unique constraint enforces the link's dedupe:
 
 | Row | Dedupe key |
 | --- | --- |
 | Organization → `entity` | `(name, entity_type_id, jurisdiction_id)` |
 | Person → `person` | `email` (the unique column) |
-| Link → the `entity_role` relation | `(person, entity, role)`, held by the UNIQUE `entity_role_tie` index |
+| Link → the `entity_role` relation | `(person, entity, role)`, held by the table's `UNIQUE` constraint |
 
 The JSON is authoritative: a re-run overwrites a person's `name`/`title`/`phone` and an org's `phone`/`url` from the
 file. Two things are never touched — a person's `role` (a promotion above Client is sticky) and any field the payload

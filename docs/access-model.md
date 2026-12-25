@@ -232,9 +232,8 @@ through `POST` / `DELETE /app/api/projects/{id}/participants[/{role_id}]` — se
 There is no separate visibility flag: the participation row *is* the toggle, on while the row exists (and the matter
 still names a licensed lawyer DRI), off the moment it is removed.
 
-"Never `/app/lawyer`" now holds without exception. The firm brand fonts, the one object that used to need one, moved to
-`GET /app/team/fonts/gorp-serif.zip`, where the team home's own prefix rules admit every firm tier — a brand asset is
-not lawyer work, and the path now says so.
+"Never `/app/lawyer`" holds without exception. The firm brand fonts are at `GET /app/team/fonts/gorp-serif.zip`, where
+the team home's own prefix rules admit every firm tier, because a brand asset is not lawyer work.
 
 ### `lawyer`
 
@@ -370,7 +369,6 @@ refuses the start. Keep the bootstrap Owner address in its secret configuration;
   `lawyer@neonlaw.com` carries exactly one role, lawyer, not admin.
 
 Email identifies exactly one person regardless of casing, and the stored address keeps the casing it was entered with.
-In SurrealDB, `person.email_lower`, a computed field, carries a unique index (`person_email_lower`); in PostgreSQL,
 `person.email` is `citext` with the unique index `person_email_key`. Every lookup keyed on email goes through
 `store::persons::find_by_email_ci`, so an identity provider presenting `Attorney@Example.com` resolves to the row stored
 as `attorney@example.com` and authorizes against the same role. Two rows differing only by case cannot exist. A Person
@@ -386,16 +384,13 @@ All three write doors go through `store::participation::add_participant` / `upda
 a participation: the lawyer matter-people form, `POST /app/api/projects/{id}/participants`, and `link_person_project`
 each name a person and nothing else. A `participation` sent to any of them is surplus and unread.
 
-ENG-478 closed the same rule at the schema boundary: the `person_project_role.participation` column now carries its own
-`ASSERT $value IN ['owner', 'admin', 'lawyer', 'clerk', 'client']`, mirroring the one `person.role` already carries.
-This is defense in depth, not a second vocabulary — a privileged direct write is now refused the same word the
-application-level derivation never produces. `ASSERT` validates a write, never a value already on disk, so a row written
-before this line shipped keeps reading; `store::participation::unsupported_participation_report` finds any such row
-deployment-wide, by row id and word only, and never rewrites or deletes one.
+The derivation is the only guard: the `person_project_role.participation` column is plain `TEXT` with no check
+constraint. `store::participation::unsupported_participation_report` lists any row holding another word deployment-wide,
+by row id and word only, and never rewrites or deletes one.
 
-This is why there is no separate vocabulary. A matter-side word that could disagree with the tier was a way to get the
-access decision wrong — a `client` recorded as `attorney` is a firm-side row, which is the matter's own client reading
-`/app/lawyer`. The kinds that used to need their own word are not participants at all:
+This is why there is no separate vocabulary. A matter-side word that can disagree with the tier gets the access decision
+wrong: a `client` recorded as `attorney` is a firm-side row, which is the matter's own client reading `/app/lawyer`. Two
+kinds of people take no word of their own:
 
 - **`counterparty`** — an adverse party has no portal access, so it gets no `person_project_role` row. `counterparty`
   survives in `PARTICIPATION_CLIENT_SIDE` only so a legacy row keeps reading client-side; promoting an adverse party to
@@ -408,20 +403,20 @@ access decision wrong — a `client` recorded as `attorney` is a firm-side row, 
 
 ### Client-side is not the same question as client documents
 
-The firm lens (`store::projects::can_access_as_lawyer_in_surreal`) is the exact complement of the client-side set, so
-what is *not* client-side is firm-side. That complement is why `PARTICIPATION_CLIENT_SIDE` still lists `counterparty`
-even though nothing writes it: dropping the word would flip any legacy adverse-party row into the lawyer workbench.
-Client-side membership answers *which side of the matter is this person on*.
+The firm lens (`store::projects::can_access_as_lawyer`) is the exact complement of the client-side set, so what is *not*
+client-side is firm-side. That complement is why `PARTICIPATION_CLIENT_SIDE` still lists `counterparty` even though
+nothing writes it: dropping the word would flip any legacy adverse-party row into the lawyer workbench. Client-side
+membership answers *which side of the matter is this person on*.
 
 It does not answer *may this person reach the client's documents*, where an adverse party has no business at all. That
-is `store::projects::can_access_as_client_in_surreal`: the natural-person `client`, or the client-DRI marker for a
-client DRI recorded under some other party kind. Anything granting access over a matter's client document storage keys
-on that predicate, never on the visibility lens.
+is `store::projects::can_access_as_client`: the natural-person `client`, or the client-DRI marker for a client DRI
+recorded under some other party kind. Anything granting access over a matter's client document storage keys on that
+predicate, never on the visibility lens.
 
 Every row carries `inserted_at` + `updated_at` (the workspace timestamp convention). Those answer "is this still true
 right now and how stale is the fact." They do **not** answer "was Libra ever an attorney on this matter." If you need
-participation history, append a row to `relationship_log` — that's what the table exists for
-(`store/src/schema/navigator.surql:486`).
+participation history, append a row to `relationship_log` — that's what the table exists for (`relationship_log` in
+[`schema.sql`](../store/postgres/schema.sql)).
 
 Each person has at most one current participation row for a Project. Changing the participation updates that row; it
 does not create a second, competing assignment.
@@ -449,13 +444,13 @@ It is a third shape, and neither of the two predicates beside it fits:
 
 | Predicate | Question | Answer for an admin tier |
 | --- | --- | --- |
-| `can_access_as_lawyer_in_surreal` | May this actor read the matter in the firm lens? | `true` — the whole matter |
+| `can_access_as_lawyer` | May this actor read the matter in the firm lens? | `true` — the whole matter |
 | `store::access::can_see_project` | Is this person on the matter? | Only with a participation row, Owner included |
 | `matter_directory` | Which matters exist, and who owns each? | The projection, holding no row on any of them |
 
-`project.code` carries a `project_code UNIQUE` index, so the code is the stable handle the directory lists a matter
-under. The lens deliberately renders no link into a matter: reaching one is membership's decision, and an Owner who
-follows a link into a matter they hold no row on gets the same `404` as anyone else.
+`project.code` is `UNIQUE`, so the code is the stable handle the directory lists a matter under. The lens deliberately
+renders no link into a matter: reaching one is membership's decision, and an Owner who follows a link into a matter they
+hold no row on gets the same `404` as anyone else.
 
 A matter with no `is_lawyer_dri` row at all reads as **unassigned** and keeps its place in the list. That is not a
 degraded case being tolerated — an unaccountable matter is the single most important thing this surface exists to show,
@@ -635,18 +630,18 @@ The store layer ships lens-specific helpers for the visibility query:
 ```rust
 // store/src/access.rs
 pub async fn visible_projects_as_client(
-    surreal: &SurrealDb,
+    application_store: &ApplicationStore,
     person_id: Option<Uuid>,
 ) -> Result<Vec<Project>, String>;
 
 pub async fn visible_projects_as_lawyer(
-    surreal: &SurrealDb,
+    application_store: &ApplicationStore,
     person_id: Option<Uuid>,
     role: Role,
 ) -> Result<Vec<Project>, String>;
 
 pub async fn visible_projects_as_clerk(
-    surreal: &SurrealDb,
+    application_store: &ApplicationStore,
     person_id: Option<Uuid>,
     role: Role,
 ) -> Result<Vec<Project>, String>;
@@ -701,41 +696,22 @@ The route layer carries a second gate for the lawyer project-write surface: `Rol
 stopped by the handler's own tier check rather than by embedded Rego, which admits every authenticated caller onto the
 collapsed matter path. A failed handler-level Project ACL returns `404` so unrelated matters do not announce themselves.
 
-## Where SurrealDB authorization lives
+## Where database authorization lives
 
-The schema carries `PERMISSIONS NONE`, so everything above this heading describes authorization that lives *outside* the
-database. SurrealDB is not neutral that way: every table carries a `PERMISSIONS` clause and the engine evaluates it per
-row against the authenticated session.
+**Authorization stays above the database.** `web` signs in to PostgreSQL as `navigator_app`, which can read and write
+every application row, and the schema defines no row-level security policies. `person.role`,
+`person_project_role.participation`, and embedded Rego are the sole decision point. Database [login
+roles](postgres-kubernetes.md) limit what a process can do to the schema; they do not know who the Person is.
 
-**Decision: authorization stays above the database.** Every Navigator process signs in to Surreal as root, and every
-table in `store/src/schema/navigator.surql` is defined with an explicit `PERMISSIONS NONE` clause. The tier and scope
-answers stay exactly where the rest of this document puts them: `person.role`, `person_project_role.participation`, and
-embedded Rego remain the sole decision point. The two rejected alternatives were mirroring the model into per-table
-`PERMISSIONS FOR select` expressions over a non-root session, and splitting by surface (root for trusted server
-processes, a scoped session for anything closer to a user).
+Two reasons:
 
-Three reasons, in the order they decided it:
+1. **The conflict check needs to read across matters,** so a per-participation row policy would have to exempt it.
+2. **Two languages that must agree is the expensive failure.** A mirrored rule that drifts either discloses too much, a
+   confidentiality breach, or too little, which in a conflict check means a *missed* conflict. Neither shows up as an
+   error. One model in one language, tested where it is enforced, is the safer trade.
 
-1. **The conflict check needs an unscoped read, so the engine cannot be the general backstop.** The one traversal this
-   store performs today is exactly the query a mirrored policy would have to exempt (see below). A policy layer whose
-   first real consumer needs a carve-out is not enforcing much.
-2. **Two languages that must agree is the expensive failure.** A mirrored rule that drifts is either over-disclosure —
-   a confidentiality breach — or under-disclosure, which in a conflict check means a *missed* conflict. Neither shows up
-   as an error; both show up as a rule violation. One model in one language, tested where it is enforced, is the safer
-   trade at this size.
-3. **There is no non-root consumer yet.** Building the scoped-session credential lane now would ship an authorization
-   path nothing exercises, which is how untested authorization gets trusted.
-
-`PERMISSIONS NONE` is written out on every table rather than left to the engine's default, so the schema reads as a
-decision and not an omission; `store::schema`'s tests fail if a `DEFINE TABLE` ever lands without a clause. Note what
-`NONE` actually buys: it denies every non-root session outright, and root bypasses it. The security property comes from
-the connection, so the clause is a fail-closed backstop for a session that does not exist yet, not the live gate.
-
-**What reopens this.** The first surface that hands query power closer to a user — a folder-lane read daemon, an MCP
-tool issuing SurrealQL, a debugging console — does not get the root credential. It lands its own scoped non-root session
-with the per-table `PERMISSIONS FOR select` expressions that session needs, and settles the credential in each
-deployment's `secrets.enc.yaml` at the same time. That is position 3 of #1145, deferred to its first real consumer
-rather than declined.
+A surface that hands query power closer to a user, such as an MCP tool that issues SQL or a debugging console, must not
+get the `navigator_app` credential. It needs its own login with only the grants and row policies that surface requires.
 
 ### Whether a conflict check may see across matters
 
@@ -744,9 +720,8 @@ client and entity, and the parties it is looking for are by definition on *other
 firm-wide conflict checking under Model Rule 1.10 means. A traversal scoped to the requesting person's participations
 would be structurally incapable of finding the undisclosed adversity it exists to find.
 
-`store::conflicts` carries a test that fails if the answer changes: a proposed client with no participation in the
-existing matter still raises the finding. The containment is unchanged and lives above the store — the check runs only
-on firm-side create paths, and a finding's text reaches a client through nothing.
+The traversal reads only ties attributed to the screening Firm. The rest of the containment lives above the store: the
+check runs only on firm-side paths, and a finding's text reaches a client through nothing.
 
 ## Related
 

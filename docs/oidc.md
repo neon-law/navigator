@@ -105,7 +105,7 @@ sequenceDiagram
     participant Browser
     participant Web as navigator-web
     participant IdP as Rauthy / Google
-    participant DB as SurrealDB
+    participant DB as PostgreSQL
     participant Policy as embedded Rego
 
     User->>Browser: click "Sign in"
