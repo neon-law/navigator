@@ -507,6 +507,31 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_email_opens_once_whether_or_not_the_feed_shows_it() {
+        let email = |id: &str| CommunicationRow {
+            id: id.into(),
+            subject: Some("Claim received".into()),
+            ..note_row("Claim received")
+        };
+        let view = LawyerDetailView {
+            plan: Some(crate::plan_header::PlanHeader::default()),
+            plan_log: ["shown", "older"]
+                .map(|id| crate::plan_header::PlanLogRow {
+                    message: Some(email(id)),
+                    ..Default::default()
+                })
+                .into(),
+            communications: vec![email("shown")],
+            ..LawyerDetailView::default()
+        };
+        let html = dioxus_ssr::render_element(communications_tab(&view));
+        for id in ["shown", "older"] {
+            let dialog = format!(r#"<dialog id="communication-{id}""#);
+            assert_eq!(html.matches(&dialog).count(), 1, "{id}: {html}");
+        }
+    }
+
+    #[test]
     fn meeting_sharing_requires_a_separate_summary_on_the_lawyer_tab() {
         let mut view = LawyerDetailView {
             communications: vec![CommunicationRow {

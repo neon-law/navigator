@@ -677,4 +677,46 @@ mod tests {
             Some("mailto:support@plan.example")
         );
     }
+
+    #[tokio::test]
+    async fn only_the_firm_side_of_a_matter_reads_the_header_of_its_own_firm_s_plan() {
+        use store::access::MatterViewer;
+        use store::persons::Role;
+
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "sample").await;
+            let mut project = store::test_support::seed_project(&db, "Sample matter").await;
+            project.firm_id = Some(firm);
+            let viewer = async |project: &store::projects::Project, viewer| {
+                plan_firm(&db, project, viewer, Role::Owner, None)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(viewer(&project, MatterViewer::Lawyer).await, Some(firm));
+            assert_eq!(viewer(&project, MatterViewer::Client).await, None);
+
+            assert!(read(&pg, firm, &project).await.unwrap().is_none());
+            let plan = store::legal_plans::create(
+                &pg,
+                firm,
+                &store::legal_plans::NewLegalPlan {
+                    name: "Example Plan".into(),
+                    contact: Some("support@plan.example".into()),
+                    portal: Some("https://plan.example".into()),
+                    acceptance_sla_hours: None,
+                    turnaround_sla_days: None,
+                    reporting_requirements: None,
+                },
+            )
+            .await
+            .unwrap();
+            project.legal_plan_id = Some(plan.id);
+            let (header, _) = read(&pg, firm, &project).await.unwrap().unwrap();
+            assert_eq!(header.name, "Example Plan");
+            assert_eq!(header.portal.as_deref(), Some("https://plan.example"));
+            let elsewhere = read(&pg, uuid::Uuid::now_v7(), &project).await.unwrap();
+            assert!(elsewhere.is_none());
+        })
+        .await;
+    }
 }

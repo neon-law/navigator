@@ -202,7 +202,7 @@ pub async fn schedule(workflow: HeartbeatWorkflow, clock: Clock, stop: Cancellat
 
 #[cfg(test)]
 mod tests {
-    use super::{slot, workflow_id, PERIOD};
+    use super::{slot, trigger_problems, workflow_id, PERIOD, SCHEDULED_TRIGGERS};
     use chrono::{TimeZone, Utc};
 
     #[test]
@@ -215,6 +215,16 @@ mod tests {
         let boundary = Utc.with_ymd_and_hms(2026, 10, 13, 18, 0, 0).unwrap();
         assert_eq!(slot(boundary), boundary);
         assert_eq!(PERIOD.as_secs(), 6 * 60 * 60);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_trigger_history_is_reported_for_each_trigger() {
+        // No executor is launched here, so every history read fails.
+        let problems = trigger_problems(Utc::now()).await;
+        assert_eq!(problems.len(), SCHEDULED_TRIGGERS.len());
+        assert!(problems
+            .iter()
+            .all(|problem| problem.ends_with(" could not be checked")));
     }
 
     #[test]

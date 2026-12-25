@@ -790,10 +790,10 @@ impl GmailClient {
     }
 
     /// Refuse a sender Gmail would replace with the account's own address.
-    async fn require_send_as(&self, account: &str, sender: &str) -> Result<()> {
-        if sender.eq_ignore_ascii_case(account) {
+    async fn require_send_as(&self, account: &str, sender: Option<&str>) -> Result<()> {
+        let Some(sender) = sender.filter(|sender| !sender.eq_ignore_ascii_case(account)) else {
             return Ok(());
-        }
+        };
         let alias: Result<SendAs> = self
             .call(Operation::ReadSendAs, Some(sender), &[], None)
             .await;
@@ -3113,10 +3113,9 @@ fn announce_signature_resolution(resolved: &ResolvedSignature) {
 /// matter: `--project`, or this checkout's Project. A deployment that cannot
 /// answer is announced, and the draft then keeps the Gmail account's address.
 async fn plan_sender(host: Option<&str>, project: Option<&str>) -> Option<String> {
-    let project = match project {
-        Some(project) => project.to_owned(),
-        None => current_project_context().0?,
-    };
+    let project = project
+        .map(str::to_owned)
+        .or_else(|| current_project_context().0)?;
     match crate::legal_plans::contact_address(host, &project).await {
         Ok(address) => address,
         Err(error) => {
@@ -3339,11 +3338,9 @@ where
     let attachments = load_attachments(&request.attach, body)?;
     let gmail = connect().await?;
     let profile = gmail.profile().await?;
-    if let Some(sender) = &request.sender {
-        gmail
-            .require_send_as(&profile.email_address, sender)
-            .await?;
-    }
+    gmail
+        .require_send_as(&profile.email_address, request.sender.as_deref())
+        .await?;
     let has_signature = !matches!(request.signature, ResolvedSignature::Omit);
     let (prepared, html) = if let Some((text, html)) = supplied {
         let signed = account_signed(
