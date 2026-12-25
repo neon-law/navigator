@@ -1,12 +1,14 @@
+//! Brand Post HTTP handlers for authored Markdown, scheduling, and provider links.
+
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use model::social::PostReceiptMetadata;
+use model::social::{PostReceiptMetadata, PostSourceInput, PostSourceStatus};
 use serde::Deserialize;
 use serde_json::json;
-use store::posts::{AccountAlias, SourceCaptions, SourcePost};
+use store::posts::{AccountAlias, SocialLink, SourceCaptions, SourcePost};
 use store::social_accounts::SocialProvider;
 use store::social_publications::SocialPublication;
 use workflows::social_publish::{SocialPublishStatus, SocialWorkflowState};
@@ -52,6 +54,7 @@ pub(crate) struct RecordPost {
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub(crate) enum RecordInput {
+    Source(Box<PostSourceInput>),
     Post(RecordPost),
     Receipts(PostReceiptMetadata),
 }
@@ -62,6 +65,7 @@ pub(crate) async fn record(
     Json(input): Json<RecordInput>,
 ) -> Result<Response, BlogError> {
     let input = match input {
+        RecordInput::Source(source) => return record_source(&state, &actor, *source).await,
         RecordInput::Post(post) => post,
         RecordInput::Receipts(metadata) => {
             authorize(&state, &actor, &metadata.brand).await?;
@@ -113,6 +117,161 @@ pub(crate) async fn record(
         Json(json!({"post_id":result.post_id,"status":result.status})),
     )
         .into_response())
+}
+
+async fn record_source(
+    state: &ApiState,
+    actor: &SessionData,
+    input: PostSourceInput,
+) -> Result<Response, BlogError> {
+    let post = input.post_source;
+    authorize(state, actor, &post.brand).await?;
+    let now = Utc::now();
+    let accounts = source_accounts(&post, now)?;
+    let existing =
+        store::posts::find_by_brand_slug(&state.application_store, &post.brand, &post.slug)
+            .await
+            .map_err(database)?;
+    let saved_links = existing
+        .as_ref()
+        .map_or(&[][..], |row| row.social_links.as_slice());
+    let confirmed_links = if existing.is_some()
+        && post
+            .social_links
+            .as_ref()
+            .is_some_and(|links| !links.is_empty())
+    {
+        store::posts::export_receipts(&state.application_store, &post.brand, &post.slug)
+            .await
+            .map_err(receipt_error)?
+            .social_links
+    } else {
+        Vec::new()
+    };
+    let links = source_links(post.social_links, saved_links, &confirmed_links)?;
+    if let Some(key) = &post.video_asset {
+        register_video(state, &post.brand, key).await?;
+    }
+    let source = SourcePost {
+        brand_key: &post.brand,
+        slug: &post.slug,
+        title: &post.title,
+        description: &post.description,
+        body_html: "",
+        body_markdown: Some(&input.body_markdown),
+        status: post.status.as_str(),
+        publish_at: post.publish_at,
+        video_asset: post.video_asset.as_deref(),
+        vertical_video: post.vertical_video,
+        tiktok_ai_generated: post.tiktok_ai_generated,
+        captions: SourceCaptions {
+            facebook: post.facebook_caption.as_deref(),
+            instagram: post.instagram_caption.as_deref(),
+            threads: post.threads_caption.as_deref(),
+            youtube: post.youtube_caption.as_deref(),
+            tiktok: post.tiktok_caption.as_deref(),
+            linkedin: post.linkedin_caption.as_deref(),
+            x: post.x_caption.as_deref(),
+        },
+        accounts: &accounts,
+        social_links: &links,
+    };
+    let result = store::posts::import_authored_source(
+        &state.application_store,
+        &source,
+        now,
+        existing.as_ref(),
+    )
+    .await
+    .map_err(receipt_error)?;
+    let status = if existing.is_some() {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((
+        status,
+        Json(json!({"post_id": result.post_id, "status": result.status})),
+    )
+        .into_response())
+}
+
+fn source_accounts(
+    post: &model::social::PostSourceMetadata,
+    now: DateTime<Utc>,
+) -> Result<Vec<AccountAlias>, BlogError> {
+    if post.status == PostSourceStatus::Published && post.publish_at > now {
+        return Err(BlogError::Invalid(
+            "a published Post requires a publication time in the past".into(),
+        ));
+    }
+    if post.status != PostSourceStatus::Draft
+        && matches!(
+            (&post.video_asset, post.vertical_video),
+            (Some(_), None) | (None, Some(true))
+        )
+    {
+        return Err(BlogError::Invalid(
+            "a published or scheduled video Post needs both video_asset and vertical_video".into(),
+        ));
+    }
+    let mut providers = std::collections::BTreeSet::new();
+    post.accounts
+        .iter()
+        .map(|entry| {
+            let provider = entry.provider.as_str();
+            if !providers.insert(provider) {
+                return Err(BlogError::Invalid(
+                    "each provider may appear only once".into(),
+                ));
+            }
+            Ok(AccountAlias {
+                provider: provider.into(),
+                provider_account_id: entry.account.clone(),
+            })
+        })
+        .collect()
+}
+
+fn source_links(
+    declared: Option<Vec<model::social::PostReceiptLink>>,
+    existing: &[SocialLink],
+    confirmed: &[model::social::PostReceiptLink],
+) -> Result<Vec<SocialLink>, BlogError> {
+    let mut links = existing.to_vec();
+    let mut providers = std::collections::BTreeSet::new();
+    for link in declared.into_iter().flatten() {
+        link.validate().map_err(BlogError::Invalid)?;
+        if !providers.insert(link.provider.clone()) {
+            return Err(BlogError::Invalid(
+                "each provider link may appear only once".into(),
+            ));
+        }
+        let verified = confirmed.contains(&link);
+        let incoming = SocialLink {
+            provider: link.provider,
+            account: link.account,
+            post_id: Some(link.post_id),
+            permalink: Some(link.permalink),
+        };
+        let saved = links
+            .iter_mut()
+            .find(|saved| saved.provider == incoming.provider);
+        if saved.as_deref() == Some(&incoming) {
+            continue;
+        }
+        if !verified || saved.as_deref().is_some_and(|link| link.post_id.is_some()) {
+            return Err(BlogError::Invalid(
+                "the Post source must match a recorded provider link or a confirmed receipt".into(),
+            ));
+        }
+        if let Some(saved) = saved {
+            *saved = incoming;
+        } else {
+            links.push(incoming);
+        }
+    }
+    Ok(links)
 }
 
 /// Native website form for the same approved Post command used by the CLI.
@@ -320,6 +479,7 @@ fn schedule_refusal(input: &SchedulePost, message: &str) -> String {
 pub(crate) enum BlogError {
     Api(ApiError),
     Invalid(String),
+    Conflict(String),
     AlreadyPublic(uuid::Uuid),
     AlreadyExists(uuid::Uuid),
     Unavailable,
@@ -336,6 +496,7 @@ impl IntoResponse for BlogError {
         let (status, body) = match self {
             Self::Api(error) => return error.into_response(),
             Self::Invalid(error) => (StatusCode::UNPROCESSABLE_ENTITY, json!({"error":error})),
+            Self::Conflict(error) => (StatusCode::CONFLICT, json!({"error":error})),
             Self::AlreadyPublic(id) => (
                 StatusCode::CONFLICT,
                 json!({"error":"Post already public; inspect its status before another publication","post_id":id}),
@@ -373,6 +534,9 @@ fn receipt_error(error: store::posts::PostError) -> BlogError {
     match error {
         store::posts::PostError::NotFound => ApiError::NotFound.into(),
         store::posts::PostError::Db(_) => database(error),
+        store::posts::PostError::ApprovedSchedule | store::posts::PostError::ConcurrentPostEdit => {
+            BlogError::Conflict(error.to_string())
+        }
         _ => BlogError::Invalid(error.to_string()),
     }
 }
@@ -881,6 +1045,153 @@ mod tests {
             social_status(&post, &accounts, &[], Some(&failed), after_grace);
         assert_eq!(status.unwrap().failure, failed.failure.as_deref());
         assert!(publications.iter().all(|row| row["state"] == "failed"));
+    }
+
+    #[test]
+    fn an_authored_video_must_declare_its_orientation_before_scheduling() {
+        let now = "2030-10-19T13:00:00Z".parse().unwrap();
+        let mut post: model::social::PostSourceMetadata = serde_json::from_value(json!({
+            "kind": "post", "brand": "sample", "slug": "sample-video", "title": "Sample",
+            "description": "Short summary", "status": "draft",
+            "publish_at": "2030-10-19T14:00:00Z", "video_asset": "img/sample/video.mp4",
+            "accounts": [{"provider": "instagram", "account": "selected"}],
+        }))
+        .unwrap();
+        assert_eq!(
+            source_accounts(&post, now).unwrap()[0].provider_account_id,
+            "selected"
+        );
+        post.status = PostSourceStatus::Published;
+        assert!(source_accounts(&post, now).is_err());
+        post.status = PostSourceStatus::Scheduled;
+        assert!(source_accounts(&post, now).is_err());
+        post.vertical_video = Some(true);
+        post.accounts.push(model::social::PostSourceAccount {
+            provider: SocialProvider::Instagram,
+            account: "second".into(),
+        });
+        assert!(source_accounts(&post, now).is_err());
+    }
+
+    #[test]
+    fn source_receipts_preserve_earlier_links_and_refuse_replacements() {
+        let link = |post_id: &str| model::social::PostReceiptLink {
+            provider: "facebook".into(),
+            account: "sample".into(),
+            post_id: post_id.into(),
+            permalink: format!("https://www.facebook.com/sample/posts/{post_id}"),
+        };
+        assert!(source_links(Some(vec![link("1")]), &[], &[]).is_err());
+        let links = source_links(Some(vec![link("1")]), &[], &[link("1")]).unwrap();
+        assert_eq!(source_links(None, &links, &[]).unwrap(), links);
+        assert_eq!(
+            source_links(Some(vec![link("1")]), &links, &[]).unwrap(),
+            links
+        );
+        assert!(source_links(Some(vec![link("2")]), &links, &[link("2")]).is_err());
+        assert!(source_links(Some(vec![link("1"), link("1")]), &[], &[link("1")]).is_err());
+        let wrong_owner = model::social::PostReceiptLink {
+            account: "other".into(),
+            ..link("1")
+        };
+        assert!(source_links(Some(vec![wrong_owner]), &[], &[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_blog_record_route_imports_authored_markdown_with_brand_authority() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::{header, Request};
+        use store::persons::Role;
+        use tower::ServiceExt;
+
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let app = crate::api::routes().with_state(state);
+            let person = uuid::Uuid::now_v7();
+            let mut owner = SessionData::fresh("synthetic-owner", Role::Owner);
+            owner.person_id = Some(person);
+            let mut other_admin = SessionData::fresh("synthetic-admin", Role::Admin);
+            other_admin.person_id = Some(uuid::Uuid::now_v7());
+            let request = |session: &SessionData, body: &serde_json::Value| {
+                Request::post("/app/api/blog/record")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .extension(session.clone())
+                    .body(Body::from(body.to_string()))
+                    .unwrap()
+            };
+            let mut post = json!({
+                "post_source": {
+                    "kind":"post", "brand":"neon", "slug":"authored-test", "title":"Synthetic",
+                    "description":"Synthetic description", "status":"published",
+                    "publish_at": Utc::now() - chrono::Duration::minutes(1),
+                },
+                "body_markdown":"The **article**.",
+            });
+            let refused = app
+                .clone()
+                .oneshot(request(&other_admin, &post))
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+            let created = app.clone().oneshot(request(&owner, &post)).await.unwrap();
+            assert_eq!(created.status(), StatusCode::CREATED);
+            let repeated = app.clone().oneshot(request(&owner, &post)).await.unwrap();
+            assert_eq!(repeated.status(), StatusCode::OK);
+            let body = |response: Response| async move {
+                let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+            };
+            assert_eq!(body(created).await, body(repeated).await);
+            let row = store::posts::find_by_brand_slug(&db, "neon", "authored-test")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.body_markdown.as_deref(), Some("The **article**."));
+
+            let mut planned = post.clone();
+            planned["post_source"]["slug"] = json!("planned-article");
+            planned["post_source"]["publish_at"] = json!(Utc::now() + chrono::Duration::days(1));
+            planned["post_source"]["status"] = json!("draft");
+            let drafted = app
+                .clone()
+                .oneshot(request(&owner, &planned))
+                .await
+                .unwrap();
+            assert_eq!(drafted.status(), StatusCode::CREATED);
+            let draft = body(drafted).await;
+            assert_eq!(draft["status"], "draft");
+
+            planned["post_source"]["status"] = json!("scheduled");
+            let scheduled = app
+                .clone()
+                .oneshot(request(&owner, &planned))
+                .await
+                .unwrap();
+            assert_eq!(scheduled.status(), StatusCode::OK);
+            let schedule = body(scheduled).await;
+            assert_eq!(schedule["status"], "scheduled");
+            assert_eq!(schedule["post_id"], draft["post_id"]);
+
+            post["post_source"]["social_links"] = json!([{
+                "provider":"facebook", "account":"sample", "post_id":"1",
+                "permalink":"https://www.facebook.com/sample/posts/1"
+            }]);
+            let refused_link = app.oneshot(request(&owner, &post)).await.unwrap();
+            assert_eq!(refused_link.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(store::social_publications::for_posts(&db, &[row.id])
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(store::posts::find_by_id(&db, row.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .social_links
+                .is_empty());
+        })
+        .await;
     }
 
     #[test]

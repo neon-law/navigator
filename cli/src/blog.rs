@@ -1,4 +1,4 @@
-//! Authenticated Brand Post publication and provider links.
+//! Authenticated Brand Post Markdown authoring, publication, and provider links.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -6,13 +6,15 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
-use model::social::{validate_publication_link, PostReceiptMetadata, SocialProvider, TokenRenewal};
+use model::social::{
+    validate_publication_link, PostReceiptMetadata, PostSourceInput, SocialProvider, TokenRenewal,
+};
 use reqwest::Method;
 use serde_json::{json, Value};
 
 #[derive(Subcommand)]
 pub enum BlogCmd {
-    /// Record an already-published website Post without sending to social providers.
+    /// Record a Post from Markdown, or record already-published copy from YAML.
     Record { file: std::path::PathBuf },
     /// Check stored destinations and server configuration without uploading or sending.
     Preflight {
@@ -284,7 +286,13 @@ async fn run_source(binary: &str, host: Option<&str>, file: &Path, path: &str) -
         binary,
         async {
             let source = crate::files::read_to_string(file)?;
-            let body: Value = serde_yaml::from_str(&source).context("parse Post YAML")?;
+            let body = if path == "/app/api/blog/record"
+                && file.extension().is_some_and(|extension| extension == "md")
+            {
+                serde_json::to_value(read_post_source(&source)?).context("encode Post source")?
+            } else {
+                serde_yaml::from_str(&source).context("parse Post YAML")?
+            };
             request(host, Method::POST, path, Some(body)).await
         }
         .await,
@@ -331,6 +339,17 @@ async fn export_receipts(binary: &str, host: Option<&str>, brand: &str, slug: &s
             ExitCode::FAILURE
         }
     }
+}
+
+fn read_post_source(source: &str) -> Result<PostSourceInput> {
+    let Some((frontmatter, body)) = rules::frontmatter::split(source) else {
+        bail!("the Post Markdown must have YAML frontmatter");
+    };
+    let post_source = serde_yaml::from_str(frontmatter).context("parse Post frontmatter")?;
+    Ok(PostSourceInput {
+        post_source,
+        body_markdown: body.trim_start_matches(['\n', '\r']).into(),
+    })
 }
 
 fn read_receipt_metadata(source: &str) -> Result<PostReceiptMetadata> {
@@ -512,6 +531,75 @@ Body text stays out of the request.
             &source.replace("post_id: media_17", "access_token: unexpected")
         )
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn record_submits_markdown_with_typed_post_frontmatter_and_no_delivery() {
+        let server = MockServer::start().await;
+        let host = server.uri();
+        let _login = crate::projects::test_login::signed_in(&host).await;
+        let dir = tempfile::tempdir().unwrap();
+        let post = dir.path().join("post.md");
+        let markdown = "\
+---
+kind: post
+brand: vesta
+slug: example
+title: Example
+\
+description: Synthetic copy
+status: draft
+publish_at: 2030-10-19T09:00:00-05:00
+\
+video_asset: img/vesta/example.mp4
+vertical_video: true
+---
+
+Post **body**.
+";
+        std::fs::write(&post, markdown).unwrap();
+        Mock::given(method("POST"))
+            .and(path("/app/api/blog/record"))
+            .and(bearer_token("test-token"))
+            .and(body_json(json!({
+                "post_source": {
+                    "kind":"post", "brand":"vesta", "slug":"example", "title":"Example",
+                    "description":"Synthetic copy", "status":"draft",
+                    "publish_at":"2030-10-19T14:00:00Z",
+                    "video_asset":"img/vesta/example.mp4", "vertical_video":true,
+                },
+                "body_markdown":"Post **body**.\n"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status":"draft"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            run_as(
+                "navigator",
+                Some(&host),
+                BlogCmd::Record { file: post.clone() },
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+        for invalid in [
+            "An article without a frontmatter block.".into(),
+            markdown.replace("kind: post", "kind: event"),
+            markdown.replace("vertical_video: true", "vertical_video: not-a-boolean"),
+            markdown.replace("vertical_video: true", "provider_token: unexpected"),
+        ] {
+            std::fs::write(&post, invalid).unwrap();
+            assert_eq!(
+                run_as(
+                    "navigator",
+                    Some(&host),
+                    BlogCmd::Record { file: post.clone() }
+                )
+                .await,
+                ExitCode::FAILURE
+            );
+        }
     }
 
     #[test]
