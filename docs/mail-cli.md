@@ -399,6 +399,19 @@ navigator mail packet "documents/correspondence/2026.11.12_reply_signed.pdf" \
   in.
 - **`--dry-run`** prints the draft's recipient, subject, and job sheet, and contacts neither Gmail nor Navigator.
 
+### File the vendor's mailing receipt
+
+Save the vendor's original `.eml` through the approved mailbox interface, then run
+`navigator mail parse <saved-reply.eml> --kind receipt`. The `filing_receipt` JSON includes the stored direction, the
+reply's `communication_id`, and the `attachment_document_ids` linked to the message. Verify that the reply is inbound
+and identify the internal PDF receipt among those documents.
+
+After the sent packet is filed, run `navigator project communication mailing-proof <packet-id>` with `--receipt-message
+<communication-id>` and `--document <attachment-document-id>`. Pass the article number, mailing date, and proof kind
+from the reviewed receipt. For a mailing receipt, supply `--check-on` to create the check-delivery Task. Link return
+receipts and unclaimed returns to the same sent packet. The proof command verifies that the document belongs to the
+filed reply.
+
 ## Parse one message into the log
 
 `navigator mail parse <reference>` files one message as a Project-scoped Communication — the same record write `file`
