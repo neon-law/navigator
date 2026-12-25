@@ -42,9 +42,10 @@ Firms on the same host. A server that cannot confirm that scope leaves the repor
 brief to read every stored session. The report names expired sessions and failed reads.
 
 Use `navigator project status --all` for readiness across participating open and pitch Projects on one host. It lists
-the next seven days of Deadlines across Projects and indexes each Project’s drafts. Use `--json` to inspect the recorded
-agreements for each scope, billing and calendar access, and the sources that could not be read. The shared blockers
-count access refusals, missing records and unavailable services separately.
+open Deadlines in due order for each Project, marks overdue rows, and shows the next seven days across Projects. It
+indexes drafts and shows recorded readiness actions with the Project’s Lawyer DRI. Use `--json` to inspect onboarding
+agreements, billing, calendar access, and incomplete reads. Shared blockers distinguish access refusals, missing
+records, and unavailable services.
 
 ## Set up local recording transcription
 

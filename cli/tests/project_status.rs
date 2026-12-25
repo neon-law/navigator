@@ -123,11 +123,19 @@ async fn fleet_status(reports: &[(&str, ResponseTemplate)], json: bool) -> std::
             ("billing", billing.clone()),
             (
                 "status",
-                ResponseTemplate::new(200).set_body_json(json!({})),
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "lawyer_dris": ["Synthetic Lawyer"],
+                    "missing": ["Verify the signed engagement."]
+                })),
             ),
             (
                 "deadlines",
-                ResponseTemplate::new(200).set_body_json(json!([])),
+                ResponseTemplate::new(200).set_body_json(json!([
+                    {"id": Uuid::new_v4(), "project_id": id, "title": "Calendar check",
+                     "status": "open", "due_at": "2099-07-20T15:00:00Z"},
+                    {"id": Uuid::new_v4(), "project_id": id, "title": "Review notice",
+                     "status": "open", "due_at": "2020-07-19T15:00:00Z"}
+                ])),
             ),
             (
                 "notation-inventory",
@@ -260,9 +268,13 @@ async fn fleet_reports_empty_billing_and_distinguishes_a_failed_read() {
     let mut reports = vec![("sample-clear", ok)];
     let complete = fleet_status(&reports, false).await;
     assert!(complete.status.success());
-    assert!(String::from_utf8(complete.stdout)
-        .unwrap()
-        .contains("Daily billing exceptions\n  None"));
+    let text = String::from_utf8(complete.stdout).unwrap();
+    assert!(text.contains("Daily billing exceptions\n  None"));
+    let (_, work) = text.split_once("Open Deadlines by Project\n").unwrap();
+    let (deadlines, actions) = work.split_once("Project readiness actions\n").unwrap();
+    assert!(deadlines.contains("Overdue 2020-07-19T15:00:00Z • Review notice"));
+    assert!(deadlines.find("Review notice").unwrap() < deadlines.find("Calendar check").unwrap());
+    assert!(actions.contains("sample-clear · Synthetic Lawyer · Verify the signed engagement."));
     reports.push(("sample-denied", ResponseTemplate::new(403)));
     let partial = fleet_status(&reports, false).await;
     assert_eq!(partial.status.code(), Some(1));

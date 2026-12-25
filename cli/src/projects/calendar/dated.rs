@@ -126,12 +126,10 @@ fn assemble(
                 else {
                     continue;
                 };
-                let priority = row["at_risk"] == true
-                    || matches!(
-                        row["category"].as_str(),
-                        Some("hearing" | "status_conference" | "trial_day" | "deposition")
-                    )
-                    || row["calendar_role"] == "hearing"
+                let court = matches!(
+                    row["category"].as_str(),
+                    Some("hearing" | "status_conference" | "trial_day" | "deposition")
+                ) || row["calendar_role"] == "hearing"
                     || row["authority_kind"] == "court_order";
                 let mut entry = row.clone();
                 entry["kind"] = json!("deadline");
@@ -140,7 +138,8 @@ fn assemble(
                     .and_then(|value| value.parse::<NaiveDate>().ok());
                 entry["at"] = civil.map_or_else(|| json!(due), |date| json!(date));
                 entry["all_day"] = json!(civil.is_some());
-                entry["priority"] = json!(priority);
+                entry["court"] = json!(court);
+                entry["priority"] = json!(court || row["at_risk"] == true);
                 let draft_ids = recorded_gmail_draft_ids(row["description"].as_str());
                 if !draft_ids.is_empty() {
                     entry["gmail_draft_ids"] = json!(draft_ids);
@@ -148,7 +147,7 @@ fn assemble(
                 if due < now {
                     overdue.push(entry);
                 } else if civil.map_or_else(|| due >= start && due < end, |date| date == day) {
-                    entries.push((!priority, if civil.is_some() { start } else { due }, entry));
+                    entries.push((!court, if civil.is_some() { start } else { due }, entry));
                 }
             }
             json!({"complete": report["complete"], "projects": report["coverage"]})
@@ -182,7 +181,7 @@ fn assemble(
         Ok(gap) => json!({"complete": false, "detail": gap}),
         Err(error) => json!({"complete": false, "error": error.to_string()}),
     };
-    entries.sort_by_key(|(ordinary, at, entry)| (entry["at_risk"] != true, *ordinary, *at));
+    entries.sort_by_key(|(ordinary, at, _)| (*ordinary, *at));
     json!({
         "date": day, "as_of": now,
         "complete": deadline_coverage["complete"] == true && calendar_coverage["complete"] == true,
@@ -238,6 +237,12 @@ fn append_tasks(report: &mut Value, base: &str, day: NaiveDate, tasks: Result<ta
         .collect::<Vec<_>>());
 }
 
+fn deadline_owner_line(row: &Value) -> Option<String> {
+    row["owner_person_id"]
+        .as_str()
+        .map(|owner| format!("    Owner: {owner}"))
+}
+
 fn print(report: &Value) {
     println!(
         "Agenda for {} ({})",
@@ -271,8 +276,13 @@ fn print(report: &Value) {
                     row["at"].as_str().unwrap_or_default()
                 }
             });
-            let marker = if row["priority"] == true {
+            let court = if row["court"] == true {
                 "Court • "
+            } else {
+                ""
+            };
+            let risk = if row["at_risk"] == true {
+                "At risk • "
             } else {
                 ""
             };
@@ -280,7 +290,7 @@ fn print(report: &Value) {
                 .as_str()
                 .map_or(String::new(), |code| format!(" • {code}"));
             println!(
-                "  {when} • {marker}{}{project}",
+                "  {when} • {court}{risk}{}{project}",
                 row["title"].as_str().unwrap_or_default()
             );
             for id in row["gmail_draft_ids"]
@@ -290,6 +300,14 @@ fn print(report: &Value) {
                 .filter_map(Value::as_str)
             {
                 println!("    Gmail draft ID: {id}");
+            }
+            if let Some(line) = deadline_owner_line(row) {
+                println!("{line}");
+            }
+            if let Some(action) = row["blocker"]["next_action"].as_str() {
+                println!("    Next action: {action}");
+                let assignee = row["assignee_id"].as_str().unwrap_or("Unassigned");
+                println!("    Assignee: {assignee}");
             }
             if let Some(at) = row["submit_by"].as_str() {
                 println!("    Submit by {at}");
@@ -378,7 +396,7 @@ mod tests {
         assert_eq!(day.to_string(), "2026-11-24");
         let brief = json!({"complete": true, "deadlines": [
             {"due_at": "2026-11-24T12:00:00Z", "title": "Past internal"},
-            {"due_at": "2026-11-24T17:00:00Z", "title": "Internal"},
+            {"due_at": "2026-11-24T17:00:00Z", "title": "Internal", "at_risk": true},
             {"due_at": "2026-11-24T18:00:00Z", "title": "Hearing", "category": "hearing"},
             {"due_at": "2026-11-25T06:00:00Z", "title": "Tomorrow"}
         ]});
@@ -388,6 +406,8 @@ mod tests {
         assert_eq!(report["entries"][0]["title"], "Hearing");
         assert_eq!(report["entries"][1]["title"], "Meeting");
         assert_eq!(report["entries"][2]["title"], "Internal");
+        assert_eq!(report["entries"][2]["court"], false);
+        assert_eq!(report["entries"][2]["at_risk"], true);
         assert_eq!(report["overdue"][0]["title"], "Past internal");
         assert_eq!(report["entries"].as_array().unwrap().len(), 3);
     }
@@ -423,6 +443,7 @@ mod tests {
             {"due_at": "not a time", "title": "Unparsed"},
             {"due_at": "2026-11-24T18:00:00Z", "title": "Filing", "submit_by": "1:00 PM",
              "project_code": "sample-litigation", "authority_kind": "court_order",
+             "owner_person_id": "00000000-0000-0000-0000-000000000001",
              "description": "Cover email is ready.\nGmail draft ID: synthetic-draft."},
         ]});
         let calendar = json!([{"summary": "Unknown", "start": {}},
@@ -436,6 +457,11 @@ mod tests {
         let drafts = json!(["synthetic-draft"]);
         assert_eq!(report["entries"][0]["gmail_draft_ids"], drafts);
         assert_eq!(report["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            deadline_owner_line(&report["entries"][0]).as_deref(),
+            Some("    Owner: 00000000-0000-0000-0000-000000000001")
+        );
+        assert_eq!(deadline_owner_line(&report["entries"][1]), None);
         append_tasks(
             &mut report,
             "https://navigator.example.com",
@@ -490,7 +516,8 @@ mod tests {
         assert_eq!(report["undated_tasks"][0]["count"], 1);
         assert_eq!(report["complete"], true);
         report["entries"][0]["submit_by"] = json!("1:00 PM");
-        report["entries"][0]["priority"] = json!(true);
+        report["entries"][0]["at_risk"] = json!(true);
+        report["entries"][0]["blocker"] = json!({"next_action": "Confirm the synthetic exhibits"});
         report["entries"][0]["busy_window"] = json!(["9:00 AM", "10:00 AM"]);
         print(&report);
     }
