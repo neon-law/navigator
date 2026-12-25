@@ -301,6 +301,218 @@ async fn sync_through(
     Ok(plan)
 }
 
+// A separately booked work block stays outside automatic plan reconciliation.
+const SELECTED_WORK: &str = "navigator_selected_deadline_work";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkBlockRequest {
+    start: DateTime<chrono::FixedOffset>,
+    timezone: Tz,
+    minutes: i64,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+pub(crate) async fn selected_work_block(
+    state: &crate::api::ApiState,
+    person: Uuid,
+    project_id: Uuid,
+    deadline_id: Uuid,
+    input: WorkBlockRequest,
+) -> Result<serde_json::Value, crate::api::ApiError> {
+    selected_work_block_through(
+        state,
+        person,
+        project_id,
+        deadline_id,
+        input,
+        google_booking,
+    )
+    .await
+}
+
+async fn selected_work_block_through(
+    state: &crate::api::ApiState,
+    person: Uuid,
+    project_id: Uuid,
+    deadline_id: Uuid,
+    input: WorkBlockRequest,
+    booking: fn(String, String) -> BookingWriter,
+) -> Result<serde_json::Value, crate::api::ApiError> {
+    use crate::api::ApiError;
+
+    let db = &state.application_store;
+    let _guard = crate::integrations_api::calendar_lock(person)
+        .await
+        .map_err(|()| ApiError::Db("the attorney's scheduling lock is unavailable".into()))?;
+    let project = store::projects::find_by_id(db, project_id)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        .filter(|project| project.status == "open")
+        .ok_or(ApiError::NotFound)?;
+    let deadline = store::project_deadlines::find(db, project_id, deadline_id)
+        .await
+        .map_err(crate::deadlines_api::map_deadline)?
+        .filter(|deadline| deadline.status == "open" && deadline.owner_person_id == Some(person))
+        .ok_or(ApiError::NotFound)?;
+    let (event, end) = selected_work_event(
+        &deadline,
+        &project.code,
+        input.timezone,
+        input.start,
+        input.minutes,
+        state.canonical_base_url.as_deref(),
+    )
+    .map_err(ApiError::DeadlineInvalid)?;
+    let target = async {
+        let pg = store::attorney_calendars::postgres().await?;
+        store::attorney_calendars::booking_calendar(&pg, person).await
+    }
+    .await
+    .map_err(|error| ApiError::Db(error.to_string()))?;
+    let Some(target) = target else {
+        return Err(ApiError::DeadlineInvalid(
+            "register a private booking calendar first".into(),
+        ));
+    };
+    let attorney = store::persons::find_by_id(db, person)
+        .await
+        .map_err(ApiError::Person)?
+        .filter(|attorney| attorney.email_confirmed)
+        .ok_or(ApiError::Forbidden)?;
+    let writer = booking(attorney.email, target.clone())
+        .await
+        .map_err(ApiError::DeadlineInvalid)?;
+    let readback = inspect_or_save_work_block(writer.as_ref(), &target, &event, input.dry_run)
+        .await
+        .map_err(ApiError::DeadlineInvalid)?;
+    Ok(serde_json::json!({
+        "deadline_id": deadline.id,
+        "due_at": deadline.due_at,
+        "dry_run": input.dry_run,
+        "calendar_id": target,
+        "event_id": readback.as_ref().map(|row| &row.id),
+        "event_url": readback.as_ref().and_then(|row| row.html_link.as_deref()),
+        "start": event.start.to_rfc3339(),
+        "end": end.to_rfc3339(),
+        "summary": event.summary,
+    }))
+}
+
+fn selected_work_event(
+    deadline: &store::project_deadlines::Deadline,
+    code: &str,
+    zone: Tz,
+    start: DateTime<chrono::FixedOffset>,
+    minutes: i64,
+    base_url: Option<&str>,
+) -> PlanResult<(CalendarEvent, DateTime<chrono::FixedOffset>)> {
+    let start = start.with_timezone(&zone).fixed_offset();
+    let end = TimeDelta::try_minutes(minutes)
+        .filter(|duration| *duration > TimeDelta::zero())
+        .and_then(|duration| start.checked_add_signed(duration))
+        .map(|time| time.with_timezone(&zone).fixed_offset())
+        .ok_or_else(|| {
+            "work block needs a positive duration within the Calendar range".to_owned()
+        })?;
+    let summary = focus_summary(code, deadline);
+    let description = focus_description(code, zone, deadline, base_url);
+    let body = serde_json::json!([start, end, summary, description]);
+    let event = CalendarEvent {
+        summary,
+        description: Some(description),
+        location: None,
+        color_id: None,
+        start,
+        timing: EventTiming::BusyUntil(end),
+        sequence: 0,
+        cancelled: false,
+        reminder_minutes: Vec::new(),
+        private_properties: BTreeMap::from([
+            (SELECTED_WORK.into(), deadline.id.to_string()),
+            (
+                BODY.into(),
+                model::documents::sha256_hex(body.to_string().as_bytes()),
+            ),
+        ]),
+    };
+    Ok((event, end))
+}
+
+async fn inspect_or_save_work_block(
+    writer: &dyn CalendarService,
+    target: &str,
+    event: &CalendarEvent,
+    dry_run: bool,
+) -> PlanResult<Option<cloud::calendar::StoredEvent>> {
+    let id = format!(
+        "focus{}",
+        event.private_properties[SELECTED_WORK].replace('-', "")
+    );
+    inspect_or_save_work_block_through(writer, target, event, dry_run, &id, &|| {
+        writer.event(target, &id)
+    })
+    .await
+}
+
+type WorkBlockReader<'a> = dyn Fn() -> futures::future::BoxFuture<
+        'a,
+        Result<Option<cloud::calendar::StoredEvent>, cloud::CalendarError>,
+    > + Sync
+    + 'a;
+
+async fn inspect_or_save_work_block_through(
+    writer: &dyn CalendarService,
+    target: &str,
+    event: &CalendarEvent,
+    dry_run: bool,
+    id: &str,
+    read: &WorkBlockReader<'_>,
+) -> PlanResult<Option<cloud::calendar::StoredEvent>> {
+    let key = &event.private_properties[SELECTED_WORK];
+    let existing = read().await.map_err(|error| error.to_string())?;
+    let owned = |saved: &cloud::calendar::StoredEvent| {
+        saved.id == id
+            && saved.private_properties.get(SELECTED_WORK) == Some(key)
+            && !saved.has_guests()
+            && !saved.is_cancelled()
+    };
+    if existing.as_ref().is_some_and(|saved| !owned(saved)) {
+        return Err(format!("review Calendar event {id} before changing it"));
+    }
+    if dry_run {
+        return Ok(existing);
+    }
+    let body = event.private_properties.get(BODY);
+    let save = match &existing {
+        Some(saved) if saved.can_write() && saved.private_properties.get(BODY) == body => {
+            Ok(saved.clone())
+        }
+        Some(saved) if saved.can_write() => writer.patch_event(target, saved, event).await,
+        None => writer.insert_named_work_block(target, id, event).await,
+        Some(saved) if !saved.has_baseline() && saved.private_properties.get(BODY) == body => {
+            writer.insert_named_work_block(target, id, event).await
+        }
+        Some(_) => return Err(format!("review Calendar event {id} before changing it")),
+    };
+    save.map_err(|error| format!("Calendar work block {id} could not be confirmed: {error}"))?;
+    let readback = match read().await {
+        Ok(readback) => readback,
+        Err(error) => {
+            return Err(format!(
+                "Calendar work block {id} could not be read after saving: {error}"
+            ));
+        }
+    };
+    let confirmed = readback
+        .filter(|saved| {
+            owned(saved) && saved.can_write() && saved.private_properties.get(BODY) == body
+        })
+        .ok_or_else(|| format!("Calendar work block {id} could not be verified after saving"))?;
+    Ok(Some(confirmed))
+}
+
 async fn reconcile_work_blocks(
     writer: &dyn CalendarService,
     target: &str,
@@ -571,6 +783,160 @@ pub(crate) mod tests {
             cancelled: false,
             reminder_minutes: Vec::new(),
             private_properties: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn selected_work_block_previews_then_moves_the_same_private_calendar_event() {
+        let writer = cloud::calendar::FakeCalendar::default();
+        let target = writer
+            .create_calendar("Synthetic booking", "UTC")
+            .await
+            .unwrap();
+        let id = Uuid::now_v7();
+        let start = "2031-03-09T00:30:00-08:00"
+            .parse::<DateTime<FixedOffset>>()
+            .unwrap();
+        let due = "2031-03-10T17:00:00Z";
+        let deadline: store::project_deadlines::Deadline = serde_json::from_value(serde_json::json!({
+            "id": id, "project_id": Uuid::now_v7(), "title": "Synthetic filing", "due_at": due,
+            "authority_kind": "internal", "authority": "Review", "calendar_role": "firm", "status": "open",
+            "source": "lawyer", "inserted_at": due, "updated_at": due,
+        })).unwrap();
+        let zone = chrono_tz::America::Los_Angeles;
+        let make = |start, minutes| {
+            selected_work_event(&deadline, "sample-litigation", zone, start, minutes, None)
+                .map(|(event, _)| event)
+        };
+        assert!(make(start, 0).is_err());
+        let original = make(start, 120).unwrap();
+        assert_eq!(
+            original.timing,
+            EventTiming::BusyUntil("2031-03-09T03:30:00-07:00".parse().unwrap())
+        );
+        assert_eq!(
+            original.summary,
+            "sample-litigation: Focus — Synthetic filing"
+        );
+        assert!(
+            inspect_or_save_work_block(&writer, &target.id, &original, true)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(writer.events(&target.id).is_empty());
+        let created = inspect_or_save_work_block(&writer, &target.id, &original, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(created.id, format!("focus{}", id.simple()));
+        let repeated = inspect_or_save_work_block(&writer, &target.id, &original, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(repeated.updated(), created.updated());
+        let moved = make(start + TimeDelta::minutes(15), 90).unwrap();
+        let rescheduled = inspect_or_save_work_block(&writer, &target.id, &moved, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rescheduled.id, created.id);
+        assert_eq!(writer.events(&target.id).len(), 1);
+        assert_eq!(deadline.due_at, due);
+        assert_eq!(
+            rescheduled.html_link.as_deref(),
+            Some(format!("https://calendar.example.test/event/{}", created.id).as_str())
+        );
+        writer.set_event_description(&target.id, &rescheduled.id, "Lawyer edited");
+        assert!(
+            inspect_or_save_work_block(&writer, &target.id, &original, false)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            writer.events(&target.id)[0].google_description(),
+            Some("Lawyer edited")
+        );
+
+        writer.forget_baseline(&target.id, &rescheduled.id);
+        assert!(
+            inspect_or_save_work_block(&writer, &target.id, &moved, false)
+                .await
+                .unwrap_err()
+                .contains(&rescheduled.id)
+        );
+
+        let separate = event("Unrelated appointment", start, original.timing);
+        writer.put_event(&target.id, &rescheduled.id, separate);
+        assert!(
+            inspect_or_save_work_block(&writer, &target.id, &moved, false)
+                .await
+                .unwrap_err()
+                .contains("review Calendar event")
+        );
+        assert_eq!(
+            writer.events(&target.id)[0].in_google().unwrap().summary,
+            "Unrelated appointment"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_work_block_read_preserves_any_booking_for_retry() {
+        let writer = cloud::FakeCalendar::default();
+        let id = Uuid::now_v7();
+        let start = "2031-03-09T00:30:00-08:00"
+            .parse::<DateTime<FixedOffset>>()
+            .unwrap();
+        let deadline = work_deadline(id, &serde_json::json!({}));
+        let (block, _) = selected_work_event(&deadline, "sample", zone(), start, 60, None).unwrap();
+        let event_id = format!("focus{}", id.simple());
+        let unavailable = || cloud::CalendarError::Api {
+            action: "reading an event",
+            status: 503,
+        };
+
+        let target = writer
+            .create_calendar("Synthetic booking", "UTC")
+            .await
+            .unwrap()
+            .id;
+        let error =
+            inspect_or_save_work_block_through(&writer, &target, &block, false, &event_id, &|| {
+                Box::pin(std::future::ready(Err(unavailable())))
+            })
+            .await
+            .unwrap_err();
+        assert!(error.contains("503"));
+        assert!(writer.events(&target).is_empty());
+
+        for (readback, message) in [
+            (Err(unavailable()), "could not be read after saving"),
+            (Ok(None), "could not be verified after saving"),
+        ] {
+            let target = writer
+                .create_calendar("Synthetic booking", "UTC")
+                .await
+                .unwrap()
+                .id;
+            let reads = std::sync::Mutex::new([Ok(None), readback].into_iter());
+            let error = inspect_or_save_work_block_through(
+                &writer,
+                &target,
+                &block,
+                false,
+                &event_id,
+                &|| Box::pin(std::future::ready(reads.lock().unwrap().next().unwrap())),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains(message), "{error}");
+            assert!(error.contains(&event_id));
+            let saved = inspect_or_save_work_block(&writer, &target, &block, false)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.id, event_id);
+            assert_eq!(writer.events(&target).len(), 1);
         }
     }
 
@@ -927,6 +1293,19 @@ pub(crate) mod tests {
             .await;
             assert_eq!(unreported, [""; 0]);
 
+            let state = api_state(db.clone(), Arc::new(providers.clone())).await;
+            let request = || WorkBlockRequest {
+                start: (hearing_at - TimeDelta::days(1)).fixed_offset(),
+                timezone: zone(),
+                minutes: 60,
+                dry_run: false,
+            };
+            let missing_registration = selected_work_block(&state, attorney.id, project, hearing.id, request()).await;
+            assert!(matches!(
+                missing_registration,
+                Err(ApiError::DeadlineInvalid(message)) if message == "register a private booking calendar first"
+            ));
+
             // The first calendar the fake creates, as if already registered.
             sqlx::query("INSERT INTO person_calendar (person_id,calendar_id,kind) VALUES ($1,'c_1@group.calendar.test','booking')")
                 .bind(attorney.id)
@@ -964,6 +1343,38 @@ pub(crate) mod tests {
                     Ok(Arc::new(calendar) as Arc<dyn CalendarService>)
                 })
             };
+            let work = selected_work_block_through(
+                &state, attorney.id, project, hearing.id, request(), own_calendar,
+            ).await.unwrap();
+            assert_eq!(work["deadline_id"], serde_json::json!(hearing.id));
+            assert_eq!(work["event_id"], format!("focus{}", hearing.id.simple()));
+            assert_eq!(work["due_at"], hearing.due_at);
+            assert!(work["event_url"].as_str().unwrap().starts_with("https://"));
+            let saved = store::project_deadlines::find(&db, project, hearing.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.due_at, hearing.due_at);
+            let wrong_calendar = selected_work_block_through(
+                &state, attorney.id, project, hearing.id, request(), |_, _| {
+                    Box::pin(async { Err("the booking calendar is shared".into()) })
+                },
+            ).await;
+            assert!(matches!(
+                wrong_calendar,
+                Err(ApiError::DeadlineInvalid(message)) if message.contains("shared")
+            ));
+            let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
+                let input = request();
+                let providers = providers.clone();
+                Box::pin(async move {
+                    let state = api_state(db, Arc::new(providers)).await;
+                    selected_work_block_through(
+                        &state, attorney.id, project, hearing.id, input, own_calendar,
+                    ).await.is_err()
+                })
+            }).await;
+            assert!(unreported.is_empty(), "{unreported:?}");
             let unreported = store::faulty_postgres::unreported_failures(&pg, &mut |db, _| {
                 let providers = providers.clone();
                 Box::pin(async move {

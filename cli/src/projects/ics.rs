@@ -65,6 +65,39 @@ pub fn render(calendar: &Calendar<'_>, rows: &[Value]) -> Result<String, String>
     Ok(out.0)
 }
 
+/// Export a private work block with a UID distinct from its underlying Deadline.
+pub(super) fn work_block(
+    base: &str,
+    deadline: uuid::Uuid,
+    report: &Value,
+) -> anyhow::Result<String> {
+    use anyhow::Context as _;
+
+    let host = reqwest::Url::parse(base)?;
+    let host = host.host_str().context("site has no host")?;
+    let summary = report["summary"]
+        .as_str()
+        .context("work block summary missing")?;
+    let mut out = Out::default();
+    out.line("BEGIN:VCALENDAR");
+    out.line("VERSION:2.0");
+    out.line("PRODID:-//Neon Law//Navigator//EN");
+    out.line("BEGIN:VEVENT");
+    out.line(&format!("UID:focus-{deadline}@{host}"));
+    out.line(&format!("DTSTAMP:{}", Utc::now().format("%Y%m%dT%H%M%SZ")));
+    for (field, property) in [("start", "DTSTART"), ("end", "DTEND")] {
+        let value = report[field].as_str().context("work block time missing")?;
+        let instant = DateTime::parse_from_rfc3339(value)?.to_utc();
+        out.line(&format!("{property}:{}", instant.format("%Y%m%dT%H%M%SZ")));
+    }
+    out.line(&format!("SUMMARY:{}", escape(summary)));
+    out.line("CLASS:PRIVATE");
+    out.line("TRANSP:OPAQUE");
+    out.line("END:VEVENT");
+    out.line("END:VCALENDAR");
+    Ok(out.0)
+}
+
 /// The alarm line that fires `minutes` before the event, in its largest unit.
 fn trigger(minutes: i64) -> String {
     if minutes % 1_440 == 0 {

@@ -1639,6 +1639,15 @@ test_internal_deadline_disposition_requires_a_lawyer if {
     not authz.allow with input as {"path": apply, "method": "POST", "session": client_session}
 }
 
+test_work_block_route_requires_an_interactive_lawyer if {
+    path := ["app", "api", "projects", "p1", "deadlines", "d1", "work-block"]
+    ci_owner := {"role": "owner", "source": "ci", "scope": {"project_id": "p1"}}
+    authz.allow with input as {"path": path, "method": "POST", "session": lawyer_session}
+    not authz.allow with input as {"path": path, "method": "POST", "session": clerk_session}
+    not authz.allow with input as {"path": path, "method": "POST", "session": client_session}
+    not authz.allow with input as {"path": path, "method": "POST", "session": ci_owner}
+}
+
 test_lawyer_can_create_a_deadline if {
 	authz.allow with input as {"path": ["app", "api", "projects", "p1", "deadlines"], "method": "POST", "session": lawyer_session}
 }

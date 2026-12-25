@@ -578,9 +578,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // The document index: any signed-in reader reads and searches it, a lawyer refreshes it, and CI does neither.
     // Service-proof draft preparation and approval require a lawyer session outside CI.
     // Drive Export start and read admit Lawyer and deny Client, Clerk, and anonymous callers.
+    // Reserving a Deadline work block requires an interactive lawyer-tier session.
     assert_eq!(
         test_names.len(),
-        785,
+        786,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

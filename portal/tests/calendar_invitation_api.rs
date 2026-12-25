@@ -109,5 +109,27 @@ async fn an_invitation_matches_only_a_project_the_signed_in_lawyer_can_read() {
         explicit["project_code"] = json!(matter.code);
         let (_, response) = compare(&app, &actor, explicit).await;
         assert_eq!(response["project_code"], matter.code);
+
+        let mut cancellation = json!({
+            "project_code": matter.code, "uid": "fixture@example.test",
+            "participants": ["lawyer@example.test", "client@example.test"],
+        });
+        let (status, _) = compare(&app, &actor, cancellation.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        cancellation["cancelled_without_start"] = json!(true);
+        let postgres = store::attorney_calendars::postgres().await.unwrap();
+        store::attorney_calendars::register(
+            &postgres, lawyer.id, "lawyer@example.test",
+            store::attorney_calendars::CalendarKind::Primary,
+        ).await.unwrap();
+        let (status, response) = compare(&app, &actor, cancellation.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(response["project_code"], matter.code);
+        assert_eq!(response["comparison"], json!({"coverage": "agenda_unverified"}));
+
+        cancellation["participants"] = json!(["client@example.test"]);
+        let (_, response) = compare(&app, &actor, cancellation).await;
+        assert_eq!(response["comparison"], json!({"coverage": "participant_unverified"}));
     }).await;
 }

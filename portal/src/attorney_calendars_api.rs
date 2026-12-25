@@ -218,8 +218,10 @@ pub(crate) struct InvitationCheck {
     project_code: Option<String>,
     project_hint: Option<String>,
     uid: String,
-    start: DateTime<FixedOffset>,
-    end: DateTime<FixedOffset>,
+    start: Option<DateTime<FixedOffset>>,
+    end: Option<DateTime<FixedOffset>>,
+    #[serde(default)]
+    cancelled_without_start: bool,
     participants: Vec<String>,
 }
 
@@ -228,7 +230,18 @@ pub(crate) async fn invitation_check(
     LawyerSession(session): LawyerSession,
     Json(request): Json<InvitationCheck>,
 ) -> Result<Response, ApiError> {
-    window(request.start, request.end)?;
+    let dates = match (request.start, request.end, request.cancelled_without_start) {
+        (Some(start), Some(end), false) => {
+            window(start, end)?;
+            Some((start, end))
+        }
+        (None, None, true) => None,
+        _ => {
+            return Err(ApiError::MalformedBody(
+                "provide a calendar window or a cancellation without a start".into(),
+            ))
+        }
+    };
     if request.uid.trim().is_empty()
         || request.uid.len() > 1024
         || request.participants.len() > 250
@@ -271,7 +284,12 @@ pub(crate) async fn invitation_check(
         },
     };
     let report = if participant_confirmed {
-        match own_events(&state, &session, request.start, request.end).await {
+        let events = if let Some((start, end)) = dates {
+            own_events(&state, &session, start, end).await
+        } else {
+            own_events_by_uid(&state, &session, &request.uid).await
+        };
+        match events {
             Some(events) => serde_json::json!({
                 "coverage": "verified",
                 "events": events.iter().filter(|event| event.ical_uid.as_deref() == Some(&request.uid))
@@ -1173,6 +1191,31 @@ pub(crate) async fn own_events(
     start: DateTime<FixedOffset>,
     end: DateTime<FixedOffset>,
 ) -> Option<Vec<cloud::ProjectCalendarEvent>> {
+    let (reader, primary) = primary_reader(state, session).await?;
+    event_rows(
+        reader
+            .events(session.email.as_deref()?, &primary, start, end)
+            .await,
+    )
+}
+
+async fn own_events_by_uid(
+    state: &ApiState,
+    session: &crate::session::SessionData,
+    uid: &str,
+) -> Option<Vec<cloud::ProjectCalendarEvent>> {
+    let (reader, primary) = primary_reader(state, session).await?;
+    event_rows(
+        reader
+            .events_by_uid(session.email.as_deref()?, &primary, uid)
+            .await,
+    )
+}
+
+async fn primary_reader(
+    state: &ApiState,
+    session: &crate::session::SessionData,
+) -> Option<(std::sync::Arc<dyn cloud::AttorneyCalendars>, String)> {
     if !firm_member(state, session).await.ok()? {
         return None;
     }
@@ -1188,11 +1231,13 @@ pub(crate) async fn own_events(
         .attorney_calendars()
         .await
         .ok()?;
-    match reader
-        .events(session.email.as_deref()?, &primary.calendar_id, start, end)
-        .await
-        .ok()?
-    {
+    Some((reader, primary.calendar_id))
+}
+
+fn event_rows(
+    read: Result<cloud::EventRead, cloud::CalendarError>,
+) -> Option<Vec<cloud::ProjectCalendarEvent>> {
+    match read.ok()? {
         cloud::EventRead::Events(events) => Some(events),
         cloud::EventRead::Gap(_) => None,
     }

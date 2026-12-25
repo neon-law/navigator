@@ -1,6 +1,9 @@
 //! Connect as the browser's signed-in lawyer, then approve a Project for a workflow.
 
+use std::time::Duration;
+
 use fantoccini::{Client, Locator};
+use features::webdriver::wait_for_text;
 use scraper::{Html, Selector};
 use serde_json::{json, Value};
 use url::Url;
@@ -162,6 +165,7 @@ pub async fn verify(browser: &Client, base: &str, project: &str) {
         .unwrap();
     assert_eq!(button.text().await.unwrap(), "Allow Project");
     button.click().await.unwrap();
+    wait_for_text(browser, "Project approved.", Duration::from_secs(10)).await;
     let result = handoff().await;
     let url = result["result"]["structuredContent"]["url"]
         .as_str()

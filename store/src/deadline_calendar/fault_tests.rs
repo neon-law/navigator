@@ -250,6 +250,33 @@ fn mentions(failures: &[String], id: Uuid, text: &str) -> bool {
 }
 
 #[tokio::test]
+async fn a_writer_without_named_event_support_does_not_insert_a_work_block() {
+    let calendar = FaultyCalendar::default();
+    let start = "2099-12-01T10:00:00-08:00"
+        .parse::<DateTime<FixedOffset>>()
+        .unwrap();
+    let block = CalendarEvent {
+        summary: "Synthetic work block".into(),
+        description: None,
+        location: None,
+        color_id: None,
+        start,
+        timing: cloud::calendar::EventTiming::BusyUntil(start + chrono::TimeDelta::hours(1)),
+        sequence: 0,
+        cancelled: false,
+        reminder_minutes: Vec::new(),
+        private_properties: BTreeMap::new(),
+    };
+    assert!(matches!(
+        calendar
+            .insert_named_work_block("primary", "focus42", &block)
+            .await,
+        Err(CalendarError::UnverifiedEvent)
+    ));
+    assert!(calendar.inner.events("primary").is_empty());
+}
+
+#[tokio::test]
 async fn a_store_that_cannot_be_read_stops_the_pass_before_the_calendar_changes() {
     with_postgres(async {
         let matter = Matter::open().await;
