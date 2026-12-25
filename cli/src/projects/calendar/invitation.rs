@@ -212,6 +212,36 @@ fn latest(events: Vec<Invitation>) -> Vec<(Invitation, bool)> {
     slots.into_values().collect()
 }
 
+impl Invitation {
+    fn cancelled_without_start(&self) -> bool {
+        self.cancelled && self.start.is_none() && self.recurrence_id.is_none()
+    }
+}
+
+/// A whole-event cancellation without an occurrence date uses the exact UID.
+fn classify_uid_cancellation(invitation: &Invitation, events: &[Value]) -> &'static str {
+    if events
+        .iter()
+        .any(|event| event["uid"].as_str() != Some(invitation.uid.as_str()))
+    {
+        return "agenda_unverified";
+    }
+    if events.iter().any(|event| {
+        event["sequence"]
+            .as_u64()
+            .is_some_and(|sequence| sequence > u64::from(invitation.sequence))
+    }) {
+        return "agenda_differs";
+    }
+    if events.is_empty() {
+        "cancellation_absent"
+    } else if events.iter().any(|event| event["status"] != "cancelled") {
+        "cancellation_pending"
+    } else {
+        "cancellation_present"
+    }
+}
+
 fn classify(invitation: &Invitation, report: &Value) -> &'static str {
     let comparison = &report["comparison"];
     if comparison["coverage"] != "verified" {
@@ -225,6 +255,9 @@ fn classify(invitation: &Invitation, report: &Value) -> &'static str {
     let Some(events) = comparison["events"].as_array() else {
         return "agenda_unverified";
     };
+    if invitation.cancelled_without_start() {
+        return classify_uid_cancellation(invitation, events);
+    }
     let candidates: Vec<_> = events
         .iter()
         .filter(|event| {
@@ -318,30 +351,37 @@ pub(super) async fn run(host: Option<&str>, code: Option<&str>, files: Vec<PathB
                 .and_then(IcsTime::instant);
             let start = anchor.and_then(|time| time.checked_sub_signed(TimeDelta::days(1)));
             let end = anchor.and_then(|time| time.checked_add_signed(TimeDelta::days(2)));
+            let window = start.zip(end);
             let mut matched_project = Value::Null;
-            let outcome = match (ambiguous, start, end) {
-                (true, _, _) => "ambiguous_invitation_revision",
-                (false, Some(start), Some(end)) => {
-                    let mut request = json!({
-                        "uid": invitation.uid, "start": start, "end": end,
-                        "participants": invitation.participants,
-                    });
-                    if let Some(code) = code {
-                        request["project_code"] = json!(code);
-                    } else if let Some(hint) = &invitation.project_hint {
-                        request["project_hint"] = json!(hint);
-                    }
-                    let result = super::post(
-                        &base,
-                        &token,
-                        "/app/api/calendars/invitation-check",
-                        request,
-                    )
-                    .await?;
-                    matched_project = result["project_code"].clone();
-                    classify(&invitation, &result)
+            let outcome = if ambiguous {
+                "ambiguous_invitation_revision"
+            } else if window.is_some() || invitation.cancelled_without_start() {
+                let mut request = json!({
+                    "uid": invitation.uid,
+                    "participants": invitation.participants,
+                });
+                if let Some((start, end)) = window {
+                    request["start"] = json!(start);
+                    request["end"] = json!(end);
+                } else {
+                    request["cancelled_without_start"] = json!(true);
                 }
-                _ => "calendar_time_unverified",
+                if let Some(code) = code {
+                    request["project_code"] = json!(code);
+                } else if let Some(hint) = &invitation.project_hint {
+                    request["project_hint"] = json!(hint);
+                }
+                let result = super::post(
+                    &base,
+                    &token,
+                    "/app/api/calendars/invitation-check",
+                    request,
+                )
+                .await?;
+                matched_project = result["project_code"].clone();
+                classify(&invitation, &result)
+            } else {
+                "calendar_time_unverified"
             };
             let mut row = json!({
                 "invitation": invitation, "outcome": outcome,
@@ -372,6 +412,68 @@ pub(super) async fn run(host: Option<&str>, code: Option<&str>, files: Vec<PathB
 mod tests {
     use super::*;
     use std::fmt::Write as _;
+
+    #[tokio::test]
+    async fn a_standalone_calendar_cancellation_uses_a_bounded_uid_read_without_guessing_a_date() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        let _login = crate::projects::test_login::signed_in(&uri).await;
+        let fixture = tempfile::tempdir().unwrap();
+        let path_to_ics = fixture.path().join("cancel.ics");
+        let raw = concat!(
+            "BEGIN:VCALENDAR\r\nMETHOD:CANCEL\r\nBEGIN:VEVENT\r\n",
+            "UID:cancel@example.test\r\nDTSTAMP:20300201T100000Z\r\nSEQUENCE:2\r\n",
+            "STATUS:CANCELLED\r\nORGANIZER:mailto:client@example.test\r\n",
+            "ATTENDEE:mailto:lawyer@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        );
+        std::fs::write(&path_to_ics, raw).unwrap();
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/invitation-check"))
+            .and(body_json(json!({
+                "uid": "cancel@example.test", "project_code": "matter",
+                "cancelled_without_start": true,
+                "participants": ["client@example.test", "lawyer@example.test"],
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "project_code": "matter", "comparison": {"coverage": "verified", "events": []}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            run(Some(&uri), Some("matter"), vec![path_to_ics]).await,
+            ExitCode::SUCCESS
+        );
+
+        let cancelled = &read_ics(raw.as_bytes()).unwrap()[0];
+        let compare = |events| {
+            classify(
+                cancelled,
+                &json!({
+                    "comparison":{"coverage":"verified","events":events}
+                }),
+            )
+        };
+        assert_eq!(
+            compare(json!([{"uid":"cancel@example.test","status":"confirmed","sequence":1}])),
+            "cancellation_pending"
+        );
+        assert_eq!(
+            compare(json!([{"uid":"cancel@example.test","status":"cancelled","sequence":2}])),
+            "cancellation_present"
+        );
+        assert_eq!(
+            compare(json!([{"uid":"cancel@example.test","status":"confirmed","sequence":3}])),
+            "agenda_differs"
+        );
+        assert_eq!(
+            compare(json!([{"uid":"different@example.test","status":"cancelled"}])),
+            "agenda_unverified"
+        );
+    }
 
     #[test]
     fn inline_and_attached_invitation_cancellation_use_the_same_identity() {

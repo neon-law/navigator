@@ -281,14 +281,22 @@ recorded Calendar ID must match the calendar the deployment owns for the Project
 and the Attorney Calendars of its firm-side participants. The caller needs firm-side Project access and the Firm's
 calendar capability.
 
+Run reconciliation when reviewing an incoming invitation, update, or cancellation. To read a Gmail message, use the
+Gmail MCP connector's `read_email` with `format: raw` and the message ID returned by the connector. Decode the returned
+base64url message to an `.eml` file in an approved private Project location. The command reads inline calendar parts and
+attached `.ics` files from that message. Keep the original message and its raw data out of transcripts and repositories.
+
 Use `navigator project calendar reconcile-invitation <files> --project <code>` after identifying the Project from the
-invitation's source. Supply a local `.ics` file or a local `.eml` export obtained through the Gmail MCP connector.
+invitation's source. Supply the private `.eml` file or a private `.ics` file.
+
 Navigator checks the signed-in lawyer's participation and compares the invitation UID, recurrence instance, revision,
 time and reminders with the lawyer's primary Calendar. Review missing, ambiguous, or unverified entries before the
 start. If the Project is unknown, use `--match-project --host <host>` in place of `--project`. Navigator checks the
 lawyer's open Projects for a client-side participant on the invitation. An exact Project code before the title's colon
 narrows the match to an accessible Project and still requires a matching participant. The output identifies unmatched
 and ambiguous invitations for review. An agenda check requires a matched Project.
+
+For whole-event cancellations without a start time, the lookup is restricted to the invitation's `UID`.
 
 ### Verify a staging calendar
 

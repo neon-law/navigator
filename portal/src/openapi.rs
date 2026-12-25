@@ -2872,11 +2872,17 @@ fn canonical_document(base: &str) -> Value {
             "summary": "Compare an invitation with the participating lawyer's signed-in agenda",
             "requestBody": { "required": true, "content": { "application/json": { "schema": {
               "type": "object", "additionalProperties": false,
-              "required": ["uid", "start", "end", "participants"],
+              "required": ["uid", "participants"],
+              "oneOf": [
+                { "required": ["start", "end"], "properties": { "cancelled_without_start": { "const": false } } },
+                { "required": ["cancelled_without_start"], "properties": { "cancelled_without_start": { "const": true } },
+                  "not": { "anyOf": [{ "required": ["start"] }, { "required": ["end"] }] } }
+              ],
               "properties": {
                 "project_code": { "type": "string", "description": "Omit to match an accessible open Project by invitation participants." },
                 "project_hint": { "type": "string", "maxLength": 80, "description": "Exact Project code from the invitation title. A recognized code also requires a matching participant." },
                 "uid": { "type": "string" },
+                "cancelled_without_start": { "type": "boolean", "description": "Read only exact UID matches when a whole-event cancellation supplies no start. Otherwise start and end are required." },
                 "start": { "type": "string", "format": "date-time" },
                 "end": { "type": "string", "format": "date-time" },
                 "participants": { "type": "array", "items": { "type": "string" } }

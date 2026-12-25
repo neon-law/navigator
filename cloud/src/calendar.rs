@@ -3830,6 +3830,16 @@ pub trait AttorneyCalendars: Send + Sync {
         start: DateTime<FixedOffset>,
         end: DateTime<FixedOffset>,
     ) -> Result<EventRead, CalendarError>;
+
+    /// Read a bounded set of exact iCalendar UID matches on the caller's calendar.
+    async fn events_by_uid(
+        &self,
+        _attorney_email: &str,
+        _calendar_id: &str,
+        _uid: &str,
+    ) -> Result<EventRead, CalendarError> {
+        Ok(EventRead::Gap(CalendarGap::InvalidResponse))
+    }
 }
 
 /// Calendar v3 free/busy and event reads, acting as one Workspace user at a time.
@@ -3929,14 +3939,61 @@ impl AttorneyCalendars for GoogleAttorneyCalendars {
         start: DateTime<FixedOffset>,
         end: DateTime<FixedOffset>,
     ) -> Result<EventRead, CalendarError> {
-        let token = match self.token(attorney_email, CALENDAR_EVENTS_SCOPE).await {
-            Ok(token) => token,
-            Err(CalendarError::Authentication) => return Ok(EventRead::Gap(CalendarGap::Scope)),
-            Err(error) => return Err(error),
+        self.read_events(
+            attorney_email,
+            calendar_id,
+            &[
+                ("timeMin", &start.to_rfc3339()),
+                ("timeMax", &end.to_rfc3339()),
+                ("singleEvents", "true"),
+                ("orderBy", "startTime"),
+            ],
+            true,
+        )
+        .await
+    }
+
+    async fn events_by_uid(
+        &self,
+        attorney_email: &str,
+        calendar_id: &str,
+        uid: &str,
+    ) -> Result<EventRead, CalendarError> {
+        let read = self
+            .read_events(
+                attorney_email,
+                calendar_id,
+                &[
+                    ("iCalUID", uid),
+                    ("showDeleted", "true"),
+                    ("maxResults", "32"),
+                ],
+                false,
+            )
+            .await?;
+        match read {
+            EventRead::Events(rows)
+                if rows.iter().any(|row| row.ical_uid.as_deref() != Some(uid)) =>
+            {
+                Ok(EventRead::Gap(CalendarGap::InvalidResponse))
+            }
+            other => Ok(other),
+        }
+    }
+}
+
+impl GoogleAttorneyCalendars {
+    async fn read_events(
+        &self,
+        attorney_email: &str,
+        calendar_id: &str,
+        parameters: &[(&str, &str)],
+        paginate: bool,
+    ) -> Result<EventRead, CalendarError> {
+        let Ok(token) = self.token(attorney_email, CALENDAR_EVENTS_SCOPE).await else {
+            return Ok(EventRead::Gap(CalendarGap::Scope));
         };
         let action = "listing attorney events";
-        let start_text = start.to_rfc3339();
-        let end_text = end.to_rfc3339();
         let url = format!(
             "{}/calendars/{}/events",
             self.base_url.trim_end_matches('/'),
@@ -3945,13 +4002,8 @@ impl AttorneyCalendars for GoogleAttorneyCalendars {
         let mut page_token = None;
         let mut items = Vec::new();
         loop {
-            let mut query = vec![
-                ("timeMin", start_text.as_str()),
-                ("timeMax", end_text.as_str()),
-                ("singleEvents", "true"),
-                ("orderBy", "startTime"),
-                ("fields", "nextPageToken,defaultReminders,items(id,iCalUID,summary,start,end,originalStartTime,sequence,status,reminders)"),
-            ];
+            let mut query = parameters.to_vec();
+            query.push(("fields", "nextPageToken,defaultReminders,items(id,iCalUID,summary,start,end,originalStartTime,sequence,status,reminders)"));
             if let Some(page) = page_token.as_deref() {
                 query.push(("pageToken", page));
             }
@@ -3993,6 +4045,9 @@ impl AttorneyCalendars for GoogleAttorneyCalendars {
             page_token = page.next_page_token;
             if page_token.is_none() {
                 break;
+            }
+            if !paginate {
+                return Ok(EventRead::Gap(CalendarGap::InvalidResponse));
             }
         }
         Ok(EventRead::Events(items))
@@ -7355,7 +7410,8 @@ mod tests {
             serde_json::json!({
                 "id": id, "summary": "Hearing",
                 "start": {"dateTime": "2026-11-01T15:00:00Z"},
-                "end": {"dateTime": "2026-11-01T15:30:00Z"}
+                "end": {"dateTime": "2026-11-01T15:30:00Z"},
+                "reminders": {"useDefault": true}
             })
         };
         Mock::given(method("GET"))
@@ -7384,9 +7440,59 @@ mod tests {
         assert_eq!((windows[0].busy.len(), windows[0].gap), (1, None));
         let read = calendars.events(member, "cal", start, end).await.unwrap();
         assert!(
-            matches!(&read, super::EventRead::Events(events) if events.len() == 2),
+            matches!(&read, super::EventRead::Events(events)
+                if events.len() == 2 && events[0].invitation_evidence()["reminders"]
+                    == serde_json::json!({"useDefault": true, "defaultResolved": true, "overrides": [{"minutes": 10}]})),
             "{read:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn attorney_uid_lookup_refuses_partial_pages_and_mismatched_provider_rows() {
+        use wiremock::matchers::query_param;
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let uid = "cancel@example.test";
+        assert!(matches!(
+            super::FakeAttorneyCalendars::default()
+                .events_by_uid("lawyer@example.test", "primary", uid)
+                .await
+                .unwrap(),
+            super::EventRead::Gap(super::CalendarGap::InvalidResponse)
+        ));
+        for (returned, partial) in [(uid, false), (uid, true), ("another@example.test", false)] {
+            let server = MockServer::start().await;
+            let reader = attorney_calendars(&server).await;
+            let mut page = serde_json::json!({"items":[{
+                "id":"synthetic", "iCalUID":returned, "status":"cancelled",
+                "start":{"dateTime":"2031-02-03T10:00:00Z"},
+                "end":{"dateTime":"2031-02-03T11:00:00Z"}
+            }]});
+            if partial {
+                page["nextPageToken"] = "next".into();
+            }
+            Mock::given(method("GET"))
+                .and(path("/calendars/primary/events"))
+                .and(query_param("iCalUID", uid))
+                .and(query_param("showDeleted", "true"))
+                .and(query_param("maxResults", "32"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(page))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let result = reader
+                .events_by_uid("lawyer@example.test", "primary", uid)
+                .await
+                .unwrap();
+            if partial || returned != uid {
+                assert!(matches!(
+                    result,
+                    super::EventRead::Gap(super::CalendarGap::InvalidResponse)
+                ));
+            } else {
+                assert!(matches!(result, super::EventRead::Events(rows)
+                    if rows.len() == 1 && rows[0].invitation_evidence()["status"] == "cancelled"));
+            }
+        }
     }
 
     /// What Google refuses is a gap in the picture. What it fails to answer is an error.
