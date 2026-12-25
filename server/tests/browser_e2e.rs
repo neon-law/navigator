@@ -992,11 +992,42 @@ async fn private_assistant_chat_submits_native_forms_and_displays_retention() {
         .unwrap();
     assert!(transcript.contains("What is a Matter?"));
     assert!(transcript.contains("A Matter is a legal engagement."));
-    assert!(c
-        .find(Locator::Css("[data-tool-name='glossary_show']"))
-        .await
-        .is_ok());
+    assert_markdown_reply_and_glossary_result(&c).await;
     c.close().await.unwrap();
+}
+
+async fn assert_markdown_reply_and_glossary_result(browser: &Client) {
+    assert_eq!(
+        browser
+            .find(Locator::Css(".assistant-chat__reply strong"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "Matter"
+    );
+    let chip = browser
+        .find(Locator::Css("[data-tool-name='glossary_show'] summary"))
+        .await
+        .unwrap();
+    assert!(chip.text().await.unwrap().contains("Matter"));
+    chip.click().await.unwrap();
+    let glossary = browser
+        .find(Locator::Css("[data-tool-name='glossary_show'] a"))
+        .await
+        .unwrap();
+    assert_eq!(
+        glossary.attr("href").await.unwrap().as_deref(),
+        Some("/glossary#matter")
+    );
+    assert!(browser
+        .find(Locator::Css("[data-tool-name='glossary_show'] pre"))
+        .await
+        .unwrap()
+        .is_displayed()
+        .await
+        .unwrap());
 }
 
 async fn seed_client_chat_projects(

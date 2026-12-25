@@ -19,8 +19,19 @@ pub struct ChatLabel {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum ChatTurn {
     Prompt(String),
-    Reply(String),
-    ToolCall(String),
+    /// Reply Markdown rendered and sanitized by the server.
+    Reply {
+        html: String,
+    },
+    ToolCall(ChatToolCall),
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatToolCall {
+    name: String,
+    label: String,
+    glossary_href: Option<String>,
+    result: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -166,7 +177,6 @@ pub async fn load_assistant_chat() -> Result<ChatView, ServerFnError> {
 async fn chat_view() -> Result<ChatView, ServerFnError> {
     use crate::lawyer_project_detail::server_error;
     use dioxus_fullstack_core::FullstackContext;
-    use store::assistant_turns::TurnKind;
     let Some(person) = crate::admin_listing::injected_person_id().await else {
         FullstackContext::commit_http_status(axum::http::StatusCode::NOT_FOUND, None);
         return Ok(ChatView::default());
@@ -229,20 +239,135 @@ async fn chat_view() -> Result<ChatView, ServerFnError> {
         };
         view.active = Some(label(chat));
         view.read_only = chat.firm_id.is_none();
-        view.turns = turns
-            .into_iter()
-            .filter_map(|entry| match entry.kind {
-                TurnKind::Prompt => Some(ChatTurn::Prompt(entry.content)),
-                TurnKind::Reply => Some(ChatTurn::Reply(entry.content)),
-                TurnKind::ToolCall => entry.tool_name.map(ChatTurn::ToolCall),
-                TurnKind::ToolResult => None,
-            })
-            .collect();
+        view.turns = chat_turns(turns);
     }
     if invalid_prompt {
         FullstackContext::commit_http_status(axum::http::StatusCode::UNPROCESSABLE_ENTITY, None);
     }
     Ok(view)
+}
+
+#[cfg(feature = "server")]
+fn chat_turns(turns: Vec<store::assistant_turns::AssistantTurn>) -> Vec<ChatTurn> {
+    use store::assistant_turns::TurnKind;
+
+    let mut turns = turns.into_iter().peekable();
+    let mut transcript = Vec::with_capacity(turns.len());
+    while let Some(turn) = turns.next() {
+        match turn.kind {
+            TurnKind::Prompt => transcript.push(ChatTurn::Prompt(turn.content)),
+            TurnKind::Reply => transcript.push(reply_turn(&turn.content)),
+            TurnKind::ToolCall => {
+                let Some(name) = turn.tool_name else {
+                    continue;
+                };
+                let result = turns
+                    .next_if(|turn| {
+                        turn.kind == TurnKind::ToolResult
+                            && turn.tool_name.as_deref() == Some(name.as_str())
+                    })
+                    .map(|turn| tool_result_text(turn.content));
+                transcript.push(ChatTurn::ToolCall(tool_call(name, &turn.content, result)));
+            }
+            TurnKind::ToolResult => {}
+        }
+    }
+    transcript
+}
+
+#[cfg(feature = "server")]
+fn reply_turn(content: &str) -> ChatTurn {
+    let tags = [
+        "a",
+        "blockquote",
+        "br",
+        "code",
+        "del",
+        "em",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "hr",
+        "li",
+        "ol",
+        "p",
+        "pre",
+        "strong",
+        "table",
+        "tbody",
+        "td",
+        "th",
+        "thead",
+        "tr",
+        "ul",
+    ];
+    let rendered = views::markdown::render(content);
+    let html = ammonia::Builder::default()
+        .tags(tags.into_iter().collect())
+        .generic_attributes(std::collections::HashSet::new())
+        .tag_attributes(
+            [("a", ["href"].into_iter().collect())]
+                .into_iter()
+                .collect(),
+        )
+        .url_schemes(["https", "http", "mailto"].into_iter().collect())
+        .clean(&rendered)
+        .to_string();
+    ChatTurn::Reply { html }
+}
+
+#[cfg(feature = "server")]
+fn tool_call(name: String, arguments: &str, result: Option<String>) -> ChatToolCall {
+    let arguments = serde_json::from_str::<serde_json::Value>(arguments).ok();
+    let fields = arguments.as_ref().and_then(serde_json::Value::as_object);
+    let argument = fields
+        .filter(|fields| fields.len() == 1)
+        .and_then(|fields| fields.values().next())
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|argument| !argument.is_empty());
+    let glossary_href = fields
+        .and_then(|fields| fields.get("term"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|_| name == "glossary_show")
+        .and_then(|term| store::glossary::find(term.trim()))
+        .map(|term| format!("/glossary#{}", term.slug));
+    let label = argument.map_or_else(
+        || name.clone(),
+        |argument| {
+            let mut letters = argument.chars();
+            let mut preview: String = letters.by_ref().take(48).collect();
+            if letters.next().is_some() {
+                preview.push('…');
+            }
+            format!("{name} · {preview}")
+        },
+    );
+    ChatToolCall {
+        name,
+        label,
+        glossary_href,
+        result,
+    }
+}
+
+#[cfg(feature = "server")]
+fn tool_result_text(content: String) -> String {
+    let text = serde_json::from_str::<serde_json::Value>(&content)
+        .ok()
+        .and_then(|result| {
+            result["content"].as_array().map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            })
+        });
+    text.filter(|text| !text.is_empty()).unwrap_or(content)
 }
 
 #[cfg(feature = "server")]
@@ -323,15 +448,25 @@ fn ChatConversation(view: ChatView, active: ChatLabel) -> Element {
                             p { "{text}" }
                         }
                     },
-                    ChatTurn::ToolCall(name) => rsx! {
-                        li { class: "assistant-chat__tool", "data-tool-name": "{name}",
-                            small { "{name}" }
+                    ChatTurn::ToolCall(call) => rsx! {
+                        li { class: "assistant-chat__tool", "data-tool-name": "{call.name}",
+                            details {
+                                summary { "{call.label}" }
+                                if let Some(href) = &call.glossary_href {
+                                    a { href, "Open glossary term" }
+                                }
+                                if let Some(result) = &call.result {
+                                    pre { "{result}" }
+                                } else {
+                                    p { "No result recorded." }
+                                }
+                            }
                         }
                     },
-                    ChatTurn::Reply(text) => rsx! {
+                    ChatTurn::Reply { html } => rsx! {
                         li { class: "assistant-chat__turn",
                             strong { "Assistant" }
-                            p { "{text}" }
+                            div { class: "assistant-chat__reply", dangerous_inner_html: "{html}" }
                         }
                     },
                 }
@@ -361,6 +496,127 @@ fn ChatConversation(view: ChatView, active: ChatLabel) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn replies_render_markdown_with_inert_untrusted_html() {
+        let html = dioxus_ssr::render_element(rsx! {
+            AssistantChatPage {
+                view: ChatView {
+                    active: Some(ChatLabel {
+                        href: "/portal/chat/example".to_owned(),
+                        title: "Example".to_owned(),
+                        expires_at: String::new(),
+                        deletion_label: String::new(),
+                    }),
+                    turns: vec![reply_turn(
+                        "# Overview\n\n- Item\n\n```\ncode\n```\n\n| Term |\n| --- |\n| Matter |\n\n<script>hidden</script>\n\n[Unsafe](javascript:example)\n\n<style>hidden</style>\n\n<a href=\"https://example.com\" onclick=\"example\">Example</a>"
+                    )],
+                    ..ChatView::default()
+                }
+            }
+        });
+        for tag in ["<h1>Overview</h1>", "<li>Item</li>", "<code>", "<table>"] {
+            assert!(html.contains(tag), "{tag}: {html}");
+        }
+        assert!(!html.contains("<script>hidden"));
+        assert!(!html.contains("javascript:"));
+        assert!(!html.contains("<style>hidden"));
+        assert!(!html.contains("onclick="));
+        assert!(html.contains("href=\"https://example.com\""));
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn the_transcript_pairs_results_with_their_calls() {
+        use store::assistant_turns::{AssistantTurn, TurnKind};
+
+        let entry = |kind, tool_name: Option<&str>, content: &str| AssistantTurn {
+            id: uuid::Uuid::nil(),
+            person_id: uuid::Uuid::nil(),
+            kind,
+            content: content.to_owned(),
+            tool_name: tool_name.map(str::to_owned),
+            input_tokens: None,
+            output_tokens: None,
+            inserted_at: chrono::DateTime::UNIX_EPOCH,
+            updated_at: chrono::DateTime::UNIX_EPOCH,
+        };
+        let turns = chat_turns(vec![
+            entry(TurnKind::Prompt, None, "What is a Matter?"),
+            entry(
+                TurnKind::ToolCall,
+                Some("glossary_show"),
+                r#"{"term":"Matter"}"#,
+            ),
+            entry(
+                TurnKind::ToolResult,
+                Some("glossary_show"),
+                r#"{"content":[{"text":"One <entry>."},{"text":"Separate part."}]}"#,
+            ),
+            entry(
+                TurnKind::ToolCall,
+                Some("glossary_show"),
+                r#"{"term":"A long argument with no glossary entry for a synthetic term"}"#,
+            ),
+            entry(
+                TurnKind::ToolResult,
+                Some("glossary_show"),
+                "No matching term.",
+            ),
+            entry(TurnKind::ToolCall, Some("list_deadlines"), "{}"),
+            entry(
+                TurnKind::ToolResult,
+                Some("other_tool"),
+                r#"{"content":[]}"#,
+            ),
+            entry(TurnKind::ToolCall, None, "{}"),
+            entry(TurnKind::ToolCall, Some("list_deadlines"), "unparseable"),
+            entry(
+                TurnKind::ToolResult,
+                Some("list_deadlines"),
+                r#"{"content":[]}"#,
+            ),
+            entry(TurnKind::ToolCall, Some("list_deadlines"), r#"{"limit":3}"#),
+            entry(
+                TurnKind::ToolCall,
+                Some("list_deadlines"),
+                r#"{"filter":" "}"#,
+            ),
+            entry(
+                TurnKind::ToolCall,
+                Some("list_deadlines"),
+                r#"{"term":"Matter"}"#,
+            ),
+        ]);
+        assert!(turns.iter().any(|turn| matches!(
+            turn,
+            ChatTurn::ToolCall(call) if call.result.as_deref() == Some(r#"{"content":[]}"#)
+        )));
+        let html = dioxus_ssr::render_element(rsx! {
+            AssistantChatPage {
+                view: ChatView {
+                    active: Some(ChatLabel {
+                        href: "/portal/chat/example".to_owned(),
+                        title: "Example".to_owned(),
+                        expires_at: String::new(),
+                        deletion_label: String::new(),
+                    }),
+                    turns,
+                    ..ChatView::default()
+                }
+            }
+        });
+        assert_eq!(html.matches("data-tool-name=\"glossary_show\"").count(), 2);
+        assert_eq!(html.matches("href=\"/glossary#matter\"").count(), 1);
+        assert!(html.contains("glossary_show · Matter"));
+        assert!(html.contains("Separate part."));
+        assert!(!html.contains("<entry>"));
+        assert!(html.contains("…"));
+        assert!(html.contains("No matching term."));
+        assert!(html.contains("No result recorded."));
+        assert!(!html.contains("other_tool"));
+    }
 
     /// The chat page exists only for a signed-in Client; anyone else gets an empty 404 page.
     #[cfg(feature = "server")]

@@ -14378,6 +14378,7 @@ dependencies = [
 name = "webapp"
 version = "26.12.25"
 dependencies = [
+ "ammonia",
  "axum",
  "base64 0.23.1",
  "chrono",

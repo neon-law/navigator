@@ -35,7 +35,7 @@ impl AgentRouter for Scripted {
                 let title = content["content"][0]["text"].as_str().unwrap_or_default();
                 Step::Done(title.to_owned())
             }
-            Some(Turn::Result { .. }) => Step::Done("A Matter is a legal engagement.".into()),
+            Some(Turn::Result { .. }) => Step::Done("A **Matter** is a legal engagement.".into()),
             Some(Turn::User(prompt)) if prompt.contains("Projects") => {
                 Step::Call(RoutedCall::named("list_projects", json!({})))
             }
@@ -94,7 +94,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             defined,
-            Step::Done("A Matter is a legal engagement.".into())
+            Step::Done("A **Matter** is a legal engagement.".into())
         );
 
         let (listing, usage) = Scripted
