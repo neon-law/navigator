@@ -63,6 +63,12 @@ pub enum Action<'a> {
         slug: &'a str,
         domain: Option<&'a str>,
     },
+    /// Set the address the Firm writes from on Legal Plan matters, or clear
+    /// it with `None`.
+    PlanContactEmail {
+        slug: &'a str,
+        email: Option<&'a str>,
+    },
     Delete {
         slug: &'a str,
     },
@@ -548,6 +554,17 @@ async fn run_at(base: &str, token: &str, action: Action<'_>) -> Result<String> {
                 "the site did not confirm the approved email domain"
             );
             Ok(format!("{}: approved email domain is {domain}", firm.slug))
+        }
+        Action::PlanContactEmail { slug, email } => {
+            let firm = site.firm(slug).await?;
+            let body = serde_json::json!({ "plan_contact_email": email });
+            let path = format!("/app/api/firms/{}", firm.id);
+            site.send(Method::PATCH, &path, &body, "set plan contact address")
+                .await?;
+            Ok(match email {
+                Some(email) => format!("{}: plan contact address is now {email}", firm.slug),
+                None => format!("{}: plan contact address cleared", firm.slug),
+            })
         }
         Action::Delete { slug } => {
             let firm = site.firm(slug).await?;
@@ -1325,6 +1342,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plan_contact_address_is_set_or_cleared() {
+        use std::process::ExitCode;
+        let server = directory().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        for email in [Some("contact@example.com"), None] {
+            Mock::given(method("PATCH"))
+                .and(path(format!("/app/api/firms/{SOURCE}")))
+                .and(body_json(json!({ "plan_contact_email": email })))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let setting = email.unwrap_or("--clear");
+            assert_eq!(
+                firm_args(["plan-contact-email", "example-duplicate", setting]).await,
+                ExitCode::SUCCESS
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn approved_email_domain_is_read_back_and_warns_about_an_address_outside_it() {
         let server = directory().await;
         let uri = server.uri();
@@ -1765,6 +1803,20 @@ pub enum SiteFirmCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Set the one address drafts go out from on every matter a Legal Plan
+    /// pays for, whatever Brand it wears. Owner, or an Admin of the Firm.
+    #[command(group(clap::ArgGroup::new("contact").required(true).args(["email", "clear"])))]
+    PlanContactEmail {
+        /// The Firm's slug, as `navigator site firm list` prints it.
+        slug: String,
+        /// An address the Firm receives, such as contact@example.com.
+        email: Option<String>,
+        /// Clear it, so drafts go out from the lawyer's own address.
+        #[arg(long)]
+        clear: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Read the Firm's Admin DRI. An Owner can transfer the designation with --person-id.
     AdminDri {
         /// The Firm's slug, as `navigator site firm list` prints it.
@@ -2005,6 +2057,18 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
                 Action::ApprovedEmailDomain {
                     slug: &slug,
                     domain: domain.as_deref(),
+                },
+            )
+            .await
+        }
+        SiteFirmCmd::PlanContactEmail {
+            slug, email, host, ..
+        } => {
+            run(
+                host.host.as_deref(),
+                Action::PlanContactEmail {
+                    slug: &slug,
+                    email: email.as_deref(),
                 },
             )
             .await
