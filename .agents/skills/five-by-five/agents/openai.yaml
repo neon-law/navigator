@@ -1,4 +1,4 @@
 interface:
   display_name: "Navigator Five by Five"
-  short_description: "Deliver five Navigator PRs covering 25 Linear issues"
-  default_prompt: "Use $five-by-five to deliver five Navigator batches of five Linear issues each."
+  short_description: "Deliver five Navigator PRs with 2–5 Linear issues each"
+  default_prompt: "Use $five-by-five to deliver five Navigator PRs with two to five completed Linear issues each."
