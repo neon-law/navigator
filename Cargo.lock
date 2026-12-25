@@ -3200,6 +3200,7 @@ name = "desktop"
 version = "26.12.25"
 dependencies = [
  "anyhow",
+ "chrono",
  "dioxus",
  "dioxus-ssr",
  "rustix",

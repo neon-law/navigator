@@ -1426,14 +1426,18 @@ working-copy advancement. Unsafe paths skip the checkout. Closed checkouts stay 
 Run `navigator project watch --checkouts-only --host <host>` as a login or scheduled process to keep repositories
 current without downloading document revisions. It polls every 30 seconds and advances an empty working copy when its
 parent is the previous source main and the new main descends from it. Checkouts with local work still fetch verified
-remotes. Add `--json` to write one event per line for another program: `started`, `project`, `pass`, `sign_in_required`,
-and `failed`. `navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see
-individual workspace skill and link changes.
+remotes. Add `--json` to write one event per line for another program. The watch emits `started` with the watched
+folders, `checking` when a pass begins, `pulled` for each checkout or document written, `project` for each Project
+outcome, and `pass` when the pass finishes. It reports errors through `sign_in_required` and `failed`. Use
+`--sync-on-stdin` with `--json` to request an immediate pass by writing `sync` followed by a newline.
+`navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see individual
+workspace skill and link changes.
 
 `brew install neon-law/navigator/navigator` installs [Navigator Desktop](glossary/navigator-desktop.md), the Mac app,
 beside the CLI. Open it with `navigator desktop` or its Navigator icon in the Dock while it is running. The app runs
-Project watch in its **Sync** view and needs `jj` and `git` for sync. `scripts/bundle-mac-app.sh` builds `Navigator.app`
-with the CLI and app icon inside it.
+Project watch in the background and needs `jj` and `git` for sync. In **Sync**, select **Sync now** to request a pass.
+The view shows the last successful sync and recent checkout and document pulls for the current session.
+`scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI and app icon inside it.
 
 The **Files** view opens only `~/Navigator`. Each checkout shows its `documents/` folder, `README.md`, and `drafts/`
 folder. The Files view skips symbolic links and saved mail and offers read-only previews for UTF-8 text up to 256 KiB.

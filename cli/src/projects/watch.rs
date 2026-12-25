@@ -1,13 +1,14 @@
-//! Synchronize active Project checkouts and watch their document revisions.
+//! Synchronize Project checkouts and stream pull activity for the desktop watcher.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::{self, Receiver, Sender};
 
 use crate::document_sync::{
     ensure_document_path_is_safe, ensure_pull_target_is_safe, pull_target,
@@ -343,6 +344,10 @@ fn print_workspace(workspace: &super::workspace_skills::Report, dry_run: bool, v
 enum WatchEvent<'a> {
     /// Watching began on these folders.
     Started { directories: &'a [PathBuf] },
+    /// A pull pass is running.
+    Checking,
+    /// A checkout or document was written locally.
+    Pulled { code: &'a str, change: Pull<'a> },
     /// One Project's state after a pass.
     Project {
         code: &'a str,
@@ -369,11 +374,21 @@ enum ProjectState {
 }
 
 /// Where a pass left one checkout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Checkout {
     Current,
+    Cloned,
+    Advanced { revision: String },
     LocalWork { behind: usize },
     NoMain,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Pull<'a> {
+    Cloned,
+    Updated { revision: &'a str },
+    Downloaded { path: &'a str },
 }
 
 fn emit(json: bool, event: &WatchEvent) {
@@ -409,7 +424,9 @@ fn project_event<'a>(code: &'a str, outcome: &Result<(Checkout, usize)>) -> Watc
             ProjectState::LocalWork,
             Some(format!("kept local work, behind by {behind}")),
         ),
-        Ok((Checkout::Current, _)) => (ProjectState::Synced, None),
+        Ok((Checkout::Current | Checkout::Cloned | Checkout::Advanced { .. }, _)) => {
+            (ProjectState::Synced, None)
+        }
     };
     WatchEvent::Project {
         code,
@@ -418,11 +435,45 @@ fn project_event<'a>(code: &'a str, outcome: &Result<(Checkout, usize)>) -> Watc
     }
 }
 
+impl Checkout {
+    fn pull(&self) -> Option<Pull<'_>> {
+        match self {
+            Self::Cloned => Some(Pull::Cloned),
+            Self::Advanced { revision } => Some(Pull::Updated { revision }),
+            Self::Current | Self::LocalWork { .. } | Self::NoMain => None,
+        }
+    }
+}
+
 /// Keep polling until Ctrl-C. An unavailable Project does not stop the others.
 /// `json` writes one [`WatchEvent`] per line to stdout for a program to read.
-pub async fn run(dir: &Path, host: Option<&str>, checkouts_only: bool, json: bool) -> ExitCode {
+pub async fn run(
+    dir: &Path,
+    host: Option<&str>,
+    checkouts_only: bool,
+    json: bool,
+    sync_on_stdin: bool,
+) -> ExitCode {
+    let (send, requests) = mpsc::channel(1);
+    if sync_on_stdin {
+        // A blocking stdin read must not hold the async runtime open on Ctrl-C.
+        std::thread::spawn(move || read_requests(std::io::stdin().lock(), send));
+    }
     let interrupt = Box::pin(tokio::signal::ctrl_c());
-    run_until(dir, host, checkouts_only, json, interrupt).await
+    run_until(dir, host, checkouts_only, json, interrupt, requests).await
+}
+
+fn read_requests(input: impl BufRead, send: Sender<()>) {
+    for line in input.lines().map_while(Result::ok) {
+        if line == "sync"
+            && matches!(
+                send.try_send(()),
+                Err(mpsc::error::TrySendError::Closed(()))
+            )
+        {
+            break;
+        }
+    }
 }
 
 /// Resolves when the watch should end: Ctrl-C in the command.
@@ -434,8 +485,9 @@ async fn run_until(
     checkouts_only: bool,
     json: bool,
     interrupt: Interrupt,
+    requests: Receiver<()>,
 ) -> ExitCode {
-    match watch(dir, host, checkouts_only, json, interrupt).await {
+    match watch(dir, host, checkouts_only, json, interrupt, requests).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             emit(json, &failure_event(&error));
@@ -451,6 +503,7 @@ async fn watch(
     checkouts_only: bool,
     json: bool,
     interrupt: Interrupt,
+    mut requests: Receiver<()>,
 ) -> Result<()> {
     remote::resolve(host)?;
     command(Path::new("."), "jj", &["--version"]).await?;
@@ -473,7 +526,11 @@ async fn watch(
     // Polling never ends, so only the interrupt answers.
     let polling: futures::future::BoxFuture<'_, std::io::Result<()>> = Box::pin(async {
         loop {
-            interval.tick().await;
+            tokio::select! {
+                biased;
+                Some(()) = requests.recv() => interval.reset(),
+                _ = interval.tick() => {}
+            }
             if let Err(error) = poll(&dir, host, &mut copies, checkouts_only, json).await {
                 emit(json, &failure_event(&error));
                 eprintln!("navigator: {error:#}");
@@ -491,17 +548,29 @@ async fn poll(
     checkouts_only: bool,
     json: bool,
 ) -> Result<()> {
+    emit(json, &WatchEvent::Checking);
     let (base, token) = remote::resolve(host)?;
     let mut projects = visible_projects(&base, &token).await?;
     projects.retain(|project| matches!(project.status.as_str(), "open" | "pitch"));
     for project in &projects {
         let outcome = async {
             let dir = &ready(dir)?;
-            if checkouts_only {
-                let checkout = sync_checkout(dir, project, &base, &token, false).await?;
-                return Ok((checkout, 0));
+            let checkout = sync_checkout(dir, project, &base, &token, false).await?;
+            if let Some(change) = checkout.pull() {
+                emit(
+                    json,
+                    &WatchEvent::Pulled {
+                        code: &project.code,
+                        change,
+                    },
+                );
             }
-            update(dir, project, &base, &token, copies).await
+            let failed = if checkouts_only {
+                0
+            } else {
+                update_documents(dir, project, &base, &token, copies, json).await?
+            };
+            Ok((checkout, failed))
         }
         .await;
         emit(json, &project_event(&project.code, &outcome));
@@ -522,15 +591,15 @@ pub(super) async fn visible_projects(base: &str, token: &str) -> Result<Vec<Proj
     serde_json::from_str(&body).context("read visible Projects")
 }
 
-/// Sync one Project and its documents; the count is the documents that failed.
-async fn update(
+/// Download revisions from the local pointers and count the failures.
+async fn update_documents(
     dir: &Path,
     project: &Project,
     base: &str,
     token: &str,
     copies: &mut HashMap<PathBuf, String>,
-) -> Result<(Checkout, usize)> {
-    let checkout = sync_checkout(dir, project, base, token, false).await?;
+    json: bool,
+) -> Result<usize> {
     let root = dir.join(&project.code);
     let code = &project.code;
     let client = DocumentClient::with_credential(base.to_owned(), token.to_owned(), code).await?;
@@ -541,15 +610,31 @@ async fn update(
     );
     let mut failed = 0;
     for pointer in crate::document_read::discover_pointers(&root)? {
-        if let Err(error) = hydrate(&root, &pointer, &client, copies).await {
-            failed += 1;
-            eprintln!(
-                "navigator: Project {code}, {}: {error:#}",
-                pointer.display()
-            );
+        match hydrate(&root, &pointer, &client, copies).await {
+            Ok(Some(target)) => {
+                let path = target.strip_prefix(&root)?.to_string_lossy();
+                emit(
+                    json,
+                    &WatchEvent::Pulled {
+                        code,
+                        change: Pull::Downloaded { path: &path },
+                    },
+                );
+                if !json {
+                    println!("Downloaded {}", pointer.display());
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed += 1;
+                eprintln!(
+                    "navigator: Project {code}, {}: {error:#}",
+                    pointer.display()
+                );
+            }
         }
     }
-    Ok((checkout, failed))
+    Ok(failed)
 }
 
 async fn sync_checkout(
@@ -614,7 +699,7 @@ pub(super) async fn verified_project_origin<'a>(
 
 async fn update_checkout(dir: &Path, project: &Project, url: &str, base: &str) -> Result<Checkout> {
     let root = dir.join(&project.code);
-    ensure_checkout_exists(dir, project, url, base).await?;
+    let cloned = ensure_checkout_exists(dir, project, url, base).await?;
     ensure!(
         root.canonicalize()? == root,
         "refusing a Project directory outside its assigned path"
@@ -658,7 +743,11 @@ async fn update_checkout(dir: &Path, project: &Project, url: &str, base: &str) -
     ];
     check_push_destinations(&root, url)?;
     command(&root, "jj", &fetch).await?;
-    advance_clean_checkout(&root, &project.code, &previous_main).await
+    let checkout = advance_clean_checkout(&root, &project.code, &previous_main).await?;
+    if cloned && checkout == Checkout::Current {
+        return Ok(Checkout::Cloned);
+    }
+    Ok(checkout)
 }
 
 /// Refresh only the verified source and preserve local user revisions.
@@ -762,7 +851,7 @@ async fn advance_clean_checkout(root: &Path, code: &str, previous_main: &str) ->
             command(root, "jj", &["rebase", "-r", &source, "--onto", &main]).await?;
             if checkout_commit(root, "parents(@)").await? == main {
                 eprintln!("Updated {code}");
-                return Ok(Checkout::Current);
+                return Ok(Checkout::Advanced { revision: main });
             }
         }
     }
@@ -808,7 +897,7 @@ async fn ensure_checkout_exists(
     project: &Project,
     url: &str,
     base: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let root = dir.join(&project.code);
     if matches!(std::fs::symlink_metadata(&root), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     {
@@ -825,8 +914,9 @@ async fn ensure_checkout_exists(
         );
         std::fs::rename(checkout, &root).context("publish Project checkout")?;
         eprintln!("Cloned {}", project.code);
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 async fn stage_checkout(dir: &Path, url: &str) -> Result<tempfile::TempDir> {
@@ -1018,11 +1108,11 @@ async fn hydrate(
     relative: &Path,
     client: &DocumentClient,
     copies: &mut HashMap<PathBuf, String>,
-) -> Result<()> {
+) -> Result<Option<PathBuf>> {
     let pointer_path = root.join(relative);
     ensure_document_path_is_safe(root, &pointer_path, true, true)?;
     let Some(pointer) = read_pointer(&pointer_path)? else {
-        return Ok(());
+        return Ok(None);
     };
     let target = pull_target(root, relative)?;
     ensure_pull_target_is_safe(root, &target)?;
@@ -1031,7 +1121,7 @@ async fn hydrate(
     let expected = &pointer.current_version.sha256;
     if current.as_ref() == Some(expected) {
         copies.insert(target, expected.clone());
-        return Ok(());
+        return Ok(None);
     }
     ensure!(
         current.is_none() || current.as_ref() == copies.get(&target),
@@ -1071,9 +1161,8 @@ async fn hydrate(
     } else {
         staged.persist(&target)?;
     }
-    println!("Downloaded {}", relative.display());
-    copies.insert(target, expected.clone());
-    Ok(())
+    copies.insert(target.clone(), expected.clone());
+    Ok(Some(target))
 }
 
 #[cfg(test)]
@@ -1137,7 +1226,7 @@ exec '{}' "$@"
                 "https://site.example.test",
             )
         };
-        sync().await?;
+        assert_eq!(sync().await?.pull(), Some(Pull::Cloned));
         let checkout = dir.join("matter");
         assert!(checkout.join(".jj").is_dir());
         assert!(checkout.join(".git").is_dir());
@@ -1165,7 +1254,9 @@ exec '{}' "$@"
         push_url(&origin).await?;
         std::fs::write(dir.join("seed/server.txt"), "first")?;
         publish_checkout_change(&dir, &origin).await?;
-        sync().await?;
+        let updated = sync().await?;
+        let main = checkout_commit(&checkout, "main@origin").await?;
+        assert_eq!(updated.pull(), Some(Pull::Updated { revision: &main }));
         assert_eq!(
             std::fs::read_to_string(checkout.join("server.txt"))?,
             "first"
@@ -1637,7 +1728,10 @@ exec '{}' "$@"
         assert_eq!(error.to_string(), "checkout root is a symlink");
 
         let signed_out = Some("signed-out.example.test");
-        assert_eq!(run(&root, signed_out, false, true).await, ExitCode::from(2));
+        assert_eq!(
+            run(&root, signed_out, false, true, false).await,
+            ExitCode::from(2)
+        );
         assert_eq!(
             run_sync("signed-out.example.test", &root, true, false).await,
             ExitCode::from(2)
@@ -1673,10 +1767,7 @@ exec '{}' "$@"
         std::env::set_var("GIT_CONFIG_VALUE_0", url);
 
         let root = temp.path().join("checkouts");
-        assert_eq!(
-            run_sync(&host, &root, false, false).await,
-            ExitCode::SUCCESS
-        );
+        poll(&root, Some(&host), &mut HashMap::new(), false, true).await?;
         let checkout = root.join("matter");
         assert!(checkout.join(".jj").is_dir());
         assert_eq!(std::fs::read(checkout.join(SKILL_PATH))?, SKILL_BYTES);
@@ -1712,26 +1803,43 @@ exec '{}' "$@"
                 false,
                 true,
                 Box::pin(std::future::pending()),
+                mpsc::channel(1).1,
             ),
         );
         assert!(watching.await.is_err(), "the watch runs until interrupted");
 
         // A document that cannot be downloaded is counted, not fatal.
         let dir = root.canonicalize()?;
+        std::fs::write(checkout.join(".gitignore"), "/documents/\n")?;
         std::fs::create_dir_all(checkout.join("blobs"))?;
+        let sha256 = model::documents::sha256_hex(b"sample");
         let pointer = format!(
             "kind: unclassified\nvisibility: client\ncurrent_version:\n  version: 1\n  \
-             asset_id: {id}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 1\n",
-            "a".repeat(64)
+             asset_id: {id}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {sha256}\n  size_bytes: 6\n",
         );
         std::fs::write(checkout.join("blobs/sample.pdf.yaml"), pointer)?;
         let (base, token) = remote::resolve(Some(&host))?;
         let project = visible_projects(&base, &token).await?.remove(0);
         let mut copies = HashMap::new();
-        let (_, failed) = update(&dir, &project, &base, &token, &mut copies).await?;
+        let failed = update_documents(&dir, &project, &base, &token, &mut copies, false).await?;
         assert_eq!(failed, 1);
         assert!(copies.is_empty());
         poll(&dir, Some(&host), &mut copies, true, true).await?;
+        let target = checkout.join("documents/sample.pdf");
+        assert!(!target.exists());
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/projects/matter/documents/{id}/download"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_string("sample"))
+            .expect(2)
+            .mount(&server)
+            .await;
+        poll(&dir, Some(&host), &mut copies, false, true).await?;
+        assert_eq!(std::fs::read_to_string(&target)?, "sample");
+        std::fs::remove_file(&target)?;
+        poll(&dir, Some(&host), &mut copies, false, false).await?;
+        assert_eq!(std::fs::read_to_string(&target)?, "sample");
 
         // A release sync refuses the same checkout while Git rewrites its
         // destination, and leaves out a Project the release did not select.
@@ -1806,9 +1914,9 @@ exec '{}' "$@"
         let door = format!("/app/api/projects/{}", project.id);
         let status = json!({"repository_remotes": {"origin": url}});
         answer(&server, "GET", &door, 200, status).await;
-        for _ in 0..2 {
+        for expected in [Checkout::Cloned, Checkout::Current] {
             let synced = sync_checkout(&dir, &project, &server.uri(), "test-token", true).await?;
-            assert!(matches!(synced, Checkout::Current));
+            assert_eq!(synced, expected);
         }
         assert!(dir.join("matter/.jj").is_dir());
         Ok(())
@@ -1877,7 +1985,11 @@ exec '{}' "$@"
                 assert!(error.to_string().contains("left in place"));
                 assert_eq!(std::fs::read_to_string(&target)?, "local edit");
             } else {
-                hydrate(root, relative, &client, &mut copies).await?;
+                assert_eq!(
+                    hydrate(root, relative, &client, &mut copies).await?,
+                    Some(target.clone())
+                );
+                assert_eq!(hydrate(root, relative, &client, &mut copies).await?, None);
                 assert_eq!(std::fs::read_to_string(&target)?, bytes);
             }
         }
@@ -2118,6 +2230,15 @@ exec '{}' "$@"
             line(&WatchEvent::Started { directories }),
             json!({"event": "started", "directories": directories})
         );
+        assert_eq!(line(&WatchEvent::Checking), json!({"event": "checking"}));
+        let pulled = line(&WatchEvent::Pulled {
+            code: "sample",
+            change: Pull::Updated { revision: "abcdef" },
+        });
+        assert_eq!(
+            pulled,
+            json!({"event": "pulled", "code": "sample", "change": {"kind": "updated", "revision": "abcdef"}})
+        );
         assert_eq!(
             line(&WatchEvent::Pass { projects: 1 }),
             json!({"event": "pass", "projects": 1})
@@ -2199,14 +2320,14 @@ exec '{}' "$@"
         let (project, origin, _) = seed_checkout_forges(&dir, "site.example.test").await?;
         let origin_url = origin.to_str().unwrap();
         let sync = || update_checkout(&dir, &project, origin_url, "https://site.example.test");
-        sync().await?;
+        assert_eq!(sync().await?, Checkout::Cloned);
         let checkout = dir.join("matter");
         assert!(checkout.join(".jj").is_dir());
         let first = checkout_commit(&checkout, "present(main@origin)").await?;
         std::fs::write(checkout.join("local.txt"), "unfinished work")?;
         std::fs::write(dir.join("seed/server.txt"), "first")?;
         publish_checkout_change(&dir, &origin).await?;
-        sync().await?;
+        assert!(matches!(sync().await?, Checkout::LocalWork { behind: 1 }));
         assert_ne!(
             checkout_commit(&checkout, "present(main@origin)").await?,
             first
@@ -2234,7 +2355,7 @@ exec '{}' "$@"
         assert!(error.to_string().contains("local work"), "{error:#}");
         assert!(!checkout.join(".jj").exists());
         std::fs::remove_file(checkout.join("untracked.txt"))?;
-        sync().await?;
+        assert_eq!(sync().await?, Checkout::Current);
         assert!(checkout.join(".jj").is_dir());
         assert_eq!(
             checkout_commit(&checkout, "present(main@origin)").await?,
@@ -2431,6 +2552,7 @@ exec '{}' "$@"
             true,
             false,
             Box::pin(std::future::pending()),
+            mpsc::channel(1).1,
         )
         .await;
         assert!(error.is_err());
@@ -2456,14 +2578,56 @@ exec '{}' "$@"
                 Ok(())
             });
             let host = server.uri();
-            let ended = run_until(&root, Some(&host), true, json, interrupt).await;
+            let ended = run_until(
+                &root,
+                Some(&host),
+                true,
+                json,
+                interrupt,
+                mpsc::channel(1).1,
+            )
+            .await;
             assert_eq!(ended, ExitCode::SUCCESS);
         }
         assert!(root.is_dir());
         let failed = Box::pin(async { Err(std::io::Error::other("no signal handler")) });
         let host = server.uri();
-        let ended = run_until(&root, Some(&host), true, true, failed).await;
+        let ended = run_until(&root, Some(&host), true, true, failed, mpsc::channel(1).1).await;
         assert_eq!(ended, ExitCode::from(2));
+    }
+
+    #[tokio::test]
+    async fn a_manual_request_runs_another_pass_without_waiting_for_the_interval() -> Result<()> {
+        let _jj = jj_stand_in();
+        let (server, _login) = site(json!([])).await;
+        let root = tempfile::tempdir()?;
+        let host = server.uri();
+        let (send, requests) = mpsc::channel(1);
+        let interrupt = Box::pin(async move {
+            while server.received_requests().await.unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            read_requests(&b"unknown\nsync\nsync\n"[..], send);
+            while server.received_requests().await.unwrap().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+            Ok(())
+        });
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            watch(root.path(), Some(&host), true, true, interrupt, requests),
+        )
+        .await??;
+        Ok(())
+    }
+
+    #[test]
+    fn a_closed_watch_stops_reading_requests() {
+        let (send, requests) = mpsc::channel(1);
+        drop(requests);
+        let mut input = &b"sync\nsync\n"[..];
+        read_requests(&mut input, send);
+        assert_eq!(input, b"sync\n");
     }
 
     /// An origin whose main is gone leaves the checkout where it was.

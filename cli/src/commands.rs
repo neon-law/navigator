@@ -1678,6 +1678,9 @@ pub enum ProjectsCmd {
         /// Write one JSON event per line for another program to read.
         #[arg(long)]
         json: bool,
+        /// Accept a line containing "sync" to request a pass from standard input.
+        #[arg(long, requires = "json")]
+        sync_on_stdin: bool,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -5384,9 +5387,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             host,
             checkouts_only,
             json,
+            sync_on_stdin,
         } => match workspace() {
             Ok(root) => {
-                projects::watch::run(&root, host.host.as_deref(), checkouts_only, json).await
+                projects::watch::run(&root, host.host.as_deref(), checkouts_only, json, sync_on_stdin)
+                    .await
             }
             Err(code) => code,
         },
@@ -8201,6 +8206,15 @@ mod gate_helpers_tests {
         ])
         .is_ok());
         assert!(Cli::try_parse_from(["navigator", "project", "watch"]).is_ok());
+        assert!(Cli::try_parse_from([
+            "navigator",
+            "project",
+            "watch",
+            "--json",
+            "--sync-on-stdin"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from(["navigator", "project", "watch", "--sync-on-stdin"]).is_err());
     }
 
     #[test]
@@ -10868,6 +10882,7 @@ mod signed_out_dispatch_tests {
             with(&["project", "setup", "sample-estate"], &h),
             with(&["project", "catch-up", "--workspace"], &h),
             with(&["project", "watch"], &h),
+            with(&["project", "watch", "--json", "--sync-on-stdin"], &h),
             vec!["project", "sync", "--dry-run"],
             vec!["project", "search", "estate", "--dir", "/nonexistent/work"],
             vec![

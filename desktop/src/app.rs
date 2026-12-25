@@ -3,13 +3,14 @@
 mod chats;
 mod files;
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use chrono::Local;
 use desktop::{site, ProjectState, Status, Watch};
 use dioxus::desktop::tao::event::Event;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
@@ -65,7 +66,15 @@ fn stop_watch() {
 fn start_watch(host: &str) -> Result<UnboundedReceiver<String>> {
     stop_watch();
     let mut child = navigator()
-        .args(["project", "watch", "--json", "--host", host])
+        .args([
+            "project",
+            "watch",
+            "--json",
+            "--sync-on-stdin",
+            "--host",
+            host,
+        ])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -81,6 +90,19 @@ fn start_watch(host: &str) -> Result<UnboundedReceiver<String>> {
         }
     });
     Ok(receive)
+}
+
+/// Wake the existing watch. A closed pipe means it needs to be started again.
+fn request_sync() -> Result<bool> {
+    let mut watch = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(input) = watch.as_mut().and_then(|child| child.stdin.as_mut()) else {
+        return Ok(false);
+    };
+    match input.write_all(b"sync\n") {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(false),
+        Err(error) => Err(error).context("Request a sync"),
+    }
 }
 
 fn site_file() -> Option<PathBuf> {
@@ -218,6 +240,18 @@ fn Sync(name: String, host: Signal<Option<String>>) -> Element {
             status: status(),
             signing_in: signing_in(),
             notice: notice(),
+            on_sync_now: move |()| {
+                notice.set(None);
+                match request_sync() {
+                    Ok(requested) => {
+                        status.write().watch = Watch::Syncing;
+                        if !requested {
+                            watch.restart();
+                        }
+                    }
+                    Err(error) => notice.set(Some(format!("{error:#}"))),
+                }
+            },
             on_change_site: move |()| {
                 stop_watch();
                 host.set(None);
@@ -245,6 +279,7 @@ fn StatusView(
     status: Status,
     signing_in: bool,
     notice: Option<String>,
+    on_sync_now: EventHandler<()>,
     on_change_site: EventHandler<()>,
     on_sign_in: EventHandler<()>,
 ) -> Element {
@@ -258,7 +293,20 @@ fn StatusView(
                 "{name}"
             }
         }
-        p { role: "status", class: "headline", "{status.headline()}" }
+        div { class: "sync-actions",
+            p { role: "status", class: "headline", "{status.headline()}" }
+            button {
+                disabled: matches!(status.watch, Watch::Starting | Watch::Syncing | Watch::SignInRequired(_)),
+                onclick: move |_| on_sync_now.call(()),
+                "Sync now"
+            }
+        }
+        if let Some(at) = status.last_synced {
+            p { class: "sync-time",
+                "Last synced "
+                time { datetime: at.to_rfc3339(), {at.with_timezone(&Local).format("%b %-d, %Y at %-I:%M %p").to_string()} }
+            }
+        }
         if let Some(message) = notice {
             p { role: "alert", class: "alert", "{message}" }
         }
@@ -285,6 +333,22 @@ fn StatusView(
                 }
             }
         }
+        section { class: "pull-log", aria_labelledby: "changes-pulled",
+            h2 { id: "changes-pulled", "Changes pulled" }
+            if status.pulls.is_empty() {
+                p { "No changes pulled yet." }
+            } else {
+                ul {
+                    for (index, pull) in status.pulls.iter().enumerate() {
+                        li { key: "{index}",
+                            strong { "{pull.code}" }
+                            time { datetime: pull.at.to_rfc3339(), {pull.at.with_timezone(&Local).format("%b %-d at %-I:%M %p").to_string()} }
+                            small { {pull.change.label()} }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -300,6 +364,7 @@ mod tests {
                 status,
                 signing_in: false,
                 notice: None,
+                on_sync_now: |()| (),
                 on_change_site: |()| (),
                 on_sign_in: |()| (),
             }
@@ -314,6 +379,26 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(Page, PageProps { status });
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn a_successful_pull_shows_sync_controls_time_and_activity() {
+        let html = page(&[
+            r#"{"event":"checking"}"#,
+            r#"{"event":"pulled","code":"sample-estate","change":{"kind":"downloaded","path":"documents/example.pdf"}}"#,
+            r#"{"event":"project","code":"sample-estate","state":"synced"}"#,
+            r#"{"event":"pass","projects":1}"#,
+        ]);
+        for text in [
+            "Sync now",
+            "Last synced",
+            "<time datetime=",
+            "Changes pulled",
+            "Downloaded documents/example.pdf",
+        ] {
+            assert!(html.contains(text), "{html}");
+        }
+        assert!(!html.contains("disabled"), "{html}");
     }
 
     #[test]

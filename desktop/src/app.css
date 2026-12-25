@@ -60,6 +60,11 @@ li small { grid-column: 1 / -1; color: var(--quiet); overflow-wrap: anywhere; }
 .toolbar button:hover, button.tree-row:hover, button.sidebar-action:hover { background: var(--selected); }
 .app-pane { min-width: 0; min-height: 0; }
 .sync-pane { width: min(100%, 700px); padding: 24px; margin: 0 auto; overflow: auto; }
+.sync-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sync-time, .pull-log time, .pull-log p { color: var(--quiet); }
+.sync-time { margin: 0 0 16px; }
+.pull-log { margin-top: 24px; }
+.pull-log h2 { font-size: 16px; }
 .workbench {
     display: grid;
     grid-template-columns: clamp(200px, 25vw, 300px) minmax(0, 1fr);

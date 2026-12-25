@@ -2,9 +2,12 @@
 
 pub mod files;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
+
+const PULL_LOG_LIMIT: usize = 100;
 
 /// One line the watch command writes.
 #[derive(Debug, Deserialize)]
@@ -12,6 +15,11 @@ use serde::Deserialize;
 enum Event {
     Started {
         directories: Vec<String>,
+    },
+    Checking,
+    Pulled {
+        code: String,
+        change: Change,
     },
     Project {
         code: String,
@@ -30,6 +38,35 @@ enum Event {
     /// An event a newer command added.
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Change {
+    Cloned,
+    Updated { revision: String },
+    Downloaded { path: String },
+}
+
+impl Change {
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Cloned => "Cloned repository".into(),
+            Self::Updated { revision } => {
+                let short = revision.get(..12).unwrap_or(revision);
+                format!("Updated to {short}")
+            }
+            Self::Downloaded { path } => format!("Downloaded {path}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pull {
+    pub code: String,
+    pub change: Change,
+    pub at: DateTime<Utc>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -74,6 +111,8 @@ pub struct Status {
     pub folders: Vec<String>,
     pub watch: Watch,
     pub projects: BTreeMap<String, Project>,
+    pub last_synced: Option<DateTime<Utc>>,
+    pub pulls: VecDeque<Pull>,
     seen: BTreeMap<String, Project>,
 }
 
@@ -87,6 +126,15 @@ impl Status {
             Event::Started { directories } => {
                 self.folders = directories;
                 self.watch = Watch::Syncing;
+            }
+            Event::Checking => self.watch = Watch::Syncing,
+            Event::Pulled { code, change } => {
+                self.pulls.push_front(Pull {
+                    code,
+                    change,
+                    at: Utc::now(),
+                });
+                self.pulls.truncate(PULL_LOG_LIMIT);
             }
             Event::Project {
                 code,
@@ -102,6 +150,14 @@ impl Status {
                 debug_assert_eq!(projects, self.seen.len());
                 self.projects = std::mem::take(&mut self.seen);
                 self.watch = Watch::UpToDate;
+                if projects > 0
+                    && self
+                        .projects
+                        .values()
+                        .all(|project| project.state == ProjectState::Synced)
+                {
+                    self.last_synced = Some(Utc::now());
+                }
             }
             Event::SignInRequired { message } => self.watch = Watch::SignInRequired(message),
             Event::Failed { message } => self.watch = Watch::Failed(message),
@@ -248,6 +304,61 @@ mod tests {
         let mut status = after(&[STARTED]);
         status.stopped();
         assert_eq!(status.headline(), "Navigator stopped syncing.");
+    }
+
+    #[test]
+    fn only_a_successful_pass_updates_last_synced() {
+        let mut status = after(&[STARTED, r#"{"event":"pass","projects":0}"#]);
+        assert_eq!(status.last_synced, None);
+        status.read(SYNCED);
+        status.read(r#"{"event":"pass","projects":1}"#);
+        let successful = status.last_synced;
+        assert!(successful.is_some());
+
+        status.read(r#"{"event":"checking"}"#);
+        assert_eq!(status.watch, Watch::Syncing);
+        status.read(SYNCED);
+        status.read(BLOCKED);
+        status.read(r#"{"event":"pass","projects":2}"#);
+        assert_eq!(status.last_synced, successful);
+
+        status.read(r#"{"event":"project","code":"one","state":"local_work"}"#);
+        status.read(r#"{"event":"pass","projects":1}"#);
+        assert_eq!(status.last_synced, successful);
+    }
+
+    #[test]
+    fn the_log_records_pulls_even_if_the_pass_needs_attention() {
+        let status = after(&[
+            r#"{"event":"pulled","code":"one","change":{"kind":"cloned"}}"#,
+            r#"{"event":"pulled","code":"one","change":{"kind":"updated","revision":"0123456789abcdef"}}"#,
+            r#"{"event":"pulled","code":"two","change":{"kind":"downloaded","path":"documents/example.pdf"}}"#,
+            SYNCED,
+            BLOCKED,
+            r#"{"event":"pass","projects":2}"#,
+        ]);
+        assert_eq!(status.last_synced, None);
+        assert_eq!(status.pulls.len(), 3);
+        assert_eq!(status.pulls[0].code, "two");
+        assert_eq!(
+            status.pulls[0].change.label(),
+            "Downloaded documents/example.pdf"
+        );
+        assert_eq!(status.pulls[1].change.label(), "Updated to 0123456789ab");
+        assert_eq!(status.pulls[2].change.label(), "Cloned repository");
+    }
+
+    #[test]
+    fn the_log_retains_the_latest_pulls() {
+        let mut status = Status::default();
+        for index in 0..=100 {
+            status.read(&format!(
+                r#"{{"event":"pulled","code":"sample-{index}","change":{{"kind":"cloned"}}}}"#
+            ));
+        }
+        assert_eq!(status.pulls.len(), 100);
+        assert_eq!(status.pulls[0].code, "sample-100");
+        assert_eq!(status.pulls[99].code, "sample-1");
     }
 
     #[test]
