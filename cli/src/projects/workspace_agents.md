@@ -1,9 +1,10 @@
 <!-- navigator: workspace AGENTS.md. `navigator sync` restores this file. -->
 
-# Navigator workspace
+# Navigator Folder
 
-This folder is `~/Navigator`, the only home for Project checkouts. Each Project repository lives at
-`~/Navigator/<code>`. `navigator sync` maintains everything else here.
+This folder is `~/Navigator`. Each matter is a Project folder inside it, at `~/Navigator/<code>`. Start every agent
+session here: the matters, Firm templates and skills, and the conflicts graph are all within reach through the Navigator
+MCP connector and the `navigator` command. `navigator sync` maintains everything else here.
 
 ## Rules from each Firm
 
