@@ -197,7 +197,7 @@ pub struct HomeContent {
     /// The lifetime estate-planning offer, authored in the brand catalog.
     #[serde(default)]
     pub estate: Option<EstateContent>,
-    /// The monthly privacy product, authored in the brand catalog.
+    /// The `DeleteYourData` pointer to Signals, authored in the brand catalog.
     #[serde(default)]
     pub privacy: Option<PrivacyContent>,
     #[serde(default)]
@@ -786,6 +786,7 @@ fn HomePageBody(
                     && content.daybridge.is_none()
                     && content.compliance.is_none()
                     && content.signals.is_none()
+                    && content.privacy.is_none()
             }) {
                 HomeLeadSection {
                     copy,

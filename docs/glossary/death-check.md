@@ -1,17 +1,14 @@
 ---
 title: "Death Check"
-description: "A Death Check starts a Vesta estate plan's triggers when a DeleteYourData.com subscriber dies."
+description: "A Death Check starts a Vesta estate plan's triggers when the client dies. It is not currently offered."
 ---
 
-An optional service that sets the triggers in a [Vesta Estate Planning](vesta-estate-planning.md) estate plan in motion
-when the client dies. The client and the firm write those triggers while drafting the plan: who to tell, which claims to
-file (such as life insurance), and which accounts to close. The check runs only while the client holds an active
-DeleteYourData.com subscription and has turned it on.
+A service that sets the triggers in a [Vesta Estate Planning](vesta-estate-planning.md) estate plan in motion when the
+client dies. The client and the firm write those triggers while drafting the plan: who to tell, which claims to file
+(such as life insurance), and which accounts to close. No Brand currently offers it.
 
-It is client-English, not a schema noun: like [Referral](referral.md), it names an offer, authored as a
-`sibling_practices` card in the DeleteYourData.com home catalog
-([`neon/locales/en/delete-your-data/home.yaml`](../../neon/locales/en/delete-your-data/home.yaml)). The copy promises
-the check, not any probate, tax, insurance, or removal outcome.
+It is client-English, not a schema noun: like [Referral](referral.md), it names an offer. Any copy that offers it
+promises the check, not any probate, tax, insurance, or removal outcome.
 
 ## Why a life insurance claim needs a trigger
 

@@ -7,10 +7,9 @@ The Guieb & Shook P.C. practice for estate planning: wills, trusts, powers of at
 tailored to each person. It is a house [Brand](brand.md) with its own hosts (`vestaestateplanning.com`), keyed `vesta`
 in [`views::brand::BrandKey`](../../views/src/brand.rs), and Neon Law points to it from its own `/estate-planning` page.
 
-A Vesta estate plan is where the client and the firm write the triggers that an optional [Death Check](death-check.md)
-sets in motion: who to tell, which claims to file, such as a life insurance claim, and which accounts to close. The
-check runs only while the client also holds an active DeleteYourData.com subscription. DeleteYourData.com's home links
-to Vesta.
+A Vesta estate plan is where the client and the firm write down who to tell, which claims to file, such as a life
+insurance claim, and which accounts to close. A [Death Check](death-check.md) would set those triggers in motion; no
+Brand currently offers one.
 
 Vesta accepts private estate-plan inquiries at `/private/estate-plan/start` and, for current and former Apple employees,
 at `/apple`. Both pages and their intake forms are always mounted and require HTTP Basic authentication with the

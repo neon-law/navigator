@@ -103,10 +103,11 @@ Signals (`signals/`):
 
 | File | Page |
 | --- | --- |
-| `neon/locales/en/signals/home.yaml` | `/` planned price and beta signup |
+| `neon/locales/en/signals/home.yaml` | `/` planned services, price and beta signup |
 
-Signals is the consumer Brand for credit and privacy monitoring. The page states one planned monthly price for a limited
-scope of services. The beta form collects an email address only; it takes no payment and starts no monitoring.
+Signals is the consumer Brand for credit and privacy monitoring. The page states one planned monthly price for three
+services: alerts, plain explanations, and trusted contacts. It offers no lawyer review, dispute letters, or credit
+repair. The beta form collects an email address only; it takes no payment and starts no monitoring.
 
 Daybridge's homepage offers a contact form dialog and consultation booking for agreed or contested divorce. The contact
 page offers booking, phone, and email. The homepage links to Vesta Estate Planning for a review after divorce under a
@@ -145,10 +146,9 @@ Vesta's `home.yaml` leads with support in life and death and welcomes the person
 sells two products. The trust and estate plan for one person costs $950 and includes a living trust, will, financial
 power of attorney, health-care directive, health-care power of attorney, a planning meeting, attorney preparation and
 review, one round of revisions before signing, and signing guidance. Transferring property into the trust and government
-recording fees are not included. The Signals.law subscription costs $50 per month for ongoing privacy and data
-monitoring and health and vital statistics. Its card says enrollment is not open and links to Vesta's contact page. The
-copy says "vital statistics" where the service means notice of a death. The page offers no add-ons. Income-based
-reductions apply to the estate plan fee.
+recording fees are not included. The Signals.law subscription is planned at $50 per month for credit and privacy alerts,
+plain explanations, and trusted contacts. Its card says enrollment is not open and links to Vesta's contact page. The
+page offers no add-ons. Income-based reductions apply to the estate plan fee.
 
 The home page puts an optional astrology reading during the get-to-know-you session, followed by written engagement, the
 planning meeting, document preparation, and a return meeting for signing with required witnesses and notarization.
@@ -216,9 +216,9 @@ Vesta is registered by the canonical brand seed on each deployment boot, includi
 Its page and SVG ship with the application. The disposable estate fixture belongs to Vesta when the sample portfolio is
 explicitly seeded; a staging restart does not recreate that portfolio.
 
-Which stems a key ships is [`BrandKey::catalog_pages`](../views/src/brand.rs). DeleteYourData.com publishes its annual
-product on `/` and office details at `/contact`; `/services` returns 404. Its services catalog is loaded when the shared
-router builds its brand map.
+Which stems a key ships is [`BrandKey::catalog_pages`](../views/src/brand.rs). DeleteYourData.com publishes its pointer
+to Signals on `/` and office details at `/contact`; `/services` returns 404. Its services catalog is loaded when the
+shared router builds its brand map.
 
 `views::locales` is the typed schema. `navigator project gate` deserializes each file as the page its stem names, so a
 missing field or an unknown stem fails the gate before a brand crate can load it. The advertising guards in
@@ -272,17 +272,9 @@ The brand renderer applies the catalog to served pages.
 A home catalog may carry an optional `provenance` block with a request flow, ledger illustration, tiles, and notes. The
 generic home renderer supports it; the current practice catalogs omit it.
 
-DeleteYourData's `privacy` block presents data removal as a non-legal service, at $50 a month, with basic form filings
-such as forming an LLC included in that price. Government fees are separate. DeleteYourData.com is a view of Signals:
-the two sites offer one subscription at one price. Gift cards are available, and privacy and credit monitoring require
-opt-in at enrollment. Its `sibling_practices` card points at the optional [Death Check](glossary/death-check.md) through
-Vesta Estate Planning, which sets the triggers written into a client's Vesta estate plan in motion while their
-subscription is active. The card names its destination by brand key; the address is resolved per deployment, and a card
-for a brand that is not live is dropped. Signup and gift-card links use the same Notion booking calendar as Neon and
-Vesta. Plus Jakarta Sans is used throughout the page and footer. Pricing uses the shared `PricingSection` with the brand
-palette and typeface. The cloak crossing an internet grid is decorative; reduced-motion preferences disable animation.
-The Solana section carries the approved request-record and litigation copy. The page uses the same footer treatment as
-Neon and Vesta.
+DeleteYourData.com points to Signals and carries no price, service list, or enrollment of its own. Its button resolves
+the Signals address from the brand registry. Plus Jakarta Sans is used throughout the page and footer. The cloak
+crossing an internet grid is decorative; reduced-motion preferences disable animation.
 
 Neon’s home at `/` presents Navigator with the tagline **Exacting Agentic Lawyering**. It links to Notations, the **Do I
 need a lawyer?** guide, and Navigator for lawyers. The guide compares self-help with legal advice and representation.
@@ -314,8 +306,6 @@ Every registered house brand publishes a Lead form on its home page. Neon uses t
 intake form; the other layouts show the shared form inline. Each form posts to `/leads` with the request's CSRF token
 and source path. Email is required, phone is optional, and SMS consent is a separate choice. The route test submits a
 synthetic inquiry from every live brand and verifies its attribution.
-
-Recording a DeleteYourData removal request does not promise compliance or prevent a future leak.
 
 See [`gate.md`](gate.md) for `Y002` and [`gitops.md`](gitops.md) for the conditional rust job.
 

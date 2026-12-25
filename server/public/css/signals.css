@@ -21,7 +21,7 @@
   padding: clamp(2rem, 7vw, 5rem) clamp(1rem, 5vw, 4rem) 1rem;
 }
 
-.signals :is(h1, h2) {
+.signals :is(h1, h2, h3) {
   color: var(--sg-deep);
   line-height: 1.15;
 }
@@ -79,6 +79,16 @@
 .sg-shore {
   padding: 2rem clamp(1rem, 5vw, 4rem) 3rem;
   background: var(--sg-foam);
+}
+
+.sg-plan {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1rem 2rem;
+}
+
+.sg-price {
+  font-weight: 700;
 }
 
 .sg-family {

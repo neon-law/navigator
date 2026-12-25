@@ -1217,8 +1217,7 @@ mod tests {
     }
 
     /// Every brand footer renders its service disclosure and legal entity.
-    /// Legal practices carry an attorney-advertising notice; Delete Your Data
-    /// identifies its non-legal service and the enrollment boundary.
+    /// Legal practices carry an attorney-advertising notice.
     ///
     /// Cover every registered brand, including prepared pages, and inspect
     /// the rendered disclaimer and copyright elements so unrendered fields
@@ -1238,7 +1237,6 @@ mod tests {
 
             let notice = match key {
                 views::brand::BrandKey::Neon => "not a law firm",
-                views::brand::BrandKey::DeleteYourData => "non-legal service",
                 _ => "attorney advertis",
             };
             assert!(
@@ -1264,12 +1262,6 @@ mod tests {
                 disclaimer.to_lowercase().contains(notice),
                 "{name}'s disclaimer identifies the service: {disclaimer}"
             );
-            if *key == views::brand::BrandKey::DeleteYourData {
-                assert!(disclaimer
-                    .contains("Enrollment does not create an attorney-client relationship."));
-                assert!(disclaimer
-                    .contains("Legal advice and representation require a separate engagement."));
-            }
             let copyright = element_text(&out, "site-footer__copyright");
             let publisher = if branding.firm.site_operator.is_empty() {
                 branding.firm.legal_entity

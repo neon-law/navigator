@@ -140,7 +140,7 @@ pub struct HomeCopy {
     /// Lifetime estate planning, absent on other practice pages.
     #[serde(default)]
     pub estate: Option<EstateCopy>,
-    /// Monthly data removal and privacy protection, priced per household.
+    /// The `DeleteYourData` pointer to Signals.
     #[serde(default)]
     pub privacy: Option<PrivacyCopy>,
     /// The mutual-split divorce fee and scope.

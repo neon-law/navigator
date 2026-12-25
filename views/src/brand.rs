@@ -749,7 +749,7 @@ pub static DELETE_YOUR_DATA_BRANDING: Branding = Branding {
     firm: SiteBrand {
         site_name: "DeleteYourData.com",
         home_href: "/",
-        tagline: "A licensed attorney helps you ask companies to delete personal data.",
+        tagline: "Now part of Signals.",
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/delete-your-data/logo.svg",
         social_image: "/public/brand/delete-your-data/logo.png",
@@ -773,9 +773,9 @@ pub static DELETE_YOUR_DATA_BRANDING: Branding = Branding {
     privacy_url: "/privacy",
     base_url: "",
     primary_domain: "deleteyourdata.com",
-    firm_disclaimer: "DeleteYourData.com is a non-legal service. Enrollment does not create an attorney-client relationship. Legal advice and representation require a separate engagement. Data removal does not guarantee compliance or prevent a future leak.",
-    mission_description: "DeleteYourData.com is a non-legal service that helps you ask companies to delete personal data they hold about you. $50 a month, as part of Signals, for data removal, privacy protection, and basic form filings such as an LLC. Government fees are separate. Enrollment does not create an attorney-client relationship. Gift cards are available. Privacy and credit monitoring are opt-in. Data removal does not guarantee compliance or prevent a future leak.",
-    service_description: "Non-legal data removal and privacy protection from DeleteYourData.com, plus basic form filings such as forming an LLC. $50 a month, as part of Signals. Government fees are separate. Legal representation beyond those filings requires a separate engagement. Gift cards are available. Privacy and credit monitoring are opt-in.",
+    firm_disclaimer: GUIEB_SHOOK_BRANDING.firm_disclaimer,
+    mission_description: "DeleteYourData is now part of Signals, credit and privacy monitoring from Guieb & Shook P.C., now in beta.",
+    service_description: "DeleteYourData is now part of Signals. Join the Signals beta for credit and privacy monitoring.",
     portal_only: false,
     brand_key: BrandKey::DeleteYourData,
 };
@@ -793,7 +793,7 @@ pub static SIGNALS_BRANDING: Branding = Branding {
     support_domain: "signals.law",
     firm_email: "contact@signals.law",
     firm_phone: DEFAULT_BRANDING.firm_phone,
-    mission_description: "Signals by Guieb & Shook P.C. is developing credit and privacy monitoring and support for families after a death.",
+    mission_description: "Signals by Guieb & Shook P.C. is developing credit and privacy monitoring: alerts, plain explanations, and trusted contacts.",
     service_description: "Join the Signals beta for credit and privacy monitoring.",
     consultation_url: "/#beta",
     brand_key: BrandKey::Signals,
@@ -3626,12 +3626,8 @@ mod tests {
             .firm
             .tagline
             .contains("Guieb & Shook P.C. practice"));
-        assert!(branding.mission_description.contains("non-legal service"));
-        assert!(branding
-            .service_description
-            .contains("$50 a month, as part of Signals"));
-        assert!(!branding.service_description.contains("additional member"));
-        assert!(branding.service_description.contains("opt-in"));
+        assert!(branding.mission_description.contains("part of Signals"));
+        assert!(branding.service_description.contains("part of Signals"));
     }
 
     #[test]

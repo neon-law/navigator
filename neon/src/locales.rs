@@ -34,7 +34,7 @@ const NEON_NOTATIONS_YAML: &str = include_str!("../locales/en/neon/notations.yam
 const NEON_LEGAL_AID_YAML: &str = include_str!("../locales/en/neon/legal-aid.yaml");
 const NEON_LAWYERS_YAML: &str = include_str!("../locales/en/neon/lawyers.yaml");
 const NEON_FREE_RESOURCES_YAML: &str = include_str!("../locales/en/neon/free-resources.yaml");
-/// `/delete-your-data` — Neon's own gateway to the DeleteYourData.com
+/// `/delete-your-data` — Neon's own gateway to the Signals.law
 /// practice.
 const NEON_GATEWAY_DELETE_YOUR_DATA_YAML: &str =
     include_str!("../locales/en/neon/gateway-delete-your-data.yaml");
@@ -917,24 +917,6 @@ fn sibling_practices(
 fn privacy_content(copy: views::locales::PrivacyCopy) -> webapp::home::PrivacyContent {
     webapp::home::PrivacyContent {
         eyebrow: copy.eyebrow,
-        price: copy.price,
-        price_term: copy.price_term,
-        monthly_label: copy.monthly_label,
-        household_note: copy.household_note,
-        offer_note: copy.offer_note,
-        gift_link: copy.gift_link,
-        benefits_heading: copy.benefits_heading,
-        record_label: copy.record_label,
-        record_heading: copy.record_heading,
-        record_body: copy.record_body,
-        gift_heading: copy.gift_heading,
-        gift_body: copy.gift_body,
-        gift_cta: copy.gift_cta,
-        gift_card_label: copy.gift_card_label,
-        gift_card_term: copy.gift_card_term,
-        closing_heading: copy.closing_heading,
-        benefits: copy.benefits,
-        sibling_practices: sibling_practices(copy.sibling_practices),
     }
 }
 
@@ -1055,19 +1037,30 @@ pub fn home(branding: &views::brand::Branding) -> webapp::home::HomeContent {
     home_for_host(branding)
 }
 
-fn signup_prompt(branding: &views::brand::Branding) -> webapp::home::SignupPromptCopy {
+/// The account invitation, or `None` for a Brand whose home asks for contact instead.
+fn signup_prompt(branding: &views::brand::Branding) -> Option<webapp::home::SignupPromptCopy> {
+    if matches!(
+        branding.brand_key,
+        BrandKey::Daybridge
+            | BrandKey::Vesta
+            | BrandKey::Cinch
+            | BrandKey::Signals
+            | BrandKey::DeleteYourData
+    ) {
+        return None;
+    }
     let word = |key| {
         shared_catalog()
             .lookup(branding.brand_key.as_str(), key)
             .unwrap_or_default()
             .to_owned()
     };
-    webapp::home::SignupPromptCopy {
+    Some(webapp::home::SignupPromptCopy {
         title: word("signup.title"),
         body: word("signup.body"),
         action: word("signup.action"),
         notice: word("signup.notice"),
-    }
+    })
 }
 
 /// The firm home page, with cross-brand links to each practice's production home.
@@ -1090,17 +1083,14 @@ pub fn home_for_host(branding: &views::brand::Branding) -> webapp::home::HomeCon
         lead: copy.lead,
         contact_href: match branding.brand_key {
             BrandKey::Daybridge | BrandKey::Vesta => "/contact".to_string(),
+            BrandKey::DeleteYourData => BrandKey::Signals.public_home_href(),
             _ => branding.consultation_url.to_string(),
         },
         contact_label: copy.contact_label,
         // Filled from the request's chrome at render.
         phone: String::new(),
         signals: (branding.brand_key == BrandKey::Signals).then(|| signals_home(branding)),
-        signup: (!matches!(
-            branding.brand_key,
-            BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch | BrandKey::Signals
-        ))
-        .then(|| signup_prompt(branding)),
+        signup: signup_prompt(branding),
         lead_heading: copy.lead_heading,
         lead_intro: copy.lead_intro,
         photo: copy.photo.map(|photo| webapp::home::HomePhoto {
@@ -1317,7 +1307,7 @@ fn practice_gateway(
 
 /// Neon's privacy gateway resolves its destination through the practice registry.
 pub fn delete_your_data_gateway(branding: &views::brand::Branding) -> PageContent {
-    let practice = views::brand::BrandKey::DeleteYourData;
+    let practice = views::brand::BrandKey::Signals;
     practice_gateway(branding, "gateway-delete-your-data", practice)
 }
 
@@ -1400,7 +1390,11 @@ mod tests {
                 content.signup.is_none(),
                 matches!(
                     key,
-                    BrandKey::Daybridge | BrandKey::Vesta | BrandKey::Cinch | BrandKey::Signals
+                    BrandKey::Daybridge
+                        | BrandKey::Vesta
+                        | BrandKey::Cinch
+                        | BrandKey::Signals
+                        | BrandKey::DeleteYourData
                 ),
                 "{key:?}"
             );
@@ -1730,19 +1724,11 @@ mod tests {
 
     #[test]
     fn firm_brand_consultation_actions_use_the_configured_contact_door() {
-        for key in [BrandKey::Neon, BrandKey::DeleteYourData, BrandKey::Abhaya] {
+        for key in [BrandKey::Neon, BrandKey::Abhaya] {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
             let content = home(branding);
             assert_eq!(content.contact_href, branding.consultation_url, "{key:?}");
-            assert_eq!(
-                content.contact_label,
-                if key == BrandKey::DeleteYourData {
-                    "Get privacy protection"
-                } else {
-                    "Book Consultation"
-                },
-                "{key:?}"
-            );
+            assert_eq!(content.contact_label, "Book Consultation", "{key:?}");
         }
 
         let branding = BrandKey::Abhaya.resolve_branding(&views::brand::DEFAULT_BRANDING);
@@ -2011,125 +1997,31 @@ mod tests {
         }
     }
 
+    /// `DeleteYourData` points at Signals and carries no offer of its own; every
+    /// public mention of the retired services is gone.
     #[test]
-    fn privacy_offer_has_one_monthly_price() {
+    fn delete_your_data_only_points_to_signals() {
         let branding = &views::brand::DELETE_YOUR_DATA_BRANDING;
         let content = home(branding);
-        let privacy = content.privacy.expect("privacy offer");
-        assert_eq!(privacy.price, "$50/mo");
-        assert_eq!(privacy.price_term, "");
-        assert!(
-            privacy.household_note.is_empty(),
-            "no household surcharge is advertised: {}",
-            privacy.household_note
-        );
-        assert!(privacy
-            .benefits
-            .iter()
-            .any(|item| item[1].contains("Choose whether to opt in")));
-        assert!(content.practices.is_empty());
-        assert!(content.service.is_none());
-        let text = serde_yaml::to_string(&privacy).expect("privacy copy serializes");
-        assert!(text.contains("DeleteYourData.com and Signals are one subscription"));
-        for retired in [
-            "$29",
-            "prepaid",
-            "$30",
-            "$300",
-            "$20",
-            "$200",
-            "additional member",
-        ] {
-            assert!(!text.contains(retired), "retired offer: {retired}");
-        }
-        assert!(privacy.offer_note.contains("non-legal service"));
-        assert!(!text.contains("we guarantee"));
+        assert_eq!(content.contact_href, "https://www.signals.law");
+        assert!(content.privacy.is_some());
+        assert!(content.practices.is_empty() && content.service.is_none());
         assert!(home(&views::brand::DEFAULT_BRANDING).privacy.is_none());
-        assert!(home(&views::brand::VESTA_BRANDING).privacy.is_none());
-        let services = dyd_page_text(&legal_services(branding));
-        assert!(services.contains("$50 a month"));
-    }
-
-    #[test]
-    fn privacy_prices_are_consistent_across_public_referrals_and_summaries() {
         for (name, text) in [
-            (
-                "privacy home",
-                include_str!("../locales/en/delete-your-data/home.yaml"),
-            ),
-            (
-                "privacy services",
-                include_str!("../locales/en/delete-your-data/services.yaml"),
-            ),
-            (
-                "gateway",
-                include_str!("../locales/en/neon/gateway-delete-your-data.yaml"),
-            ),
-            (
-                "mission",
-                views::brand::DELETE_YOUR_DATA_BRANDING.mission_description,
-            ),
-            (
-                "service",
-                views::brand::DELETE_YOUR_DATA_BRANDING.service_description,
-            ),
+            ("home", DELETE_YOUR_DATA_HOME_YAML),
+            ("services", DELETE_YOUR_DATA_SERVICES_YAML),
+            ("gateway", NEON_GATEWAY_DELETE_YOUR_DATA_YAML),
+            ("mission", branding.mission_description),
+            ("service", branding.service_description),
+            ("disclaimer", branding.firm_disclaimer),
+            ("tagline", branding.firm.tagline),
         ] {
-            assert!(text.contains("$50"), "{name}");
-            for retired in [
-                "$29",
-                "prepaid",
-                "Prepay",
-                "$30",
-                "$300",
-                "$20",
-                "$200",
-                "additional member",
-            ] {
+            let text = text.to_lowercase();
+            assert!(name == "gateway" || !text.contains('$'), "{name}");
+            for retired in ["removal", "gift", "llc", "filing", "solana", "$29"] {
                 assert!(!text.contains(retired), "{name}: retired offer {retired}");
             }
         }
-    }
-
-    /// The privacy home points a reader to the optional death check through
-    /// Vesta Estate Planning's production home, the same way the Neon gateways
-    /// resolve theirs.
-    #[test]
-    fn privacy_home_links_the_death_check_referral() {
-        let branding = &views::brand::DELETE_YOUR_DATA_BRANDING;
-        let privacy = home_for_host(branding).privacy.expect("privacy offer");
-        let hrefs: Vec<&str> = privacy
-            .sibling_practices
-            .iter()
-            .map(|referral| referral.href.as_str())
-            .collect();
-        assert_eq!(hrefs, ["https://www.vestaestateplanning.com"]);
-        let death_check = &privacy.sibling_practices[0];
-        assert_eq!(death_check.heading, "An optional death check.");
-        assert!(death_check.body.contains("Vesta Estate Planning"));
-        assert!(death_check.body.contains("triggers"));
-        assert!(!death_check.body.contains("guarantee"));
-        // The life-insurance note carries a linked source for each claim.
-        assert!(death_check.note.contains("life insurer"));
-        let citations: Vec<&str> = death_check
-            .sources
-            .iter()
-            .map(|[citation, _]| citation.as_str())
-            .collect();
-        assert_eq!(
-            citations,
-            [
-                "Nev. Rev. Stat. § 688A.140",
-                "Nev. Rev. Stat. § 688D.090",
-                "Patronis v. United Ins. Co. of Am., No. 1D18-2114 (Fla. 1st DCA June 3, 2020)",
-            ]
-        );
-        assert!(
-            death_check
-                .sources
-                .iter()
-                .all(|[_, url]| url.starts_with("https://")),
-            "every citation carries its link"
-        );
     }
 
     /// An authored `path` is appended to the sibling brand's resolved home.
@@ -2306,13 +2198,12 @@ mod tests {
                 .as_ref()
                 .expect("gateway carries a hero CTA")
                 .href,
-            "https://www.deleteyourdata.com"
+            "https://www.signals.law"
         );
     }
 
     /// The gateway wears the practice skin, names the destination, and never
-    /// claims every trace of a reader's personal information can be removed
-    /// — the one overclaim ENG-898 specifically forbids.
+    /// claims removal or complete protection.
     #[test]
     fn delete_your_data_gateway_never_claims_complete_removal() {
         let content = delete_your_data_gateway(&views::brand::DEFAULT_BRANDING);
@@ -2322,10 +2213,10 @@ mod tests {
         ));
         assert_eq!(
             content.hero_cta.as_ref().expect("hero CTA").label,
-            "Visit DeleteYourData.com"
+            "Visit Signals.law"
         );
         let text = format!("{} {}", content.hero_lead, content.title).to_lowercase();
-        assert!(text.contains("deleteyourdata.com"), "{text}");
+        assert!(text.contains("signals.law"), "{text}");
         for overclaim in [
             "remove all your",
             "erase everything",
@@ -2335,7 +2226,7 @@ mod tests {
             assert!(!text.contains(overclaim), "overclaims removal: {text}");
         }
         assert!(
-            text.contains("does not promise") || text.contains("cannot promise"),
+            text.contains("no service can detect every change"),
             "and says so plainly: {text}"
         );
     }

@@ -318,15 +318,12 @@ pub fn sandbox_body(view: &SandboxView) -> Element {
                 }
                 None => rsx! {
                     section { class: "legal-sandbox-preview portal-detail__section",
-                        h2 { "The Legal Sandbox comes with DeleteYourData.com" }
+                        h2 { "The Legal Sandbox is for current DeleteYourData.com subscribers" }
                         p {
                             "Ask the Navigator assistant about your legal questions and drafts in a private session. "
                             "An active DeleteYourData.com subscription includes $5.00 of model usage each month."
                         }
-                        p {
-                            a { class: "nav-btn nav-btn--primary", href: "https://www.deleteyourdata.com",
-                                "See DeleteYourData.com" }
-                        }
+                        p { "New subscriptions are closed." }
                     }
                 },
             }
