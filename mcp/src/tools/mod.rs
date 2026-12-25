@@ -575,7 +575,7 @@ async fn dispatch_person_tool(
         }
         "validate_notation" => validate_notation::call(arguments).await,
         "create_project" => create_project::call(application_store, principal, arguments).await,
-        "close_project" => close_project::call(application_store, arguments).await,
+        "close_project" => close_project::call(application_store, &scope, arguments).await,
         "delete_closed_repository" => {
             delete_closed_repository::call(application_store, state.forge.as_ref(), arguments).await
         }

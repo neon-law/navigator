@@ -449,6 +449,16 @@ async fn closing_a_project_requires_confirmation_and_audits_open_work_once() {
     );
 
     request["close_deadlines"] = json!("cancel");
+    store::test_support::refuse_writes(&fx.pg, "project_deadlines").await;
+    let failed = fx.post(&path, fx.lawyer, request.clone()).await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    store::test_support::accept_writes(&fx.pg, "project_deadlines").await;
+    assert_eq!(fx.status().await["status"], "active");
+    assert_eq!(
+        tasks::find_by_id(&fx.pg, task.id).await.unwrap().state,
+        TaskState::Todo
+    );
+
     for _ in 0..2 {
         let closed = fx.post(&path, fx.lawyer, request.clone()).await;
         assert_eq!(closed.status(), StatusCode::OK);
