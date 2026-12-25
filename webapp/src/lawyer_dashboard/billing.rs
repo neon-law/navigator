@@ -295,6 +295,13 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
         .map(|p| crate::redesign::ShellPerson::of(p, role));
     let axum::Extension(csrf) =
         FullstackContext::extract::<axum::Extension<crate::csrf::CsrfToken>, _>().await?;
+    let choices: std::collections::HashSet<_> =
+        store::access::active_participating_projects(&db, Some(actor), super::store_role(role))
+            .await
+            .map_err(server_error)?
+            .into_iter()
+            .map(|project| project.id)
+            .collect();
     Ok(TimeEntriesView {
         role,
         today,
@@ -307,6 +314,7 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
         attorneys,
         matters: projects
             .iter()
+            .filter(|p| choices.contains(&p.id))
             .map(|p| EntryMatter {
                 code: p.code.clone(),
                 name: p.name.clone(),

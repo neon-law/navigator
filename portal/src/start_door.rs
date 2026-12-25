@@ -293,13 +293,21 @@ async fn client_formation_projects(
     state: &DoorState,
     session: &SessionData,
 ) -> Result<Vec<(store::projects::Project, Uuid)>, String> {
-    store::access::formation_projects_for_lawyer(
+    let (projects, respondents): (Vec<_>, Vec<_>) = store::access::formation_projects_for_lawyer(
         &state.app.application_store,
         session.person_id,
         session.role,
         views::brand::brand_key().as_str(),
     )
-    .await
+    .await?
+    .into_iter()
+    .unzip();
+    let active = store::projects::active_project_ids(&projects).await?;
+    Ok(projects
+        .into_iter()
+        .zip(respondents)
+        .filter(|(project, _)| active.contains(&project.id))
+        .collect())
 }
 
 async fn start_client_formation(

@@ -8259,6 +8259,22 @@ async fn nevada_formation_start_offers_personal_and_client_projects() {
         return;
     };
     login_as_lawyer(&browser).await;
+    let db = store::application_store::ApplicationStore::uninitialized();
+    let sample = store::projects::find_by_code(&db, store::seed::SAMPLE_LITIGATION_CODE)
+        .await
+        .unwrap()
+        .unwrap();
+    let lawyer = store::persons::find_by_email_ci(&db, "lawyer@neonlaw.com")
+        .await
+        .unwrap()
+        .unwrap();
+    if store::projects::active_project_ids(std::slice::from_ref(&sample))
+        .await
+        .unwrap()
+        .is_empty()
+    {
+        store::test_support::seed_signed_onboarding(&db, sample.id, lawyer.id).await;
+    }
     let path = "/notations/nevada-llc-formation/start";
     browser
         .goto(&format!("{}{path}", base_url()))
