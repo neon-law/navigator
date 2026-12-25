@@ -224,6 +224,10 @@ Each protected environment holds its own deployment credentials and log sink.
 - **`production-deploy`** uses `PRODUCTION_SHIP_WIF_PROVIDER`, `PRODUCTION_SHIP_SERVICE_ACCOUNT`,
   `PRODUCTION_DEPLOYMENT`, and `PRODUCTION_SHIP_LOG_SINK`.
 
+When the control planes admit only the Firm's fixed egress, both environments also hold `TAILNET_DEPLOY_CLIENT_ID` and
+`TAILNET_DEPLOY_AUDIENCE`, and the repository variable `TAILNET_DEPLOY_ENABLED` is `true`. See [control-plane
+access](app-access-boundary.md#control-plane-access).
+
 At repository scope, set variable `DEPLOY_EXPECTED_REPOSITORY` and secrets `NAVIGATOR_IMAGE_REGISTRY`,
 `NAVIGATOR_REGISTRY_HOST`, `NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT`, and `NAVIGATOR_PUBLISHER_WIF_PROVIDER`.
 `SLACK_WEBHOOK_URL` is the repository secret every workflow already posts through. `release-cut.yml` reads

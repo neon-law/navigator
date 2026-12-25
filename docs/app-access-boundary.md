@@ -131,3 +131,30 @@ incident. The portal remains on its published URLs throughout rollback.
 
 Google documents the per-Service policy binding and empty-name removal in its [GKE Ingress configuration
 reference](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration).
+
+## Control-plane access
+
+A database session on a deployed row runs through `kubectl`, so the GKE control plane is the door to it. Set
+`NAVIGATOR_EGRESS_CONTROL_PLANES` to comma-separated `project/location/cluster` entries and `hudson ops gcp egress`
+limits each control plane to the reserved IPv4 addresses of every site that is not exit-only. It also refuses Google
+Cloud's own public addresses, and it stops when the cluster's DNS endpoint admits external traffic, because that
+endpoint has no source allowlist.
+
+The gate decides where a session starts. IAM and Kubernetes RBAC still decide who may open one, and an enrolled device
+with a deployer's credentials can still edit a database. A project Owner can remove the gate.
+
+Turn it on for staging, prove it, then repeat for production:
+
+1. Add each control plane's public endpoint as a `/32` to `NAVIGATOR_EGRESS_APP_ROUTES` and run `hudson ops gcp
+   egress-tailscale`. Approve the routes and confirm `kubectl get nodes` works from an enrolled device.
+2. In the tailnet policy, define `tag:deploy` and let it reach only those endpoints on TCP 443. Create a federated
+   identity for GitHub Actions with the `auth_keys` scope and that tag, and limit its subject to this repository's
+   `staging-deploy` and `production-deploy` environments.
+3. Store its client ID and audience as `TAILNET_DEPLOY_CLIENT_ID` and `TAILNET_DEPLOY_AUDIENCE` in both environments,
+   and set the repository variable `TAILNET_DEPLOY_ENABLED` to `true`. Run a staging deployment and confirm it joins.
+4. Run `hudson ops gcp egress --check`, read the control-plane line, then run it without `--check`.
+5. Confirm `kubectl get nodes` works on the tailnet and times out off it, then run another staging deployment.
+
+If every egress site is down, a project Owner restores access with `gcloud container clusters update <cluster>
+--location <location> --project <project> --no-enable-master-authorized-networks`. Run `hudson ops gcp egress` again
+once a site is back.

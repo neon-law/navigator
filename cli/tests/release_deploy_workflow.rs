@@ -228,7 +228,7 @@ fn deployment_workflow_has_no_private_visibility_gate_or_pull_request_target() {
 }
 
 #[test]
-fn release_deploy_reads_only_its_repository_identity() {
+fn release_deploy_reads_only_its_repository_identity_and_tailnet_switch() {
     let text = workflow_text();
     let reads: std::collections::BTreeSet<_> = text
         .split("vars.")
@@ -239,7 +239,12 @@ fn release_deploy_reads_only_its_repository_identity() {
                 .next()
         })
         .collect();
-    assert_eq!(reads, ["DEPLOY_EXPECTED_REPOSITORY"].into_iter().collect());
+    assert_eq!(
+        reads,
+        ["DEPLOY_EXPECTED_REPOSITORY", "TAILNET_DEPLOY_ENABLED"]
+            .into_iter()
+            .collect()
+    );
 }
 
 #[test]
@@ -811,4 +816,42 @@ fn the_cloud_provider_actions_are_pinned_to_a_commit_of_the_major() {
             "`{action}` must be pinned to a full commit SHA annotated `# v3`"
         );
     }
+}
+
+/// A gated control plane refuses a runner that is not on the tailnet, so every
+/// job that signs in to a cluster can join it before its first cluster call.
+#[test]
+fn every_job_that_reaches_a_cluster_can_join_the_tailnet_first() {
+    let mut jobs = 0;
+    for file in [
+        "release-deploy.yml",
+        "postgres-image-rollout.yml",
+        "staging-jev-e2e.yml",
+    ] {
+        let path = repo_root().join(".github/workflows").join(file);
+        let workflow: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for (name, job) in workflow["jobs"].as_mapping().unwrap() {
+            let steps = job["steps"].as_sequence().unwrap();
+            let position = |action: &str| {
+                steps.iter().position(|step| {
+                    step["uses"]
+                        .as_str()
+                        .is_some_and(|uses| uses.starts_with(action))
+                })
+            };
+            let Some(gcloud) = position("google-github-actions/setup-gcloud@") else {
+                continue;
+            };
+            let join = position("tailscale/github-action@")
+                .unwrap_or_else(|| panic!("{file} {name:?} never joins the tailnet"));
+            assert!(join < gcloud, "{file} {name:?} joins the tailnet too late");
+            assert_eq!(
+                steps[join]["if"].as_str(),
+                Some("vars.TAILNET_DEPLOY_ENABLED == 'true'")
+            );
+            jobs += 1;
+        }
+    }
+    assert_eq!(jobs, 5, "a cluster job was added or lost");
 }

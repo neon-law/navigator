@@ -54,6 +54,17 @@ jobs:
         with:
           workload_identity_provider: ${{ secrets.STAGING_SHIP_WIF_PROVIDER }}
           service_account: ${{ secrets.STAGING_SHIP_SERVICE_ACCOUNT }}
+      # The control plane admits only the Firm's fixed egress once
+      # `hudson ops gcp egress` gates it, so the runner reaches it as an
+      # ephemeral tailnet node (docs/app-access-boundary.md).
+      - name: join the tailnet
+        if: vars.TAILNET_DEPLOY_ENABLED == 'true'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TAILNET_DEPLOY_CLIENT_ID }}
+          audience: ${{ secrets.TAILNET_DEPLOY_AUDIENCE }}
+          tags: tag:deploy
+          args: --accept-routes
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
         with:
           install_components: gke-gcloud-auth-plugin, kubectl
@@ -119,6 +130,17 @@ jobs:
         with:
           workload_identity_provider: ${{ secrets.PRODUCTION_SHIP_WIF_PROVIDER }}
           service_account: ${{ secrets.PRODUCTION_SHIP_SERVICE_ACCOUNT }}
+      # The control plane admits only the Firm's fixed egress once
+      # `hudson ops gcp egress` gates it, so the runner reaches it as an
+      # ephemeral tailnet node (docs/app-access-boundary.md).
+      - name: join the tailnet
+        if: vars.TAILNET_DEPLOY_ENABLED == 'true'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TAILNET_DEPLOY_CLIENT_ID }}
+          audience: ${{ secrets.TAILNET_DEPLOY_AUDIENCE }}
+          tags: tag:deploy
+          args: --accept-routes
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
         with:
           install_components: gke-gcloud-auth-plugin, kubectl

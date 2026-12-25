@@ -9,17 +9,20 @@
 //! advertises. Each application project then gets a global Cloud Armor
 //! policy that allows the reserved IPv4 addresses of every site that is not
 //! exit-only and denies every other source. `ops ship` attaches that policy when the row
-//! names it in `NAVIGATOR_APP_ARMOR_POLICY`.
+//! names it in `NAVIGATOR_APP_ARMOR_POLICY`. Each named GKE cluster's control
+//! plane admits the same addresses and nothing else, so `kubectl`, and with it
+//! any database session, starts from the tailnet.
 //!
 //! Every resource is read first. A missing one is created in
 //! [`Mode::Apply`] and reported in [`Mode::Check`]. An existing VM, subnet,
-//! or address is reused as it stands; only the policy's allow rule is
-//! converged, because its source list follows the addresses.
+//! or address is reused as it stands; only the policy's allow rule and the
+//! control planes' authorized networks are converged, because their source
+//! lists follow the addresses.
 
 use serde_json::{json, Value};
 
 use super::access::Mode;
-use super::client::{GcpClient, GcpService};
+use super::client::{GcpClient, GcpService, HttpResponse};
 use super::error::{SetupError, SetupResult};
 use super::lro;
 
@@ -127,13 +130,42 @@ pub fn parse_sites(text: &str) -> anyhow::Result<Vec<Site>> {
     Ok(sites)
 }
 
-/// Converge the egress project and each application project's policy.
+/// One GKE cluster whose control plane admits only the egress addresses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlPlane {
+    project: String,
+    location: String,
+    cluster: String,
+}
+
+/// Parse `NAVIGATOR_EGRESS_CONTROL_PLANES`: comma-separated
+/// `project/location/cluster` entries.
+pub fn parse_control_planes(text: &str) -> anyhow::Result<Vec<ControlPlane>> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| match entry.split('/').collect::<Vec<_>>()[..] {
+            [project, location, cluster] if ![project, location, cluster].contains(&"") => {
+                Ok(ControlPlane {
+                    project: project.into(),
+                    location: location.into(),
+                    cluster: cluster.into(),
+                })
+            }
+            _ => anyhow::bail!("control plane `{entry}` must be project/location/cluster"),
+        })
+        .collect()
+}
+
+/// Converge the egress project, each application project's policy, and each
+/// control plane's authorized networks.
 /// Returns one line per change made or needed; empty means converged.
 pub async fn reconcile(
     client: &GcpClient,
     project_id: &str,
     sites: &[Site],
     armor: &[(String, String)],
+    control_planes: &[ControlPlane],
     mode: Mode,
 ) -> SetupResult<Vec<String>> {
     let mut drift = Vec::new();
@@ -187,8 +219,14 @@ pub async fn reconcile(
         for (app_project, policy) in armor {
             converge_policy(client, app_project, policy, &ranges, mode, &mut drift).await?;
         }
-    } else if !armor.is_empty() {
-        drift.push("converge the Cloud Armor policies once every site address exists".into());
+        for control_plane in control_planes {
+            converge_control_plane(client, control_plane, &ranges, mode, &mut drift).await?;
+        }
+    } else if !armor.is_empty() || !control_planes.is_empty() {
+        drift.push(
+            "converge the Cloud Armor policies and control planes once every site address exists"
+                .into(),
+        );
     }
     Ok(drift)
 }
@@ -440,6 +478,109 @@ async fn converge_policy(
     Ok(())
 }
 
+/// Limit a cluster's public control-plane endpoint to `ranges`. Google Cloud's
+/// own public addresses are refused too: any other customer's VM holds one.
+/// The external DNS endpoint has no source allowlist, so an open one is
+/// refused rather than left as a way around this gate.
+async fn converge_control_plane(
+    client: &GcpClient,
+    control_plane: &ControlPlane,
+    ranges: &[String],
+    mode: Mode,
+    drift: &mut Vec<String>,
+) -> SetupResult<()> {
+    let ControlPlane {
+        project,
+        location,
+        cluster,
+    } = control_plane;
+    let parent = format!("/v1/projects/{project}/locations/{location}");
+    let path = format!("{parent}/clusters/{cluster}");
+    let live = container_json(
+        client.get(GcpService::Container, &path).await?,
+        &format!("read cluster {cluster}"),
+    )?;
+    let endpoints = &live["controlPlaneEndpointsConfig"];
+    if endpoints["dnsEndpointConfig"]["allowExternalTraffic"] == true {
+        return Err(SetupError::BadStatus {
+            operation: format!("gate the control plane of {cluster}"),
+            status: 412,
+            body: "its DNS endpoint admits external traffic, which no source allowlist covers"
+                .into(),
+        });
+    }
+    let networks = &endpoints["ipEndpointsConfig"]["authorizedNetworksConfig"];
+    let mut admitted: Vec<&str> = networks["cidrBlocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["cidrBlock"].as_str())
+        .collect();
+    admitted.sort_unstable();
+    let mut want: Vec<&str> = ranges.iter().map(String::as_str).collect();
+    want.sort_unstable();
+    if networks["enabled"] == true
+        && networks["gcpPublicCidrsAccessEnabled"] == false
+        && admitted == want
+    {
+        return Ok(());
+    }
+    drift.push(format!(
+        "set the control plane of {cluster} in {project} to admit only {}",
+        want.join(", ")
+    ));
+    if mode == Mode::Check {
+        return Ok(());
+    }
+    let blocks: Vec<Value> = want
+        .iter()
+        .map(|range| json!({"displayName": NETWORK, "cidrBlock": range}))
+        .collect();
+    // The update replaces the whole block, so carry the settings it keeps.
+    let mut desired = networks.clone();
+    if !desired.is_object() {
+        desired = json!({});
+    }
+    desired["enabled"] = json!(true);
+    desired["gcpPublicCidrsAccessEnabled"] = json!(false);
+    desired["cidrBlocks"] = json!(blocks);
+    let operation = container_json(
+        client
+            .put_json(
+                GcpService::Container,
+                &path,
+                &json!({"update": {"desiredControlPlaneEndpointsConfig": {
+                    "ipEndpointsConfig": {"authorizedNetworksConfig": desired}}}}),
+            )
+            .await?,
+        &format!("gate the control plane of {cluster}"),
+    )?;
+    lro::wait(
+        client,
+        GcpService::Container,
+        &operation,
+        &format!("{parent}/operations/{{name}}"),
+    )
+    .await?;
+    Ok(())
+}
+
+fn container_json(response: HttpResponse, operation: &str) -> SetupResult<Value> {
+    let status = response.status_u16();
+    let body = response.into_text();
+    if !(200..=299).contains(&status) {
+        return Err(SetupError::BadStatus {
+            operation: operation.into(),
+            status,
+            body,
+        });
+    }
+    serde_json::from_str(&body).map_err(|source| SetupError::Json {
+        what: "container response",
+        source,
+    })
+}
+
 /// The Tailscale settings an egress VM advertises.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Advertised {
@@ -593,8 +734,143 @@ mod tests {
     async fn server() -> (MockServer, GcpClient) {
         let server = MockServer::start().await;
         let client = GcpClient::new(Arc::new(StaticToken("t".into())))
-            .with_base_url(GcpService::Compute, server.uri());
+            .with_base_url(GcpService::Compute, server.uri())
+            .with_base_url(GcpService::Container, server.uri());
         (server, client)
+    }
+
+    const CLUSTER: &str = "/v1/projects/example-app/locations/example-north1/clusters/web";
+
+    fn control_planes() -> Vec<ControlPlane> {
+        parse_control_planes("example-app/example-north1/web").unwrap()
+    }
+
+    async fn cluster(server: &MockServer, endpoints: Value) {
+        Mock::given(method("GET"))
+            .and(path(CLUSTER))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"controlPlaneEndpointsConfig": endpoints})),
+            )
+            .mount(server)
+            .await;
+    }
+
+    fn admitting(networks: &Value) -> Value {
+        json!({"ipEndpointsConfig": {"authorizedNetworksConfig": networks}})
+    }
+
+    #[test]
+    fn control_planes_parse_and_a_malformed_one_is_refused() {
+        assert_eq!(control_planes()[0].cluster, "web");
+        assert!(parse_control_planes("").unwrap().is_empty());
+        for bad in ["web", "example-app/web", "a//web", "a/b/c/d"] {
+            assert!(parse_control_planes(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_control_plane_is_limited_to_the_egress_addresses() {
+        let (server, client) = server().await;
+        egress_exists(&server).await;
+        cluster(
+            &server,
+            admitting(&json!({"privateEndpointEnforcementEnabled": true})),
+        )
+        .await;
+        Mock::given(method("PUT"))
+            .and(path(CLUSTER))
+            .and(body_partial_json(json!({"update": {
+                "desiredControlPlaneEndpointsConfig": admitting(&json!({
+                    "enabled": true,
+                    "gcpPublicCidrsAccessEnabled": false,
+                    "privateEndpointEnforcementEnabled": true,
+                    "cidrBlocks": [{"cidrBlock": "192.0.2.10/32"}],
+                }))
+            }})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"name": "op", "status": "DONE"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        for mode in [Mode::Check, Mode::Apply] {
+            let drift = reconcile(&client, PROJECT, &sites(), &[], &control_planes(), mode)
+                .await
+                .unwrap();
+            assert_eq!(
+                drift,
+                ["set the control plane of web in example-app to admit only 192.0.2.10/32"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_an_exact_allowlist_without_google_addresses_is_converged() {
+        let block = json!([{"cidrBlock": "192.0.2.10/32"}]);
+        for (networks, converged) in [
+            (
+                json!({"enabled": true, "gcpPublicCidrsAccessEnabled": false, "cidrBlocks": block}),
+                true,
+            ),
+            // GKE admits Google's public addresses unless told otherwise.
+            (json!({"enabled": true, "cidrBlocks": block}), false),
+            (
+                json!({"enabled": true, "gcpPublicCidrsAccessEnabled": false, "cidrBlocks":
+                    [{"cidrBlock": "192.0.2.10/32"}, {"cidrBlock": "0.0.0.0/0"}]}),
+                false,
+            ),
+        ] {
+            let (server, client) = server().await;
+            egress_exists(&server).await;
+            cluster(&server, admitting(&networks)).await;
+            let planes = control_planes();
+            let drift = reconcile(&client, PROJECT, &sites(), &[], &planes, Mode::Check)
+                .await
+                .unwrap();
+            assert_eq!(drift.is_empty(), converged, "{networks}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_control_plane_that_cannot_be_gated_is_an_error() {
+        let ranges = ["192.0.2.10/32".to_owned()];
+        let gate = |client: GcpClient| async move {
+            let plane = &control_planes()[0];
+            converge_control_plane(&client, plane, &ranges, Mode::Apply, &mut Vec::new())
+                .await
+                .unwrap_err()
+        };
+        let (open_dns, client) = server().await;
+        cluster(
+            &open_dns,
+            json!({"dnsEndpointConfig": {"allowExternalTraffic": true}}),
+        )
+        .await;
+        assert!(gate.clone()(client)
+            .await
+            .to_string()
+            .contains("DNS endpoint"));
+
+        let (refusing, client) = server().await;
+        cluster(&refusing, json!({})).await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&refusing)
+            .await;
+        assert!(matches!(
+            gate.clone()(client).await,
+            SetupError::BadStatus { status: 403, .. }
+        ));
+
+        let (_server, malformed) = super::super::client::answering(200, "<html>").await;
+        assert!(matches!(
+            gate(malformed).await,
+            SetupError::Json {
+                what: "container response",
+                ..
+            }
+        ));
     }
 
     async fn exists(server: &MockServer, resource: &str, body: Value) {
@@ -665,7 +941,7 @@ mod tests {
             .mount(&refusing)
             .await;
         let operation = |error: SetupError| error.refused().unwrap().0.to_owned();
-        let unreadable = reconcile(&client, PROJECT, &sites(), &[], Mode::Check)
+        let unreadable = reconcile(&client, PROJECT, &sites(), &[], &[], Mode::Check)
             .await
             .unwrap_err();
         assert!(operation(unreadable).starts_with("read /compute/v1/projects/"));
@@ -679,7 +955,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(403))
             .mount(&missing)
             .await;
-        let uncreatable = reconcile(&client, PROJECT, &sites(), &[], Mode::Apply)
+        let uncreatable = reconcile(&client, PROJECT, &sites(), &[], &[], Mode::Apply)
             .await
             .unwrap_err();
         assert_eq!(operation(uncreatable), format!("create networks {NETWORK}"));
@@ -698,7 +974,7 @@ mod tests {
             .mount(&server)
             .await;
         let armor = [(APP.to_owned(), "example-policy".to_owned())];
-        let drift = reconcile(&client, PROJECT, &sites(), &armor, Mode::Check)
+        let drift = reconcile(&client, PROJECT, &sites(), &armor, &[], Mode::Check)
             .await
             .unwrap();
         assert_eq!(drift.len(), 8, "{drift:?}");
@@ -732,7 +1008,7 @@ mod tests {
             .mount(&server)
             .await;
         let armor = [(APP.to_owned(), "example-policy".to_owned())];
-        let drift = reconcile(&client, PROJECT, &sites(), &armor, Mode::Apply)
+        let drift = reconcile(&client, PROJECT, &sites(), &armor, &[], Mode::Apply)
             .await
             .unwrap();
         assert_eq!(drift.len(), 1, "{drift:?}");
@@ -782,7 +1058,7 @@ mod tests {
             )
             .mount(&server)
             .await;
-        let drift = reconcile(&client, PROJECT, &sites(), &[], Mode::Apply)
+        let drift = reconcile(&client, PROJECT, &sites(), &[], &[], Mode::Apply)
             .await
             .unwrap();
         assert_eq!(drift, vec!["create instances firm-egress-north".to_owned()]);
@@ -820,7 +1096,7 @@ mod tests {
             .mount(&server)
             .await;
         let armor = [(APP.to_owned(), "example-policy".to_owned())];
-        let drift = reconcile(&client, PROJECT, &sites, &armor, Mode::Check)
+        let drift = reconcile(&client, PROJECT, &sites, &armor, &[], Mode::Check)
             .await
             .unwrap();
         assert!(drift.is_empty(), "{drift:?}");
