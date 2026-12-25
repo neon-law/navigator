@@ -16,31 +16,21 @@ const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileView {
-    Files,
-    Mail,
-}
-
-impl FileView {
-    fn includes(self, path: &Path, directory: bool) -> bool {
-        let mut parts = path.components();
-        let (Some(Component::Normal(_)), Some(Component::Normal(section))) =
-            (parts.next(), parts.next())
-        else {
-            return false;
-        };
-        let child = parts.next();
-        let legacy_mail = child == Some(Component::Normal(OsStr::new("mail")));
-        match (self, section.to_str()) {
-            (Self::Files, Some("README.md")) => !directory && child.is_none(),
-            (Self::Files, Some("documents")) => !legacy_mail && (directory || child.is_some()),
-            (Self::Files, Some("drafts")) | (Self::Mail, Some("mail")) => {
-                directory || child.is_some()
-            }
-            (Self::Mail, Some("documents")) => legacy_mail && (directory || parts.next().is_some()),
-            _ => false,
+fn includes_file_path(path: &Path, directory: bool) -> bool {
+    let mut parts = path.components();
+    let (Some(Component::Normal(_)), Some(Component::Normal(section))) =
+        (parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let child = parts.next();
+    match section.to_str() {
+        Some("README.md") => !directory && child.is_none(),
+        Some("documents") => {
+            child != Some(Component::Normal(OsStr::new("mail"))) && (directory || child.is_some())
         }
+        Some("drafts") => directory || child.is_some(),
+        _ => false,
     }
 }
 
@@ -102,44 +92,31 @@ impl Workspace {
         })
     }
 
-    pub fn entries(&self, view: FileView, path: &Path) -> io::Result<Vec<Entry>> {
+    pub fn entries(&self, path: &Path) -> io::Result<Vec<Entry>> {
         match path.components().count() {
             0 => {
                 let mut projects = self.read_entries(path)?;
                 projects.retain(|entry| {
                     entry.directory
                         && self
-                            .project_entries(view, &entry.path)
+                            .project_entries(&entry.path)
                             .is_ok_and(|items| !items.is_empty())
                 });
                 Ok(projects)
             }
-            1 => self.project_entries(view, path),
-            _ if view.includes(path, true) => {
+            1 => self.project_entries(path),
+            _ if includes_file_path(path, true) => {
                 let mut entries = self.read_entries(path)?;
-                entries.retain(|entry| view.includes(&entry.path, entry.directory));
+                entries.retain(|entry| includes_file_path(&entry.path, entry.directory));
                 Ok(entries)
             }
             _ => Err(outside_view()),
         }
     }
 
-    fn project_entries(&self, view: FileView, project: &Path) -> io::Result<Vec<Entry>> {
+    fn project_entries(&self, project: &Path) -> io::Result<Vec<Entry>> {
         let mut entries = self.read_entries(project)?;
-        if view == FileView::Mail
-            && entries
-                .iter()
-                .any(|entry| entry.directory && entry.name == "documents")
-            && self.directory(&project.join("documents/mail")).is_ok()
-        {
-            // Older checkouts can still hold mail alongside Documents.
-            entries.push(Entry {
-                path: project.join("documents/mail"),
-                name: "documents/mail".into(),
-                directory: true,
-            });
-        }
-        entries.retain(|entry| view.includes(&entry.path, entry.directory));
+        entries.retain(|entry| includes_file_path(&entry.path, entry.directory));
         Ok(entries)
     }
 
@@ -174,8 +151,8 @@ impl Workspace {
         Ok(entries)
     }
 
-    pub fn preview(&self, view: FileView, path: &Path) -> io::Result<String> {
-        if !view.includes(path, false) {
+    pub fn preview(&self, path: &Path) -> io::Result<String> {
+        if !includes_file_path(path, false) {
             return Err(outside_view());
         }
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
@@ -226,7 +203,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
-    fn files_and_mail_only_list_and_preview_their_own_checkout_content() {
+    fn files_only_lists_and_previews_project_documents_drafts_and_readme() {
         let root = tempfile::tempdir().unwrap();
         let sample = root.path().join("sample");
         for folder in ["documents/mail", "drafts", "mail", "notes", ".git"] {
@@ -247,51 +224,32 @@ mod tests {
         fs::write(root.path().join("README.md"), "Outside a checkout").unwrap();
 
         let workspace = Workspace::open(root.path()).unwrap();
-        let names = |view, path| {
+        let names = |path| {
             workspace
-                .entries(view, Path::new(path))
+                .entries(Path::new(path))
                 .unwrap()
                 .into_iter()
                 .map(|entry| entry.name)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(FileView::Files, ""), ["sample"]);
+        assert_eq!(names(""), ["sample"]);
+        assert_eq!(names("sample"), ["documents", "drafts", "README.md"]);
+        assert_eq!(names("sample/documents"), ["outline.md"]);
         assert_eq!(
-            names(FileView::Files, "sample"),
-            ["documents", "drafts", "README.md"]
-        );
-        assert_eq!(names(FileView::Files, "sample/documents"), ["outline.md"]);
-        assert_eq!(names(FileView::Mail, ""), ["sample"]);
-        assert_eq!(names(FileView::Mail, "sample"), ["mail", "documents/mail"]);
-        assert_eq!(
-            names(FileView::Mail, "sample/documents/mail"),
-            ["older.eml"]
-        );
-        assert_eq!(
-            workspace
-                .preview(FileView::Files, Path::new("sample/README.md"))
-                .unwrap(),
+            workspace.preview(Path::new("sample/README.md")).unwrap(),
             "Hello\n"
         );
-        assert_eq!(
-            workspace
-                .preview(FileView::Mail, Path::new("sample/mail/message.eml"))
-                .unwrap(),
-            "A saved message"
-        );
 
-        for (view, path) in [
-            (FileView::Files, "sample/mail/message.eml"),
-            (FileView::Files, "sample/documents/mail/older.eml"),
-            (FileView::Files, "sample/notes/notes.txt"),
-            (FileView::Files, "sample/navigator.yaml"),
-            (FileView::Mail, "sample/drafts/letter.md"),
-            (FileView::Mail, "sample/documents/outline.md"),
+        for path in [
+            "sample/mail/message.eml",
+            "sample/documents/mail/older.eml",
+            "sample/notes/notes.txt",
+            "sample/navigator.yaml",
         ] {
             let path = Path::new(path);
-            assert!(workspace.preview(view, path).is_err(), "{path:?}");
+            assert!(workspace.preview(path).is_err(), "{path:?}");
             let visible = workspace
-                .entries(view, path.parent().unwrap())
+                .entries(path.parent().unwrap())
                 .unwrap_or_default();
             assert!(visible.iter().all(|entry| entry.path != path), "{path:?}");
         }
@@ -307,32 +265,31 @@ mod tests {
         fs::write(sample.join("README.md"), "inside").unwrap();
         symlink(&root, outside.path().join("linked-root")).unwrap();
         let workspace = Workspace::open(&root).unwrap();
-        let view = FileView::Files;
 
         assert!(Workspace::open(&outside.path().join("linked-root/")).is_err());
         assert!(workspace
-            .preview(view, Path::new("sample/documents/../../../outside.txt"))
+            .preview(Path::new("sample/documents/../../../outside.txt"))
             .is_err());
         assert!(workspace
-            .preview(view, &outside.path().join("outside.txt"))
+            .preview(&outside.path().join("outside.txt"))
             .is_err());
-        let nameless = workspace.preview(view, Path::new("sample/documents/.."));
+        let nameless = workspace.preview(Path::new("sample/documents/.."));
         assert_eq!(
             nameless.unwrap_err().to_string(),
             "Expected a file in the workspace"
         );
 
-        let entries = workspace.entries(view, Path::new("sample")).unwrap();
+        let entries = workspace.entries(Path::new("sample")).unwrap();
         fs::remove_dir(sample.join("documents")).unwrap();
         fs::remove_file(sample.join("README.md")).unwrap();
         symlink(outside.path(), sample.join("documents")).unwrap();
         symlink(outside.path().join("outside.txt"), sample.join("README.md")).unwrap();
-        assert!(workspace.entries(view, &entries[0].path).is_err());
+        assert!(workspace.entries(&entries[0].path).is_err());
         assert!(workspace
-            .preview(view, &entries[0].path.join("outside.txt"))
+            .preview(&entries[0].path.join("outside.txt"))
             .is_err());
-        assert!(workspace.preview(view, &entries[1].path).is_err());
-        assert!(workspace.entries(view, Path::new("")).unwrap().is_empty());
+        assert!(workspace.preview(&entries[1].path).is_err());
+        assert!(workspace.entries(Path::new("")).unwrap().is_empty());
     }
 
     #[test]
@@ -388,7 +345,7 @@ mod tests {
 
         for file in ["folder", "pipe", "binary", "invalid", "large"] {
             let path = Path::new("sample/documents").join(file);
-            assert!(workspace.preview(FileView::Files, &path).is_err(), "{file}");
+            assert!(workspace.preview(&path).is_err(), "{file}");
         }
     }
 }

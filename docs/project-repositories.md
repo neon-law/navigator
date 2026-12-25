@@ -1432,9 +1432,8 @@ Navigator icon in the Dock while it is running. The app runs Project watch in it
 for sync. `scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI and app icon inside it.
 
 The **Files** view opens only `~/Navigator`. Each checkout shows its `documents/` folder, `README.md`, and `drafts/`
-folder. The **Mail** view shows the checkout's saved mail separately, including copies still under `documents/mail/`.
-Both views skip symbolic links and offer read-only previews for UTF-8 text up to 256 KiB. Use the green window button to
-enter macOS full screen.
+folder. The Files view skips symbolic links and saved mail and offers read-only previews for UTF-8 text up to 256 KiB.
+Use the green window button to enter macOS full screen.
 
 Switch to **Chats** and back without losing the selected file, the expanded folders, or the conversation. Chats use
 local demo replies and last until the app quits. The chat reads the messages you type and has no access to your files.
