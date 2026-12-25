@@ -782,7 +782,12 @@ pub enum GcpCmd {
     /// Converge the Firm's fixed egress: a VPC, firewall rules, and per site
     /// a dual-stack subnet, reserved IPv4 and IPv6 addresses, and a Tailscale
     /// VM; then each application project's Cloud Armor policy that admits
-    /// only the IPv4 addresses of the sites that are not exit-only.
+    /// only the IPv4 addresses of the sites that are not exit-only, and each
+    /// named GKE control plane, which then admits only those same addresses.
+    ///
+    /// Gating a control plane refuses `kubectl` and every deploy from off the
+    /// tailnet. Route the endpoint over the tailnet first
+    /// (docs/app-access-boundary.md, "Control-plane access").
     ///
     /// Existing VMs, subnets, and addresses are reused as they stand.
     /// `ops gcp egress-tailscale` converges each VM's Tailscale settings.
@@ -798,6 +803,10 @@ pub enum GcpCmd {
         /// whose Cloud Armor policy allows only the egress addresses.
         #[arg(long, env = "NAVIGATOR_EGRESS_ARMOR", default_value = "")]
         armor: String,
+        /// Comma-separated `project/location/cluster` entries: the GKE control
+        /// planes that admit only the egress addresses.
+        #[arg(long, env = "NAVIGATOR_EGRESS_CONTROL_PLANES", default_value = "")]
+        control_planes: String,
         /// Report drift without writing; exit nonzero when any exists.
         #[arg(long)]
         check: bool,
@@ -1308,8 +1317,9 @@ fn dispatch_with_dns_provider(
             project_id,
             sites,
             armor,
+            control_planes,
             check,
-        })) => gcp_egress(&project_id, &sites, &armor, check),
+        })) => gcp_egress(&project_id, &sites, &armor, &control_planes, check),
         crate::Command::Ops(crate::OpsCmd::Gcp(GcpCmd::EgressTailscale {
             project_id,
             sites,
@@ -1942,9 +1952,16 @@ fn gcp_access(project_id: &str, publish: Option<&std::path::Path>, check: bool) 
     })
 }
 
-fn gcp_egress(project_id: &str, sites: &str, armor: &str, check: bool) -> Result<()> {
+fn gcp_egress(
+    project_id: &str,
+    sites: &str,
+    armor: &str,
+    control_planes: &str,
+    check: bool,
+) -> Result<()> {
     use gcp::access::Mode;
     let sites = gcp::egress::parse_sites(sites)?;
+    let control_planes = gcp::egress::parse_control_planes(control_planes)?;
     let armor = armor
         .split(',')
         .map(str::trim)
@@ -1962,7 +1979,9 @@ fn gcp_egress(project_id: &str, sites: &str, armor: &str, check: bool) -> Result
         .context("build tokio runtime")?;
     runtime.block_on(async move {
         let client = gcp::client::GcpClient::new(gcp::auth::adc_token_provider().await?);
-        let drift = gcp::egress::reconcile(&client, project_id, &sites, &armor, mode).await?;
+        let drift =
+            gcp::egress::reconcile(&client, project_id, &sites, &armor, &control_planes, mode)
+                .await?;
         for line in &drift {
             println!("{line}");
         }

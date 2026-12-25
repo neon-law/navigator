@@ -463,6 +463,7 @@ pub(super) async fn answering(status: u16, body: &str) -> (wiremock::MockServer,
         GcpService::CloudResourceManager,
         GcpService::Iam,
         GcpService::SecretManager,
+        GcpService::Container,
     ] {
         client = client.with_base_url(service, server.uri());
     }
