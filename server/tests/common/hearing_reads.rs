@@ -254,6 +254,12 @@ async fn the_board_applies_coverage_after_the_substitute_accepts() {
         let hearing_path = format!("/app/hearings/{}", hearing.id);
         let work_path = format!("{hearing_path}/work");
         let referer = format!("https://www.neonlaw.com{hearing_path}");
+        let read_only_page = get(&fx, &hearing_path, Some(&fx.participating_admin)).await;
+        assert_eq!(read_only_page.status(), StatusCode::OK);
+        let read_only_html = response_text(read_only_page).await;
+        assert!(read_only_html.contains("No objectives recorded."));
+        assert!(!read_only_html.contains("Add objectives"));
+
         let objective = "Resolve the disputed date";
         let objectives = calendar_item_form(
             &fx,

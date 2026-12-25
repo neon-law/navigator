@@ -445,15 +445,15 @@ fn section_card(section: &Section, heading: &str, forms: Option<&HearingForms>) 
         .collect();
     let missing: Vec<_> = missing.iter().map(|fact| fact.label.as_str()).collect();
     let form = forms.and_then(|forms| section_form(&section.title, forms));
-    // "Add up to three outcomes" is for the lawyer who can; the report's own form needs no introduction.
-    let prompt = section
-        .prompt
-        .as_ref()
-        .filter(|_| match section.title.as_str() {
-            "Objectives" => form.is_some(),
-            "After" => form.is_none(),
-            _ => true,
-        });
+    let prompt = match (
+        section.title.as_str(),
+        section.prompt.as_deref(),
+        form.is_some(),
+    ) {
+        ("Objectives", Some(_), false) => Some("No objectives recorded."),
+        ("After", _, true) => None,
+        (_, prompt, _) => prompt,
+    };
     let empty = known.is_empty() && missing.is_empty() && prompt.is_none() && form.is_none();
     rsx! {
         section { class: "card",
