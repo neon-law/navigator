@@ -16,14 +16,17 @@ struct Chapter {
 }
 
 pub async fn run(file: PathBuf, voice: String, out: PathBuf) -> ExitCode {
-    let work = move || {
-        ensure!(
-            cfg!(target_os = "macos"),
-            "audiobook export requires macOS narration"
-        );
-        export(&file, &voice, &out, Path::new(""))
-    };
+    let work = move || export_on(std::env::consts::OS, &file, &voice, &out);
     crate::media_transcribe::finish_blocking("local audiobook export", Box::new(work)).await
+}
+
+/// Narration comes from the `say` command, which only macOS has.
+fn export_on(system: &str, file: &Path, voice: &str, out: &Path) -> Result<()> {
+    ensure!(
+        system == "macos",
+        "audiobook export requires macOS narration"
+    );
+    export(file, voice, out, Path::new(""))
 }
 
 fn chapters(markdown: &str) -> Result<Vec<Chapter>> {
@@ -400,6 +403,22 @@ exit 1"#,
         std::fs::write(&file, "# One\n\nWords.\n").unwrap();
         let error = export(&file, "Sample", &file.join("book.m4b"), dir.path()).unwrap_err();
         assert_eq!(error.to_string(), "check the audiobook output path");
+    }
+
+    #[test]
+    fn only_macos_reaches_the_export() {
+        let reached = |system| {
+            export_on(
+                system,
+                Path::new("book.md"),
+                "Sample",
+                Path::new("book.mp3"),
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        assert!(reached("linux").contains("requires macOS"));
+        assert!(reached("macos").contains(".m4b"));
     }
 
     #[tokio::test]

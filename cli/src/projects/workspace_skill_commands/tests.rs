@@ -55,6 +55,26 @@ fn inventory_flags_all_four_layers() {
     assert_eq!(json[3]["layer"], "release");
 }
 
+/// A person's own copy of a shipped skill is listed beside the copy that
+/// sync would install, so the collision shows before the first sync.
+#[test]
+fn a_personal_copy_of_a_shipped_skill_is_listed_with_the_embedded_one() {
+    let (name, _) = project_scaffold::WORKSPACE_SKILLS[0];
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    write(
+        home.path(),
+        &format!(".claude/skills/{name}/SKILL.md"),
+        SKILL,
+    );
+    let rows = inventory(root.path(), home.path()).unwrap();
+    let layers: Vec<_> = rows.iter().map(|row| row.layer).collect();
+    assert_eq!(layers.len(), 2);
+    assert!(layers.contains(&Layer::Release) && layers.contains(&Layer::UserLevel));
+    assert!(rows.iter().any(|row| row.flags.contains("embedded")));
+    assert!(rows.iter().all(|row| row.name == name));
+}
+
 #[test]
 fn the_text_listing_names_every_layer_and_a_move_names_its_destination() {
     let root = tempfile::tempdir().unwrap();

@@ -651,7 +651,7 @@ jobs:
               echo "Lines the required source scope missed:"
               cargo llvm-cov report --json --output-path "$coverage" \
                   --ignore-filename-regex "$live_driver_paths"
-              python3 .github/scripts/missed-lines.py "$coverage" \
+              ruby .github/scripts/missed-lines.rb "$coverage" \
                   .github/coverage-baseline-exclusions.txt "$PWD/"
           }
           exit "$test_status"
