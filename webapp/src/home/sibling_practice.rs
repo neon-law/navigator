@@ -63,3 +63,24 @@ pub(super) fn SiblingPractices(cards: Vec<SiblingPractice>) -> Element {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_section_shows_each_card_and_is_absent_without_one() {
+        let empty = dioxus_ssr::render_element(rsx! { SiblingPractices { cards: vec![] } });
+        assert!(!empty.contains("sibling-practices"), "{empty}");
+        let card = SiblingPractice {
+            heading: "Sample practice".into(),
+            note: "Sample note".into(),
+            sources: vec![["Sample source".into(), "https://example.test/law".into()]],
+            ..SiblingPractice::default()
+        };
+        let html = dioxus_ssr::render_element(rsx! { SiblingPractices { cards: vec![card] } });
+        for shown in ["Sample practice", "Sample note", "https://example.test/law"] {
+            assert!(html.contains(shown), "{shown}");
+        }
+    }
+}
