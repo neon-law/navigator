@@ -305,7 +305,7 @@ pub(crate) enum ReleaseCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Report the last observed fleet review and deployment from the private release ledger.
+    /// Report recorded fleet delivery and current Project evidence.
     Report {
         #[arg(long)]
         tag: String,
@@ -443,7 +443,7 @@ pub(crate) async fn run_release(action: ReleaseCmd) -> ExitCode {
                 }
             }
         }
-        ReleaseCmd::Report { tag, json } => projects::release_review::report::run(&tag, json),
+        ReleaseCmd::Report { tag, json } => projects::release_review::report::run(&tag, json).await,
         ReleaseCmd::Preflight { repo, revision } => {
             projects::release_preflight::run(&repo, &revision)
         }

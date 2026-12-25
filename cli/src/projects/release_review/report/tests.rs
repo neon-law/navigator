@@ -46,6 +46,112 @@ fn published() -> DeploymentJob {
     }
 }
 
+#[tokio::test]
+async fn live_parity_and_integration_evidence_do_not_hide_recorded_delivery() -> Result<()> {
+    use wiremock::{
+        matchers::{method, path, query_param, query_param_is_missing},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let _login = crate::projects::test_login::signed_in(&base).await;
+    let firm = uuid::Uuid::from_u128(1);
+    let project = uuid::Uuid::from_u128(2);
+    let after = uuid::Uuid::from_u128(3);
+    let unprovisioned = uuid::Uuid::from_u128(4);
+    let unreadable = uuid::Uuid::from_u128(5);
+    let parity_path = format!("/app/api/firms/{firm}/forgejo-parity");
+    Mock::given(method("GET"))
+        .and(path("/app/api/projects"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": project, "code":"sample", "firm_id":firm, "brand":"neon"},
+            {"id": unprovisioned, "code":"unprovisioned", "firm_id":firm, "brand":"neon"},
+            {"id": unreadable, "code":"unreadable", "brand":"neon"}
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/app/api/project-surfaces/{unprovisioned}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code":"unprovisioned", "lawyer_dri":[], "client_dri":[],
+            "private_notion_page":null, "notion_collaboration":true
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/app/api/project-surfaces/{project}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code":"sample", "lawyer_dri":[], "client_dri":[],
+            "private_slack_channel":"https://slack.example.test/project",
+            "private_notion_page":null, "notion_collaboration":false,
+            "drive_folder_id":"sample-drive"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&parity_path))
+        .and(query_param("after", after.to_string()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"projects":[
+            {"code":"sample", "result":{"status":"different", "forgejo_main":"a".repeat(40), "github_main":"b".repeat(40)}}
+        ], "next":null})))
+        .expect(1)
+        .mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path(&parity_path))
+        .and(query_param_is_missing("after"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"projects":[], "next":after})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut report = json!({"projects":[{
+        "project":"sample", "host":base, "ci":"passed", "cd":{"conclusion":"failure"},
+        "mirror_parity":"local refs match", "integrations":{"slack":"recorded in manifest"}
+    },
+        {"project":"without-host","outcome":"blocked"},
+        {"project":"invisible","host":base},
+        {"project":"unprovisioned","host":base},
+        {"project":"unreadable","host":base}
+    ]});
+    read_live_evidence(&mut report).await;
+    let row = &report["projects"][0];
+    assert_eq!(row["ci"], "passed");
+    assert_eq!(row["cd"]["conclusion"], "failure");
+    assert_eq!(row["live_project"]["firm_id"], firm.to_string());
+    assert_eq!(row["mirror_parity"], "different");
+    assert_eq!(row["mirror_evidence"]["forgejo_main"], "a".repeat(40));
+    assert_eq!(row["cached_mirror_parity"], "local refs match");
+    assert_eq!(row["live_integrations"]["slack"], "linked");
+    assert_eq!(
+        row["live_integrations"]["notion"],
+        "Firm connection unavailable"
+    );
+    assert_eq!(row["live_integrations"]["drive"], "linked");
+    let projects = &report["projects"];
+    assert_eq!(
+        projects[1],
+        json!({"project":"without-host","outcome":"blocked"})
+    );
+    assert_eq!(projects[2]["live_evidence"], "Project identity unavailable");
+    assert_eq!(
+        projects[3]["live_integrations"]["notion"],
+        "not provisioned"
+    );
+    assert_eq!(projects[3]["mirror_parity"], "unavailable");
+    assert_eq!(
+        projects[4]["live_evidence"],
+        "Project integration evidence unavailable"
+    );
+    assert!(!report.to_string().contains("slack.example.test"));
+    Ok(())
+}
+
 #[test]
 fn every_checkout_has_its_own_release_verdict_and_exact_evidence() -> Result<()> {
     let workspace = tempfile::tempdir()?;
@@ -235,8 +341,8 @@ fn each_row_carries_its_own_review_mirror_and_integrations() -> Result<()> {
 }
 
 /// The command succeeds only when every Project has finished.
-#[test]
-fn the_exit_status_says_whether_the_rollout_is_complete() -> Result<()> {
+#[tokio::test]
+async fn the_exit_status_says_whether_the_rollout_is_complete() -> Result<()> {
     if crate::test_paths::run_in_subprocess(concat!(
         module_path!(),
         "::the_exit_status_says_whether_the_rollout_is_complete"
@@ -253,9 +359,9 @@ fn the_exit_status_says_whether_the_rollout_is_complete() -> Result<()> {
     let ledger = Ledger::open(home.path(), TAG)?;
     let dir = project(workspace.path(), "current")?;
     ledger.save_observation(&dir, &json!({"status":"already_current"}))?;
-    assert_eq!(run(TAG, true), ExitCode::SUCCESS);
+    assert_eq!(run(TAG, true).await, ExitCode::SUCCESS);
     project(workspace.path(), "unobserved")?;
-    assert_eq!(run(TAG, false), ExitCode::FAILURE);
-    assert_eq!(run("not-a-release", false), ExitCode::FAILURE);
+    assert_eq!(run(TAG, false).await, ExitCode::FAILURE);
+    assert_eq!(run("not-a-release", false).await, ExitCode::FAILURE);
     Ok(())
 }

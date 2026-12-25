@@ -158,9 +158,10 @@ Run `navigator release report --tag <tag>` for one Markdown table covering the P
 nonzero.
 
 The report reads the private release ledger and local checkout refs. It shows the observed review head, merge revision
-and exact-revision deployment in separate columns. A missing observation appears as unavailable. Integration columns
-describe the local Project manifest. Mirror parity uses the last fetched local refs for a checkout with a configured
-mirror. Run the read-only report during a rollout or after it finishes.
+and exact-revision deployment in separate columns. Live ownership and integration columns use the current signed-in
+Navigator session. The Firm administrator's mirror evidence reports current Forgejo and GitHub heads where both
+repositories are recorded. Live evidence that the session cannot read appears as unavailable. JSON includes the last
+fetched local mirror comparison separately. Run the read-only report during a rollout or after it finishes.
 
 ## Empty repositories in the fleet bump
 

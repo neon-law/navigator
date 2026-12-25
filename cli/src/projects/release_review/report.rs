@@ -1,20 +1,32 @@
-//! Read the observations from the fleet release ledger without changing the rollout.
+//! Report recorded delivery and current Project evidence without changing the rollout.
 
-use std::{path::Path, process::ExitCode};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    process::ExitCode,
+    time::Duration,
+};
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use super::{git_text, ledger::Ledger, manifest, pin_at, workspace_skills};
+use crate::{
+    projects::surfaces::{self, VisibleProject},
+    remote::{self, MatchingSession},
+};
 
-pub(crate) fn run(tag: &str, json: bool) -> ExitCode {
+pub(crate) async fn run(tag: &str, json: bool) -> ExitCode {
     let result = (|| {
         let root = crate::projects::workspace_root::root()?;
         let home = std::env::home_dir().context("cannot locate the private release ledger")?;
         read(&root, &home, tag)
     })();
     match result {
-        Ok(report) => {
+        Ok(mut report) => {
+            read_live_evidence(&mut report).await;
             if json {
                 println!("{report}");
             } else {
@@ -30,6 +42,137 @@ pub(crate) fn run(tag: &str, json: bool) -> ExitCode {
             eprintln!("navigator release report: {error:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+async fn read_live_evidence(report: &mut Value) {
+    let mut inventories = BTreeMap::new();
+    let mut parity = BTreeMap::new();
+    for row in report["projects"].as_array_mut().into_iter().flatten() {
+        let Some((code, host)) = row["project"]
+            .as_str()
+            .zip(row["host"].as_str())
+            .map(|(code, host)| (code.to_owned(), host.to_owned()))
+        else {
+            continue;
+        };
+        row["cached_mirror_parity"] = row["mirror_parity"].clone();
+        row["mirror_parity"] = json!("unavailable");
+        let Ok(MatchingSession::Valid(base, token)) = remote::matching_stored_session(&host) else {
+            row["live_evidence"] = json!("no current Navigator session");
+            continue;
+        };
+        if !inventories.contains_key(&base) {
+            inventories.insert(
+                base.clone(),
+                surfaces::list_visible_projects(&base, &token).await,
+            );
+        }
+        let project = inventories
+            .get(&base)
+            .and_then(|inventory| inventory.as_ref().ok())
+            .and_then(|rows| unique_project(rows, &code));
+        let Some(project) = project else {
+            row["live_evidence"] = json!("Project identity unavailable");
+            continue;
+        };
+        row["live_project"] = json!({"firm_id":project.firm_id,"brand":project.brand,"host":base});
+        match surfaces::get_handles(&base, &token, project.id).await {
+            Ok(handles) if handles.code == code => {
+                row["live_integrations"] = json!({
+                    "slack": linked(handles.private_slack_channel.as_deref()),
+                    "notion": if handles.notion_collaboration == Some(false) {
+                        "Firm connection unavailable"
+                    } else {
+                        linked(handles.private_notion_page.as_deref())
+                    },
+                    "drive": linked(handles.drive_folder_id.as_deref()),
+                });
+            }
+            _ => row["live_evidence"] = json!("Project integration evidence unavailable"),
+        }
+        if let Some(firm) = project.firm_id {
+            let key = (base.clone(), firm);
+            if !parity.contains_key(&key) {
+                parity.insert(key.clone(), firm_mirror_evidence(&base, &token, firm).await);
+            }
+            if let Some(evidence) = parity
+                .get(&key)
+                .and_then(|result| result.as_ref().ok())
+                .and_then(|projects| projects.get(&code))
+            {
+                row["mirror_parity"] = evidence["status"].clone();
+                row["mirror_evidence"] = json!({
+                    "forgejo_main":evidence["forgejo_main"],
+                    "github_main":evidence["github_main"],
+                });
+            }
+        }
+    }
+}
+
+fn unique_project<'a>(projects: &'a [VisibleProject], code: &str) -> Option<&'a VisibleProject> {
+    let mut matching = projects.iter().filter(|project| project.code == code);
+    let project = matching.next()?;
+    matching.next().is_none().then_some(project)
+}
+
+fn linked(handle: Option<&str>) -> &'static str {
+    if handle.is_some_and(|value| !value.trim().is_empty() && !manifest::is_not_provisioned(value))
+    {
+        "linked"
+    } else {
+        "not provisioned"
+    }
+}
+
+#[derive(Deserialize)]
+struct MirrorPage {
+    projects: Vec<MirrorRow>,
+    next: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+struct MirrorRow {
+    code: String,
+    result: Value,
+}
+
+/// The admitted Firm's recorded repository pair, as observed by Navigator.
+pub(super) async fn firm_mirror_evidence(
+    base: &str,
+    token: &str,
+    firm: Uuid,
+) -> Result<BTreeMap<String, Value>> {
+    let client = remote::authenticated_client_builder(base)?
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    let url = format!("{base}/app/api/firms/{firm}/forgejo-parity");
+    let mut after = None;
+    let mut seen = BTreeSet::new();
+    let mut projects = BTreeMap::new();
+    loop {
+        let mut request = client.get(&url).bearer_auth(token);
+        if let Some(cursor) = after {
+            request = request.query(&[("after", cursor)]);
+        }
+        let page = request
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<MirrorPage>()
+            .await?;
+        for MirrorRow { code, result } in page.projects {
+            projects.insert(code, result);
+        }
+        let Some(cursor) = page.next else {
+            return Ok(projects);
+        };
+        ensure!(
+            seen.insert(cursor),
+            "mirror parity returned a repeated page"
+        );
+        after = Some(cursor);
     }
 }
 
@@ -188,9 +331,12 @@ fn markdown(report: &Value) -> String {
 
     let columns = [
         ("Project", "/project"),
-        ("Firm", "/firm"),
-        ("Brand", "/brand"),
-        ("Host", "/host"),
+        ("Manifest Firm", "/firm"),
+        ("Manifest Brand", "/brand"),
+        ("Manifest Host", "/host"),
+        ("Live Firm", "/live_project/firm_id"),
+        ("Live Brand", "/live_project/brand"),
+        ("Serving Host", "/live_project/host"),
         ("Previous version", "/source_version_before"),
         ("Source version", "/source_version"),
         ("Outcome", "/outcome"),
@@ -203,9 +349,10 @@ fn markdown(report: &Value) -> String {
         ("CD", "/cd/conclusion"),
         ("Publish", "/publish_outcome"),
         ("Mirror", "/mirror_parity"),
-        ("Slack", "/integrations/slack"),
-        ("Notion", "/integrations/notion"),
-        ("Drive", "/integrations/drive"),
+        ("Slack", "/live_integrations/slack"),
+        ("Notion", "/live_integrations/notion"),
+        ("Drive", "/live_integrations/drive"),
+        ("Live evidence", "/live_evidence"),
     ];
     let mut out = format!("# Fleet release {}\n\n", cell(&report["release"]));
     let header = columns.iter().map(|(name, _)| *name).collect::<Vec<_>>();
