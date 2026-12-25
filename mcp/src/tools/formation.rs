@@ -494,6 +494,41 @@ mod tests {
         .unwrap();
     }
 
+    /// A `ChatGPT` connection is sent to the browser until the lawyer approves
+    /// this Project there, and never drafts when that record cannot be read.
+    async fn asks_for_approval_first(matter: &crate::test_fixtures::FirmMatter, state: &McpState) {
+        let principal = crate::test_fixtures::chatgpt_principal();
+        let selected = json!({"project_id": matter.project});
+        let formation = || call(state, matter.lawyer, Some(&principal), START, &selected);
+        let asked = formation().await.unwrap();
+        assert_eq!(
+            asked["structuredContent"]["status"],
+            "project_approval_required"
+        );
+        let required = || {
+            crate::tools::project_approval::required(
+                state,
+                Some(&principal),
+                matter.lawyer,
+                matter.project,
+            )
+        };
+        store::test_support::hide_table(&matter.pg, "mcp_authorization_code").await;
+        assert!(matches!(required().await, Err(ToolError::Internal(_))));
+        store::test_support::restore_table(&matter.pg, "mcp_authorization_code").await;
+        assert!(store::mcp_authorization_codes::approve_project(
+            &matter.pg,
+            principal.chatgpt_connection.as_ref().unwrap().id,
+            matter.project,
+            matter.lawyer,
+            views::brand::brand_key().as_str(),
+            1,
+        )
+        .await
+        .unwrap());
+        assert!(required().await.unwrap().is_none());
+    }
+
     async fn admitted(matter: &crate::test_fixtures::FirmMatter) -> McpState {
         crate::test_fixtures::wear_published_brand(matter).await;
         McpState::new(
@@ -539,6 +574,7 @@ mod tests {
             .unwrap()
             .id;
             represent(&m, client).await;
+            asks_for_approval_first(&m, &state).await;
             assert_eq!(
                 draft(m.lawyer, m.project, Some(Uuid::now_v7())).await,
                 missing("formation")

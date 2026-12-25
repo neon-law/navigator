@@ -298,6 +298,49 @@ mod tests {
         .await;
     }
 
+    /// A `ChatGPT` connection opens nothing until the lawyer approves the Project.
+    #[tokio::test]
+    async fn an_unapproved_connection_is_sent_to_approve_the_project() {
+        store::test_support::with_postgres(async {
+            let h = handoff().await;
+            let owner = store::persons::create(
+                &h.matter.db,
+                &store::persons::NewPerson::with_role(
+                    "Sample Owner",
+                    crate::test_fixtures::email(),
+                    Role::Client,
+                ),
+            )
+            .await
+            .unwrap();
+            store::participation::add_participant(
+                &h.matter.db,
+                &store::participation::AddParticipantCommand {
+                    project_id: h.matter.project,
+                    person_id: owner.id,
+                    dri: store::participation::DriRequest::Designate(
+                        store::projects::DriSide::Client,
+                    ),
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+            let principal = crate::test_fixtures::chatgpt_principal();
+            let target = json!({"template_code": "sample__handoff"});
+            let args = json!({"project_id": h.matter.project, "target": target});
+            let open = || call(&h.state, h.lawyer(), Some(&principal), &args);
+            assert_eq!(
+                open().await.unwrap()["structuredContent"]["status"],
+                "project_approval_required"
+            );
+            store::test_support::hide_table(&h.matter.pg, "project").await;
+            assert!(matches!(open().await, Err(ToolError::Database(_))));
+            store::test_support::restore_table(&h.matter.pg, "project").await;
+        })
+        .await;
+    }
+
     /// A failed read is a database error, never "no such handoff".
     #[tokio::test]
     async fn an_unreadable_record_is_not_reported_as_missing() {

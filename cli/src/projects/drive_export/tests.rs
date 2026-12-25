@@ -128,6 +128,18 @@ fn a_run_ends_with_the_servers_verdict() {
 }
 
 #[tokio::test]
+async fn a_repository_without_a_host_has_nowhere_to_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("navigator.yaml"),
+        "project: sample-matter\n",
+    )
+    .unwrap();
+    let error = run(dir.path()).await.unwrap_err();
+    assert_eq!(error.to_string(), "navigator.yaml has no host");
+}
+
+#[tokio::test]
 async fn push_reads_the_merge_commits_own_result() {
     let server = MockServer::start().await;
     let _login = test_login::signed_in(&server.uri()).await;

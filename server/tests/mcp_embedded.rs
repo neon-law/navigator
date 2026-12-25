@@ -975,6 +975,7 @@ async fn client_project_questionnaire(
         true
     );
     assert_cross_firm_formation_denied(app, db, &token).await;
+    refuse_project_consent(app, &approval, lawyer.id, &cookie).await;
     approve_project(app, &approval, &session, &cookie, other_cookie).await;
     verify_template_handoff(app, project.id, &token, other_token, &cookie).await;
 
@@ -1048,6 +1049,39 @@ fn approval_path(result: &Value) -> String {
     let url = url::Url::parse(approval["url"].as_str().unwrap()).unwrap();
     assert!(url.path().starts_with("/auth/mcp/project/"));
     url.path().to_owned()
+}
+
+/// Without a session the page asks for one and a form is refused; a lawyer
+/// whose access an Owner withdrew learns nothing about the request.
+async fn refuse_project_consent(app: &axum::Router, path: &str, lawyer: uuid::Uuid, cookie: &str) {
+    let status = async |method, cookie: &str, content_type| {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .method(method)
+                    .header("cookie", format!("navigator_session={cookie}"))
+                    .header("content-type", content_type)
+                    .body(Body::from("csrf=forged"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    };
+    let form = "application/x-www-form-urlencoded";
+    assert_eq!(status("GET", "", form).await, StatusCode::SEE_OTHER);
+    assert_eq!(status("POST", "", form).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        status("POST", cookie, "text/plain").await,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    for (allowed, expected) in [(false, StatusCode::NOT_FOUND), (true, StatusCode::OK)] {
+        store::mcp_authorization_codes::set_access(lawyer, allowed)
+            .await
+            .unwrap();
+        assert_eq!(status("GET", cookie, form).await, expected);
+    }
 }
 
 async fn approve_project(

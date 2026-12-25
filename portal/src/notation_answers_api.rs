@@ -81,19 +81,15 @@ async fn append_notation_answers(
         .iter()
         .map(|(id, question)| (*id, question.code.clone()))
         .collect();
-    let route_questions =
-        match questionnaire_questions_for_review(db, &state.storage, notation.id, &answers, &codes)
-            .await
-        {
-            Ok(questions) => questions,
-            Err(error) if has_no_routes(&error) => {
-                report.question_routes_unavailable.push(notation.id);
-                Vec::new()
-            }
-            Err(error) => return Err(db_error(&error)),
-        };
-    let route_questions: BTreeMap<_, _> = route_questions
+    let routes =
+        questionnaire_questions_for_review(db, &state.storage, notation.id, &answers, &codes).await;
+    let routes = published_routes(routes)?;
+    if routes.is_none() {
+        report.question_routes_unavailable.push(notation.id);
+    }
+    let route_questions: BTreeMap<_, _> = routes
         .into_iter()
+        .flatten()
         .map(|question| (question.code, question.prompt))
         .collect();
 
@@ -141,20 +137,38 @@ async fn append_notation_answers(
     Ok(())
 }
 
-/// The Template has no questionnaire to read, so only its saved answers are listed.
-fn has_no_routes(error: &NotationSessionError) -> bool {
-    matches!(
-        error,
-        NotationSessionError::QuestionnaireAuthorityMissing
-            | NotationSessionError::TemplateBody(store::templates::TemplateBodyError::MissingBody(
-                _
-            ))
-    )
+/// The questions a Template asks, or `None` when it has no questionnaire to
+/// read and only its saved answers can be listed.
+fn published_routes<T>(
+    routes: Result<Vec<T>, NotationSessionError>,
+) -> Result<Option<Vec<T>>, ApiError> {
+    use store::templates::TemplateBodyError::MissingBody;
+    match routes {
+        Ok(questions) => Ok(Some(questions)),
+        Err(
+            NotationSessionError::QuestionnaireAuthorityMissing
+            | NotationSessionError::TemplateBody(MissingBody(_)),
+        ) => Ok(None),
+        Err(error) => Err(ApiError::Db(error.to_string())),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a Template without a questionnaire is reported; any other failure fails the report.
+    #[test]
+    fn a_missing_questionnaire_is_not_confused_with_a_failed_read() {
+        let missing = NotationSessionError::QuestionnaireAuthorityMissing;
+        assert!(published_routes::<()>(Err(missing)).unwrap().is_none());
+        let unread = NotationSessionError::QuestionnaireStorageRequired;
+        assert!(matches!(
+            published_routes::<()>(Err(unread)),
+            Err(ApiError::Db(_))
+        ));
+        assert_eq!(published_routes(Ok(vec![1])).unwrap(), Some(vec![1]));
+    }
 
     /// An answer saved without its state is listed under its Question's own
     /// code, and no failed read leaves an answer out of the report.

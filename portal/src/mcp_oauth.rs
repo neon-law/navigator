@@ -337,7 +337,7 @@ async fn project_consent(
             .find(|project| project.id == id)
             .ok_or(StatusCode::NOT_FOUND)?;
     if approve {
-        if !store::mcp_authorization_codes::approve_project(
+        store::mcp_authorization_codes::approve_project(
             &pg,
             connection,
             id,
@@ -347,9 +347,8 @@ async fn project_consent(
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        {
-            return Err(StatusCode::NOT_FOUND);
-        }
+        .then_some(())
+        .ok_or(StatusCode::NOT_FOUND)?;
         tracing::info!(target:"audit",event="mcp.project_consent",person_id=%person,project_id=%id);
     }
     let action = if approve || approved {

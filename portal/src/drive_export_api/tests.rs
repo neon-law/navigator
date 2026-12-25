@@ -282,3 +282,76 @@ async fn an_expunged_document_does_not_return_to_drive() {
     })
     .await;
 }
+
+/// A Firm that chose no drive gets a recorded answer, not an error.
+#[tokio::test]
+async fn an_export_without_a_drive_ends_at_once() {
+    with_required_postgres(async {
+        let state = api_state().await;
+        let mut session = crate::SessionData::fresh("synthetic-ci", Role::Lawyer);
+        session.scope = Some(SessionScope::DriveExport(scope(
+            &matter(&state).await,
+            "7.1",
+        )));
+        let ended = start(State(state), AuthedSession(session)).await.unwrap();
+        assert_eq!(ended.status(), axum::http::StatusCode::OK);
+        let ended = axum::body::to_bytes(ended.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let ended: serde_json::Value = serde_json::from_slice(&ended).unwrap();
+        assert_eq!(ended["status"], serde_json::json!(RunStatus::NoDestination));
+    })
+    .await;
+}
+
+/// An outage at any read fails the poll, so the CD run asks again.
+#[tokio::test]
+async fn an_unreadable_record_is_reported_as_an_outage() {
+    with_required_postgres(async {
+        let state = api_state().await;
+        let project = matter(&state).await;
+        let pg = PostgresDb::application().await.unwrap();
+        for table in ["project", "drive_export_run", "firm_drive_settings"] {
+            store::test_support::hide_table(&pg, table).await;
+            let run = start_with(
+                &state,
+                &scope(&project, "7.1"),
+                Arc::new(FakeExportDrive::default()),
+            )
+            .await;
+            assert!(matches!(run, Err(ApiError::Db(_))), "{table}");
+            store::test_support::restore_table(&pg, table).await;
+        }
+    })
+    .await;
+}
+
+/// Work that cannot start or cannot save its outcome leaves the run open for
+/// the next poll.
+#[tokio::test]
+async fn an_outage_during_the_work_leaves_the_run_open() {
+    with_required_postgres(async {
+        let state = api_state().await;
+        let project = matter(&state).await;
+        let begun = drive_export::begin(project.id, "7.1", SHA).await.unwrap();
+        assert_eq!(begun.status, RunStatus::Running);
+
+        let pg = PostgresDb::application().await.unwrap();
+        store::test_support::hide_table(&pg, "drive_export_run").await;
+        record(project.id, "7.1", Err(DriveExportError::TimedOut)).await;
+        store::test_support::restore_table(&pg, "drive_export_run").await;
+
+        let away = PostgresDb::connect((*pg.pool().connect_options()).clone())
+            .await
+            .unwrap();
+        away.pool().close().await;
+        carry_out(away, async {
+            panic!("no work starts without its database")
+        })
+        .await;
+
+        let still = drive_export::begin(project.id, "7.1", SHA).await.unwrap();
+        assert_eq!(still.status, RunStatus::Running);
+    })
+    .await;
+}

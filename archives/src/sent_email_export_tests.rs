@@ -550,6 +550,36 @@ fn slot_on(year: i32, month: u32, day: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(year, month, day, 2, 41, 0).unwrap()
 }
 
+/// Past its slot the day still runs, whatever hour this test itself runs at.
+async fn assert_a_late_start_catches_up(
+    workflow: SentEmailExportWorkflow,
+    options: PgConnectOptions,
+) {
+    let slot = slot_on(2030, 1, 6);
+    let late = slot + chrono::TimeDelta::hours(1);
+    let stop = dbos::CancellationToken::new();
+    let running = tokio::spawn(schedule_from(workflow, move || late, stop.clone()));
+    let journal = PgPool::connect_with(options).await.unwrap();
+    let started = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM dbos.workflow_status WHERE workflow_uuid = $1)",
+        )
+        .bind(workflow_id(slot))
+        .fetch_one(&journal)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), started)
+        .await
+        .unwrap();
+    stop.cancel();
+    running.await.unwrap();
+    journal.close().await;
+}
+
 #[tokio::test]
 async fn the_workflow_records_each_step_and_a_stopped_schedule_returns() {
     let port = store::test_support::postgres_test_port();
@@ -645,10 +675,11 @@ async fn the_workflow_records_each_step_and_a_stopped_schedule_returns() {
 
     let stop = dbos::CancellationToken::new();
     let cancel = stop.clone();
-    let scheduled = workflow.clone();
-    let running = tokio::spawn(async move { schedule(scheduled, stop).await });
+    let running = tokio::spawn(schedule(workflow.clone(), stop));
     cancel.cancel();
     running.await.unwrap();
+
+    assert_a_late_start_catches_up(workflow, options.database(&name)).await;
     runtime.shutdown().await;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP DATABASE {name} WITH (FORCE)"

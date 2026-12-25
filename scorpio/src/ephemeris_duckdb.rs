@@ -1384,6 +1384,8 @@ mod tests {
     async fn executable_is_private_and_startup_files_are_not_loaded() {
         use std::os::unix::fs::symlink;
         with_tool(|original| async move {
+            // Taking the whole tool keeps the private directory that holds its executable.
+            let original = original;
             let operator = tempfile::tempdir().unwrap();
             let path = operator.path().join("operator-tool");
             std::fs::copy(&original.executable, &path).unwrap();

@@ -742,11 +742,19 @@ pub async fn fire(
 /// Start each day's run at [`slot_time`]. A late executor catches up: the
 /// run is idempotent, so starting it late only exports what is still pending.
 pub async fn schedule(workflow: SentEmailExportWorkflow, stop: CancellationToken) {
+    schedule_from(workflow, Utc::now, stop).await;
+}
+
+async fn schedule_from(
+    workflow: SentEmailExportWorkflow,
+    clock: impl Fn() -> DateTime<Utc>,
+    stop: CancellationToken,
+) {
     daily::run(
         WORKFLOW,
         slot_time(),
         LateStart::CatchUp,
-        Utc::now,
+        clock,
         stop,
         |slot| {
             let workflow = &workflow;

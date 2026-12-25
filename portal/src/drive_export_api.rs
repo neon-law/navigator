@@ -77,23 +77,34 @@ async fn start_with(
         let state = state.clone();
         let work = async move {
             let outcome = export(&state, &project, &drive_id, &lock, drives.as_ref()).await;
-            if let Err(error) = drive_export::finish(project.id, &run_key, outcome).await {
-                tracing::error!(project_id = %project.id, %error, "Drive Export: outcome not recorded");
-            }
+            record(project.id, &run_key, outcome).await;
             drop(lock);
         };
         // A spawned task enters its own database scope.
         let pg = PostgresDb::application()
             .await
             .map_err(DriveExportError::from)?;
-        tokio::spawn(async move {
-            // The run stays open, so the next poll starts it again.
-            if let Err(error) = PostgresDb::with_application_db(pg, work).await {
-                tracing::error!(%error, "Drive Export: not started");
-            }
-        });
+        tokio::spawn(carry_out(pg, work));
     }
     Ok(run)
+}
+
+/// Run `work` against `pg`. When that database refuses, the run stays open and
+/// the next poll starts it again.
+async fn carry_out(pg: PostgresDb, work: impl std::future::Future<Output = ()>) {
+    if let Err(error) = PostgresDb::with_application_db(pg, work).await {
+        tracing::error!(%error, "Drive Export: not started");
+    }
+}
+
+async fn record(
+    project_id: Uuid,
+    run_key: &str,
+    outcome: Result<drive_export::ExportReport, DriveExportError>,
+) {
+    if let Err(error) = drive_export::finish(project_id, run_key, outcome).await {
+        tracing::error!(%project_id, %error, "Drive Export: outcome not recorded");
+    }
 }
 
 async fn export(

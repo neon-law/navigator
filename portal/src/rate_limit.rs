@@ -328,31 +328,46 @@ mod tests {
         assert!(super::client_ip_from_headers(&headers).is_unspecified());
     }
 
-    /// Either CI scope spends its own Project's budget.
+    /// Every CI scope spends its own Project's budget.
     #[test]
-    fn a_seed_session_names_its_project() {
+    fn a_ci_session_names_its_project() {
+        use crate::session::{DriveExportScope, SeedScope, SessionScope};
         let limits = limits(1, 1);
-        let mut ci = crate::SessionData::fresh("synthetic-ci", store::persons::Role::Lawyer);
-        ci.source = crate::SessionSource::Ci;
-        ci.scope = Some(crate::session::SessionScope::Seed(
-            crate::session::SeedScope {
-                endpoint: "/app/api/seed".into(),
-                models: Vec::new(),
-                project_code: "synthetic-seed".into(),
-                dry_run_only: false,
-            },
-        ));
-        let request = Request::builder()
-            .header(
-                axum::http::header::AUTHORIZATION,
-                format!("Bearer {}", limits.sessions.encode(&ci)),
-            )
-            .body(axum::body::Body::empty())
-            .unwrap();
-        assert_eq!(
-            super::ci_project(&limits.sessions, &request).as_deref(),
-            Some("synthetic-seed")
-        );
+        for (project, scope) in [
+            (
+                "synthetic-seed",
+                SessionScope::Seed(SeedScope {
+                    endpoint: "/app/api/seed".into(),
+                    models: Vec::new(),
+                    project_code: "synthetic-seed".into(),
+                    dry_run_only: false,
+                }),
+            ),
+            (
+                "synthetic-export",
+                SessionScope::DriveExport(DriveExportScope {
+                    project_id: uuid::Uuid::new_v4(),
+                    project_code: "synthetic-export".into(),
+                    commit_sha: "synthetic-commit".into(),
+                    run_key: "1.1".into(),
+                }),
+            ),
+        ] {
+            let mut ci = crate::SessionData::fresh("synthetic-ci", store::persons::Role::Lawyer);
+            ci.source = crate::SessionSource::Ci;
+            ci.scope = Some(scope);
+            let request = Request::builder()
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {}", limits.sessions.encode(&ci)),
+                )
+                .body(axum::body::Body::empty())
+                .unwrap();
+            assert_eq!(
+                super::ci_project(&limits.sessions, &request).as_deref(),
+                Some(project)
+            );
+        }
     }
 
     #[test]
