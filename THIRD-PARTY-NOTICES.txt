@@ -6045,7 +6045,7 @@ Apache License
 
 ----------------------------------------------------------------------------------------
 linux-raw-sys 0.12.1
-rustix 1.1.6
+rustix 1.1.7
 target-lexicon 0.12.16
 wasi 0.11.1+wasi-snapshot-preview1
 wasi 0.9.0+wasi-snapshot-preview1
@@ -8974,7 +8974,7 @@ glifo 0.5.0
 hypher 0.1.8
 inventory 0.3.27
 itoa 1.0.19
-libc 0.2.191
+libc 0.2.192
 litrs 1.1.0
 macro-string 0.1.4
 num_enum 0.7.6
@@ -13482,7 +13482,7 @@ roxmltree 0.21.3
 rsa 0.10.0
 rustc-hash 1.1.0
 rustc_version 0.4.1
-rustix 1.1.6
+rustix 1.1.7
 rustls 0.23.49
 rustls-native-certs 0.8.5
 scopeguard 1.2.0
@@ -24578,7 +24578,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-libc 0.2.191
+libc 0.2.192
 
 Copyright (c) The Rust Project Developers
 
@@ -31126,7 +31126,7 @@ ref-cast-impl 1.0.27
 rsa 0.10.0
 rustc-hash 1.1.0
 rustc-hash 2.1.5
-rustix 1.1.6
+rustix 1.1.7
 rustversion 1.0.23
 sealed 0.6.0
 semver 1.0.28
