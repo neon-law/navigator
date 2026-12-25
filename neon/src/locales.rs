@@ -963,6 +963,7 @@ fn compliance_content(
     webapp::home::ComplianceContent {
         price: copy.price,
         fit_label: copy.fit_label,
+        cpa_note: copy.cpa_note,
         booking_href: branding.consultation_url.to_string(),
         booking_label: copy.booking_label,
         hero_alt: copy.hero_alt,
@@ -989,7 +990,6 @@ fn compliance_content(
             unlikely: result(fit.unlikely),
         },
         testimonials_heading: copy.testimonials_heading,
-        testimonials_invitation: copy.testimonials_invitation,
         counsel: webapp::home::SiblingPractice {
             eyebrow: copy.counsel.eyebrow,
             heading: copy.counsel.heading,
