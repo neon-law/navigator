@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::Local;
-use desktop::{site, ProjectState, Status, Watch};
+use desktop::{has_checkouts, site, ProjectState, Status, Watch};
 use dioxus::desktop::tao::event::Event;
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
@@ -63,17 +63,12 @@ fn stop_watch() {
 }
 
 /// Start the watch in place of any running one; the lines end when it does.
-fn start_watch(host: &str) -> Result<UnboundedReceiver<String>> {
+/// Without a host it covers every site the workspace's checkouts name.
+fn start_watch(host: Option<&str>) -> Result<UnboundedReceiver<String>> {
     stop_watch();
     let mut child = navigator()
-        .args([
-            "project",
-            "watch",
-            "--json",
-            "--sync-on-stdin",
-            "--host",
-            host,
-        ])
+        .args(["project", "watch", "--json", "--sync-on-stdin"])
+        .args(host.iter().flat_map(|host| ["--host", host]))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -103,6 +98,11 @@ fn request_sync() -> Result<bool> {
         Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(false),
         Err(error) => Err(error).context("Request a sync"),
     }
+}
+
+/// Whether `~/Navigator` already holds a checkout that names its site.
+fn workspace_names_sites() -> bool {
+    std::env::home_dir().is_some_and(|home| has_checkouts(&home.join("Navigator")))
 }
 
 fn site_file() -> Option<PathBuf> {
@@ -140,11 +140,12 @@ enum Pane {
 
 #[component]
 fn App() -> Element {
-    rsx! { Shell { site: saved_site() } }
+    let automatic = use_hook(workspace_names_sites);
+    rsx! { Shell { site: saved_site(), automatic } }
 }
 
 #[component]
-fn Shell(site: Option<String>) -> Element {
+fn Shell(site: Option<String>, automatic: bool) -> Element {
     let host = use_signal(|| site);
     let mut pane = use_signal(|| Pane::Chats);
     rsx! {
@@ -172,7 +173,8 @@ fn Shell(site: Option<String>) -> Element {
             section { class: "app-pane", aria_label: "Chats", hidden: pane() != Pane::Chats, chats::Chats {} }
             section { class: "app-pane sync-pane", aria_label: "Sync", hidden: pane() != Pane::Sync,
                 match host() {
-                    Some(name) => rsx! { Sync { key: "{name}", name: name.clone(), host } },
+                    _ if automatic => rsx! { Sync { name: None, host } },
+                    Some(name) => rsx! { Sync { key: "{name}", name: Some(name.clone()), host } },
                     None => rsx! { ChooseSite { host } },
                 }
             }
@@ -211,7 +213,7 @@ fn ChooseSite(host: Signal<Option<String>>) -> Element {
 }
 
 #[component]
-fn Sync(name: String, host: Signal<Option<String>>) -> Element {
+fn Sync(name: Option<String>, host: Signal<Option<String>>) -> Element {
     let mut status = use_signal(Status::default);
     let mut signing_in = use_signal(|| false);
     let mut notice = use_signal(|| None::<String>);
@@ -220,7 +222,7 @@ fn Sync(name: String, host: Signal<Option<String>>) -> Element {
         let host = watched.clone();
         async move {
             loop {
-                match start_watch(&host) {
+                match start_watch(host.as_deref()) {
                     Ok(mut lines) => {
                         while let Some(line) = lines.recv().await {
                             status.write().read(&line);
@@ -257,8 +259,9 @@ fn Sync(name: String, host: Signal<Option<String>>) -> Element {
                 host.set(None);
             },
             on_sign_in: move |()| {
-                let host = login_host.clone();
+                let host = status().sign_in_host.or(login_host.clone());
                 async move {
+                    let Some(host) = host else { return };
                     signing_in.set(true);
                     notice.set(None);
                     match sign_in(host).await {
@@ -275,7 +278,7 @@ fn Sync(name: String, host: Signal<Option<String>>) -> Element {
 /// What the window shows once a site is chosen.
 #[component]
 fn StatusView(
-    name: String,
+    name: Option<String>,
     status: Status,
     signing_in: bool,
     notice: Option<String>,
@@ -286,11 +289,13 @@ fn StatusView(
     rsx! {
         header {
             h1 { "Navigator" }
-            button {
-                class: "quiet",
-                aria_label: "Change site, now {name}",
-                onclick: move |_| on_change_site.call(()),
-                "{name}"
+            if let Some(name) = name {
+                button {
+                    class: "quiet",
+                    aria_label: "Change site, now {name}",
+                    onclick: move |_| on_change_site.call(()),
+                    "{name}"
+                }
             }
         }
         div { class: "sync-actions",
@@ -314,8 +319,17 @@ fn StatusView(
             button {
                 disabled: signing_in,
                 onclick: move |_| on_sign_in.call(()),
-                if signing_in { "Finish in your browser…" } else { "Sign in" }
+                if signing_in {
+                    "Finish in your browser…"
+                } else if let Some(host) = &status.sign_in_host {
+                    "Sign in to {host}"
+                } else {
+                    "Sign in"
+                }
             }
+        }
+        for item in &status.missing_skills {
+            p { key: "{item}", class: "alert", "Skills: {item}" }
         }
         for folder in status.folders.clone() {
             section { key: "{folder}", class: "folder",
@@ -360,7 +374,7 @@ mod tests {
     fn Page(status: Status) -> Element {
         rsx! {
             StatusView {
-                name: "www.example.com",
+                name: "www.example.com".to_owned(),
                 status,
                 signing_in: false,
                 notice: None,
@@ -424,7 +438,13 @@ mod tests {
 
     #[test]
     fn the_app_opens_on_chats() {
-        let mut dom = VirtualDom::new_with_props(Shell, ShellProps { site: None });
+        let mut dom = VirtualDom::new_with_props(
+            Shell,
+            ShellProps {
+                site: None,
+                automatic: false,
+            },
+        );
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         let pressed = html.split("aria-pressed=true>").nth(1).unwrap_or(&html);
@@ -438,5 +458,15 @@ mod tests {
         let html = page(&[r#"{"event":"sign_in_required","message":"expired"}"#]);
         assert!(html.contains("Sign in to keep syncing"), "{html}");
         assert!(html.contains(">Sign in</button>"), "{html}");
+        let html = page(&[
+            r#"{"event":"sign_in_required","host":"https://two.example.com","message":"expired"}"#,
+            r#"{"event":"skills","changes":0,"missing":["Firm rules need access"]}"#,
+        ]);
+        for text in [
+            "Sign in to https://two.example.com",
+            "Skills: Firm rules need access",
+        ] {
+            assert!(html.contains(text), "{html}");
+        }
     }
 }
