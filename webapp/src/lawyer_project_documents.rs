@@ -190,6 +190,7 @@ pub(crate) fn documents_table(view: &LawyerDetailView) -> Element {
         if view.documents.is_empty() {
             p { class: "projects-empty", "No documents yet." }
         }
+        {crate::matter_redesign::matter_switch(view, crate::sections::page::MatterTab::Documents)}
         {matter_tree(&view.code, &docs, &filters, &end)}
     }
 }
@@ -223,7 +224,7 @@ fn file_menu(view: &LawyerDetailView, doc: &LawyerDocRow, name: &str) -> Element
                             // The first revision is the operative one the row already shows.
                             for revision in doc.revisions.iter().skip(1) {
                                 tr {
-                                    td { a { class: "nav-link", href: "{base}/{revision.id}/download", "{revision.filename}" } }
+                                    td { a { class: "nav-link", href: "{base}/{revision.id}", "{revision.filename}" } }
                                     td { "{revision.created_at}" }
                                     td { {access_label(&revision.visibility)} }
                                 }

@@ -688,7 +688,7 @@ pub fn overview(view: &LawyerDetailView, extras: Element) -> Element {
 
 /// The matter switcher shared by the Deadlines and Timeline tabs (`matterSwitch`). Each option is the same tab on
 /// another matter; `navigator-redesign.js` follows the choice, and the Go button does it without JavaScript.
-fn matter_switch(view: &LawyerDetailView, tab: MatterTab) -> Element {
+pub(super) fn matter_switch(view: &LawyerDetailView, tab: MatterTab) -> Element {
     if view.switch_matters.len() < 2 {
         return rsx! {};
     }
@@ -697,6 +697,9 @@ fn matter_switch(view: &LawyerDetailView, tab: MatterTab) -> Element {
             span { class: "label", "Matter" }
             input { r#type: "hidden", name: "tab", value: "{tab.segment()}" }
             select { class: "field tl-switch", name: "code", "aria-label": "Switch matter", "data-matter-switch": "{tab.segment()}",
+                if !view.switch_matters.iter().any(|(code, _)| *code == view.code) {
+                    option { value: "", disabled: true, selected: true, "Choose a matter" }
+                }
                 for (code, name) in &view.switch_matters {
                     option { value: "{code}", selected: *code == view.code, "{name}" }
                 }

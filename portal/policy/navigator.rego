@@ -20,6 +20,7 @@ portal_session_denied if {
     input.path[0] == "portal"
     not client_portal_session
     not portal_preview_read
+    not portal_lawyer_documents_read
 }
 
 client_portal_session if {
@@ -1582,6 +1583,26 @@ portal_preview_read if {
 ci_matter_content_denied if {
     input.session.source == "ci"
     input.path == ["portal"]
+}
+
+# The same participation and document-lens checks govern both addresses.
+route_allow if portal_lawyer_documents_read
+
+portal_lawyer_documents_read if {
+    input.method in {"GET", "HEAD"}
+    input.session.source == "browser"
+    is_lawyer(input.session)
+    input.path[0] == "portal"
+    input.path[1] == "projects"
+    input.path[3] == "documents"
+    portal_document_path
+}
+
+portal_document_path if count(input.path) in {4, 5}
+
+portal_document_path if {
+    count(input.path) == 6
+    input.path[5] == "download"
 }
 
 # A native form on `/app/profile` may also post to the sibling `/app/avatar`

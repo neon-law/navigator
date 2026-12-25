@@ -235,9 +235,14 @@ async fn a_filed_pdf_is_reachable_without_scripts_and_previews_with_the_cdn_bloc
 
     if let Some(c) = cdn_blocked_client().await {
         login_as_lawyer(&c).await;
-        c.goto(&format!("{}{path}", base_url())).await.unwrap();
+        let url = path.replacen("/app/", "/portal/", 1);
+        let list = url.rsplit_once('/').unwrap().0;
+        c.goto(&format!("{}{list}/", base_url())).await.unwrap();
+        wait_for(&c, ".sidebar").await;
+        c.goto(&format!("{}{url}", base_url())).await.unwrap();
+        wait_for(&c, ".topbar").await;
+        wait_for(&c, ".sidebar").await;
         wait_for(&c, ".document-actions a[href*='/download']").await;
-        // PDF.js is vendored: the preview draws with every CDN unreachable.
         wait_for(&c, ".pdf-viewer canvas.pdf-viewer__page").await;
         c.close().await.unwrap();
     }

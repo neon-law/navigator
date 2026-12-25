@@ -1282,7 +1282,7 @@ fn shared_documents(view: &ProjectDetailView) -> Element {
                 if !folder.files.is_empty() {
                     ul { aria_label: "Files",
                         for (name, id) in &folder.files {
-                            li { a { class: "nav-link", href: "{prefix}/projects/{view.code}/documents/{id}/download", "{name}" } }
+                            li { a { class: "nav-link", href: "{prefix}/projects/{view.code}/documents/{id}", "{name}" } }
                         }
                     }
                 }

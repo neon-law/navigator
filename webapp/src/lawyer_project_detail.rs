@@ -1339,14 +1339,13 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     let firm_id = project.firm_id;
     let switch_matters = if matches!(
         active_tab,
-        MatterTab::Deadlines | MatterTab::Timeline | MatterTab::Docket
+        MatterTab::Deadlines | MatterTab::Timeline | MatterTab::Docket | MatterTab::Documents
     ) {
         let mut matters: Vec<(String, String)> =
-            store::access::visible_projects_as_lawyer(&application_store, person_id, store_role)
+            store::access::active_participating_projects(&application_store, person_id, store_role)
                 .await
                 .map_err(server_error)?
                 .into_iter()
-                .filter(|p| p.status != "closed")
                 .map(|p| (p.code, p.name))
                 .collect();
         matters.sort_by(|a, b| a.1.cmp(&b.1));
