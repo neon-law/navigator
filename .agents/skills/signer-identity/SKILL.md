@@ -16,9 +16,10 @@ on a Person who will sign.
 ## At intake
 
 1. Ask the client for the personal email they will sign from. Record it on the Person when the matter opens.
-2. A placeholder is a stop sign, not a default. Do not send an envelope while the Person holds one.
-3. If no verb can change a Person's email, check `navigator project --help` and `navigator site --help` first, since
-   the CLI may have added one. If none exists, record the gap in the matter's handoff note and tell the lawyer.
+2. Replace a placeholder before opening signature review. Onboarding refuses client plus-addresses on the Firm's
+   approved email domain or its Brands' email domains. Live accounts also refuse reserved example and test domains.
+3. Have an Admin confirm the correct address and run `navigator site person set-email <person-id> --email <address>`.
+   Verify the primary address on the same Person before reopening signature review.
 
 ## Before sending or registering an envelope
 
