@@ -360,7 +360,8 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
             "project_scheduling_policies": {(project.to_string()): [15, "17:00:00"]},
             "projects": [{"id": project, "code": "sample-matter", "name": "Sample Matter", "status": "open"}],
             "deadlines": [{"id": uuid::Uuid::new_v4(), "project_id": project, "title": "Synthetic hearing",
-             "due_at": "2099-03-08T15:00:00Z", "status": "open", "category": "hearing"}]
+             "due_at": "2099-03-08T15:00:00Z", "status": "open", "category": "hearing",
+             "description": "Review the draft before appearing.\nGmail draft ID: r-synthetic_review\nGmail API draft ID: r-synthetic_review.\nGmail draft ID: not a draft ID"}]
         })))
         .mount(&server)
         .await;
@@ -372,13 +373,13 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
         })))
         .mount(&server)
         .await;
-    let agenda = || {
+    let agenda = |command_name| {
         let mut command = Command::cargo_bin("navigator").unwrap();
         command
             .current_dir(root.path())
             .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
             .args([
-                "calendar",
+                command_name,
                 "--host",
                 &host,
                 "--date",
@@ -388,10 +389,14 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
             ]);
         command
     };
-    let output = agenda().arg("--json").output().unwrap();
+    let output = agenda("agenda").arg("--json").output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["entries"][0]["title"], "Synthetic hearing");
+    assert_eq!(
+        report["entries"][0]["gmail_draft_ids"],
+        json!(["r-synthetic_review"])
+    );
     assert_eq!(report["entries"].as_array().unwrap().len(), 2);
     assert_eq!(report["entries"][1]["kind"], "task");
     assert_eq!(report["entries"][1]["title"], "Synthetic task due today");
@@ -417,8 +422,9 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
         report["coverage"]["calendar"]["detail"]["unreadable"][0]["missing"],
         "scope"
     );
-    let text = String::from_utf8(agenda().output().unwrap().stdout).unwrap();
+    let text = String::from_utf8(agenda("calendar").output().unwrap().stdout).unwrap();
     assert!(text.contains("Court • Synthetic hearing"));
+    assert!(text.contains("Gmail draft ID: r-synthetic_review"));
     assert!(
         text.find("Synthetic hearing").unwrap() < text.find("Synthetic task due today").unwrap()
     );
@@ -430,7 +436,7 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
         .with_priority(1)
         .mount(&server)
         .await;
-    let failed = agenda().arg("--json").output().unwrap();
+    let failed = agenda("calendar").arg("--json").output().unwrap();
     assert_eq!(failed.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&failed.stdout).unwrap();
     assert_eq!(report["entries"][0]["title"], "Synthetic hearing");

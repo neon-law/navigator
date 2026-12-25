@@ -2,7 +2,10 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, process::ExitCode};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    process::ExitCode,
+};
 
 use crate::remote;
 
@@ -78,6 +81,25 @@ fn dates(
     Ok((day, midnight(day)?, midnight(next)?, now))
 }
 
+fn recorded_gmail_draft_ids(description: Option<&str>) -> BTreeSet<&str> {
+    description
+        .into_iter()
+        .flat_map(str::lines)
+        .filter_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("Gmail draft ID:")
+                .or_else(|| line.strip_prefix("Gmail API draft ID:"))
+        })
+        .map(|id| id.trim().trim_end_matches('.'))
+        .filter(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        })
+        .collect()
+}
+
 fn assemble(
     day: NaiveDate,
     start: Instant,
@@ -123,6 +145,10 @@ fn assemble(
                 entry["at"] = civil.map_or_else(|| json!(due), |date| json!(date));
                 entry["all_day"] = json!(civil.is_some());
                 entry["priority"] = json!(priority);
+                let draft_ids = recorded_gmail_draft_ids(row["description"].as_str());
+                if !draft_ids.is_empty() {
+                    entry["gmail_draft_ids"] = json!(draft_ids);
+                }
                 if due < now {
                     overdue.push(entry);
                 } else if civil.map_or_else(|| due >= start && due < end, |date| date == day) {
@@ -261,6 +287,14 @@ fn print(report: &Value) {
                 "  {when} • {marker}{}{project}",
                 row["title"].as_str().unwrap_or_default()
             );
+            for id in row["gmail_draft_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                println!("    Gmail draft ID: {id}");
+            }
             if let Some(at) = row["submit_by"].as_str() {
                 println!("    Submit by {at}");
             }

@@ -249,6 +249,8 @@ enum Command {
     },
     /// Show your agenda and check your availability.
     Calendar(projects::calendar::PersonalCalendarArgs),
+    /// Review a local day’s Calendar events, Deadlines, and Tasks.
+    Agenda(projects::calendar::DatedAgendaArgs),
     /// Show billing actions, your time and projected fees.
     Billing {
         #[command(flatten)]
@@ -889,6 +891,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Command::Github { action } => run_github(action),
         Command::Forgejo { action } => runtime().block_on(run_forgejo(action)),
         Command::Calendar(args) => runtime().block_on(args.run()),
+        Command::Agenda(args) => runtime().block_on(args.run()),
         Command::Billing { host, json } => {
             runtime().block_on(crate::billing::personal(host.host.as_deref(), json))
         }
