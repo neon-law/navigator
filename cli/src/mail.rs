@@ -11179,9 +11179,11 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 .await;
             let provider = provider_settings::selected(None).await.unwrap().unwrap();
             assert_eq!(provider.mail, model::mail_provider::MailProvider::Gmail);
-            if cfg!(target_os = "macos") {
-                return;
-            }
+            let elsewhere = (!cfg!(target_os = "macos")).then(|| stops_without_a_keychain(&desk));
+            futures::future::OptionFuture::from(elsewhere).await;
+        }
+
+        async fn stops_without_a_keychain(desk: &Desk) {
             let setup = ["setup", "--account", LAWYER, "--client-id", "client-id"];
             let error = desk
                 .run(&[&setup[..], &["--project", "example-mail"]].concat())

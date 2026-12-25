@@ -6,6 +6,7 @@ use store::notations::Notation;
 use uuid::Uuid;
 use workflows::notation_session::{
     localize_prompt_for_state, questionnaire_questions_for_review, NotationSessionError,
+    QuestionDescriptor,
 };
 
 #[derive(Deserialize)]
@@ -139,9 +140,9 @@ async fn append_notation_answers(
 
 /// The questions a Template asks, or `None` when it has no questionnaire to
 /// read and only its saved answers can be listed.
-fn published_routes<T>(
-    routes: Result<Vec<T>, NotationSessionError>,
-) -> Result<Option<Vec<T>>, ApiError> {
+fn published_routes(
+    routes: Result<Vec<QuestionDescriptor>, NotationSessionError>,
+) -> Result<Option<Vec<QuestionDescriptor>>, ApiError> {
     use store::templates::TemplateBodyError::MissingBody;
     match routes {
         Ok(questions) => Ok(Some(questions)),
@@ -161,13 +162,14 @@ mod tests {
     #[test]
     fn a_missing_questionnaire_is_not_confused_with_a_failed_read() {
         let missing = NotationSessionError::QuestionnaireAuthorityMissing;
-        assert!(published_routes::<()>(Err(missing)).unwrap().is_none());
+        assert!(published_routes(Err(missing)).unwrap().is_none());
         let unread = NotationSessionError::QuestionnaireStorageRequired;
         assert!(matches!(
-            published_routes::<()>(Err(unread)),
+            published_routes(Err(unread)),
             Err(ApiError::Db(_))
         ));
-        assert_eq!(published_routes(Ok(vec![1])).unwrap(), Some(vec![1]));
+        let empty = published_routes(Ok(Vec::new())).unwrap();
+        assert!(empty.is_some_and(|questions| questions.is_empty()));
     }
 
     /// An answer saved without its state is listed under its Question's own

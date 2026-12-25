@@ -256,6 +256,8 @@ mod tests {
             origin_for(Role::Client, "vesta", site),
             "https://www.vestaestateplanning.com"
         );
+        let unregistered = origin_for(Role::Client, "no-such-brand", site);
+        assert_eq!(unregistered, site);
     }
 
     /// The Firm's side opens the run, the respondent opens the intake, and
@@ -303,6 +305,14 @@ mod tests {
     async fn an_unapproved_connection_is_sent_to_approve_the_project() {
         store::test_support::with_postgres(async {
             let h = handoff().await;
+            let principal = crate::test_fixtures::chatgpt_principal();
+            let target = json!({"template_code": "sample__handoff"});
+            let args = json!({"project_id": h.matter.project, "target": target});
+            let open = || call(&h.state, h.lawyer(), Some(&principal), &args);
+            assert!(
+                matches!(open().await, Err(ToolError::NotFound(_))),
+                "a Project with no client to respond has nothing to approve"
+            );
             let owner = store::persons::create(
                 &h.matter.db,
                 &store::persons::NewPerson::with_role(
@@ -326,10 +336,6 @@ mod tests {
             )
             .await
             .unwrap();
-            let principal = crate::test_fixtures::chatgpt_principal();
-            let target = json!({"template_code": "sample__handoff"});
-            let args = json!({"project_id": h.matter.project, "target": target});
-            let open = || call(&h.state, h.lawyer(), Some(&principal), &args);
             assert_eq!(
                 open().await.unwrap()["structuredContent"]["status"],
                 "project_approval_required"
@@ -384,6 +390,33 @@ mod tests {
                 .unwrap();
             assert!(intake.starts_with("/app/projects/"), "{intake}");
             assert!(intake.ends_with(&format!("/intake/{theirs}")), "{intake}");
+        })
+        .await;
+    }
+
+    /// A person's own self-serve Project opens without a selection.
+    #[tokio::test]
+    async fn a_self_serve_project_opens_for_its_owner() {
+        store::test_support::with_postgres(async {
+            let h = handoff().await;
+            let theirs = h.notation(h.client.person_id).await;
+            let mut tx = h.matter.pg.pool().begin().await.unwrap();
+            sqlx::query("SET LOCAL session_replication_role=replica")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE project SET self_serve=true, client_dri_person_id=$2 WHERE id=$1")
+                .bind(h.matter.project)
+                .bind(h.client.person_id)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            let arguments =
+                json!({"project_id": h.matter.project, "target": {"notation_id": theirs}});
+            let opened = call(&h.state, h.client, None, &arguments).await.unwrap();
+            let url = opened["structuredContent"]["url"].as_str().unwrap();
+            assert!(url.ends_with(&format!("/intake/{theirs}")), "{url}");
         })
         .await;
     }

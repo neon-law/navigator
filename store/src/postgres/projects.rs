@@ -381,8 +381,18 @@ pub async fn find_or_create_by_code_on(
     if let Some(existing) = find_by_code_on(pg, &input.code).await? {
         return Ok(existing);
     }
-    match upsert_with_id_on(pg, id, input).await {
-        Err(ProjectError::CodeTaken) => find_by_code_on(pg, &input.code)
+    let created = upsert_with_id_on(pg, id, input).await;
+    adopt_winner(pg, &input.code, created).await
+}
+
+/// When another caller took `code` first, its row is the one to use.
+pub(super) async fn adopt_winner(
+    pg: &PostgresDb,
+    code: &str,
+    created: Result<Project, ProjectError>,
+) -> Result<Project, ProjectError> {
+    match created {
+        Err(ProjectError::CodeTaken) => find_by_code_on(pg, code)
             .await?
             .ok_or(ProjectError::WriteReturnedNothing),
         result => result,

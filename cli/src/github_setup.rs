@@ -5488,6 +5488,29 @@ mod tests {
         );
     }
 
+    /// With no repository named, the checkout's own `origin` is the target.
+    #[test]
+    fn an_unnamed_repository_comes_from_the_checkout_origin() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_unnamed_repository_comes_from_the_checkout_origin"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let forge = governed(&|_| None).expect("a fresh clone governs the source organizations");
+        let origin = format!("https://{}/{NAVIGATOR_SLUG}.git", forge.host);
+        for args in [
+            &["init", "--quiet"][..],
+            &["remote", "add", "origin", &origin],
+        ] {
+            assert!(Command::new("git").args(args).status().unwrap().success());
+        }
+        let target = RepositoryTarget::resolve_within(None, &forge, None).unwrap();
+        assert_eq!(target.slug, NAVIGATOR_SLUG);
+    }
+
     #[test]
     fn a_checkout_without_an_origin_names_the_failed_read() {
         if crate::test_paths::run_in_subprocess(concat!(

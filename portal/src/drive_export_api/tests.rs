@@ -304,6 +304,46 @@ async fn an_export_without_a_drive_ends_at_once() {
     .await;
 }
 
+/// A Project outside any Firm has no drive to export to.
+#[tokio::test]
+async fn a_project_without_a_firm_ends_at_once() {
+    with_required_postgres(async {
+        let state = api_state().await;
+        let db = &state.application_store;
+        store::test_support::seed_compiled_brands_postgres(db).await;
+        let project = store::test_support::seed_project_on_firm(db, None, "Unowned matter").await;
+        let drives = FakeExportDrive::default();
+        let run = poll(&state, &scope(&project, "7.1"), &drives).await;
+        assert_eq!(run.status, RunStatus::NoDestination);
+    })
+    .await;
+}
+
+/// Two polls can both see a run as open. The one that gets the lock second
+/// finds it finished and copies nothing.
+#[tokio::test]
+async fn a_run_that_finished_while_waiting_is_not_repeated() {
+    with_required_postgres(async {
+        let state = api_state().await;
+        let project = matter(&state).await;
+        file(&state, project.id).await;
+        let scope = scope(&project, "7.1");
+        drive_export::begin(project.id, "7.1", SHA).await.unwrap();
+        let ended = drive_export::finish(project.id, "7.1", Err(DriveExportError::TimedOut))
+            .await
+            .unwrap();
+        let lock = drive_export::try_lock(project.id).await.unwrap().unwrap();
+        let drives = FakeExportDrive::default();
+        let shared = Arc::new(drives.clone());
+        let run = start_locked(&state, &scope, project, DRIVE.into(), lock, shared)
+            .await
+            .unwrap();
+        assert_eq!(run, ended);
+        assert!(drives.files().is_empty());
+    })
+    .await;
+}
+
 /// An outage at any read fails the poll, so the CD run asks again.
 #[tokio::test]
 async fn an_unreadable_record_is_reported_as_an_outage() {
@@ -345,10 +385,8 @@ async fn an_outage_during_the_work_leaves_the_run_open() {
             .await
             .unwrap();
         away.pool().close().await;
-        carry_out(away, async {
-            panic!("no work starts without its database")
-        })
-        .await;
+        let never = async { panic!("no work starts without its database") };
+        carry_out(away, Box::pin(never)).await;
 
         let still = drive_export::begin(project.id, "7.1", SHA).await.unwrap();
         assert_eq!(still.status, RunStatus::Running);

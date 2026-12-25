@@ -102,7 +102,11 @@ pub fn require_macos(os: &str) -> Result<()> {
 /// Install `jj` if needed, colocate it over the checkout at `dir`, and write
 /// its repo-level settings.
 pub fn run(dir: &Path) -> Result<()> {
-    require_macos(std::env::consts::OS)?;
+    run_on(std::env::consts::OS, dir)
+}
+
+fn run_on(os: &str, dir: &Path) -> Result<()> {
+    require_macos(os)?;
     setup(dir)
 }
 
@@ -360,7 +364,8 @@ mod tests {
             installed.display()
         );
         script(&install);
-        setup(dir).unwrap();
+        assert!(run_on("linux", dir).is_err());
+        run_on("macos", dir).unwrap();
         assert!(dir.join(".jj").is_dir());
     }
 

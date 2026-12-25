@@ -4226,8 +4226,9 @@ fn occupied_move_target(source: &Path, target: &Path) -> Result<bool> {
     }
 }
 
-fn rename_local_file(source: &Path, target: &Path) -> Result<()> {
-    if !is_case_alias(source, target) {
+/// Move one file. `alias` says both paths name the same directory entry.
+fn rename_local_file(source: &Path, target: &Path, alias: bool) -> Result<()> {
+    if !alias {
         std::fs::rename(source, target)?;
         return Ok(());
     }
@@ -4353,7 +4354,8 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
     let moved_bytes = source_bytes.is_file() && !same_placement;
     if moved_bytes {
         crate::files::create_parent(&target_bytes)?;
-        rename_local_file(&source_bytes, &target_bytes)
+        let alias = is_case_alias(&source_bytes, &target_bytes);
+        rename_local_file(&source_bytes, &target_bytes, alias)
             .with_context(|| format!("move {source_bytes_relative} to {target_bytes_relative}"))?;
     }
     if let Err(error) = rename_checkout_pointer(&dir.join(&source), &target, rewritten)
@@ -4378,7 +4380,7 @@ fn rename_checkout_pointer(
     target: &Path,
     rewritten: Option<tempfile::NamedTempFile>,
 ) -> Result<()> {
-    rename_local_file(source, target)?;
+    rename_local_file(source, target, is_case_alias(source, target))?;
     if let Some(Err(error)) = rewritten.map(|file| file.persist(target)) {
         let error = error.into();
         put_back(target, source, &error)?;
@@ -4389,7 +4391,7 @@ fn rename_checkout_pointer(
 
 /// Undo one half of a move whose other half failed with `cause`.
 fn put_back(moved: &Path, origin: &Path, cause: &anyhow::Error) -> Result<()> {
-    rename_local_file(moved, origin).with_context(|| {
+    rename_local_file(moved, origin, is_case_alias(moved, origin)).with_context(|| {
         let origin = origin.display();
         format!("restore {origin} after the pointer could not move: {cause:#}")
     })
@@ -18590,6 +18592,22 @@ mod tests {
                 Path::new("absent.pdf"),
                 Path::new("Absent.pdf")
             ));
+        }
+
+        /// A case-insensitive filesystem gives one file under both spellings.
+        /// Elsewhere a hard link does, and its link count shows two names.
+        #[test]
+        fn a_new_spelling_of_the_same_file_moves_through_a_scratch_name() {
+            let dir = tempfile::tempdir().unwrap();
+            let [first, second] = ["notice.pdf", "Notice.pdf"].map(|name| dir.path().join(name));
+            std::fs::write(&first, "bytes").unwrap();
+            let linked = std::fs::hard_link(&first, &second).is_ok();
+            assert_eq!(is_case_alias(&first, &second), !linked);
+
+            let renamed = dir.path().join("renamed.pdf");
+            rename_local_file(&first, &renamed, true).unwrap();
+            assert!(!first.exists());
+            assert_eq!(std::fs::read(&renamed).unwrap(), b"bytes");
         }
 
         /// A checkout for `acme` whose note.txt can be uploaded.

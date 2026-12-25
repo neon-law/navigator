@@ -77,6 +77,16 @@ impl Matter {
     }
 }
 
+/// A deployment whose Drive account is refused.
+struct Unopened;
+
+#[async_trait::async_trait]
+impl ExportDrives for Unopened {
+    async fn open(&self, _: &str) -> Result<Arc<dyn ExportDrive>, DriveError> {
+        Err(DriveError::Authentication)
+    }
+}
+
 /// PostgreSQL frees a dropped lock when it sees the connection close, which
 /// can be a moment after the drop.
 async fn take_lock(project_id: Uuid) -> ExportLock {
@@ -376,6 +386,13 @@ async fn the_sweep_leaves_a_running_projects_documents_to_that_run() {
         assert_eq!(sweep().await.unwrap(), 0);
         assert_eq!(matter.drive.files().len(), 2);
         drop(running);
+        drop(take_lock(matter.project.id).await);
+        let unopened = remove_all_purged(&matter.db, &Unopened).await;
+        assert_eq!(
+            unopened.unwrap(),
+            0,
+            "a drive that cannot open is tried again"
+        );
         drop(take_lock(matter.project.id).await);
         while sweep().await.unwrap() == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;

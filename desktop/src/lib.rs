@@ -228,7 +228,13 @@ mod tests {
         );
         let status = after(&[r#"{"event":"project","code":"one","state":"later"}"#]);
         assert_eq!(status.projects["one"].state, ProjectState::NeedsAttention);
-        assert_eq!(ProjectState::LocalWork.label(), "Your edits kept");
+        for (state, label) in [
+            (ProjectState::Synced, "Synced"),
+            (ProjectState::LocalWork, "Your edits kept"),
+            (ProjectState::NeedsAttention, "Needs attention"),
+        ] {
+            assert_eq!(state.label(), label);
+        }
     }
 
     #[test]

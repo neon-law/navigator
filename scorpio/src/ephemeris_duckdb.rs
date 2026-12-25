@@ -368,7 +368,18 @@ async fn capture_child(
 }
 
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    let parse = || -> Result<T> {
+    let last = last_response(bytes)?;
+    serde_json::from_str(last.get()).map_err(invalid_response)
+}
+
+/// The cause can quote private values, so the error leaves it out.
+fn invalid_response(_: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!("invalid bounded DuckDB response")
+}
+
+/// The one response with rows. Every statement before it answers with none.
+fn last_response(bytes: &[u8]) -> Result<Box<RawValue>> {
+    let parse = || -> Result<Box<RawValue>> {
         let mut frames = serde_json::Deserializer::from_slice(bytes)
             .into_iter::<Box<RawValue>>()
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -379,9 +390,9 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
                 "unexpected DuckDB prefix response"
             );
         }
-        Ok(serde_json::from_str(last.get())?)
+        Ok(last)
     };
-    parse().map_err(|_| anyhow::anyhow!("invalid bounded DuckDB response"))
+    parse().map_err(invalid_response)
 }
 
 /// The portable snapshot a table bundle carries: written, checked, and measured.
@@ -722,16 +733,14 @@ impl Tool {
             .await?;
         // One independent prewarm is deliberately outside the warm observation set.
         let warm = without_warmup(run.profiles)?;
+        let fresh_engine: Vec<_> = fresh.iter().map(|p| p.query.total_time).collect();
+        let warm_engine: Vec<_> = warm.iter().map(|p| p.query.total_time).collect();
         Ok(QueryObservation {
             predicate,
             matching_rows,
-            fresh_process_engine_seconds: summarize(
-                &fresh.iter().map(|p| p.query.total_time).collect::<Vec<_>>(),
-            )?,
+            fresh_process_engine_seconds: summarize(&fresh_engine)?,
             fresh_process_driver_seconds: summarize(&wall)?,
-            same_process_warm_engine_seconds: summarize(
-                &warm.iter().map(|p| p.query.total_time).collect::<Vec<_>>(),
-            )?,
+            same_process_warm_engine_seconds: summarize(&warm_engine)?,
             fresh_engine_reported_read_bytes: fresh.iter().map(|p| p.io.total_bytes_read).collect(),
             warm_engine_reported_read_bytes: warm.iter().map(|p| p.io.total_bytes_read).collect(),
             #[cfg(test)]
@@ -782,14 +791,13 @@ impl Tool {
         let provenance: Vec<PhysicalColumn> = self
             .json(home, setup, "DESCRIBE reference_provenance;")
             .await?;
-        validate_columns(
-            &provenance,
-            &[
-                ("snapshot_id", "VARCHAR", false),
-                ("reference_manifest_json", "VARCHAR", false),
-                ("source_manifest_json", "VARCHAR", false),
-            ],
-        )?;
+        let required = [
+            "snapshot_id",
+            "reference_manifest_json",
+            "source_manifest_json",
+        ]
+        .map(|name| (name, "VARCHAR", false));
+        validate_columns(&provenance, &required)?;
         let meta: Vec<Provenance> = self
             .json(home, setup, "SELECT * FROM reference_provenance;")
             .await?;
@@ -1027,6 +1035,28 @@ mod tests {
         );
     }
 
+    /// Only the last statement may answer with rows, and an answer that is not
+    /// JSON never reaches the error text.
+    #[test]
+    fn a_response_is_the_one_answer_after_empty_ones() {
+        let decoded =
+            |bytes: &str| decode::<Vec<u8>>(bytes.as_bytes()).map_err(|e| format!("{e:#}"));
+        assert_eq!(decoded("[] [7]"), Ok(vec![7]));
+        for refused in ["", "[1] [7]", "PRIVATE_SQL_VALUE", r#"[] ["text"]"#] {
+            let error = decoded(refused).unwrap_err();
+            assert_eq!(error, "invalid bounded DuckDB response");
+        }
+    }
+
+    #[test]
+    fn an_absent_executable_is_refused_without_its_path() {
+        let mut absent = tokio::process::Command::new("/absent/duckdb");
+        assert_eq!(
+            spawn(&mut absent).unwrap_err().to_string(),
+            "cannot start the verified DuckDB executable"
+        );
+    }
+
     #[test]
     fn rows_must_match_every_reference_value_type_and_null() {
         let batch = RecordBatch::try_from_iter_with_nullable([
@@ -1128,7 +1158,7 @@ mod tests {
         }
     }
 
-    async fn authored(tool: &Tool, dir: &Path, reference: &Reference<'_>) {
+    async fn authored(tool: &dyn SnapshotTool, dir: &Path, reference: &Reference<'_>) {
         write_new(
             &dir.join("reference.parquet"),
             &archives::parquet_io::encode_parquet(reference.batch).unwrap(),
@@ -1165,10 +1195,18 @@ mod tests {
                 std::fs::rename(dir.path().join(name), moved.join(name)).unwrap();
                 (name, bytes)
             });
+            let tool: &dyn SnapshotTool = &tool;
             tool.verify(&moved, &reference).await.unwrap();
             for (name, bytes) in before {
                 assert_eq!(std::fs::read(moved.join(name)).unwrap(), bytes);
             }
+            let mut bytes = std::fs::read(moved.join(DATABASE)).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            std::fs::write(moved.join(DATABASE), bytes).unwrap();
+            assert!(
+                tool.verify(&moved, &reference).await.is_err(),
+                "a changed database of the same size is refused"
+            );
         })
         .await;
     }
@@ -1502,6 +1540,7 @@ mod tests {
                     .collect::<BTreeMap<_, _>>()
             };
             let before = capture();
+            let tool: &dyn SnapshotTool = &tool;
             let observed = tool.measure(dir.path(), &reference).await.unwrap();
             assert_eq!(observed.samples_per_phase, 5);
             assert_eq!(observed.excluded_warmup_samples, 1);

@@ -2405,34 +2405,26 @@ By: {{client.signature}}
     }
 
     #[test]
-    #[allow(clippy::items_after_statements)]
     fn a_non_utf8_draft_name_and_an_unreadable_draft_directory_are_refused() {
         let root = tempfile::tempdir().expect("temp");
         let drafts = root.path().join("drafts");
         std::fs::create_dir(&drafts).expect("drafts");
-        use std::os::unix::ffi::OsStringExt;
-        let name = std::ffi::OsString::from_vec({
-            let mut bytes = b"letter-".to_vec();
-            bytes.push(0xff);
-            bytes.extend_from_slice(b".md");
-            bytes
-        });
-        // macOS filesystems report EILSEQ for names they cannot represent.
-        const MACOS_EILSEQ: i32 = 92;
-        let written = std::fs::write(
-            drafts.join(&name),
-            "---\nkind: offboarding\n---\nAuthored.\n",
-        );
+        let name: std::ffi::OsString =
+            std::os::unix::ffi::OsStringExt::from_vec(b"letter-\xff.md".to_vec());
+        let draft = drafts.join(name);
+        let written = std::fs::write(&draft, "---\nkind: offboarding\n---\nAuthored.\n");
+        // macOS filesystems report EILSEQ (92) for names they cannot represent.
         let refused = written
             .as_ref()
             .err()
             .and_then(std::io::Error::raw_os_error);
-        if !(cfg!(target_os = "macos") && refused == Some(MACOS_EILSEQ)) {
+        let unrepresentable = cfg!(target_os = "macos") && refused == Some(92);
+        let _checked = (!unrepresentable).then(|| {
             written.expect("write non-UTF-8 fixture");
             let error = template_relative(root.path(), OFFBOARDING).unwrap_err();
             assert!(error.to_string().contains("non-UTF-8 filename"), "{error}");
-            std::fs::remove_file(drafts.join(name)).expect("remove");
-        }
+            std::fs::remove_file(draft).expect("remove");
+        });
         std::fs::set_permissions(&drafts, std::os::unix::fs::PermissionsExt::from_mode(0o0))
             .expect("hide");
         let error = template_relative(root.path(), OFFBOARDING).unwrap_err();

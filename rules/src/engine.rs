@@ -487,11 +487,8 @@ pub fn service_template_violations(
                 contents,
             };
             if classify_source(&file) == DocumentKind::NotationTemplate {
-                if let Some(code) = file.path.file_stem().and_then(|stem| stem.to_str()) {
-                    if !code.is_empty() {
-                        template_codes.insert(code.to_string());
-                    }
-                }
+                let code = file.path.file_stem().and_then(|stem| stem.to_str());
+                template_codes.extend(code.map(str::to_string));
             }
         }
     }

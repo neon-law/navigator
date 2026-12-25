@@ -3361,6 +3361,22 @@ fn cleanup_filed_sidecars(root: &Path, scope: &DocumentScope) -> Result<()> {
     Ok(())
 }
 
+/// Hold one directory, named by its device and inode, to one spelling.
+fn reserve_spelling(
+    directories: &mut std::collections::BTreeMap<(u64, u64), PathBuf>,
+    native: (u64, u64),
+    spelling: &Path,
+) -> Result<()> {
+    let first = directories
+        .entry(native)
+        .or_insert_with(|| spelling.to_path_buf());
+    anyhow::ensure!(
+        first == spelling,
+        "pull destinations use aliasing directory spellings; reconcile provider placement"
+    );
+    Ok(())
+}
+
 /// Ask the checkout's own filesystem whether planned paths are distinct.
 /// A fresh private probe tree preserves its native case/Unicode rules without
 /// guessing a portable normalization. Final `create_new` refuses aliasing files;
@@ -3400,14 +3416,11 @@ fn ensure_pull_batch_targets_are_distinct(root: &Path, staged: &[StagedPull]) ->
             if !metadata.is_dir() {
                 return Err(anyhow!("pull destination collides with a planned file"));
             }
-            let native = (metadata.dev(), metadata.ino());
-            if let Some(previous) = directories.get(&native) {
-                if previous != &spelling {
-                    return Err(anyhow!("pull destinations use aliasing directory spellings; reconcile provider placement"));
-                }
-            } else {
-                directories.insert(native, spelling.clone());
-            }
+            reserve_spelling(
+                &mut directories,
+                (metadata.dev(), metadata.ino()),
+                &spelling,
+            )?;
         }
         let file = parent.join(file_name.as_os_str());
         std::fs::OpenOptions::new()
@@ -5864,6 +5877,22 @@ mod drive_placement_tests {
             );
         }
         assert!(!root.path().join("documents").exists());
+    }
+    /// A case-sensitive filesystem never reports two spellings of one
+    /// directory, so the rule is also checked without one.
+    #[test]
+    fn one_directory_keeps_the_spelling_that_reserved_it() {
+        let mut directories = std::collections::BTreeMap::new();
+        let mut reserve =
+            |inode, spelling| reserve_spelling(&mut directories, (1, inode), Path::new(spelling));
+        assert!(reserve(7, "Filings").is_ok());
+        assert!(reserve(7, "Filings").is_ok());
+        assert!(reserve(8, "filings").is_ok());
+        let error = reserve(7, "filings").unwrap_err();
+        assert!(
+            error.to_string().contains("aliasing directory spellings"),
+            "{error}"
+        );
     }
     #[test]
     fn batch_reservation_refuses_native_directory_aliases_even_for_different_leaf_names() {

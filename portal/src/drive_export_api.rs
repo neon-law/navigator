@@ -12,6 +12,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use cloud::drive::{ExportDrives, GoogleExportDrives};
+use futures::future::BoxFuture;
 use serde::Deserialize;
 use store::drive_export::{self, DriveExportError, Export, ExportLock, ExportRun, RunStatus};
 use store::postgres::PostgresDb;
@@ -70,7 +71,19 @@ async fn start_with(
     let Some(lock) = drive_export::try_lock(project.id).await? else {
         return Ok(run);
     };
-    // The run that held the lock may have been this one.
+    start_locked(state, scope, project, drive_id, lock, drives).await
+}
+
+/// Start the export this lock admits. The run that held the lock before may
+/// have been this one, so its record is read again.
+async fn start_locked(
+    state: &ApiState,
+    scope: &DriveExportScope,
+    project: Project,
+    drive_id: String,
+    lock: ExportLock,
+    drives: Arc<dyn ExportDrives>,
+) -> Result<ExportRun, ApiError> {
     let run = drive_export::begin(project.id, &scope.run_key, &scope.commit_sha).await?;
     if run.status == RunStatus::Running {
         let run_key = scope.run_key.clone();
@@ -84,14 +97,14 @@ async fn start_with(
         let pg = PostgresDb::application()
             .await
             .map_err(DriveExportError::from)?;
-        tokio::spawn(carry_out(pg, work));
+        tokio::spawn(carry_out(pg, Box::pin(work)));
     }
     Ok(run)
 }
 
 /// Run `work` against `pg`. When that database refuses, the run stays open and
 /// the next poll starts it again.
-async fn carry_out(pg: PostgresDb, work: impl std::future::Future<Output = ()>) {
+async fn carry_out(pg: PostgresDb, work: BoxFuture<'static, ()>) {
     if let Err(error) = PostgresDb::with_application_db(pg, work).await {
         tracing::error!(%error, "Drive Export: not started");
     }
