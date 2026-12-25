@@ -327,7 +327,8 @@ async fn mount_agenda_tasks(server: &MockServer, project: uuid::Uuid) -> String 
     let task = |title, state, due_on| {
         json!({
             "id": uuid::Uuid::new_v4(), "project_id": project, "title": title, "state": state,
-            "due_on": due_on, "assignee_id": uuid::Uuid::nil()
+            "due_on": due_on, "assignee_id": uuid::Uuid::nil(),
+            "blocker": {"next_action": "Confirm the synthetic exhibits"}
         })
     };
     Mock::given(method("GET"))
@@ -361,6 +362,7 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
             "projects": [{"id": project, "code": "sample-matter", "name": "Sample Matter", "status": "open"}],
             "deadlines": [{"id": uuid::Uuid::new_v4(), "project_id": project, "title": "Synthetic hearing",
              "due_at": "2099-03-08T15:00:00Z", "status": "open", "category": "hearing",
+             "owner_person_id": "00000000-0000-0000-0000-000000000001",
              "description": "Review the draft before appearing.\nGmail draft ID: r-synthetic_review\nGmail API draft ID: r-synthetic_review.\nGmail draft ID: not a draft ID"}]
         })))
         .mount(&server)
@@ -425,6 +427,9 @@ async fn dated_agenda_keeps_deadlines_when_calendar_access_is_missing() {
     let text = String::from_utf8(agenda("calendar").output().unwrap().stdout).unwrap();
     assert!(text.contains("Court • Synthetic hearing"));
     assert!(text.contains("Gmail draft ID: r-synthetic_review"));
+    assert!(text.contains("Owner: 00000000-0000-0000-0000-000000000001"));
+    assert!(text.contains("Next action: Confirm the synthetic exhibits"));
+    assert!(text.contains("Assignee: 00000000-0000-0000-0000-000000000000"));
     assert!(
         text.find("Synthetic hearing").unwrap() < text.find("Synthetic task due today").unwrap()
     );
