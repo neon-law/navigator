@@ -763,7 +763,7 @@ mod tests {
         let matter = super::read(&manifest, "WA").expect("the office fills counsel's block");
         assert_eq!(
             matter.counsel.address,
-            ["1111 Main St", "STE 201E", "Vancouver, WA 98660"]
+            ["1111 Main St", "Ste 201E", "Vancouver, WA 98660"]
         );
         assert!(!matter.counsel.firm.is_empty());
         assert!(!matter.counsel.telephone.is_empty());
