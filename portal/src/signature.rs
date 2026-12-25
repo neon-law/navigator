@@ -382,6 +382,11 @@ pub trait SignatureProvider: Send + Sync {
         false
     }
 
+    /// Whether signature requests leave the test or demo provider.
+    fn delivers_live_signatures(&self) -> bool {
+        false
+    }
+
     /// Read an existing envelope without modifying it at the provider.
     async fn read_external_envelope(&self, _id: Uuid) -> Result<ExternalEnvelope, SignatureError> {
         Err(SignatureError::Provider(
@@ -2788,6 +2793,13 @@ impl DocuSignSignatureProvider {
 
 #[async_trait]
 impl SignatureProvider for DocuSignSignatureProvider {
+    fn delivers_live_signatures(&self) -> bool {
+        self.request_url("").is_ok_and(|url| {
+            url.host_str()
+                .is_some_and(|host| host.ends_with(".docusign.net") && host != "demo.docusign.net")
+        })
+    }
+
     fn configured_signer(&self) -> Option<(&str, &str)> {
         Some((&self.signer_name, &self.signer_email))
     }
@@ -3747,6 +3759,17 @@ mod tests {
             "signer@example.com",
             "Signer",
         )
+    }
+
+    #[test]
+    fn client_mailbox_policy_distinguishes_live_and_demo_delivery() {
+        for (endpoint, live) in [
+            ("https://na2.docusign.net/restapi", true),
+            ("https://demo.docusign.net/restapi", false),
+            ("http://127.0.0.1:8080/restapi", false),
+        ] {
+            assert_eq!(docusign(endpoint.into()).delivers_live_signatures(), live);
+        }
     }
 
     #[tokio::test]

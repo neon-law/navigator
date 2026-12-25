@@ -6580,6 +6580,180 @@ workflow:
         .await;
     }
 
+    async fn approved_onboarding_with_pdf(
+        state: &crate::admin::AdminState,
+        db: &store::application_store::ApplicationStore,
+        project: Uuid,
+        client: Uuid,
+        lawyer: Uuid,
+        pdf: &[u8],
+    ) -> (Uuid, workflows::StateName) {
+        store::template_source::persist_contents(
+            db,
+            &state.storage,
+            project,
+            "onboarding",
+            ONE_QUESTION_ONBOARDING.into(),
+            "synthetic-commit".into(),
+        )
+        .await
+        .unwrap();
+        let notation = open_notation(state, db, "onboarding", client, project).await;
+        let response = post_step(
+            state,
+            notation,
+            lawyer,
+            &[("value", "nevada"), ("_nav_question_code", GOVERNING_LAW)],
+        )
+        .await;
+        assert!(response.status().is_redirection(), "{response:?}");
+        let row = store::notations::find_by_id(db, notation)
+            .await
+            .unwrap()
+            .unwrap();
+        let approved = state
+            .workflow_runtime
+            .approve(notation, row.updated_at.timestamp_micros(), "{}", None)
+            .await
+            .unwrap()
+            .expect("approval advances the workflow");
+        super::sync_notation_state(db, notation, approved.as_str())
+            .await
+            .unwrap();
+        state
+            .storage
+            .put(
+                &store::notations::document_pdf_storage_key(notation),
+                pdf,
+                "application/pdf",
+            )
+            .await
+            .unwrap();
+        (notation, approved)
+    }
+
+    fn assert_client_mailbox_refusal(
+        attempt: Result<
+            (workflows::StateName, crate::signature::SignatureRequestId),
+            super::WorkflowDriveError,
+        >,
+    ) {
+        let error = attempt.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                super::WorkflowDriveError::Signature(
+                    crate::signature::SignatureError::ClientIdentity
+                )
+            ),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn onboarding_client_mailbox_preflight_refuses_internal_tags_and_accepts_external_tags() {
+        use crate::signature::SignatureProvider;
+        use store::persons::{NewPerson, Role};
+
+        store::test_support::with_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (firm, _) =
+                store::test_support::seed_firm_with_new_brand(&db, "synthetic-intake").await;
+            store::firms::update(
+                &db,
+                Role::Owner,
+                None,
+                firm,
+                &store::firms::FirmEdit {
+                    approved_email_domain: Some("intake.example.test".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let lawyer = store::persons::create(
+                &db,
+                &NewPerson::with_role(
+                    "Synthetic Lawyer",
+                    "counsel@intake.example.test",
+                    Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            let answers = BTreeMap::from([(GOVERNING_LAW.to_string(), "nevada".to_string())]);
+            let source = rules::clauses::compile(ONE_QUESTION_ONBOARDING).unwrap();
+            let body =
+                super::typst_body_from_template(&source, &answers, &answers, Some("onboarding"));
+            let (typst, _) = crate::signature_render::expand_signatures(&body);
+            let pdf = pdf::render(&typst).unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let provider = crate::signature::FakeSignatureProvider::new_in(directory.path());
+            let ctx = super::SendFlowContext {
+                application_store: &db,
+                runtime: state.workflow_runtime.as_ref(),
+                storage: &state.storage,
+                acting: Some(lawyer.id),
+            };
+
+            for (address, refused) in [
+                ("contact+matter@intake.example.test", true),
+                ("contact+matter@external.example.test", false),
+            ] {
+                let project =
+                    store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic intake")
+                        .await;
+                let client =
+                    store::persons::create(&db, &NewPerson::new("Synthetic Client", address))
+                        .await
+                        .unwrap();
+                store::projects::add_participation(&db, project.id, lawyer.id, "lawyer")
+                    .await
+                    .unwrap();
+                let (notation, approved) = approved_onboarding_with_pdf(
+                    &state, &db, project.id, client.id, lawyer.id, &pdf,
+                )
+                .await;
+
+                let prepared = super::send_notation_for_signature(
+                    &ctx,
+                    notation,
+                    &provider,
+                    super::SendMode::Prepare,
+                )
+                .await;
+                if refused {
+                    assert_client_mailbox_refusal(prepared);
+                    assert!(store::signatures::latest_for_notation(&db, notation)
+                        .await
+                        .unwrap()
+                        .is_none());
+                    let request =
+                        record_synthetic_signature_draft(&db, &provider, notation, client.id, &pdf)
+                            .await;
+                    assert_client_mailbox_refusal(
+                        super::send_notation_for_signature(
+                            &ctx,
+                            notation,
+                            &provider,
+                            super::SendMode::Send,
+                        )
+                        .await,
+                    );
+                    let draft = provider.sender_envelope_status(&request).await.unwrap();
+                    assert!(draft.sent_at.is_none());
+                    assert_eq!(notation_state(&db, notation).await, approved.as_str());
+                } else {
+                    let (_, request) = prepared.unwrap();
+                    let draft = provider.sender_envelope_status(&request).await.unwrap();
+                    assert!(draft.sent_at.is_none());
+                    assert!(draft.signers.iter().any(|signer| signer.email == address));
+                }
+            }
+        })
+        .await;
+    }
+
     const SYNTHETIC_CLIENT_DECLARATION: &str = "---
 kind: declaration
 title: Synthetic client declaration
@@ -6660,7 +6834,7 @@ I observed the synthetic event. The selected law was {{custom_single_choice__gov
         assert_eq!(refusal.status(), StatusCode::FORBIDDEN);
     }
 
-    async fn record_synthetic_declaration_draft(
+    async fn record_synthetic_signature_draft(
         db: &store::application_store::ApplicationStore,
         provider: &crate::signature::FakeSignatureProvider,
         notation: Uuid,
@@ -6765,14 +6939,9 @@ I observed the synthetic event. The selected law was {{custom_single_choice__gov
                     .is_none());
                 let bytes = b"%PDF-1.4\nSynthetic approved PDF";
                 assert_approved_declaration_pdf(&state, notation, lawyer, client, bytes).await;
-                let request = record_synthetic_declaration_draft(
-                    &db,
-                    &provider,
-                    notation,
-                    draft_signer,
-                    bytes,
-                )
-                .await;
+                let request =
+                    record_synthetic_signature_draft(&db, &provider, notation, draft_signer, bytes)
+                        .await;
 
                 let prepare = super::send_notation_for_signature(
                     &ctx,

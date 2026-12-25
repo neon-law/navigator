@@ -111,10 +111,11 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
         .expect(calls(1))
         .mount(&docusign)
         .await;
+    // Dispatch rechecks the client's address using the saved envelope and its recipients.
     Mock::given(method("GET"))
         .and(path(envelope_path.clone()))
         .respond_with(ResponseTemplate::new(200).set_body_json(draft))
-        .expect(read_calls(4))
+        .expect(read_calls(5))
         .mount(&docusign)
         .await;
     let mut signers = vec![serde_json::json!({
@@ -130,7 +131,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
         .respond_with(
             ResponseTemplate::new(200).set_body_json(serde_json::json!({"signers": signers})),
         )
-        .expect(read_calls(3))
+        .expect(read_calls(4))
         .mount(&docusign)
         .await;
     Mock::given(method("PUT"))

@@ -306,7 +306,7 @@ pub(crate) async fn verify_declaration_draft(
     routing_order: u32,
 ) -> Result<(), WorkflowDriveError> {
     let status = provider.sender_envelope_status(request_id).await?;
-    if !matches!(status.state.as_str(), "created" | "prepared") {
+    if !editable_draft(&status) {
         if status.sent_at.is_some() {
             return Ok(());
         }
@@ -315,18 +315,7 @@ pub(crate) async fn verify_declaration_draft(
         )
         .into());
     }
-    let mut clients = status.signers.iter().filter(|signer| {
-        signer
-            .routing_order
-            .as_deref()
-            .and_then(|order| order.parse().ok())
-            == Some(routing_order)
-    });
-    if clients
-        .next()
-        .is_some_and(|signer| signer.email.eq_ignore_ascii_case(&client.email))
-        && clients.next().is_none()
-    {
+    if draft_client_matches(&status, &client.email, routing_order) {
         return Ok(());
     }
     Err(WorkflowDriveError::SignatureStepRequired {
@@ -334,6 +323,28 @@ pub(crate) async fn verify_declaration_draft(
         next_step:
             "The recorded draft's client signer must match the Project client before sending.",
     })
+}
+
+fn editable_draft(status: &crate::signature::SenderEnvelopeStatus) -> bool {
+    matches!(status.state.as_str(), "created" | "prepared")
+}
+
+fn draft_client_matches(
+    status: &crate::signature::SenderEnvelopeStatus,
+    email: &str,
+    routing_order: u32,
+) -> bool {
+    let mut clients = status.signers.iter().filter(|signer| {
+        signer
+            .routing_order
+            .as_deref()
+            .and_then(|order| order.parse().ok())
+            == Some(routing_order)
+    });
+    clients
+        .next()
+        .is_some_and(|signer| signer.email.eq_ignore_ascii_case(email))
+        && clients.next().is_none()
 }
 
 async fn check_signature_readiness(
@@ -477,17 +488,16 @@ async fn record_signature_draft(
         ),
     )
     .await?;
-    if let Some(id) = existing {
-        return Ok((id, firm, onboarding));
+    let editable = if let (true, Some(id)) = (onboarding, &existing) {
+        let status = provider.sender_envelope_status(id).await?;
+        editable_draft(&status).then_some(status)
+    } else {
+        None
+    };
+    if let Some(id) = existing.as_ref().filter(|_| editable.is_none()) {
+        return Ok((id.clone(), firm, onboarding));
     }
 
-    // Read the PDF the worker persisted back from storage so the bytes
-    // sent are exactly the bytes stored (one renderer, no second
-    // in-process copy to drift).
-    let pdf_bytes = storage
-        .get(&store::notations::document_pdf_storage_key(notation_id))
-        .await?
-        .bytes;
     let client = store::persons::find_by_id(db, notation_row.person_id).await?;
     // `emailed` delivery → non-captive client (DocuSign emails the signing
     // link); anything else (`embedded`, the default) keeps the captive
@@ -509,17 +519,121 @@ async fn record_signature_draft(
             entity_signers: &entity_signers,
         },
     )?;
+    if onboarding {
+        check_onboarding_recipient(
+            db,
+            notation_row.project_id,
+            &manifest,
+            provider,
+            editable.as_ref(),
+        )
+        .await?;
+        if let Some(id) = existing {
+            return Ok((id, firm, onboarding));
+        }
+    }
+
+    let id = prepare_fresh_signature(ctx, provider, notation_id, &manifest, onboarding).await?;
+    Ok((id, firm, onboarding))
+}
+
+async fn prepare_fresh_signature(
+    ctx: &SendFlowContext<'_>,
+    provider: &dyn SignatureProvider,
+    notation_id: Uuid,
+    manifest: &crate::signature::SignatureManifest,
+    onboarding: bool,
+) -> Result<crate::signature::SignatureRequestId, WorkflowDriveError> {
+    // Send the same PDF the worker persisted for review.
+    let pdf_bytes = ctx
+        .storage
+        .get(&store::notations::document_pdf_storage_key(notation_id))
+        .await?
+        .bytes;
     let id = if onboarding {
         provider
-            .prepare_onboarding(notation_id, &pdf_bytes, &manifest)
+            .prepare_onboarding(notation_id, &pdf_bytes, manifest)
             .await?
     } else {
         provider
-            .send_for_signature(notation_id, &pdf_bytes, &manifest, SendMode::Prepare)
+            .send_for_signature(notation_id, &pdf_bytes, manifest, SendMode::Prepare)
             .await?
     };
-    persist_signature_request_id(db, notation_id, &id.0).await?;
-    Ok((id, firm, onboarding))
+    persist_signature_request_id(ctx.application_store, notation_id, &id.0).await?;
+    Ok(id)
+}
+
+async fn check_onboarding_recipient(
+    db: &store::application_store::ApplicationStore,
+    project_id: Uuid,
+    manifest: &crate::signature::SignatureManifest,
+    provider: &dyn crate::signature::SignatureProvider,
+    editable: Option<&crate::signature::SenderEnvelopeStatus>,
+) -> Result<(), WorkflowDriveError> {
+    let client = manifest
+        .recipients
+        .iter()
+        .find(|recipient| recipient.role == "client")
+        .ok_or(SignatureError::ClientIdentity)?;
+    require_onboarding_mailbox(
+        db,
+        project_id,
+        &client.email,
+        provider.delivers_live_signatures(),
+    )
+    .await?;
+    if editable
+        .is_some_and(|status| !draft_client_matches(status, &client.email, client.routing_order))
+    {
+        return Err(SignatureError::ClientIdentity.into());
+    }
+    Ok(())
+}
+
+async fn require_onboarding_mailbox(
+    db: &store::application_store::ApplicationStore,
+    project_id: Uuid,
+    email: &str,
+    live_account: bool,
+) -> Result<(), WorkflowDriveError> {
+    let (local, domain) = email
+        .rsplit_once('@')
+        .ok_or(SignatureError::ClientIdentity)?;
+    if live_account && reserved_client_domain(domain) {
+        return Err(SignatureError::ClientIdentity.into());
+    }
+    if !local.contains('+') {
+        return Ok(());
+    }
+    let project = store::projects::find_by_id(db, project_id)
+        .await
+        .map_err(|error| WorkflowDriveError::Db(error.to_string()))?
+        .ok_or(SignatureError::ClientIdentity)?;
+    let Some(firm) = project.firm_id else {
+        return Ok(());
+    };
+    let approved = store::firms::find_by_id(db, firm)
+        .await
+        .map_err(|error| WorkflowDriveError::Db(error.to_string()))?
+        .and_then(|row| row.approved_email_domain);
+    let brands = store::brands::for_firm(db, firm)
+        .await
+        .map_err(|error| WorkflowDriveError::Db(error.to_string()))?;
+    if approved.is_some_and(|approved| approved.eq_ignore_ascii_case(domain))
+        || store::brand_domains::DomainPolicy::from_brands(&brands).admits(email)
+    {
+        return Err(SignatureError::ClientIdentity.into());
+    }
+    Ok(())
+}
+
+fn reserved_client_domain(domain: &str) -> bool {
+    let domain = domain.to_ascii_lowercase();
+    let tld = domain.rsplit('.').next().unwrap_or_default();
+    matches!(tld, "example" | "invalid" | "test" | "localhost")
+        || ["example.com", "example.net", "example.org"]
+            .iter()
+            .any(|reserved| domain == *reserved || domain.ends_with(&format!(".{reserved}")))
 }
 
 /// Why a recorded envelope cannot supersede its onboarding notation.
@@ -881,7 +995,8 @@ fn assemble_signature_manifest(
                     client,
                     captive,
                 );
-                if client.is_some_and(|person| !person.email.eq_ignore_ascii_case(&c.email))
+                if (!c.email.is_empty() && !store::deployment::is_signer_mailbox(&c.email))
+                    || client.is_some_and(|person| !person.email.eq_ignore_ascii_case(&c.email))
                     || firm.is_some_and(|signer| signer.email.eq_ignore_ascii_case(&c.email))
                 {
                     return Err(SignatureError::ClientIdentity.into());
@@ -1130,6 +1245,38 @@ mod tests {
                 SignatureError::ClientIdentity
             ))
         ));
+    }
+
+    #[test]
+    fn an_unresolved_client_mailbox_requires_identity_review() {
+        let client = person_named("Synthetic Client", "client@localhost");
+        assert!(matches!(
+            build_signature_manifest(
+                Uuid::now_v7(),
+                &[client_signature_field()],
+                &BTreeMap::new(),
+                Some(&client),
+                false,
+                "synthetic",
+                "---\nsigners:\n  - client\n---\n"
+            ),
+            Err(WorkflowDriveError::Signature(
+                SignatureError::ClientIdentity
+            ))
+        ));
+    }
+
+    #[test]
+    fn live_client_mailbox_review_recognizes_reserved_domains() {
+        for domain in [
+            "EXAMPLE.COM",
+            "contact.example.org",
+            "firm.example.test",
+            "demo.invalid",
+        ] {
+            assert!(reserved_client_domain(domain), "{domain}");
+        }
+        assert!(!reserved_client_domain("customer.example-dev"));
     }
 
     #[test]
