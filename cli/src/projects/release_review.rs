@@ -112,6 +112,8 @@ struct Upstream {
     archive_digest: ArchiveDigest,
     /// Run the release gate over one commit of a checkout.
     preflight: fn(&Path, &str) -> Result<Value>,
+    /// Inspect the current main tree with the installed release's offline gate.
+    repository_preview: fn(&Path, &str) -> Result<Value>,
     check_wait: CheckWait,
     /// How long a merge's deployment is watched before it is pending.
     deployment_wait: Duration,
@@ -132,6 +134,7 @@ impl Default for Upstream {
             is_staging: staging_host_url,
             archive_digest: |registry, tag| Box::pin(registry.verify_archive(tag)),
             preflight: super::release_preflight::report,
+            repository_preview: super::release_preflight::repository_preview,
             check_wait: CheckWait {
                 poll: push::CHECK_POLL,
                 hold: Duration::from_secs(60),
@@ -391,8 +394,11 @@ async fn review_checkout(dir: &Path, tag: &str, mode: Mode, ledger: &Ledger) -> 
                 == dir.canonicalize()?,
         "the Project must have its own checkout"
     );
-    let (code, inventory) = workspace::checkout_remotes(dir).await?;
-    let primary = inventory
+    let project = workspace::checkout_project(dir, None).await?;
+    let code = project.code;
+    let needs_mirror_check = project.repository_remotes.needs_mirror_check();
+    let primary = project
+        .repository_remotes
         .origin
         .context("Project has no recorded primary")?;
     super::watch::verify_release_remotes(dir, &primary)?;
@@ -404,11 +410,29 @@ async fn review_checkout(dir: &Path, tag: &str, mode: Mode, ledger: &Ledger) -> 
         return Ok(json!({"status":"archived"}));
     }
     source.writable()?;
+    if needs_mirror_check {
+        let head = forge.main_revision().await?;
+        verify_mirror_head(&mirror_evidence(dir, &code, project.firm_id).await?, &head)?;
+    }
     let targets = Targets { primary };
     let mut progress = ledger.repository(&targets.primary)?;
     let mut row = review(dir, tag, &targets, &forge, &source, mode, &mut progress)
         .await
         .unwrap_or_else(|err| json!({"status":"unresolved","error":format!("{err:#}")}));
+    if let Some(merge) = row["delivery"]["merge"]
+        .as_str()
+        .filter(|_| needs_mirror_check && row["delivery"]["deployment_pending"] == false)
+    {
+        match mirror_evidence(dir, &code, project.firm_id)
+            .await
+            .and_then(|evidence| {
+                verify_mirror_head(&evidence, merge)?;
+                Ok(evidence)
+            }) {
+            Ok(evidence) => row["mirror"] = evidence,
+            Err(error) => row["error"] = json!(format!("{error:#}")),
+        }
+    }
     if mode.prepares() && row.get("delivery").is_some() {
         let local = crate::projects::watch::refresh_release_checkout(
             dir,
@@ -417,12 +441,40 @@ async fn review_checkout(dir: &Path, tag: &str, mode: Mode, ledger: &Ledger) -> 
         )
         .await;
         if let Err(err) = local {
-            row["error"] = json!(format!(
-                "release delivered; local checkout needs attention: {err:#}"
-            ));
+            let local = format!("release delivered; local checkout needs attention: {err:#}");
+            row["error"] = json!(if let Some(existing) = row["error"].as_str() {
+                format!("{existing}\n{local}")
+            } else {
+                local
+            });
         }
     }
     Ok(row)
+}
+
+async fn mirror_evidence(dir: &Path, code: &str, firm: Option<uuid::Uuid>) -> Result<Value> {
+    let firm = firm.context("the Project mirror has no recorded Firm")?;
+    let manifest = manifest::read(dir).context("missing Project manifest")?;
+    let (base, token) = crate::remote::resolve(manifest.host.as_deref())?;
+    let mut projects = report::firm_mirror_evidence(&base, &token, firm)
+        .await
+        .context("read the owning Firm's Project mirror evidence")?;
+    let mirror = projects
+        .remove(code)
+        .context("Project mirror evidence is unavailable")?;
+    Ok(json!({
+        "status":mirror["status"],"forgejo_main":mirror["forgejo_main"],"github_main":mirror["github_main"]
+    }))
+}
+
+fn verify_mirror_head(mirror: &Value, expected: &str) -> Result<()> {
+    ensure!(
+        mirror["status"] == "equal"
+            && mirror["forgejo_main"].as_str() == Some(expected)
+            && mirror["github_main"].as_str() == Some(expected),
+        "the enrolled mirror has not verified the authoritative main revision"
+    );
+    Ok(())
 }
 
 /// Check the Project binding and audience before publishing manifest coordinates.
@@ -1283,6 +1335,103 @@ mod tests {
         matchers::{method, path},
         Mock, MockServer, ResponseTemplate,
     };
+
+    #[tokio::test]
+    async fn a_mirror_that_matches_another_head_does_not_verify_delivery() -> Result<()> {
+        let site = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&site.uri()).await;
+        let workspace = tempfile::tempdir()?;
+        std::fs::write(
+            workspace.path().join("navigator.yaml"),
+            format!(
+                "version: 26.12.24\nproject:\n  name: sample\n  host: {}\n",
+                site.uri()
+            ),
+        )
+        .unwrap();
+        let firm = uuid::Uuid::from_u128(1);
+        let sha = "a".repeat(40);
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/firms/{firm}/forgejo-parity")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "projects":[{"code":"sample","result":{
+                    "status":"equal","forgejo_main":sha,"github_main":sha
+                }}]
+            })))
+            .expect(1)
+            .mount(&site)
+            .await;
+        let evidence = mirror_evidence(workspace.path(), "sample", Some(firm)).await?;
+        assert!(verify_mirror_head(&evidence, &"b".repeat(40)).is_err());
+        verify_mirror_head(&evidence, &sha)?;
+        assert_eq!(evidence["forgejo_main"], sha);
+        Ok(())
+    }
+
+    pub(super) async fn enroll_mirror(project: &bump::tests::Pinned) -> String {
+        let firm = uuid::Uuid::from_u128(8);
+        let id = uuid::Uuid::from_u128(1);
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "code":"matter","status":"open","firm_id":firm,"brand":"neon",
+                "repository_remotes":{"origin":project.forge.remote(),"github_unavailable":true}
+            })))
+            .with_priority(1)
+            .mount(&project.site)
+            .await;
+        format!("/app/api/firms/{firm}/forgejo-parity")
+    }
+
+    pub(super) fn matching_mirror(head: &str) -> Value {
+        json!({"projects":[{"code":"matter","result":{
+            "status":"equal","forgejo_main":head,"github_main":head
+        }}]})
+    }
+
+    #[tokio::test]
+    async fn mirror_failure_and_local_changes_both_remain_visible_after_merge() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::mirror_failure_and_local_changes_both_remain_visible_after_merge"
+        )) {
+            return Ok(());
+        }
+        let tag = "26.12.3";
+        let project = bump::tests::pinned(tag).await;
+        let mirror = enroll_mirror(&project).await;
+        let revision = Arc::new(Mutex::new(project.forge.main()));
+        let observed = revision.clone();
+        Mock::given(method("GET"))
+            .and(path(mirror))
+            .respond_with(move |_: &wiremock::Request| {
+                ResponseTemplate::new(200).set_body_json(matching_mirror(&observed.lock().unwrap()))
+            })
+            .mount(&project.site)
+            .await;
+        let home = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(home.path(), tag)?;
+        ledger.upstream = loopback();
+        let mode = Mode::Bump { draft: false };
+        let draft = project.root.join("uncommitted.md");
+        std::fs::write(&draft, "Synthetic draft\n")?;
+
+        let row = review_checkout(&project.root, tag, mode, &ledger).await?;
+        let merge = project.forge.main();
+        assert_eq!(row["delivery"]["merge"], merge, "{row}");
+        let error = row["error"].as_str().context("missing delivery error")?;
+        assert!(error.contains("enrolled mirror has not verified"), "{row}");
+        assert!(error.contains("local changes were preserved"), "{row}");
+        assert_eq!(std::fs::read_to_string(&draft)?, "Synthetic draft\n");
+
+        *revision.lock().unwrap() = merge.clone();
+        std::fs::remove_file(draft)?;
+        let resumed = review_checkout(&project.root, tag, mode, &ledger).await?;
+        assert_eq!(resumed["mirror"]["github_main"], merge, "{resumed}");
+        assert!(resumed["error"].is_null(), "{resumed}");
+        assert_eq!(project.forge.titles().len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn release_destination_checks_direct_urls_and_rejects_rewrites() -> Result<()> {
@@ -3559,6 +3708,7 @@ mod tests {
             is_staging: |host| host.starts_with("http://127.0.0.1"),
             archive_digest: |_, _| Box::pin(async { Ok("a".repeat(64)) }),
             preflight: |_, _| Ok(json!({"passed": true})),
+            repository_preview: super::super::release_preflight::repository_preview,
             check_wait: CheckWait {
                 poll: Duration::from_millis(5),
                 hold: Duration::ZERO,

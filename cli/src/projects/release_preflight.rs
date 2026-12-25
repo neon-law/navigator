@@ -107,7 +107,7 @@ fn live_documents(root: &Path, mut outcome: document_check::Outcome) -> Result<V
 }
 
 /// The child owns its temporary checkout and may change its working directory.
-pub(crate) async fn inspect(sha: &str, repair: bool) -> Result<ExitCode> {
+pub(crate) async fn inspect(sha: &str, repair: bool, repository_preview: bool) -> Result<ExitCode> {
     let temp = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()?;
@@ -120,7 +120,7 @@ pub(crate) async fn inspect(sha: &str, repair: bool) -> Result<ExitCode> {
     ensure!(manifest.project.is_some(), "revision needs a Project code");
     let pin = manifest.version.context("revision needs a release pin")?;
     ensure!(
-        pin == crate::cli_version(),
+        repository_preview || pin == crate::cli_version(),
         "run preflight with the Project's pinned Navigator release {pin}"
     );
 
@@ -143,6 +143,43 @@ pub(crate) async fn inspect(sha: &str, repair: bool) -> Result<ExitCode> {
         "live_documents":live,"local_repairs":repairs,"repair_error":repair_error})
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// Apply the installed release's offline rules to the current authoritative tree.
+/// A release proposal still needs its own pinned gate at its signed revision.
+pub(super) fn repository_preview(repo: &Path, revision: &str) -> Result<Value> {
+    repository_preview_with(&std::env::current_exe()?, repo, revision)
+}
+
+fn repository_preview_with(executable: &Path, repo: &Path, revision: &str) -> Result<Value> {
+    let output = scoped_command(executable, repo)
+        .args([
+            "release",
+            "inspect-tree",
+            "--revision",
+            revision,
+            "--repository-preview",
+        ])
+        .output()?;
+    let status = gate_status(output.status);
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let diagnostics: BTreeSet<_> = logs.lines().collect();
+    Ok(json!({
+        "status":status,"revision":revision,"rules_release":crate::cli_version(),
+        "diagnostics":diagnostics
+    }))
+}
+
+fn gate_status(status: std::process::ExitStatus) -> &'static str {
+    match status.code() {
+        Some(0) => "passed",
+        Some(1) => "failed",
+        _ => "unavailable",
+    }
 }
 
 pub(super) fn report(repo: &Path, revision: &str) -> Result<Value> {
@@ -173,11 +210,7 @@ fn report_with(executable: &Path, repo: &Path, revision: &str) -> Result<Value> 
         Ok(command.output()?)
     };
     let checked = inspect(false)?;
-    let status = match checked.status.code() {
-        Some(0) => "passed",
-        Some(1) => "failed",
-        _ => "unavailable",
-    };
+    let status = gate_status(checked.status);
     let logs = format!(
         "{}{}",
         String::from_utf8_lossy(&checked.stdout),
@@ -343,5 +376,30 @@ mod tests {
         assert_eq!(report["error"], "broken");
         std::fs::write(&inspector, "#!/bin/sh\necho not-json\n").unwrap();
         assert!(super::report_with(&inspector, &repo, "HEAD").is_err());
+    }
+
+    #[test]
+    fn a_repository_preview_keeps_the_revision_and_installed_rules_with_findings() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let repo = tempfile::tempdir().unwrap();
+        let worker = repo.path().join("inspector");
+        let revision = "a".repeat(40);
+        std::fs::write(
+            &worker,
+            format!(
+                "#!/bin/sh\n[ \"$*\" = 'release inspect-tree --revision {revision} --repository-preview' ] || exit 2\necho 'Draft metadata is incomplete' >&2\nexit 1\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let report = super::repository_preview_with(&worker, repo.path(), &revision).unwrap();
+        assert_eq!(report["revision"], revision);
+        assert_eq!(report["rules_release"], crate::cli_version());
+        assert_eq!(report["status"], "failed");
+        assert!(super::repository_preview(&repo.path().join("missing"), &revision).is_err());
+        assert_eq!(
+            report["diagnostics"],
+            serde_json::json!(["Draft metadata is incomplete"])
+        );
     }
 }

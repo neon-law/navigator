@@ -147,6 +147,12 @@ gh workflow disable release-deploy.yml --repo <owner>/<repository>
 fleet. A missing release holds the preview and shows the exact mirror command. The approved bump and the explicit mirror
 command can publish missing archives through the matching Navigator site's stored Owner session.
 
+The preview reads the selected canary's deployment and the authoritative Project heads. It shows the current release's
+offline repository findings at each observed revision, live document findings, and parity for each enrolled mirror. The
+preview ID covers the selected scope, exclusions, and observed readiness. Host discovery stays in memory. The signed
+release proposal runs its own pinned gate before publication, and approved delivery verifies any enrolled mirror against
+the exact deployed merge before requesting the final Archive Receipt.
+
 See [Forgejo deployment][forgejo-publisher] for the publisher projection.
 
 [forgejo-publisher]: forgejo-deployment.md#releases-come-from-forgejos-own-package-registry
@@ -158,9 +164,10 @@ Run `navigator release report --tag <tag>` for one Markdown table covering the P
 nonzero.
 
 The report reads the private release ledger and local checkout refs. It shows the observed review head, merge revision
-and exact-revision deployment in separate columns. A missing observation appears as unavailable. Integration columns
-describe the local Project manifest. Mirror parity uses the last fetched local refs for a checkout with a configured
-mirror. Run the read-only report during a rollout or after it finishes.
+and exact-revision deployment in separate columns. Live ownership and integration columns use the current signed-in
+Navigator session. The Firm administrator's mirror evidence reports current Forgejo and GitHub heads where both
+repositories are recorded. Live evidence that the session cannot read appears as unavailable. JSON includes the last
+fetched local mirror comparison separately. Run the read-only report during a rollout or after it finishes.
 
 ## Empty repositories in the fleet bump
 

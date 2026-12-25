@@ -305,7 +305,7 @@ pub(crate) enum ReleaseCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Report the last observed fleet review and deployment from the private release ledger.
+    /// Report recorded fleet delivery and current Project evidence.
     Report {
         #[arg(long)]
         tag: String,
@@ -325,8 +325,10 @@ pub(crate) enum ReleaseCmd {
     InspectTree {
         #[arg(long)]
         revision: String,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "repository_preview")]
         repair: bool,
+        #[arg(long)]
+        repository_preview: bool,
     },
 
     /// Request and read the Archive Receipts that gate a production fleet rollout.
@@ -443,12 +445,17 @@ pub(crate) async fn run_release(action: ReleaseCmd) -> ExitCode {
                 }
             }
         }
-        ReleaseCmd::Report { tag, json } => projects::release_review::report::run(&tag, json),
+        ReleaseCmd::Report { tag, json } => projects::release_review::report::run(&tag, json).await,
         ReleaseCmd::Preflight { repo, revision } => {
             projects::release_preflight::run(&repo, &revision)
         }
-        ReleaseCmd::InspectTree { revision, repair } => {
-            match projects::release_preflight::inspect(&revision, repair).await {
+        ReleaseCmd::InspectTree {
+            revision,
+            repair,
+            repository_preview,
+        } => {
+            match projects::release_preflight::inspect(&revision, repair, repository_preview).await
+            {
                 Ok(status) => status,
                 Err(err) => {
                     eprintln!("{err:#}");
@@ -9895,6 +9902,7 @@ mod signed_out_dispatch_tests {
         let inspect = super::ReleaseCmd::InspectTree {
             revision: sha,
             repair: true,
+            repository_preview: false,
         };
         assert_eq!(super::run_release(inspect).await, ExitCode::SUCCESS);
     }

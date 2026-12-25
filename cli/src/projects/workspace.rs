@@ -16,7 +16,7 @@ const MAIN: &str = "refs/heads/main";
 pub(super) struct Project {
     pub(super) code: String,
     pub(super) status: String,
-    firm_id: Option<Uuid>,
+    pub(super) firm_id: Option<Uuid>,
     brand: String,
     pub(super) repository_remotes: Remotes,
 }
@@ -24,6 +24,16 @@ pub(super) struct Project {
 #[derive(Deserialize)]
 pub(super) struct Remotes {
     pub(super) origin: Option<String>,
+    forgejo: Option<String>,
+    github: Option<String>,
+    #[serde(default)]
+    github_unavailable: bool,
+}
+
+impl Remotes {
+    pub(super) fn needs_mirror_check(&self) -> bool {
+        self.forgejo.is_some() || self.github.is_some() || self.github_unavailable
+    }
 }
 
 async fn get(base: &str, token: &str, id: Uuid) -> Result<Project> {

@@ -245,6 +245,11 @@ impl Coordinates {
 /// `staging: true` on `/version`, so a canary whose host serves production
 /// data is refused before any rollout side effect.
 async fn confirm_staging_deployment(host: &str) -> Result<()> {
+    #[cfg(test)]
+    ensure!(
+        host.starts_with("http://127.0.0.1:"),
+        "staging deployment requires a loopback fixture"
+    );
     let version: Value = crate::remote::authenticated_client_builder(host)?
         .timeout(std::time::Duration::from_secs(30))
         .build()?
@@ -452,7 +457,7 @@ fn record_skipped(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // The sequence orders rollout side effects.
+#[allow(clippy::too_many_arguments)]
 async fn bump_approved(
     root: &Path,
     tag: &str,
@@ -475,7 +480,46 @@ async fn bump_approved(
         model::archive_receipts::valid_rollout_id(rollout_id),
         "rollout IDs are 3 to 96 lowercase letters, digits, '.', '_' or '-'"
     );
-    crate::serving_host::learn(crate::projects::repoint::checkout_hosts(root)).await;
+    let rollout = Box::pin(rollout(
+        root,
+        tag,
+        draft,
+        dry_run,
+        excluded,
+        staging_project,
+        rollout_id,
+        approved_head,
+        upstream,
+    ));
+    let mut hosts = crate::projects::repoint::checkout_hosts(root);
+    if let Some(host) = staging_project
+        .and_then(|selected| {
+            manifest::read(&root.join(selected)).or_else(|| manifest::read(selected))
+        })
+        .and_then(|manifest| manifest.host)
+    {
+        hosts.push(host);
+    }
+    if dry_run {
+        crate::serving_host::read_only(hosts, rollout).await
+    } else {
+        crate::serving_host::learn(hosts).await;
+        rollout.await
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // The sequence orders rollout side effects.
+async fn rollout(
+    root: &Path,
+    tag: &str,
+    draft: bool,
+    dry_run: bool,
+    excluded: &[String],
+    staging_project: Option<&Path>,
+    rollout_id: &str,
+    approved_head: Option<&str>,
+    upstream: Upstream,
+) -> Result<bool> {
     let mut fleet = Fleet::read_with(root, excluded, staging_project, upstream.is_staging)?;
     if let Some(head) = approved_head {
         let object = format!("{head}^{{commit}}");
@@ -515,7 +559,7 @@ async fn bump_approved(
     let ready = sites_ready && forgejo.values().all(|row| row.get("fix").is_none());
     if dry_run {
         let mut plan = readiness(&fleet, tag, rollout_id, &sessions, &forgejo, upstream).await;
-        plan["skipped"] = json!(skipped);
+        finish_preview(&mut plan, &skipped, excluded);
         println!("{plan}");
         return Ok(plan["ready"] == true);
     }
@@ -646,6 +690,16 @@ async fn bump_approved(
         })
     );
     Ok(attention.is_empty())
+}
+
+fn finish_preview(plan: &mut Value, skipped: &BTreeMap<String, String>, excluded: &[String]) {
+    let excluded = excluded.iter().collect::<BTreeSet<_>>();
+    plan.as_object_mut()
+        .expect("preview is a JSON object")
+        .remove("id");
+    plan["skipped"] = json!(skipped);
+    plan["excluded"] = json!(excluded);
+    plan["id"] = json!(model::documents::sha256_hex(plan.to_string().as_bytes()));
 }
 
 /// Release every participating Project in order, pausing after the first that needs attention.
@@ -933,6 +987,17 @@ async fn readiness(
             Ok(reasons) => holds = reasons,
             Err(error) => holds.push(format!("{error:#}")),
         }
+        if let Some(head) = row["primary_head"].as_str() {
+            match (upstream.repository_preview)(dir, head) {
+                Ok(gate) => {
+                    if gate["status"] != "passed" {
+                        holds.push("offline repository preview requires review".into());
+                    }
+                    row["repository_preview"] = gate;
+                }
+                Err(error) => holds.push(format!("offline repository preview: {error:#}")),
+            }
+        }
         if !holds.is_empty() {
             row["status"] = json!("held");
         }
@@ -948,7 +1013,7 @@ async fn readiness(
     let row = projects
         .get_mut(&staging)
         .expect("invariant: the loop above files staging's row");
-    verify_preview_archive(row, &registries, tag, upstream).await;
+    verify_preview_canary(row, &registries, tag, upstream).await;
     let archives = pre_rollout_archives(fleet, tag, rollout_id, sessions).await;
     let mut workspace_holds = Vec::new();
     let mut workspace_pending = Vec::new();
@@ -979,7 +1044,7 @@ async fn readiness(
         every_status(&archives, "verified"),
     ];
     let mut plan = json!({"release":tag,"installed_release":crate::cli_version(),
-        "rollout_id":rollout_id,"projects":projects,"archive_receipts":archives,"registries":registries,
+        "rollout_id":rollout_id,"canary":staging,"projects":projects,"archive_receipts":archives,"registries":registries,
         "workspace_holds":workspace_holds,"workspace_pending":workspace_pending,
         "ready":ready == [true; 7]});
     plan["session_holds"] = json!(sessions
@@ -991,18 +1056,25 @@ async fn readiness(
                 .filter_map(|(host, report)| report["fix"].as_str().map(|fix| (*host, fix))),
         )
         .collect::<BTreeMap<_, _>>());
-    plan["id"] = json!(model::documents::sha256_hex(plan.to_string().as_bytes()));
     plan["sessions"] = json!(sessions);
     plan["forgejo_credentials"] = json!(forgejo_sessions);
     plan
 }
 
-async fn verify_preview_archive(
+async fn verify_preview_canary(
     row: &mut Value,
     registries: &BTreeMap<String, Value>,
     tag: &str,
     upstream: Upstream,
 ) {
+    if let Some(host) = row["host"].as_str().map(str::to_owned) {
+        if let Err(error) = confirm_staging_deployment(&host).await {
+            row["status"] = json!("held");
+            if let Some(holds) = row["holds"].as_array_mut() {
+                holds.push(json!(format!("{error:#}")));
+            }
+        }
+    }
     if let Some(forge) = row["primary"]
         .as_str()
         .and_then(forgejo_host)
@@ -1076,6 +1148,7 @@ async fn project_readiness(
         return Ok(vec![format!("live Project is {}", project.status)]);
     }
     let inventory = project.repository_remotes;
+    let needs_mirror_check = inventory.needs_mirror_check();
     let origin = inventory
         .origin
         .context("Project has no recorded source repository")?;
@@ -1109,6 +1182,24 @@ async fn project_readiness(
     match &revision {
         Ok(sha) => row["primary_head"] = json!(sha),
         Err(error) => holds.push(format!("primary main: {error:#}")),
+    }
+    row["mirror"] = if needs_mirror_check {
+        json!({"status":"unavailable"})
+    } else {
+        json!({"status":"not configured"})
+    };
+    if let Ok(sha) = &revision {
+        if needs_mirror_check {
+            match super::mirror_evidence(dir, code, project.firm_id).await {
+                Ok(evidence) => {
+                    if let Err(error) = super::verify_mirror_head(&evidence, sha) {
+                        holds.push(format!("Project mirror: {error:#}"));
+                    }
+                    row["mirror"] = evidence;
+                }
+                Err(error) => holds.push(format!("Project mirror: {error:#}")),
+            }
+        }
     }
     if let Err(error) = primary.verify_protection("main").await {
         holds.push(format!("main protection: {error:#}"));
@@ -2701,7 +2792,7 @@ pub(super) mod tests {
         let available = BTreeMap::from([(forge.to_owned(), json!({"status":"available"}))]);
         let mut row = held_row();
         let upstream = Upstream::default();
-        verify_preview_archive(&mut row, &available, "not-a-release", upstream).await;
+        verify_preview_canary(&mut row, &available, "not-a-release", upstream).await;
         assert_eq!(row["status"], "held");
         assert!(row["holds"][0]
             .as_str()
@@ -2709,13 +2800,13 @@ pub(super) mod tests {
 
         let mut row = held_row();
         let verified = super::super::tests::loopback();
-        verify_preview_archive(&mut row, &available, "26.12.3", verified).await;
+        verify_preview_canary(&mut row, &available, "26.12.3", verified).await;
         assert_eq!(row["release_archive_sha256"], "a".repeat(64));
         assert_eq!(row["status"], "ready");
 
         let mut row = held_row();
         let missing = BTreeMap::from([(forge.to_owned(), json!({"status":"held"}))]);
-        verify_preview_archive(&mut row, &missing, "not-a-release", upstream).await;
+        verify_preview_canary(&mut row, &missing, "not-a-release", upstream).await;
         assert_eq!(
             row,
             held_row(),
@@ -3015,7 +3106,8 @@ pub(super) mod tests {
         let mut fleet = bare_fleet(temp.path());
         let tag = crate::cli_version();
         let none = BTreeMap::new();
-        let plan = readiness(&fleet, tag, ROLLOUT, &none, &none, Upstream::default()).await;
+        let mut plan = readiness(&fleet, tag, ROLLOUT, &none, &none, Upstream::default()).await;
+        finish_preview(&mut plan, &BTreeMap::new(), &[]);
         assert_eq!(plan["ready"], false);
         assert_eq!(plan["installed_release"], plan["release"]);
         assert_eq!(plan["projects"]["canary"]["status"], "held");
@@ -3036,6 +3128,62 @@ pub(super) mod tests {
         fleet.hosts = BTreeMap::from([("http://127.0.0.1:9".to_owned(), selected)]);
         let plan = readiness(&fleet, tag, ROLLOUT, &none, &none, Upstream::default()).await;
         assert_ne!(plan["workspace_holds"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_preview_names_a_production_deployment_and_identifies_its_exact_scope() -> Result<()>
+    {
+        use wiremock::MockServer;
+        let site = MockServer::start().await;
+        let site_uri = site.uri();
+        let _login = sessions_for(&[&site_uri], 7_200).await;
+        crate::projects::test_login::answer(
+            &site,
+            "GET",
+            "/version",
+            200,
+            json!({"staging":false}),
+        )
+        .await;
+        let temp = tempfile::tempdir()?;
+        checkout(temp.path(), "canary", &site_uri)?;
+        let fleet = bare_fleet(temp.path());
+        let sessions = BTreeMap::from([(site_uri.as_str(), json!({"login":"renew session"}))]);
+        let forgejo = BTreeMap::new();
+        let tag = crate::cli_version();
+        let mut plan = readiness(
+            &fleet,
+            tag,
+            ROLLOUT,
+            &sessions,
+            &forgejo,
+            Upstream::default(),
+        )
+        .await;
+        assert!(plan["projects"]["canary"]["holds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hold| {
+                hold.as_str()
+                    .is_some_and(|text| text.contains("does not report staging"))
+            }));
+        assert_eq!(plan["canary"], "canary");
+        assert_eq!(plan["ready"], false);
+        let skipped = BTreeMap::from([("retired".to_owned(), "closed".to_owned())]);
+        finish_preview(&mut plan, &skipped, &["excluded".to_owned()]);
+        let first = plan["id"].clone();
+        finish_preview(&mut plan, &skipped, &["excluded".to_owned()]);
+        assert_eq!(plan["id"], first);
+        finish_preview(&mut plan, &skipped, &["different".to_owned()]);
+        assert_ne!(plan["id"], first);
+        assert!(site
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|req| req.method == reqwest::Method::GET));
+        Ok(())
     }
 
     /// Before publishing, a forge credential that lapses within the push
@@ -3179,6 +3327,107 @@ pub(super) mod tests {
             site,
             _login: login,
         }
+    }
+
+    #[tokio::test]
+    async fn preview_retains_the_gate_and_mirror_results_for_a_live_main() -> Result<()> {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::preview_retains_the_gate_and_mirror_results_for_a_live_main"
+        )) {
+            return Ok(());
+        }
+        let tag = crate::cli_version();
+        let project = staged_fleet(tag).await;
+        project.forge.cache_credential();
+        let route = super::super::tests::enroll_mirror(&project).await;
+        // The landed main must be readable in the local checkout.
+        git_text(&project.root, &["fetch", "--quiet", "origin", "main"])?;
+        let main = project.forge.main();
+        let workspace = tempfile::tempdir()?;
+        let mut fleet = bare_fleet(workspace.path());
+        fleet.staging.clone_from(&project.root);
+        let no_sessions = BTreeMap::new();
+        let mut upstream = super::super::tests::loopback();
+        upstream.repository_preview = |_, rev| {
+            Ok(json!({"status":"failed", "revision":rev, "diagnostics":["invalid Draft"]}))
+        };
+        {
+            let _read = Mock::given(method("GET"))
+                .and(path(&route))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(super::super::tests::matching_mirror(&"a".repeat(40))),
+                )
+                .mount_as_scoped(&project.site)
+                .await;
+            let plan = readiness(&fleet, tag, ROLLOUT, &no_sessions, &no_sessions, upstream).await;
+            let review = &plan["projects"]["matter"];
+            assert_eq!(review["repository_preview"]["revision"], main);
+            assert_eq!(review["mirror"]["github_main"], "a".repeat(40));
+            assert!(
+                review["holds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|hold| hold.as_str().unwrap().contains("enrolled mirror")),
+                "{review}"
+            );
+            assert!(
+                review["holds"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("offline repository preview requires review")),
+                "{review}"
+            );
+        }
+
+        upstream.repository_preview = |_, _| anyhow::bail!("offline worker unavailable");
+        let _read = Mock::given(method("GET"))
+            .and(path(&route))
+            .respond_with(ResponseTemplate::new(403))
+            .mount_as_scoped(&project.site)
+            .await;
+        let plan = readiness(&fleet, tag, ROLLOUT, &no_sessions, &no_sessions, upstream).await;
+        let review = &plan["projects"]["matter"];
+        assert_eq!(review["mirror"]["status"], "unavailable");
+        assert!(
+            review["holds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|hold| hold.as_str().unwrap().starts_with("Project mirror:")),
+            "{review}"
+        );
+        assert!(
+            review["holds"].as_array().unwrap().contains(&json!(
+                "offline repository preview: offline worker unavailable"
+            )),
+            "{review}"
+        );
+
+        // An explicitly chosen checkout may be relative to the invocation directory.
+        std::env::set_current_dir(project.root.parent().unwrap())?;
+        let selected = Path::new("matter");
+        assert!(
+            !bump_approved(
+                workspace.path(),
+                tag,
+                false,
+                true,
+                &[],
+                Some(selected),
+                ROLLOUT,
+                None,
+                upstream
+            )
+            .await?
+        );
+        assert!(!workspace.path().join("matter").exists());
+        Ok(())
     }
 
     /// The preview proves the forge, its protection, the committed gate, the

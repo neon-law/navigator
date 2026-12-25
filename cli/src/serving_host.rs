@@ -10,7 +10,7 @@
 //! Nothing here names a host: a production Brand host can only resolve to the
 //! host its own deployment names, and never across environments.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, future::Future, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
@@ -23,6 +23,42 @@ const FRESH_FOR_SECS: i64 = 24 * 60 * 60;
 /// Each `/version` read waits this long; an unreachable host keeps its own base.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
+tokio::task_local! {
+    static PREVIEW_BASES: BTreeMap<String, String>;
+}
+
+/// Resolve the deployments for a preview without refreshing the on-disk cache.
+pub(crate) async fn read_only<T>(
+    hosts: impl IntoIterator<Item = String>,
+    preview: impl Future<Output = T>,
+) -> T {
+    let mut bases = BTreeMap::new();
+    for host in hosts {
+        let origin = credentials::origin(&host);
+        if cfg!(test) && !origin.starts_with("http://") || bases.contains_key(&origin) {
+            continue;
+        }
+        let base = serving_base(&origin)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| origin.clone());
+        bases.insert(origin, base);
+    }
+    PREVIEW_BASES.scope(bases, preview).await
+}
+
+pub(crate) fn preview_base(origin: &str) -> Option<String> {
+    PREVIEW_BASES
+        .try_with(|bases| {
+            bases
+                .get(origin)
+                .cloned()
+                .unwrap_or_else(|| origin.to_owned())
+        })
+        .ok()
+}
+
 /// Learn which host serves `host` before a request to it goes out, once per
 /// process. Only a host with no session under its own name, while sessions
 /// are stored, can resolve to one, so any other caller asks the deployment
@@ -30,7 +66,10 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// on its own thread and runtime.
 pub(crate) fn learn_before_request(host: &str, creds: &credentials::Credentials) {
     let origin = credentials::origin(host);
-    if !creds.hosts.is_empty() && creds.get(&origin).is_none() {
+    if !creds.hosts.is_empty()
+        && creds.get(&origin).is_none()
+        && PREVIEW_BASES.try_with(|_| ()).is_err()
+    {
         learn_once(&origin);
     }
 }
@@ -194,6 +233,26 @@ mod tests {
 
     fn authority(server: &MockServer) -> String {
         server.uri().trim_start_matches("http://").to_owned()
+    }
+
+    #[tokio::test]
+    async fn preview_resolves_the_serving_host_without_changing_credentials() -> Result<()> {
+        let firm = MockServer::start().await;
+        reports(&firm, Some(&authority(&firm)), false).await;
+        let brand = deployment(Some(&authority(&firm)), false).await;
+        let _login = crate::projects::test_login::signed_in(&firm.uri()).await;
+        let path = credentials::default_credentials_path();
+        let before = std::fs::read(&path)?;
+        read_only([brand.uri()], async {
+            let (base, _) = crate::remote::resolve(Some(&brand.uri()))?;
+            assert_eq!(base, firm.uri());
+            assert_eq!(std::fs::read(&path)?, before);
+            Ok::<(), anyhow::Error>(())
+        })
+        .await?;
+        assert_eq!(credentials::base_url(&brand.uri()), brand.uri());
+        assert_eq!(std::fs::read(path)?, before);
+        Ok(())
     }
 
     /// A Brand host resolves to the canonical host its deployment names, and
