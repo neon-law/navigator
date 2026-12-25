@@ -282,7 +282,27 @@ fn warn_about_pitch_envelopes(value: &serde_json::Value, warn: &mut impl FnMut(&
     }
 }
 
-/// Choose, print and (unless `dry_run`) apply the plan for every open Deadline.
+async fn preview_tasks(host: Option<&str>, code: &str) -> Result<()> {
+    use super::task::{self, TaskCmd, TaskList};
+
+    let report = task::execute(host, Some(code), TaskCmd::List(TaskList::default())).await?;
+    let tasks = report["tasks"]
+        .as_array()
+        .context("the Project response has no Task array")?;
+    for row in tasks.iter().filter(|row| task::is_open(row)) {
+        let id = row["id"]
+            .as_str()
+            .context("an open Task has no id")?
+            .parse::<uuid::Uuid>()
+            .context("an open Task has an invalid id")?;
+        let state = row["state"].as_str().unwrap_or_default();
+        println!("Task {id} ({state}): review for retirement");
+    }
+    Ok(())
+}
+
+/// Preview the recorded choice or the decision still needed. On a live run,
+/// collect a choice for each open Deadline before applying any dispositions.
 pub(crate) async fn plan_deadlines(
     host: Option<&str>,
     code: &str,
@@ -290,6 +310,12 @@ pub(crate) async fn plan_deadlines(
     dry_run: bool,
 ) -> Result<()> {
     let open = super::deadline::fetch_open_deadlines(host, code).await?;
+    if dry_run && choice.is_none() {
+        for deadline in open {
+            println!("Deadline {}: choose complete, cancel, or keep", deadline.id);
+        }
+        return Ok(());
+    }
     let plan = match choice {
         Some(choice) => super::deadline::scripted_deadline_plan(&open, Some(choice))?,
         None if std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
@@ -318,17 +344,27 @@ async fn close_without_repository(
     let (base, token) = remote::resolve(host)?;
     let project = super::surfaces::resolve_visible_project(&base, &token, code).await?;
     let status = project.status.as_deref().unwrap_or("open");
+    let reconcile = options.dry_run && status == "closed";
     ensure!(
-        matches!(status, "pitch" | "open"),
+        reconcile || matches!(status, "pitch" | "open"),
         "Project is not open or in pitch (status {status})"
     );
-    check_closeout(host, code, options.reason, |line| eprintln!("{line}")).await?;
+    if !reconcile {
+        check_closeout(host, code, options.reason, |line| eprintln!("{line}")).await?;
+    }
+    if options.dry_run {
+        preview_tasks(host, code).await?;
+    }
     plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
     if options.dry_run {
-        println!(
-            "dry run: would close {code} ({}) and file no repository snapshot",
-            options.reason.as_str()
-        );
+        if reconcile {
+            println!("dry run: reviewed open work on closed Project {code}");
+        } else {
+            println!(
+                "dry run: would close {code} ({}) and file no repository snapshot",
+                options.reason.as_str()
+            );
+        }
         return Ok(());
     }
     let closed = remote::matter_close(host, code, options.reason, options.effective_at).await;
@@ -380,9 +416,13 @@ pub(crate) async fn close(
         let host = host.or(manifest.host.as_deref());
         if project.status != "closed" {
             check_closeout(host, code, options.reason, |line| eprintln!("{line}")).await?;
-            plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
+            if !options.dry_run {
+                plan_deadlines(host, code, options.deadlines, false).await?;
+            }
         }
         if options.dry_run {
+            preview_tasks(host, code).await?;
+            plan_deadlines(host, code, options.deadlines, true).await?;
             println!("{}", serde_json::to_string(&states)?);
             return Ok(());
         }
@@ -478,7 +518,7 @@ mod tests {
         Arc,
     };
     use wiremock::{
-        matchers::{body_json, method, path},
+        matchers::{body_json, header, method, path},
         Mock, MockServer, Request, ResponseTemplate,
     };
 
@@ -687,6 +727,7 @@ mod tests {
             serde_json::json!([]),
         )
         .await;
+        empty_tasks(&server, id).await;
         let not_a_checkout = tempfile::tempdir().unwrap();
         let host = server.uri();
         let options = || CloseOptions {
@@ -701,6 +742,56 @@ mod tests {
             close(Some(&host), "matter", not_a_checkout.path(), options()).await,
             ExitCode::SUCCESS
         );
+    }
+
+    #[tokio::test]
+    async fn closeout_preview_reads_open_work_on_an_already_closed_project() {
+        let project = uuid::Uuid::now_v7();
+        let task = uuid::Uuid::now_v7();
+        let deadline = uuid::Uuid::now_v7();
+        let (site, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": project, "code": "matter", "status": "closed"}
+        ]))
+        .await;
+        for (resource, response) in [
+            (
+                "tasks",
+                serde_json::json!({"tasks": [{"id": task, "state": "todo"}]}),
+            ),
+            (
+                "deadlines",
+                serde_json::json!([{"id": deadline, "status": "open"}]),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/app/api/projects/{project}/{resource}")))
+                .and(header("Authorization", "Bearer test-token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(response))
+                .expect(1)
+                .mount(&site)
+                .await;
+        }
+        let host = site.uri();
+        close_without_repository(
+            Some(&host),
+            "matter",
+            CloseOptions {
+                reason: ClosureReason::FirmWithdrew,
+                effective_at: None,
+                no_archive: false,
+                dry_run: true,
+                deadlines: Some(super::super::deadline::DeadlineChoice::Keep),
+                no_repository: true,
+            },
+        )
+        .await
+        .expect("preview existing open work");
+        assert!(site
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
     }
 
     #[tokio::test]
@@ -1063,8 +1154,20 @@ mod tests {
             serde_json::json!([]),
         )
         .await;
+        empty_tasks(&site, id).await;
         let credential = ForgeCredential::for_root(&forgejo.uri());
         (dir, site, forgejo, login, credential)
+    }
+
+    async fn empty_tasks(site: &MockServer, project: uuid::Uuid) {
+        crate::projects::test_login::answer(
+            site,
+            "GET",
+            &format!("/app/api/projects/{project}/tasks"),
+            200,
+            serde_json::json!({"tasks": []}),
+        )
+        .await;
     }
 
     fn filed_at(head: &str) -> serde_json::Value {
@@ -1375,6 +1478,7 @@ mod tests {
             "id": deadline, "status": "open", "title": "File the reply", "due_at": "2026-12-30T17:00:00Z",
         }]);
         answer(&site, "GET", &route, 200, row).await;
+        empty_tasks(&site, open).await;
         let cancel = format!("{route}/{deadline}/cancel");
         answer(&site, "POST", &cancel, 200, serde_json::json!({})).await;
         accept_close_and_filing(&site).await;
