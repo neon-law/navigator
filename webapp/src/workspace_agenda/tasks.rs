@@ -219,7 +219,12 @@ fn quick_add(view: &Agenda, here: &str) -> Element {
     let Some((first, _)) = view.matters.first() else {
         return rsx! {};
     };
-    let chosen = view.filters.task_project.as_ref().unwrap_or(first);
+    let chosen = view
+        .filters
+        .task_project
+        .as_ref()
+        .filter(|code| view.matters.iter().any(|(eligible, _)| eligible == *code))
+        .unwrap_or(first);
     let tomorrow = view.today + Days::new(1);
     rsx! {
         form { class: "filters", method: "post", action: "/app/projects/{chosen}/tasks", "aria-label": "Add a task",

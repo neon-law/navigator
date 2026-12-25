@@ -396,6 +396,93 @@ async fn routine_close_allows_a_project_without_claims() {
 }
 
 #[tokio::test]
+async fn closing_a_project_requires_confirmation_and_audits_open_work_once() {
+    use serde_json::json;
+    use store::tasks::{self, NewProjectTask, TaskOutcome, TaskState};
+
+    let fx = Fixture::new(None).await.unwrap();
+    fx.participate().await;
+    fx.activate_for_close().await;
+    let db = store::test_support::uninitialized_store();
+    let task = tasks::create(
+        &fx.pg,
+        fx.project,
+        fx.lawyer,
+        &NewProjectTask {
+            title: "Synthetic follow-up".into(),
+            body: None,
+            assignee_id: Some(fx.lawyer),
+            due_on: None,
+            filing: None,
+        },
+    )
+    .await
+    .unwrap();
+    let deadline = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO project_deadlines
+         (id, project_id, title, due_at, authority_kind, authority, source, status,
+          calendar_role, category, inserted_at, updated_at)
+         VALUES($1,$2,'Synthetic court deadline',now(),'court_order','Synthetic order','lawyer','open','firm','court',now(),now())",
+    )
+    .bind(deadline)
+    .bind(fx.project)
+    .execute(fx.pg.pool())
+    .await.unwrap();
+    let path = format!("/app/api/projects/{}/lifecycle", fx.project);
+    let mut request = json!({"transition": "close", "reason": "engagement_completed"});
+    let refusal = fx.post(&path, fx.lawyer, request.clone()).await;
+    assert_eq!(refusal.status(), StatusCode::CONFLICT);
+    assert_eq!(json(refusal).await["error"], "close_work_unconfirmed");
+    assert_eq!(fx.status().await["status"], "active");
+    assert_eq!(
+        tasks::find_by_id(&fx.pg, task.id).await.unwrap().state,
+        TaskState::Todo
+    );
+    assert_eq!(
+        store::project_deadlines::find(&db, fx.project, deadline)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "open"
+    );
+
+    request["close_deadlines"] = json!("cancel");
+    for _ in 0..2 {
+        let closed = fx.post(&path, fx.lawyer, request.clone()).await;
+        assert_eq!(closed.status(), StatusCode::OK);
+        assert_eq!(json(closed).await["status"], "closed");
+    }
+
+    let done = tasks::find_by_id(&fx.pg, task.id).await.unwrap();
+    assert_eq!(done.state, TaskState::Done);
+    assert_eq!(
+        done.resolution.unwrap().outcome,
+        TaskOutcome::NoActionNeeded
+    );
+    let task_events = tasks::list_events(&fx.pg, task.id).await.unwrap();
+    assert_eq!(task_events.len(), 2);
+    assert_eq!(task_events[1].source.as_deref(), Some("project_close"));
+    assert_eq!(task_events[1].actor_person_id, fx.lawyer);
+    let cancelled = store::project_deadlines::find(&db, fx.project, deadline)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+    let history = store::project_deadlines::history(&db, deadline)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1].source.as_deref(), Some("project_close"));
+    assert_eq!(history[1].actor_person_id, Some(fx.lawyer));
+    assert!(tasks::undo_done(&fx.pg, task.id, fx.lawyer).await.is_err());
+    assert!(store::project_deadlines::reopen(&db, fx.project, deadline)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn postgres_lifecycle_refuses_unenrolled_notation_history() {
     let Some(fx) = Fixture::with_scope(None, false).await else {
         return;

@@ -6116,6 +6116,7 @@ async fn update_project(
 struct TransitionProjectRequest {
     transition: store::projects::Transition,
     reason: Option<LifecycleReason>,
+    close_deadlines: Option<store::projects::DeadlineClose>,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -6254,6 +6255,37 @@ async fn transition_matter(
     if reopen_reason.is_some() && !participates_as_firm(&state, &lawyer, id).await {
         return Err(ApiError::NotFound);
     }
+    if input.close_deadlines.is_some() {
+        if input.transition != Transition::Close {
+            return Err(store::projects::ProjectCommandError::Invalid(
+                "A Deadline disposition applies only to closing a Project.",
+            )
+            .into());
+        }
+        if !store::projects::can_access_as_lawyer(
+            &state.application_store,
+            lawyer.0.person_id,
+            lawyer.0.role,
+            id,
+        )
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        {
+            return Err(ApiError::NotFound);
+        }
+    }
+    if input.transition == Transition::Close
+        && input.close_deadlines.is_none()
+        && store::projects::has_open_work(id).await?
+    {
+        return lifecycle_refusal(
+            &state,
+            &lawyer,
+            id,
+            store::projects::ProjectTransitionError::CloseWorkUnconfirmed,
+        )
+        .await;
+    }
     // Final archival waits on a verified recovery generation cut after the
     // close and every required handoff's acknowledgment; a repeat of an
     // archive already done is not gated again.
@@ -6304,6 +6336,7 @@ async fn transition_matter(
         reopen_reason,
         input.effective_at,
         lawyer.0.person_id,
+        input.close_deadlines,
     )
     .await
     {
@@ -6349,6 +6382,13 @@ async fn lifecycle_refusal(
 ) -> Result<Response, ApiError> {
     match error {
         store::projects::ProjectTransitionError::Command(error) => Err(error.into()),
+        store::projects::ProjectTransitionError::CloseWorkUnconfirmed => Ok((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "close_work_unconfirmed",
+                "message": "Confirm the closeout of open Tasks and Deadlines. Set close_deadlines to cancel or complete.",
+            })),
+        ).into_response()),
         store::projects::ProjectTransitionError::LegalPlanPaymentPending(blockers) => {
             let message = if participates_as_firm(state, lawyer, project).await {
                 blockers.join("\n")

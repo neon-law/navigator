@@ -185,20 +185,24 @@ pub async fn triage_queue_page() -> Result<TriageQueuePage, ServerFnError> {
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?;
     let attachment_filing_enabled = workflows::trigger::inbox_attachment_filing_enabled();
+    let available = store::access::active_participating_projects(
+        &application_store,
+        Some(actor),
+        crate::lawyer_dashboard::store_role(role),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     let mut views = Vec::with_capacity(rows.len());
     for row in rows {
-        // Per-row project choices come from the row's Firm — an Owner sees
-        // rows from every Firm, and each override form offers only that
-        // Firm's projects.
-        let projects = store::inbox::projects_in_firm(&application_store, row.triage.firm_id)
-            .await
-            .map_err(|error| ServerFnError::new(error.to_string()))?
-            .into_iter()
+        let mut projects: Vec<_> = available
+            .iter()
+            .filter(|project| project.firm_id == Some(row.triage.firm_id))
             .map(|project| ProjectChoiceView {
                 id: project.id.to_string(),
-                name: project.name,
+                name: project.name.clone(),
             })
             .collect();
+        projects.sort_by(|a, b| a.name.cmp(&b.name));
         let href = format!("/app/inbox/{}", row.conversation_id);
         let approval =
             store::inbox_triage::filing_action_for_review(&application_store, actor, &row)

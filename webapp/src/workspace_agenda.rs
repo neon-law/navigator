@@ -432,6 +432,9 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
         firm: selected,
         projects,
     } = project_scope(&db).await?;
+    let active = store::projects::active_project_ids(&projects)
+        .await
+        .map_err(server_error)?;
     let by_id: HashMap<_, _> = projects.iter().map(|p| (p.id, p)).collect();
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
     let pg = store::postgres::PostgresDb::application()
@@ -510,7 +513,11 @@ async fn load_agenda_data() -> Result<Agenda, ServerFnError> {
             .collect(),
         shell_person: shell_person(&db, actor, role).await?,
         matter_rows: matter_rows(&pg, &projects).await?,
-        matters: projects.into_iter().map(|p| (p.code, p.name)).collect(),
+        matters: projects
+            .into_iter()
+            .filter(|p| active.contains(&p.id))
+            .map(|p| (p.code, p.name))
+            .collect(),
     })
 }
 
@@ -2366,6 +2373,9 @@ pub(super) mod tests {
                     .await
                     .unwrap();
             }
+            store::test_support::seed_signed_onboarding(&db, matter.id, lawyer).await;
+            let stranger = seed_project_on_firm(&db, Some(firm), "Unassigned active matter").await;
+            store::test_support::seed_signed_onboarding(&db, stranger.id, lawyer).await;
             let deadline = |title: Option<&str>,
                             due_at: &str,
                             role: &str,
@@ -2487,7 +2497,7 @@ pub(super) mod tests {
                     proposal_id
                 )]
             );
-            assert_eq!(view.matters.len(), 2);
+            assert_eq!(view.matters, [(matter.code.clone(), matter.name.clone())]);
             assert_eq!(view.matter_rows.len(), 2);
             assert!(view.shell_person.is_some());
             let old = view

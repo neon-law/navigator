@@ -11,12 +11,12 @@ use uuid::Uuid;
 use crate::application_store::ApplicationStore;
 use crate::persons::Role;
 use crate::postgres::PostgresDb;
-pub use model::projects::is_valid_repository_url;
 pub use model::projects::{
     drive_folder_id_from_input, is_valid_calendar_id, is_valid_code, is_valid_drive_folder_id,
     is_valid_resource_url, ClosureReason, ReopenReason, CALENDAR_ID_INVALID,
     DRIVE_FOLDER_ID_INVALID, DRIVE_FOLDER_INPUT_INVALID, RESOURCE_URL_INVALID,
 };
+pub use model::projects::{is_valid_repository_url, DeadlineClose};
 
 /// Maximum length of a matter code, chosen to stay comfortably within
 /// common filesystem and URL segment limits once `.git` is appended.
@@ -1440,6 +1440,7 @@ pub async fn sole_open_matter_for_person(
 pub async fn close_for_notation(
     application_store: &ApplicationStore,
     notation_id: Uuid,
+    actor: Option<Uuid>,
 ) -> Result<Option<Uuid>, String> {
     let Some(n) = crate::notations::find_by_id(application_store, notation_id)
         .await
@@ -1456,7 +1457,7 @@ pub async fn close_for_notation(
     let project_id = p.id;
     // Monotonic: don't walk backwards out of `archived`, and don't
     // churn an already-`closed` row.
-    if p.status == "closed" || p.status == "archived" {
+    if p.status == "archived" || (p.status == "closed" && actor.is_none()) {
         return Ok(Some(project_id));
     }
     let has_engagement =
@@ -1466,12 +1467,15 @@ pub async fn close_for_notation(
     } else {
         ClosureReason::PitchDeclined
     };
-    transition_project_with_reason(
+    transition_project_with_closeout(
         application_store,
         project_id,
         Transition::Close,
         Some(reason),
         None,
+        None,
+        actor,
+        actor.map(|_| DeadlineClose::Cancel),
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -1594,10 +1598,14 @@ pub async fn transition_project_attested(
         reopen_reason,
         effective_at,
         attesting_person_id,
+        None,
     )
     .await
     .map_err(|error| match error {
         ProjectTransitionError::Command(error) => error,
+        ProjectTransitionError::CloseWorkUnconfirmed => {
+            ProjectCommandError::Invalid("Confirm how to close open Tasks and Deadlines.")
+        }
         ProjectTransitionError::LegalPlanPaymentPending(_) => {
             ProjectCommandError::Invalid("Legal Plan payment is pending.")
         }
@@ -1609,6 +1617,8 @@ pub async fn transition_project_attested(
 pub enum ProjectTransitionError {
     #[error(transparent)]
     Command(#[from] ProjectCommandError),
+    #[error("Confirm how to close open Tasks and Deadlines.")]
+    CloseWorkUnconfirmed,
     /// The claim details are visible only to Firm-side Project participants.
     #[error("Legal Plan payment is pending.")]
     LegalPlanPaymentPending(Vec<String>),
@@ -1617,7 +1627,11 @@ pub enum ProjectTransitionError {
 /// Apply the shared transition with closeout details for an authorized caller.
 ///
 /// # Errors
-/// Returns a command error or the unsettled claims that prevent routine closeout.
+/// Returns a command error or the conditions that prevent closeout.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The lifecycle and closeout attestations are explicit."
+)]
 pub async fn transition_project_with_closeout(
     application_store: &ApplicationStore,
     id: Uuid,
@@ -1626,6 +1640,7 @@ pub async fn transition_project_with_closeout(
     reopen_reason: Option<ReopenReason>,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
     attesting_person_id: Option<Uuid>,
+    close_deadlines: Option<DeadlineClose>,
 ) -> Result<Project, ProjectTransitionError> {
     Box::pin(transition_on_postgres(
         application_store,
@@ -1635,6 +1650,7 @@ pub async fn transition_project_with_closeout(
         reopen_reason,
         effective_at,
         attesting_person_id,
+        close_deadlines,
     ))
     .await
 }
@@ -1726,6 +1742,10 @@ async fn lifecycle_projection(
     Ok((closed_at, closure_reason))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The lifecycle and closeout attestations are explicit."
+)]
 async fn transition_on_postgres(
     application_store: &ApplicationStore,
     id: Uuid,
@@ -1734,6 +1754,7 @@ async fn transition_on_postgres(
     reopen_reason: Option<ReopenReason>,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
     attesting_person_id: Option<Uuid>,
+    close_deadlines: Option<DeadlineClose>,
 ) -> Result<Project, ProjectTransitionError> {
     use crate::postgres::project_lifecycle as ledger;
 
@@ -1760,6 +1781,10 @@ async fn transition_on_postgres(
         .ok_or(ProjectCommandError::NotFound)?;
 
     let mut tx = pg.pool().begin().await.map_err(lifecycle_db_error)?;
+    // Deadline writes take this lock before reading or writing the Project row.
+    crate::postgres::project_deadlines::lock_project(&mut tx, id)
+        .await
+        .map_err(lifecycle_db_error)?;
     let row = ledger::lock(&mut tx, id)
         .await
         .map_err(lifecycle_db_error)?
@@ -1783,6 +1808,27 @@ async fn transition_on_postgres(
             .map_err(lifecycle_db_error)?;
         if !blockers.is_empty() {
             return Err(ProjectTransitionError::LegalPlanPaymentPending(blockers));
+        }
+    }
+    if transition == Transition::Close {
+        if let (Some(actor), Some(disposition)) = (attesting_person_id, close_deadlines) {
+            crate::tasks::close_for_project(&mut tx, id, actor, now)
+                .await
+                .map_err(lifecycle_db_error)?;
+            crate::postgres::project_deadlines::close_for_project(
+                &mut tx,
+                id,
+                actor,
+                disposition,
+                now,
+            )
+            .await
+            .map_err(lifecycle_db_error)?;
+        } else if has_open_work_on(&mut tx, id)
+            .await
+            .map_err(lifecycle_db_error)?
+        {
+            return Err(ProjectTransitionError::CloseWorkUnconfirmed);
         }
     }
     let target = transition.target_status();
@@ -1831,6 +1877,27 @@ async fn transition_on_postgres(
         .await
         .map_err(lifecycle_db_error)?
         .ok_or_else(|| ProjectCommandError::NotFound.into())
+}
+
+async fn has_open_work_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM project_task WHERE project_id=$1 AND deleted_at IS NULL AND state <> 'done')
+             OR EXISTS (SELECT FROM project_deadlines WHERE project_id=$1 AND status='open')",
+    )
+    .bind(id)
+    .fetch_one(conn)
+    .await
+}
+
+/// Check whether closing the Project requires a scheduling closeout confirmation.
+pub async fn has_open_work(id: Uuid) -> Result<bool, ProjectCommandError> {
+    let pg = PostgresDb::application()
+        .await
+        .map_err(lifecycle_db_error)?;
+    let mut conn = pg.pool().acquire().await.map_err(lifecycle_db_error)?;
+    has_open_work_on(&mut conn, id)
+        .await
+        .map_err(lifecycle_db_error)
 }
 
 async fn lifecycle_baseline(
@@ -3888,6 +3955,27 @@ pub async fn onboarding_official_sets(
         .await
         .map_err(|error| error.to_string())?;
     let ids: Vec<_> = projects.iter().map(|project| project.id).collect();
+    crate::onboarding::official_projects(&pg, &ids)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Find the Active Projects within an already authorized list.
+pub async fn active_project_ids(
+    projects: &[Project],
+) -> Result<std::collections::HashSet<Uuid>, String> {
+    let ids: Vec<_> = projects
+        .iter()
+        .filter(|p| p.status == "open")
+        .map(|p| p.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let pg = PostgresDb::application()
+        .await
+        .map_err(|error| error.to_string())?;
+    // Use the same verified execution evidence as the displayed lifecycle.
     crate::onboarding::official_projects(&pg, &ids)
         .await
         .map_err(|error| error.to_string())

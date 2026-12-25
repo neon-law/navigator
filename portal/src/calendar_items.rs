@@ -195,14 +195,16 @@ async fn new_form(
         .and_then(|raw| read_time(raw).ok().flatten())
         .map(|t| t.format("%H:%M").to_string())
         .unwrap_or_default();
-    let mut matters: Vec<(String, String)> =
-        store::access::visible_projects(&state.application_store, session.person_id, session.role)
-            .await
-            .map_err(ApiError::Db)?
-            .into_iter()
-            .filter(|project| project.status == "open")
-            .map(|project| (project.code, project.name))
-            .collect();
+    let mut matters: Vec<(String, String)> = store::access::active_participating_projects(
+        &state.application_store,
+        session.person_id,
+        session.role,
+    )
+    .await
+    .map_err(ApiError::Db)?
+    .into_iter()
+    .map(|project| (project.code, project.name))
+    .collect();
     matters.sort_by_key(|matter| matter.1.to_lowercase());
     let matter = query
         .matter
@@ -322,6 +324,13 @@ async fn create(
         .map_err(db_error)?
         .ok_or_else(|| invalid("Choose a matter."))?;
     visible(&state, &session, project.id).await?;
+    if store::projects::active_project_ids(std::slice::from_ref(&project))
+        .await
+        .map_err(ApiError::Db)?
+        .is_empty()
+    {
+        return Err(invalid("Choose an active matter."));
+    }
     let key = if form.kind == "task" {
         let pg = pg().await?;
         let actor = session.person_id.ok_or(ApiError::Forbidden)?;
@@ -668,6 +677,7 @@ mod tests {
                 "new-item-lawyer@example.test",
             )
             .await;
+            store::test_support::seed_signed_onboarding(&db, project.id, session.person_id.unwrap()).await;
             let state = crate::expense_forms::tests::api_state(db.clone()).await;
             let post = |body: String| {
                 Box::pin(create(
@@ -724,9 +734,9 @@ mod tests {
     /// A new item opens on today when the address names no day, and offers the
     /// lawyer's open matters by name.
     #[tokio::test]
-    async fn a_new_item_offers_the_lawyers_open_matters_by_name() {
+    async fn a_new_item_offers_the_lawyers_active_matters_by_name() {
         store::test_support::with_native_application_fixture(|db, _| async move {
-            let (_, session) = crate::expense_forms::tests::lawyer_on_matter(
+            let (first, session) = crate::expense_forms::tests::lawyer_on_matter(
                 &db,
                 "Zebra matter",
                 "offer-lawyer@example.test",
@@ -735,6 +745,13 @@ mod tests {
             let lawyer = session.person_id.unwrap();
             let second = store::test_support::seed_project(&db, "Alpha matter").await;
             store::projects::add_participation(&db, second.id, lawyer, "lawyer")
+                .await
+                .unwrap();
+            for project in [&first, &second] {
+                store::test_support::seed_signed_onboarding(&db, project.id, lawyer).await;
+            }
+            let pitch = store::test_support::seed_project(&db, "Ineligible pitch").await;
+            store::projects::add_participation(&db, pitch.id, lawyer, "lawyer")
                 .await
                 .unwrap();
             let state = crate::expense_forms::tests::api_state(db.clone()).await;
@@ -750,6 +767,7 @@ mod tests {
                 .await
                 .unwrap();
             let body = String::from_utf8(body.to_vec()).unwrap();
+            assert!(!body.contains("Ineligible pitch"));
             assert!(body.find("Alpha matter").unwrap() < body.find("Zebra matter").unwrap());
             let after = chrono::Utc::now().date_naive();
             assert!([before, after]

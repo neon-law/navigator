@@ -9074,6 +9074,11 @@ fn canonical_document(base: &str) -> Value {
                                 matter-open. Reopen effective time requires PostgreSQL lifecycle authority. A supplied valid value \
                                 replaces an existing close stamp so the retention start can be corrected."
               },
+              "close_deadlines": {
+                "type": "string",
+                "enum": ["cancel", "complete"],
+                "description": "Confirms the closeout of open Tasks and chooses how to resolve open Deadlines. Required on close when either is open. The same transaction marks remaining Tasks done with a no-action-needed resolution."
+              },
               "reason": {
                 "type": ["string", "null"],
                 "enum": ["pitch_declined", "pitch_lapsed", "pitch_withdrawn", "pitch_superseded", "engagement_completed", "client_terminated", "firm_withdrew", "new_matter_event", null],

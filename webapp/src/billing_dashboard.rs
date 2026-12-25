@@ -70,6 +70,7 @@ struct Matter {
     code: String,
     name: String,
     minutes: i64,
+    active: bool,
     /// The signed-in person's hourly rate on this matter today, for the entry forms' amount.
     #[serde(default)]
     rate: Option<i32>,
@@ -313,9 +314,13 @@ pub async fn dashboard() -> Result<Dashboard, ServerFnError> {
         None => std::collections::HashMap::new(),
     };
     let principal_of = crate::billing_entry::principal_firms(actor).await;
+    let active = store::projects::active_project_ids(&projects)
+        .await
+        .map_err(server_error)?;
     view.projects = projects
         .into_iter()
         .map(|p| Matter {
+            active: active.contains(&p.id),
             rate: rates.get(&p.id).copied(),
             priceable: p.firm_id.is_some_and(|firm| principal_of.contains(&firm)),
             minutes: totals.remove(&p.id).unwrap_or_default(),
@@ -366,6 +371,7 @@ impl Dashboard {
             matters: self
                 .projects
                 .iter()
+                .filter(|m| m.active)
                 .map(|m| crate::billing_entry::EntryMatter {
                     code: m.code.clone(),
                     name: m.name.clone(),
@@ -381,6 +387,7 @@ impl Dashboard {
 #[allow(clippy::too_many_lines)] // One dashboard has one period and action context.
 fn dashboard_body(view: &Dashboard) -> Element {
     use chrono::Datelike;
+    let can_add = view.projects.iter().any(|matter| matter.active);
     let entry = crate::lawyer_dashboard::billing::PATH;
     let month_start = view.day.with_day(1).unwrap_or(view.day);
     let invoice_day = month_start
@@ -427,7 +434,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
             alerts: view.pending.len(),
             subnav: crate::billing_entry::subnav("Dashboard"),
             div { class: "billing-embed", div { class: "billing-app", "data-today": "{view.day}", div { class: "main",
-                {crate::billing_entry::billing_bar("Dashboard", !view.clerk && !view.projects.is_empty())}
+                {crate::billing_entry::billing_bar("Dashboard", !view.clerk && can_add)}
                 div { class: "content",
                 div { class: "page-head",
                     div { h1 { "data-greet-name": "{first}", "Hello, {first}" } p { {view.day.format("%A, %B %-d").to_string()} } }
@@ -488,14 +495,14 @@ fn dashboard_body(view: &Dashboard) -> Element {
                                     div { class: "right", button { class: "btn sm ghost", r#type: "button", "data-new-entry": "true", "More details" } }
                                 }
                                 div { class: "card-body",
-                                    if view.projects.is_empty() { div { class: "muted", "You have no matters available for billing." } }
+                                    if !can_add { div { class: "muted", "You have no matters available for billing." } }
                                     else {
                                         form { class: "quick", id: "quick", method: "post", action: PATH, autocomplete: "off",
                                             input { r#type: "hidden", name: "_csrf", value: "{view.csrf}" }
                                             input { r#type: "hidden", name: "request_id", value: "{view.request_id}" }
                                             select { class: "field", name: "project", "aria-label": "Matter",
                                                 option { value: "", "Choose a matter" }
-                                                for matter in &view.projects { option { value: "{matter.code}", "data-rate": matter.rate.map(|r| r.to_string()), "{matter.name}" } }
+                                                for matter in view.projects.iter().filter(|matter| matter.active) { option { value: "{matter.code}", "data-rate": matter.rate.map(|r| r.to_string()), "{matter.name}" } }
                                             }
                                             input { r#type: "hidden", name: "day", id: "quick-day", value: "{view.day}" }
                                             input { r#type: "hidden", name: "activity", value: "" }
@@ -617,7 +624,7 @@ fn dashboard_body(view: &Dashboard) -> Element {
                             }
                         }
                     }
-                    if !view.projects.is_empty() { {crate::billing_entry::drawers(&view.entry_form())} }
+                    if can_add { {crate::billing_entry::drawers(&view.entry_form())} }
                     if !view.clerk { {crate::billing_entry::edit_drawer(&view.csrf, PATH)} }
                 }
                 }
@@ -653,6 +660,7 @@ mod tests {
             flash: None,
             error: None,
             projects: vec![Matter {
+                active: true,
                 name: "Example matter".into(),
                 code: "example".into(),
                 minutes: 18,
@@ -717,6 +725,7 @@ mod tests {
             flash: Some("Entry added.".into()),
             error: Some("Choose a date range of up to one year.".into()),
             projects: vec![Matter {
+                active: true,
                 name: "Example matter".into(),
                 code: "example".into(),
                 minutes: 125,

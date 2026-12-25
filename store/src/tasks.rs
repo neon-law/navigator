@@ -347,6 +347,36 @@ pub(crate) async fn set_audit_context(
     Ok(())
 }
 
+/// Resolve live Tasks in the Project lifecycle transaction and retain every state change.
+pub(crate) async fn close_for_project(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    actor: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    set_audit_context(tx, actor, "state_changed").await?;
+    sqlx::query("SELECT set_config('navigator.project_task_source','project_close',true)")
+        .execute(&mut **tx)
+        .await?;
+    let resolution = TaskResolution {
+        outcome: TaskOutcome::NoActionNeeded,
+        explanation: "Project closed.".into(),
+        evidence: Vec::new(),
+        recorded_by: actor,
+        recorded_at: now,
+    };
+    sqlx::query(
+        "UPDATE project_task SET state='done', updated_at=$2, resolution=$3, blocker=NULL
+         WHERE project_id=$1 AND deleted_at IS NULL AND state <> 'done'",
+    )
+    .bind(project_id)
+    .bind(now)
+    .bind(sqlx::types::Json(resolution))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// The assignee must already hold a participation row on the Project. The
 /// composite foreign key refuses an outsider at the database too; this check
 /// gives the caller a typed denial instead of a constraint violation.
@@ -409,13 +439,18 @@ pub(crate) async fn insert_task_on(
     validate(input)?;
     let filing = checked_filing(input.filing.as_ref())?;
     let now = Utc::now();
-    sqlx::query("SELECT id FROM project WHERE id=$1")
+    let status: String = sqlx::query_scalar("SELECT status FROM project WHERE id=$1 FOR SHARE")
         .bind(project_id)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(ProjectTaskError::Invalid(
             "Project is not mirrored to PostgreSQL",
         ))?;
+    if status != "open" {
+        return Err(ProjectTaskError::Invalid(
+            "Tasks can only be added to an open Project.",
+        ));
+    }
     if let Some(assignee_id) = input.assignee_id {
         require_participant(tx, project_id, assignee_id).await?;
     }
@@ -717,13 +752,25 @@ pub async fn undo_done(
     actor_id: Uuid,
 ) -> Result<ProjectTask, ProjectTaskError> {
     let mut tx = pg.0.begin().await?;
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT p.status FROM project p JOIN project_task t ON t.project_id=p.id
+         WHERE t.id=$1 FOR SHARE OF p",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
     let before = fetch_for_update(&mut tx, id).await?;
+    if status.as_deref() != Some("open") {
+        return Err(ProjectTaskError::Invalid(
+            "Tasks can only be reopened on an open Project.",
+        ));
+    }
     if before.state != TaskState::Done {
         return Ok(before);
     }
     // The last two state changes, newest first: who made each, the state it left, and when.
-    let steps: Vec<(Uuid, Option<String>, chrono::DateTime<Utc>)> = sqlx::query_as(
-        "SELECT actor_person_id, before_state->>'state', occurred_at FROM project_task_events \
+    let steps: Vec<(Uuid, Option<String>, chrono::DateTime<Utc>, Option<String>)> = sqlx::query_as(
+        "SELECT actor_person_id, before_state->>'state', occurred_at, source FROM project_task_events \
          WHERE project_task_id=$1 AND event_kind='state_changed' ORDER BY occurred_at DESC, id DESC LIMIT 2",
     )
     .bind(id)
@@ -731,18 +778,18 @@ pub async fn undo_done(
     .await?;
     let now = Utc::now();
     let window = chrono::Duration::minutes(UNDO_MINUTES);
-    let Some((by, left, at)) = steps.first() else {
+    let Some((by, left, at, source)) = steps.first() else {
         return Err(ProjectTaskError::Invalid(
             "this task was not checked off here",
         ));
     };
-    if *by != actor_id || now - *at > window {
+    if source.as_deref() == Some("project_close") || *by != actor_id || now - *at > window {
         return Err(ProjectTaskError::Invalid(
             "only a check-off made in the last five minutes, by the same person, can be undone",
         ));
     }
     let restore = match (left.as_deref(), steps.get(1)) {
-        (Some("in_progress"), Some((first_by, Some(first_left), first_at)))
+        (Some("in_progress"), Some((first_by, Some(first_left), first_at, _)))
             if first_by == by
                 && first_left == "todo"
                 && *at - *first_at < chrono::Duration::seconds(5) =>

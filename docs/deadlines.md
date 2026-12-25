@@ -146,10 +146,10 @@ work. Preserve externally binding dates and appearances for review.
 
 ### Closing a Project
 
-An open Deadline on a closed Project stays on `deadline list` and `deadline brief`, and both mark the Project as closed.
-`navigator project close` names each open Deadline and requires complete, cancel, or keep. Pass `--deadlines complete`,
-`--deadlines cancel`, or `--deadlines keep` when the close is not interactive; without that flag a scripted close that
-still has an open Deadline is refused.
+Project closure marks open Tasks done with a no-action-needed Resolution and cancels or completes open Deadlines.
+Navigator records each change with the lawyer who confirms it. The Project and its scheduling records close together.
+Pass `--deadlines cancel` or `--deadlines complete` to confirm closeout in a script. The closing letter’s delivery
+confirmation cancels the open Deadlines.
 
 ### Where Deadlines show
 

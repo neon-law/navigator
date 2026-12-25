@@ -393,23 +393,11 @@ async fn project_close_checks_plan_receipts_before_mutating_deadlines() {
 async fn mount_paid_project_close(server: &MockServer, base: &str) {
     use serde_json::json;
 
-    let deadline = Uuid::now_v7();
-    Mock::given(method("GET"))
-        .and(path(format!("{base}/deadlines")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"id": deadline, "status": "open", "title": "Synthetic Deadline"}
-        ])))
-        .expect(1)
-        .mount(server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path(format!("{base}/deadlines/{deadline}/cancel")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-        .expect(1)
-        .mount(server)
-        .await;
     Mock::given(method("POST"))
         .and(path(format!("{base}/lifecycle")))
+        .and(wiremock::matchers::body_json(json!({
+            "transition": "close", "reason": "engagement_completed", "close_deadlines": "cancel",
+        })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "closed"})))
         .expect(1)
         .mount(server)

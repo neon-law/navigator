@@ -333,6 +333,18 @@ pub async fn visible_projects_as_lawyer(
     visible_projects_matching(application_store, pid, role, ProjectLens::Lawyer, None).await
 }
 
+/// Active Projects where the caller has participation through their current lens.
+pub async fn active_participating_projects(
+    db: &ApplicationStore,
+    person_id: Option<Uuid>,
+    role: Role,
+) -> Result<Vec<Project>, String> {
+    let mut projects = visible_projects(db, person_id, role).await?;
+    let active = projects::active_project_ids(&projects).await?;
+    projects.retain(|project| active.contains(&project.id));
+    Ok(projects)
+}
+
 /// Narrow already authorized Projects to the Firm selected in the workspace.
 pub fn filter_workspace_projects(projects: &mut Vec<Project>, firm: Option<Uuid>) {
     if let Some(firm) = firm {

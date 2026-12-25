@@ -14,6 +14,14 @@ pub fn calendar_event_title(code: &str, title: &str) -> String {
     format!("{prefix} {title}")
 }
 
+/// How to resolve the open Deadlines when a lawyer confirms Project closure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeadlineClose {
+    Cancel,
+    Complete,
+}
+
 /// An existing onboarding Notation or a separately filed onboarding document.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct OnboardingAgreement {

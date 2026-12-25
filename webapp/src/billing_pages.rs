@@ -139,8 +139,12 @@ async fn load() -> Result<Loaded, ServerFnError> {
         })
         .collect();
     let principal_of = crate::billing_entry::principal_firms(Some(actor)).await;
+    let active = store::projects::active_project_ids(&projects)
+        .await
+        .map_err(server_error)?;
     let matters = projects
         .iter()
+        .filter(|p| active.contains(&p.id))
         .map(|p| EntryMatter {
             code: p.code.clone(),
             name: p.name.clone(),
@@ -1355,7 +1359,14 @@ pub async fn get_billing_rates() -> Result<RatesView, ServerFnError> {
             matters: loaded
                 .projects
                 .iter()
-                .filter(|p| p.firm_id == Some(firm_id))
+                .filter(|p| {
+                    p.firm_id == Some(firm_id)
+                        && loaded
+                            .common
+                            .matters
+                            .iter()
+                            .any(|matter| matter.code == p.code)
+                })
                 .map(|p| (p.code.clone(), p.name.clone()))
                 .collect(),
         });

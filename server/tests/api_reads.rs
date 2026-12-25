@@ -997,6 +997,16 @@ async fn calendar_item_form(
 async fn calendar_drawers_keep_deadline_and_task_changes_scoped_to_the_matter() {
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;
+        store::test_support::seed_signed_onboarding(
+            &fx.application_store,
+            fx.project_id,
+            SessionStore::new(KEY)
+                .decode(fx.lawyer.strip_prefix("Bearer ").unwrap())
+                .unwrap()
+                .person_id
+                .unwrap(),
+        )
+        .await;
         let day = chrono::Utc::now().date_naive();
         let booked = (day + chrono::Days::new(7)).to_string();
         let moved = (day + chrono::Days::new(8)).to_string();

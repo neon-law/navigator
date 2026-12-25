@@ -36,7 +36,7 @@ pub async fn close_matter(
     application_store: &store::application_store::ApplicationStore,
     notation_id: Uuid,
 ) -> Result<(), CloseError> {
-    store::projects::close_for_notation(application_store, notation_id).await?;
+    store::projects::close_for_notation(application_store, notation_id, None).await?;
     Ok(())
 }
 
