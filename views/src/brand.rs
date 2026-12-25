@@ -470,7 +470,8 @@ pub fn address_guieb_shook_letterhead(letterhead: &mut pdf::Letterhead, jurisdic
 /// Every comma is a line break. The footer sets an address the way an envelope
 /// carries it — street, then unit, then city — so the suite gets its own line
 /// and the city starts one, rather than the whole address running together and
-/// wrapping wherever the column ends. The city keeps its state and ZIP on the
+/// wrapping wherever the column ends. An address takes two or three lines, so a
+/// floor and its suite share the unit line, and a suite is always `Ste`. The city keeps its state and ZIP on the
 /// same line. See `webapp::components::site_footer`, which does the splitting.
 const FIRM_OFFICES: &[FirmOffice] = &[
     FirmOffice {
@@ -487,13 +488,13 @@ const FIRM_OFFICES: &[FirmOffice] = &[
     },
     FirmOffice {
         state: "New York",
-        address: "26 Broadway, 3rd Floor, Suite 073, New York, NY 10004",
+        address: "26 Broadway, 3rd Floor Ste 073, New York, NY 10004",
         note: None,
         default: false,
     },
     FirmOffice {
         state: "Washington",
-        address: "1111 Main St, STE 201E, Vancouver, WA 98660",
+        address: "1111 Main St, Ste 201E, Vancouver, WA 98660",
         note: None,
         default: false,
     },
@@ -2241,7 +2242,7 @@ mod tests {
         assert_eq!(wa.office.state, "Washington");
         assert_eq!(
             wa.office.address_lines(),
-            ["1111 Main St", "STE 201E", "Vancouver, WA 98660"]
+            ["1111 Main St", "Ste 201E", "Vancouver, WA 98660"]
         );
         let tx = DEFAULT_BRANDING.office_for("TX").unwrap();
         assert!(tx.fallback);
@@ -2360,12 +2361,16 @@ mod tests {
                 ("Nevada", "5150 Mae Anne Ave, Ste 405-9002, Reno, NV 89523"),
                 (
                     "New York",
-                    "26 Broadway, 3rd Floor, Suite 073, New York, NY 10004"
+                    "26 Broadway, 3rd Floor Ste 073, New York, NY 10004"
                 ),
-                ("Washington", "1111 Main St, STE 201E, Vancouver, WA 98660"),
+                ("Washington", "1111 Main St, Ste 201E, Vancouver, WA 98660"),
             ],
             "the footer publishes the offices the firm actually keeps, ordered by state",
         );
+        for office in DEFAULT_BRANDING.firm_offices {
+            let lines = office.address_lines();
+            assert!((2..=3).contains(&lines.len()), "{lines:?}");
+        }
         assert_eq!(
             DEFAULT_BRANDING.firm.postal_address, "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
             "the letterhead names the entity of record's own box",
