@@ -1,7 +1,7 @@
 use super::*;
 use crate::projects::test_login;
 use serde_json::json;
-use wiremock::matchers::{bearer_token, method, path, query_param};
+use wiremock::matchers::{bearer_token, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const MERGE: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -10,10 +10,12 @@ fn result(status: &str) -> serde_json::Value {
     json!({ "commit_sha": MERGE, "status": status, "report": { "copied": 2, "unchanged": 1 } })
 }
 
+/// The production load balancer answers a POST that states no length with 411.
 async fn door(server: &MockServer, times: u64, response: ResponseTemplate) {
     Mock::given(method("POST"))
         .and(path("/app/api/drive-export"))
         .and(bearer_token("scoped-session"))
+        .and(header("content-length", "0"))
         .respond_with(response)
         .up_to_n_times(times)
         .expect(times)

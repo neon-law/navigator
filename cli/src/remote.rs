@@ -847,9 +847,9 @@ pub(crate) async fn send_within_rate_limit(
         }
         // Only a streamed body cannot be repeated, and no caller sends one.
         let Some(attempt) = request.try_clone() else {
-            return Ok(request.send().await);
+            return Ok(send(request).await);
         };
-        let response = match attempt.send().await {
+        let response = match send(attempt).await {
             Ok(response) if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => response,
             other => return Ok(other),
         };
