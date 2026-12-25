@@ -202,7 +202,7 @@ pub async fn schedule(workflow: HeartbeatWorkflow, clock: Clock, stop: Cancellat
 
 #[cfg(test)]
 mod tests {
-    use super::{slot, workflow_id, PERIOD};
+    use super::{slot, trigger_problems, workflow_id, PERIOD, SCHEDULED_TRIGGERS};
     use chrono::{TimeZone, Utc};
 
     #[test]
@@ -223,5 +223,16 @@ mod tests {
         assert_eq!(workflow_id(slot(now)), "Heartbeat-2026-10-13T00");
         let later = Utc.with_ymd_and_hms(2026, 10, 13, 5, 59, 0).unwrap();
         assert_eq!(workflow_id(slot(later)), workflow_id(slot(now)));
+    }
+
+    /// Outside a workflow the engine refuses every history read.
+    #[tokio::test]
+    async fn a_failed_history_read_names_each_trigger() {
+        let expected: Vec<String> = SCHEDULED_TRIGGERS
+            .iter()
+            .map(|trigger| format!("{} could not be checked", trigger.label))
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(trigger_problems(Utc::now()).await, expected);
     }
 }
