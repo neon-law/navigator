@@ -457,13 +457,13 @@ pub async fn run(
     let (send, requests) = mpsc::channel(1);
     if sync_on_stdin {
         // A blocking stdin read must not hold the async runtime open on Ctrl-C.
-        std::thread::spawn(move || read_requests(std::io::stdin().lock(), send));
+        std::thread::spawn(move || read_requests(std::io::stdin().lock(), &send));
     }
     let interrupt = Box::pin(tokio::signal::ctrl_c());
     run_until(dir, host, checkouts_only, json, interrupt, requests).await
 }
 
-fn read_requests(input: impl BufRead, send: Sender<()>) {
+fn read_requests(input: impl BufRead, send: &Sender<()>) {
     for line in input.lines().map_while(Result::ok) {
         if line == "sync"
             && matches!(
@@ -2607,7 +2607,7 @@ exec '{}' "$@"
             while server.received_requests().await.unwrap().is_empty() {
                 tokio::task::yield_now().await;
             }
-            read_requests(&b"unknown\nsync\nsync\n"[..], send);
+            read_requests(&b"unknown\nsync\nsync\n"[..], &send);
             while server.received_requests().await.unwrap().len() < 2 {
                 tokio::task::yield_now().await;
             }
@@ -2626,7 +2626,7 @@ exec '{}' "$@"
         let (send, requests) = mpsc::channel(1);
         drop(requests);
         let mut input = &b"sync\nsync\n"[..];
-        read_requests(&mut input, send);
+        read_requests(&mut input, &send);
         assert_eq!(input, b"sync\n");
     }
 
