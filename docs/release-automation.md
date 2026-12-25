@@ -147,6 +147,12 @@ gh workflow disable release-deploy.yml --repo <owner>/<repository>
 fleet. A missing release holds the preview and shows the exact mirror command. The approved bump and the explicit mirror
 command can publish missing archives through the matching Navigator site's stored Owner session.
 
+The preview reads the selected canary's deployment and the authoritative Project heads. It shows the current release's
+offline repository findings at each observed revision, live document findings, and parity for each enrolled mirror. The
+preview ID covers the selected scope, exclusions, and observed readiness. Host discovery stays in memory. The signed
+release proposal runs its own pinned gate before publication, and approved delivery verifies any enrolled mirror against
+the exact deployed merge before requesting the final Archive Receipt.
+
 See [Forgejo deployment][forgejo-publisher] for the publisher projection.
 
 [forgejo-publisher]: forgejo-deployment.md#releases-come-from-forgejos-own-package-registry

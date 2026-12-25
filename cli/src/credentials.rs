@@ -120,6 +120,9 @@ impl Credentials {
 #[must_use]
 pub fn base_url(host: &str) -> String {
     let origin = origin(host);
+    if let Some(base) = crate::serving_host::preview_base(&origin) {
+        return base;
+    }
     served_by_path()
         .and_then(|path| load(&path).ok())
         .and_then(|creds| {
