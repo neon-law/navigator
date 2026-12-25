@@ -646,7 +646,14 @@ jobs:
               ($required | row("TOTAL")),
               (if $required.count > 0 and 100 * $required.covered >= $floor * $required.count then empty
                else error("required line coverage is below \($floor)%") end)
-          ' "$coverage" || test_status=$?
+          ' "$coverage" || {
+              test_status=$?
+              echo "Lines the required source scope missed:"
+              cargo llvm-cov report --json --output-path "$coverage" \
+                  --ignore-filename-regex "$live_driver_paths"
+              python3 .github/scripts/missed-lines.py "$coverage" \
+                  .github/coverage-baseline-exclusions.txt "$PWD/"
+          }
           exit "$test_status"
       - name: stop covered PostgreSQL fixture
         if: always() && steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
