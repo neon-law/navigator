@@ -510,7 +510,7 @@ async fn assert_vesta_layout(c: &Client, width: u32, capture_dir: &std::path::Pa
         "Neptune and Chiron share the bottom row"
     );
     c.execute(
-        "document.querySelector('#estate-plan').scrollIntoView({block:'start'});",
+        "document.querySelector('#estate-plan').scrollIntoView({block:'start',behavior:'instant'});",
         vec![],
     )
     .await
@@ -521,7 +521,7 @@ async fn assert_vesta_layout(c: &Client, width: u32, capture_dir: &std::path::Pa
     )
     .expect("save Vesta capture");
     c.execute(
-        "document.querySelector('.vesta-themes').scrollIntoView({block:'center'});",
+        "document.querySelector('.vesta-themes').scrollIntoView({block:'center',behavior:'instant'});",
         vec![],
     )
     .await
@@ -552,7 +552,7 @@ async fn assert_video_rail(c: &Client, width: u32, capture_dir: &std::path::Path
     );
     if width == 1280 {
         for (frame, fraction) in [0.0, 0.5, 1.0].into_iter().enumerate() {
-            c.execute("const e=document.querySelector('.nav-video-rail'); e.scrollIntoView({block:'start'}); e.scrollLeft=(e.scrollWidth-e.clientWidth)*arguments[0];", vec![serde_json::json!(fraction)]).await.expect("scroll video rail");
+            c.execute("const e=document.querySelector('.nav-video-rail'); e.scrollIntoView({block:'start',behavior:'instant'}); e.scrollLeft=(e.scrollWidth-e.clientWidth)*arguments[0];", vec![serde_json::json!(fraction)]).await.expect("scroll video rail");
             tokio::time::sleep(Duration::from_millis(200)).await;
             std::fs::write(
                 capture_dir.join(format!("vesta-rail-{frame}.png")),

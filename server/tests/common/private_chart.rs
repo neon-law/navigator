@@ -507,7 +507,7 @@ async fn capture(c: &Client, name: &str, selector: &str) {
     );
     std::fs::create_dir_all(&directory).unwrap();
     c.execute(
-        "document.querySelector(arguments[0]).scrollIntoView({block:'start'})",
+        "document.querySelector(arguments[0]).scrollIntoView({block:'start',behavior:'instant'})",
         vec![selector.into()],
     )
     .await

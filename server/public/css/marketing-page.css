@@ -1454,7 +1454,7 @@
 
 .fm-stages__cards {
   position: sticky;
-  top: 1rem;
+  top: var(--public-header-clearance);
   overflow: hidden;
 }
 

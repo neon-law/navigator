@@ -14,7 +14,7 @@
 .vesta-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1.5rem; margin-top: 2rem; }
 .nav-theme .vesta-home a.vesta-text-link { color: var(--nav-color-text); text-decoration: underline; text-underline-offset: .3em; }
 .vesta-home .nav-btn { border-radius: 3px; }
-.vesta-plan { border-top: 1px solid var(--vesta-rule); padding: clamp(2.5rem, 5vw, 4rem) 0; scroll-margin-top: 6rem; }
+.vesta-plan { border-top: 1px solid var(--vesta-rule); padding: clamp(2.5rem, 5vw, 4rem) 0; }
 .vesta-plan__term { margin: 0 0 1rem; font-size: 1.1rem; }
 .vesta-plan ul { list-style: none; padding: 0; margin: 0; max-width: 42rem; }
 .vesta-plan li { padding: .8rem 0; }
@@ -57,16 +57,15 @@
   .vesta-photos { grid-template-columns: 1fr; }
 }
 
-.vesta-reflection { border-top: 1px solid var(--vesta-rule); border-left: 3px solid var(--nav-color-primary); padding: clamp(2rem, 5vw, 4rem); background: var(--nav-color-surface-subtle); scroll-margin-top: 6rem; }
+.vesta-reflection { border-top: 1px solid var(--vesta-rule); border-left: 3px solid var(--nav-color-primary); padding: clamp(2rem, 5vw, 4rem); background: var(--nav-color-surface-subtle); }
 .vesta-reflection p:not(.vesta-eyebrow) { max-width: 48rem; font-size: 1.15rem; }
-.vesta-process { scroll-margin-top: 6rem; }
 .vesta-steps li { border-top: 1px solid var(--vesta-rule); padding-top: 1rem; counter-increment: planning; }
 .vesta-steps li::before { content: 'Step ' counter(planning); color: var(--nav-color-primary); font-size: .9rem; }
 @media (max-width: 760px) {
   .vesta-steps { grid-template-columns: 1fr; }
 }
 
-.vesta-updates { border-top: 1px solid var(--vesta-rule); padding: clamp(3rem, 6vw, 5rem) 0; scroll-margin-top: 6rem; }
+.vesta-updates { border-top: 1px solid var(--vesta-rule); padding: clamp(3rem, 6vw, 5rem) 0; }
 .vesta-updates__heading { margin-bottom: 2rem; max-width: 42rem; }
 .vesta-updates__feed { width: 100%; }
 .vesta-update { border: 1px solid var(--vesta-rule); padding: clamp(1.25rem, 3vw, 2rem); }
@@ -210,5 +209,4 @@
 
 /* The fee schedule and fee reductions sit within the home page measure. */
 .vesta-home .fm-band { border-top: 1px solid var(--vesta-rule); padding-inline: 0; }
-.vesta-home :is(#prices, #ppp) { scroll-margin-top: 6rem; }
 

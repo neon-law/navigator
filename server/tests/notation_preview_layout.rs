@@ -87,7 +87,7 @@ async fn public_preview_fits_questions_fields_and_the_document() {
     let _ = button;
     client
         .execute(
-            "document.querySelector('.notation-demo__actions .nav-btn--primary').scrollIntoView({block:'center'});",
+            "document.querySelector('.notation-demo__actions .nav-btn--primary').scrollIntoView({block:'center',behavior:'instant'});",
             vec![],
         )
         .await
