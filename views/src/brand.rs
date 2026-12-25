@@ -749,7 +749,7 @@ pub static DELETE_YOUR_DATA_BRANDING: Branding = Branding {
     firm: SiteBrand {
         site_name: "DeleteYourData.com",
         home_href: "/",
-        tagline: "Now part of Signals.",
+        tagline: "Remove your Personal Information from the Internet",
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/delete-your-data/logo.svg",
         social_image: "/public/brand/delete-your-data/logo.png",
@@ -774,8 +774,8 @@ pub static DELETE_YOUR_DATA_BRANDING: Branding = Branding {
     base_url: "",
     primary_domain: "deleteyourdata.com",
     firm_disclaimer: GUIEB_SHOOK_BRANDING.firm_disclaimer,
-    mission_description: "DeleteYourData is now part of Signals, credit and privacy monitoring from Guieb & Shook P.C., now in beta.",
-    service_description: "DeleteYourData is now part of Signals. Join the Signals beta for credit and privacy monitoring.",
+    mission_description: "Remove your Personal Information from the Internet. Credit and privacy monitoring from Guieb & Shook P.C.",
+    service_description: "Remove your Personal Information from the Internet. Visit Signals for credit and privacy monitoring.",
     portal_only: false,
     brand_key: BrandKey::DeleteYourData,
 };
@@ -3613,8 +3613,12 @@ mod tests {
             .firm
             .tagline
             .contains("Guieb & Shook P.C. practice"));
-        assert!(branding.mission_description.contains("part of Signals"));
-        assert!(branding.service_description.contains("part of Signals"));
+        assert!(branding
+            .mission_description
+            .contains("Remove your Personal Information from the Internet"));
+        assert!(branding
+            .service_description
+            .contains("Remove your Personal Information from the Internet"));
     }
 
     #[test]
