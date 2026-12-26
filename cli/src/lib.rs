@@ -27,6 +27,7 @@ pub mod document_read;
 pub mod document_reconcile;
 mod document_sanitize;
 pub mod document_sync;
+pub mod docusign_contacts;
 pub mod feedback_scan;
 mod files;
 pub mod forgejo_exchange;

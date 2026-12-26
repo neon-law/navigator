@@ -737,6 +737,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "docusign_contact",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "durable_object_handover",
         "kind": "table",
         "accessible": true

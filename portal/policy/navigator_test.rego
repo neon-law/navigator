@@ -4289,3 +4289,17 @@ test_ci_never_reaches_document_index if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "search"], "method": "POST", "session": session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "document-index", "refresh"], "method": "POST", "session": session}
 }
+
+# ---------- POST /app/api/firms/{id}/docusign/contacts (interactive Admin/Owner only) ----------
+
+test_firm_docusign_contacts_sync_is_admin_only if {
+	route := ["app", "api", "firms", "f1", "docusign", "contacts"]
+	authz.allow with input as {"path": route, "method": "POST", "session": admin_session}
+	authz.allow with input as {"path": route, "method": "POST", "session": owner_session}
+	not authz.allow with input as {"path": route, "method": "POST", "session": lawyer_session}
+	not authz.allow with input as {"path": route, "method": "POST", "session": clerk_session}
+	not authz.allow with input as {"path": route, "method": "POST", "session": client_session}
+	not authz.allow with input as {"path": route, "method": "POST", "session": null}
+	ci := object.union(admin_session, {"source": "ci", "scope": {"project_id": "p1"}})
+	not authz.allow with input as {"path": route, "method": "POST", "session": ci}
+}

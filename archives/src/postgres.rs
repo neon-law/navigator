@@ -272,6 +272,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "matter_invoice_replacement",
     "invoice_destination_approval",
     "stripe_customer",
+    "docusign_contact",
     // Keep schema-complete artifacts while excluding Chat rows and linked turns.
     "assistant_chat",
     "assistant_turn",

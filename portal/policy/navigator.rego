@@ -3329,7 +3329,7 @@ firm_docusign_path if {
     count(input.path) == 6
     array.slice(input.path, 0, 3) == ["app", "api", "firms"]
     input.path[4] == "docusign"
-    input.path[5] in {"health", "reconcile"}
+    input.path[5] in {"health", "reconcile", "contacts"}
 }
 
 route_allow if {
@@ -3342,7 +3342,7 @@ route_allow if {
 route_allow if {
     firm_docusign_path
     input.method == "POST"
-    input.path[5] == "reconcile"
+    input.path[5] in {"reconcile", "contacts"}
     is_admin(input.session)
 }
 

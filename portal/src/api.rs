@@ -1658,6 +1658,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/firms/{id}/docusign/contacts",
+            post(firm_envelope_api::sync_contacts),
+        ),
+        (
+            "POST",
             "/app/api/envelopes",
             post(firm_envelope_api::create_packet_draft).layer(DefaultBodyLimit::max(
                 firm_envelope_api::PACKET_REQUEST_BYTES,

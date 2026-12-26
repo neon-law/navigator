@@ -61,6 +61,7 @@ pub mod deployment_secret_changes;
 pub mod disclosures;
 pub mod document_comments;
 pub mod docusign_completion;
+pub mod docusign_contacts;
 pub mod evidence_shares;
 pub mod project_envelopes;
 pub mod project_labels;
