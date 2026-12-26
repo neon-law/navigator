@@ -10,6 +10,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
+use crate::credentials;
 use crate::document_sync::{
     ensure_document_path_is_safe, ensure_pull_target_is_safe, pull_target,
     raw_document_is_git_ignored, read_manifest, read_pointer,
@@ -20,6 +21,10 @@ const INTERVAL: Duration = Duration::from_secs(30);
 /// How often a watch refreshes the workspace's skills when nobody asks.
 const SKILLS_INTERVAL: Duration = Duration::from_mins(15);
 const NAVIGATOR_SOURCE: &str = "https://github.com/neon-law/navigator.git";
+
+#[derive(Debug, thiserror::Error)]
+#[error("no Project checkout or saved Navigator session names a site; pass --host <host>")]
+struct SiteRequired;
 
 #[derive(Deserialize)]
 pub(super) struct Project {
@@ -49,44 +54,59 @@ struct CheckoutPreview {
 /// The sites one pass covers.
 struct Sites {
     hosts: Vec<String>,
-    /// The site each checkout's manifest names, when the manifests chose the
-    /// sites. Two sites can list one Project; its manifest settles which syncs it.
+    /// The site each checkout's manifest names. Two sites can list one Project;
+    /// its manifest settles which syncs it.
     owners: BTreeMap<String, String>,
 }
 
 impl Sites {
-    /// The one site named, or every `project.host` in the workspace's manifests.
-    fn read(dir: &Path, host: Option<&str>) -> Self {
+    /// The one site named, or the sites from the manifests and saved sessions.
+    fn read(dir: &Path, host: Option<&str>) -> Result<Self> {
         if let Some(host) = host {
-            return Self {
+            return Ok(Self {
                 hosts: vec![host.to_owned()],
                 owners: BTreeMap::new(),
-            };
+            });
         }
         let owners: BTreeMap<_, _> = super::workspace_skills::checkouts(dir)
             .into_iter()
             .filter_map(|checkout| Some((checkout.code, checkout.host?)))
             .collect();
-        let hosts: BTreeSet<_> = owners.values().cloned().collect();
-        Self {
+        let sessions = credentials::served_by_path()
+            .as_deref()
+            .map(credentials::load)
+            .transpose()?
+            .unwrap_or_default();
+        let hosts: BTreeSet<_> = owners
+            .values()
+            .cloned()
+            .chain(
+                sessions
+                    .hosts
+                    .into_keys()
+                    .map(|host| credentials::base_url(&host)),
+            )
+            .collect();
+        Ok(Self {
             hosts: hosts.into_iter().collect(),
             owners,
-        }
+        })
     }
 
     fn syncs(&self, host: &str, code: &str) -> bool {
         self.owners.get(code).is_none_or(|owner| owner == host)
     }
 
-    /// The site whose Firm rules win a disagreement: production before staging,
-    /// then the one most checkouts name.
+    /// The site whose Firm rules win a disagreement: use the checkouts' sites
+    /// first, preferring production and then the site most checkouts name.
     fn primary(&self) -> Option<&str> {
         let checkouts = |host| self.owners.values().filter(|&owner| owner == host).count();
         self.hosts
             .iter()
             .max_by_key(|host| {
                 let production = !super::workspace_skills::is_staging_site(host);
-                (production, checkouts(*host))
+                let count = checkouts(*host);
+                (count > 0, production, count)
             })
             .map(String::as_str)
     }
@@ -278,26 +298,28 @@ async fn verified_navigator_source(root: &Path, source: &str) -> Result<String> 
 }
 
 /// Synchronize participating active Projects once, keeping document hydration separate.
-/// Without `host`, cover every site the workspace's manifests name.
+/// Without `host`, cover the sites in workspace manifests and saved sessions.
 pub async fn run_sync(host: Option<&str>, dir: &Path, dry_run: bool, verbose: bool) -> ExitCode {
-    if Sites::read(dir, host).hosts.is_empty() {
-        eprintln!(
-            "navigator sync: no checkout in {} names a site; pass --host <host> to add your Projects",
-            dir.display()
-        );
-        return ExitCode::from(2);
+    match sync(host, dir, dry_run, verbose).await {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("navigator sync: {error:#}");
+            if dry_run || error.is::<SiteRequired>() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
+        }
     }
-    if let Err(error) = super::workspace_sessions::check(dir, host, dry_run).await {
-        eprintln!("navigator sync: {error:#}");
-        return if dry_run {
-            ExitCode::from(2)
-        } else {
-            ExitCode::FAILURE
-        };
-    }
+}
+
+async fn sync(host: Option<&str>, dir: &Path, dry_run: bool, verbose: bool) -> Result<ExitCode> {
+    let sites = Sites::read(dir, host)?;
+    ensure!(!sites.hosts.is_empty(), SiteRequired);
+    super::workspace_sessions::check(dir, sites.hosts.iter().map(String::as_str), dry_run).await?;
     crate::serving_host::learn(super::repoint::checkout_hosts(dir)).await;
     let mut unread = BTreeSet::new();
-    for site in Sites::read(dir, host).hosts {
+    for site in Sites::read(dir, host)?.hosts {
         if let Err(error) = super::repoint::run(dir, &site, dry_run).await {
             eprintln!("navigator sync: {site}: {error:#}");
             unread.insert(site);
@@ -305,15 +327,15 @@ pub async fn run_sync(host: Option<&str>, dir: &Path, dry_run: bool, verbose: bo
     }
     // A repoint can change the site a manifest names. An offline site is left
     // out, and the others still sync.
-    let mut sites = Sites::read(dir, host);
+    let mut sites = Sites::read(dir, host)?;
     sites.hosts.retain(|site| !unread.contains(site));
     let mut failed = !unread.is_empty();
     if sites.hosts.is_empty() {
-        return ExitCode::FAILURE;
+        return Ok(ExitCode::FAILURE);
     }
     if dry_run {
         let previewed = run_preview(&sites, dir, verbose).await;
-        return if failed { ExitCode::FAILURE } else { previewed };
+        return Ok(if failed { ExitCode::FAILURE } else { previewed });
     }
     for site in &sites.hosts {
         match sync_projects(site, None, dir, None, &sites).await {
@@ -333,11 +355,11 @@ pub async fn run_sync(host: Option<&str>, dir: &Path, dry_run: bool, verbose: bo
         eprintln!("navigator sync: {error:#}");
         failed = true;
     }
-    if failed {
+    Ok(if failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
-    }
+    })
 }
 
 /// Finish opening a matter with its local checkout; retries use `navigator sync`.
@@ -371,7 +393,7 @@ async fn sync_once(
     verbose: bool,
     selected: Option<&BTreeSet<String>>,
 ) -> Result<BTreeMap<String, String>> {
-    let sites = Sites::read(dir, Some(host));
+    let sites = Sites::read(dir, Some(host))?;
     let issues = sync_projects(host, code, dir, selected, &sites).await?;
     if selected.is_none() {
         sync_workspace(&sites, dir, verbose).await?;
@@ -483,6 +505,8 @@ enum WatchEvent<'a> {
         changes: usize,
         missing: Vec<String>,
     },
+    /// No Project checkout or saved Navigator session names a site.
+    SiteRequired,
     /// A site's Projects cannot sync until the person signs in there.
     SignInRequired {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -532,7 +556,9 @@ fn emit(json: bool, event: &WatchEvent) {
 
 fn failure_event<'a>(host: Option<&'a str>, error: &anyhow::Error) -> WatchEvent<'a> {
     let message = format!("{error:#}");
-    if remote::needs_sign_in(error) {
+    if error.is::<SiteRequired>() {
+        WatchEvent::SiteRequired
+    } else if remote::needs_sign_in(error) {
         WatchEvent::SignInRequired { host, message }
     } else {
         WatchEvent::Failed { message }
@@ -576,8 +602,8 @@ impl Checkout {
 }
 
 /// Keep polling until Ctrl-C. An unavailable Project or site does not stop the
-/// others. Without `host`, each pass covers every site the workspace's
-/// manifests name, and the watch also keeps the workspace's skills current.
+/// others. Without `host`, each pass covers the sites from workspace manifests
+/// and saved sessions. The watch also keeps the workspace's skills current.
 /// `json` writes one [`WatchEvent`] per line to stdout for a program to read.
 pub async fn run(
     dir: &Path,
@@ -637,8 +663,10 @@ async fn watch(
     interrupt: Interrupt,
     mut requests: Receiver<()>,
 ) -> Result<()> {
-    if Sites::read(dir, host).owners.is_empty() {
-        remote::resolve(host)?;
+    if let Some(host) = host {
+        remote::resolve(Some(host))?;
+    } else {
+        ensure!(!Sites::read(dir, None)?.hosts.is_empty(), SiteRequired);
     }
     command(Path::new("."), "jj", &["--version"]).await?;
     let dir = ready(dir)?;
@@ -684,17 +712,22 @@ async fn watch(
     signal.context("listen for Ctrl-C")
 }
 
-/// Refresh the workspace's skills and Firm rules from the sites its manifests name.
+/// Refresh the workspace's skills and Firm rules from its primary site.
 async fn refresh_skills(dir: &Path, json: bool) {
-    let sites = Sites::read(dir, None);
-    let Some(primary) = sites.primary() else {
-        return;
-    };
-    let (changes, missing) =
-        match Box::pin(super::workspace_skills::sync(dir, primary, false)).await {
-            Ok(report) => (report.changes.len(), report.missing),
-            Err(error) => (0, vec![format!("{error:#}")]),
+    let refreshed = async {
+        let sites = Sites::read(dir, None)?;
+        let Some(primary) = sites.primary() else {
+            return Ok(None);
         };
+        Box::pin(super::workspace_skills::sync(dir, primary, false))
+            .await
+            .map(Some)
+    };
+    let (changes, missing) = match refreshed.await {
+        Ok(Some(report)) => (report.changes.len(), report.missing),
+        Ok(None) => return,
+        Err(error) => (0, vec![format!("{error:#}")]),
+    };
     for item in &missing {
         eprintln!("navigator: skills: {item}");
     }
@@ -709,24 +742,16 @@ async fn poll(
     json: bool,
 ) -> Result<()> {
     emit(json, &WatchEvent::Checking);
-    let sites = Sites::read(dir, host);
+    let sites = Sites::read(dir, host)?;
+    ensure!(!sites.hosts.is_empty(), SiteRequired);
     let mut tried = BTreeSet::new();
-    if sites.owners.is_empty() {
-        // One site, named by the caller or by the only stored session.
+    if let Some(host) = host {
         poll_site(dir, host, &sites, copies, checkouts_only, json, &mut tried).await?;
     }
     let mut failures = Vec::new();
-    for site in sites.hosts.iter().filter(|_| !sites.owners.is_empty()) {
+    for site in sites.hosts.iter().filter(|_| host.is_none()) {
         let site = site.as_str();
-        let pass = poll_site(
-            dir,
-            Some(site),
-            &sites,
-            copies,
-            checkouts_only,
-            json,
-            &mut tried,
-        );
+        let pass = poll_site(dir, site, &sites, copies, checkouts_only, json, &mut tried);
         if let Err(error) = pass.await {
             eprintln!("navigator: {site}: {error:#}");
             // Its checkouts stay on screen, marked as behind.
@@ -753,18 +778,17 @@ async fn poll(
 /// Sync one site's Projects, adding each code to `tried`.
 async fn poll_site(
     dir: &Path,
-    host: Option<&str>,
+    host: &str,
     sites: &Sites,
     copies: &mut HashMap<PathBuf, String>,
     checkouts_only: bool,
     json: bool,
     tried: &mut BTreeSet<String>,
 ) -> Result<()> {
-    let (base, token) = remote::resolve(host)?;
+    let (base, token) = remote::resolve(Some(host))?;
     let mut projects = visible_projects(&base, &token).await?;
     projects.retain(|project| {
-        matches!(project.status.as_str(), "open" | "pitch")
-            && sites.syncs(host.unwrap_or(&base), &project.code)
+        matches!(project.status.as_str(), "open" | "pitch") && sites.syncs(host, &project.code)
     });
     for project in &projects {
         let outcome = async {
@@ -2461,6 +2485,10 @@ exec '{}' "$@"
             json!({"event": "pass", "projects": 1})
         );
         assert_eq!(line(&failure_event(None, &anyhow!("x")))["event"], "failed");
+        assert_eq!(
+            line(&failure_event(None, &SiteRequired.into())),
+            json!({"event": "site_required"})
+        );
         let signed_out = remote::resolve(Some("signed-out.example.test")).unwrap_err();
         assert_eq!(
             line(&failure_event(Some("two.example.test"), &signed_out))["event"],
@@ -2854,11 +2882,11 @@ exec '{}' "$@"
     #[test]
     fn manifests_choose_the_sites_and_production_settles_the_rules() {
         let root = tempfile::tempdir().unwrap();
-        assert!(Sites::read(root.path(), None).primary().is_none());
+        assert!(Sites::read(root.path(), None).unwrap().primary().is_none());
         checkout_naming(root.path(), "one", "www.neonlaw.com");
         checkout_naming(root.path(), "two", "zz.example.test");
         checkout_naming(root.path(), "three", "https://zz.example.test");
-        let sites = Sites::read(root.path(), None);
+        let sites = Sites::read(root.path(), None).unwrap();
         assert_eq!(
             sites.hosts,
             ["https://www.neonlaw.com", "https://zz.example.test"]
@@ -2867,13 +2895,13 @@ exec '{}' "$@"
         assert!(sites.syncs("https://zz.example.test", "two"));
         assert!(!sites.syncs("https://www.neonlaw.com", "two"));
         assert!(sites.syncs("https://www.neonlaw.com", "not-cloned-yet"));
-        let named = Sites::read(root.path(), Some("other.example.test"));
+        let named = Sites::read(root.path(), Some("other.example.test")).unwrap();
         assert_eq!(named.hosts, ["other.example.test"]);
         assert!(named.syncs("other.example.test", "two"));
         // A stray site neither wins by name nor by the last one read.
         checkout_naming(root.path(), "four", "aa.example.test");
         checkout_naming(root.path(), "five", "zzz.example.test");
-        let sites = Sites::read(root.path(), None);
+        let sites = Sites::read(root.path(), None).unwrap();
         assert_eq!(sites.primary(), Some("https://zz.example.test"));
     }
 
@@ -2886,7 +2914,7 @@ exec '{}' "$@"
         let root = tempfile::tempdir().unwrap();
         checkout_naming(root.path(), "one", offline);
         std::fs::write(root.path().join(".agents"), "not a folder").unwrap();
-        let sites = Sites::read(root.path(), None);
+        let sites = Sites::read(root.path(), None).unwrap();
         assert!(sync_workspace(&sites, root.path(), false).await.is_err());
         assert_eq!(
             run_sync(None, root.path(), false, false).await,
@@ -2960,10 +2988,9 @@ exec '{}' "$@"
             ExitCode::FAILURE
         );
 
-        // An offline site fails the sync after the others are read.
+        // An offline saved site fails the sync after the others are read.
         let offline = "http://127.0.0.1:9";
         crate::projects::test_login::also_signed_in(offline);
-        checkout_naming(root.path(), "offline", offline);
         let before = reads(&first, &door).await;
         for (dry_run, code) in [(true, ExitCode::from(2)), (false, ExitCode::FAILURE)] {
             assert_eq!(run_sync(None, root.path(), dry_run, false).await, code);
@@ -2982,7 +3009,7 @@ exec '{}' "$@"
         let (server, _login) = site(inventory).await;
         let temp = tempfile::tempdir()?;
         let dir = temp.path().join("absent");
-        let sites = Sites::read(&dir, Some(&server.uri()));
+        let sites = Sites::read(&dir, Some(&server.uri()))?;
         let (report, unread) = preview(&sites, &dir, false).await?;
         assert!(!unread);
         assert!(report.find("first-matter").unwrap() < report.find("second-matter").unwrap());
@@ -2998,6 +3025,74 @@ exec '{}' "$@"
         );
         refresh_skills(root.path(), true).await;
         assert!(!root.path().join("AGENTS.md").exists());
+    }
+
+    #[tokio::test]
+    async fn sync_keeps_a_manifest_when_its_serving_site_cannot_confirm_the_project() -> Result<()>
+    {
+        let (site, _login) = site(json!([])).await;
+        let brand = MockServer::start().await;
+        crate::projects::test_login::serve(&brand.uri(), &site.uri());
+        let root = tempfile::tempdir()?;
+        checkout_naming(root.path(), "unconfirmed", &brand.uri());
+        let manifest = root.path().join("unconfirmed/navigator.yaml");
+        let before = std::fs::read(&manifest)?;
+
+        assert_eq!(
+            run_sync(None, root.path(), false, false).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(std::fs::read(&manifest)?, before);
+        assert!(!root.path().join("AGENTS.md").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_empty_workspace_syncs_every_stored_site() -> Result<()> {
+        let (first, _login) = site(json!([])).await;
+        let second = MockServer::start().await;
+        crate::projects::test_login::also_signed_in(&second.uri());
+        answer(&second, "GET", "/app/api/projects", 200, json!([])).await;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("new-workspace");
+
+        assert_eq!(run_sync(None, &root, true, false).await, ExitCode::SUCCESS);
+        assert!(!root.exists());
+        poll(&root, None, &mut HashMap::new(), true, true).await?;
+
+        let reads = async |server: &MockServer| {
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|request| request.url.path() == "/app/api/projects")
+                .count()
+        };
+        for server in [&first, &second] {
+            assert_eq!(reads(server).await, 2);
+        }
+        assert_eq!(
+            run_sync(Some(&first.uri()), &root, true, false).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(reads(&first).await, 3);
+        assert_eq!(reads(&second).await, 2);
+
+        // A manifest site still joins discovery even before a session exists for it.
+        let third = MockServer::start().await;
+        checkout_naming(&root, "signed-out", &third.uri());
+        assert_eq!(run_sync(None, &root, true, false).await, ExitCode::from(2));
+        assert_eq!(reads(&third).await, 0);
+
+        let path = credentials::default_credentials_path();
+        let mut sessions = credentials::load(&path)?;
+        sessions.hosts.get_mut(&second.uri()).unwrap().expires_at = 0;
+        credentials::save(&path, &sessions)?;
+        poll(&root, None, &mut HashMap::new(), true, true).await?;
+        assert_eq!(reads(&first).await, 4, "watch still syncs the usable site");
+        assert_eq!(reads(&second).await, 2, "watch asks for a fresh session");
+        Ok(())
     }
 
     #[test]

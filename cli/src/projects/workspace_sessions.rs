@@ -20,12 +20,16 @@ fn require_directory(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn check(root: &Path, extra_host: Option<&str>, dry_run: bool) -> Result<()> {
+pub(super) async fn check<'a>(
+    root: &Path,
+    extra_hosts: impl IntoIterator<Item = &'a str>,
+    dry_run: bool,
+) -> Result<()> {
     require_directory(root)?;
     let hosts: BTreeSet<_> = super::workspace_skills::checkouts(root)
         .into_iter()
         .filter_map(|checkout| checkout.host)
-        .chain(extra_host.map(credentials::base_url))
+        .chain(extra_hosts.into_iter().map(credentials::base_url))
         .collect();
     for host in &hosts {
         let authority = host
