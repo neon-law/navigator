@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// The Jurisdiction codes with an image at `/public/maps/<lowercase code>.png`. Each is centered on the place it shows.
+#[cfg(any(test, feature = "server"))]
 const MAPS: &[&str] = &[
     "CA",
     "CA-KERN",

@@ -405,7 +405,7 @@ pub async fn find_or_create(
 #[cfg(test)]
 mod tests {
     use super::{
-        create, governing, lineage, list_by_type, list_governing, list_within, nests,
+        create, governing, lineage, list_by_type, list_governing, list_nested, list_within, nests,
         JurisdictionError, NewJurisdiction,
     };
     use crate::addresses::AddressPoint;

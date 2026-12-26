@@ -698,7 +698,8 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             let department = store::matter_captions::for_project(&application_store, project.id)
                 .await
                 .map_err(server_error)?
-                .and_then(|caption| caption.matter.department);
+                .map(|caption| caption.matter.department)
+                .filter(|department| !department.is_empty());
             crate::jurisdiction_map::from_lineage(&lineage, department)
         }
         None => None,
