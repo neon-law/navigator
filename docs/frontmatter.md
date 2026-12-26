@@ -69,6 +69,7 @@ kind and the keys it must carry:
 - **Blog post** — `kind: post`. Posts are not Markdown files in Git: they are rows in the `blog_post` table,
   seeded from `store/seeds/neon/Post.yaml`. The rules below still check any `kind: post` file you write.
 - **Workshop page** — `kind: workshop`. Lives under `server/content/workshops/`. Needs `title` and `description`.
+- **Presentation source** — `kind: presentation`. Match the `title` to the level-one heading.
 - **GitHub notation** — `kind: github`. Lives at `templates/github/create_issue.md` or
   `templates/github/create_pull_request.md`, and nowhere else. Needs `title` and a `questionnaire:`, and its body
   renders the answers into the issue or pull request text. It declares **no** `workflow:`, `code`, `jurisdiction`,
@@ -82,6 +83,9 @@ section is the chapter preamble, rendered on the public overview without becomin
 above a `---` thematic break and its presenter notes below. Every deck begins with an `## Intro` chapter and ends with
 an `## Wrap Up` chapter; the public overview and light table group sections by those chapter headings while playback
 keeps one stable section order.
+
+For `kind: presentation`, put `<!-- end-notes -->` on its own line after the speaker notes. Headings between the notes
+divider and that marker stay in the notes. A slide with no notes can omit both markers.
 
 A `{{cards}}` paragraph on a slide face renders the bulleted list right after it as a grid of cards. In each item a
 leading `*emphasis*` is the card's tag, the leading `**strong**` text its title, and the rest its body, for example

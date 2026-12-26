@@ -65,6 +65,7 @@ pub struct ComposedDraft<'a> {
     pub customer: &'a str,
     pub promotion_code: Option<&'a str>,
     pub memo: Option<&'a str>,
+    pub payment_methods: PaymentMethods,
 }
 
 /// What a lawyer changes on an unsent draft through [`StripeInvoiceClient::update_draft`]. An absent field keeps
@@ -79,12 +80,30 @@ pub struct DraftEdit<'a> {
     pub discounted: bool,
 }
 
-/// Matter invoices collect by ACH debit only; without this, Stripe offers every method the account's dashboard
-/// enables, cards and pay-later included.
-const ACH_ONLY: (&str, &str) = (
-    "payment_settings[payment_method_types][0]",
-    "us_bank_account",
-);
+/// How a client may pay a matter invoice. Every invoice names its methods; without them, Stripe offers every method
+/// the account's dashboard enables, cards and pay-later included.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaymentMethods {
+    #[default]
+    AchOnly,
+    AchOrCard,
+}
+
+impl PaymentMethods {
+    const fn fields(self) -> &'static [(&'static str, &'static str)] {
+        const ACH_OR_CARD: &[(&str, &str)] = &[
+            (
+                "payment_settings[payment_method_types][0]",
+                "us_bank_account",
+            ),
+            ("payment_settings[payment_method_types][1]", "card"),
+        ];
+        match self {
+            Self::AchOnly => ACH_OR_CARD.split_at(1).0,
+            Self::AchOrCard => ACH_OR_CARD,
+        }
+    }
+}
 
 fn provider_error(message: &str) -> BillingError {
     BillingError::Provider(message.to_owned())
@@ -349,8 +368,15 @@ impl<'a> StripeInvoiceClient<'a> {
         if let Some(promotion) = promotion {
             extra.push(("discounts[0][promotion_code]", promotion));
         }
-        self.draft_with(key, draft.request, draft.customer, &due, &extra)
-            .await
+        self.draft_with(
+            key,
+            draft.request,
+            draft.customer,
+            &due,
+            &extra,
+            draft.payment_methods,
+        )
+        .await
     }
 
     /// The active promotion code's id for a code the client was given.
@@ -385,14 +411,15 @@ impl<'a> StripeInvoiceClient<'a> {
             .ok_or_else(|| provider_error("no active coupon has that code"))
     }
 
-    /// Finalize a reviewed draft and send it, payable by ACH only however the
-    /// draft was made. A zero-balance invoice is finalized as a record
+    /// Finalize a reviewed draft and send it, payable only by `methods`
+    /// however the draft was made. A zero-balance invoice is finalized as a record
     /// (Stripe marks it paid) and never sent.
     pub async fn finalize_and_send(
         &self,
         key: Uuid,
         id: &str,
         expected_total: Option<i64>,
+        methods: PaymentMethods,
     ) -> Result<SentInvoice, BillingError> {
         if !stripe_identifier(id, "in_") {
             return Err(provider_error("invalid invoice identity"));
@@ -402,7 +429,7 @@ impl<'a> StripeInvoiceClient<'a> {
                 Method::POST,
                 &format!("invoices/{id}"),
                 Some(&format!("{key}/ach")),
-                &[ACH_ONLY],
+                methods.fields(),
             )
             .await?;
         let finalized: SentInvoice = self
@@ -492,7 +519,15 @@ impl<'a> StripeInvoiceClient<'a> {
         {
             extra.push(("metadata[navigator_advance]", "true".into()));
         }
-        self.draft_with(batch, request, customer, due, &extra).await
+        self.draft_with(
+            batch,
+            request,
+            customer,
+            due,
+            &extra,
+            PaymentMethods::AchOnly,
+        )
+        .await
     }
 
     async fn draft_with(
@@ -502,6 +537,7 @@ impl<'a> StripeInvoiceClient<'a> {
         customer: &str,
         due: &str,
         extra: &[(&str, String)],
+        methods: PaymentMethods,
     ) -> Result<InvoiceId, BillingError> {
         let mut fields = vec![
             ("customer", customer),
@@ -509,8 +545,8 @@ impl<'a> StripeInvoiceClient<'a> {
             ("collection_method", "send_invoice"),
             ("due_date", due),
             ("pending_invoice_items_behavior", "exclude"),
-            ACH_ONLY,
         ];
+        fields.extend_from_slice(methods.fields());
         fields.extend(extra.iter().map(|(name, value)| (*name, value.as_str())));
         let discounted = extra.iter().any(|(name, _)| name.starts_with("discounts["));
         let invoice: StripeObject = self
@@ -1278,6 +1314,8 @@ impl FinalizedInvoicePdf<'_> {
 #[derive(Deserialize)]
 pub struct InvoicePayment {
     pub id: String,
+    /// Null on Stripe until the payment is credited; read as zero.
+    #[serde(deserialize_with = "null_as_zero")]
     pub amount_paid: i64,
     pub status_transitions: PaymentTransitions,
     pub payment: PaymentReference,
@@ -1289,7 +1327,12 @@ pub struct InvoicePayment {
 
 #[derive(Deserialize)]
 pub struct PaymentTransitions {
+    #[serde(deserialize_with = "null_as_zero")]
     pub paid_at: i64,
+}
+
+fn null_as_zero<'de, D: serde::Deserializer<'de>>(value: D) -> Result<i64, D::Error> {
+    Option::<i64>::deserialize(value).map(Option::unwrap_or_default)
 }
 
 #[derive(Deserialize)]
@@ -1305,6 +1348,13 @@ pub struct InvoiceCharge {
     /// The sum Stripe has refunded against the charge so far.
     #[serde(default)]
     pub amount_refunded: i64,
+    #[serde(default)]
+    pub amount: i64,
+    #[serde(default)]
+    pub created: i64,
+    /// `pending` while a bank debit clears, then `succeeded` or `failed`.
+    #[serde(default)]
+    pub status: String,
     payment_intent: Option<String>,
     livemode: bool,
     /// Present only when expanded; [`StripeInvoiceClient::invoice_charges`]
@@ -1764,8 +1814,17 @@ impl StripeInvoiceClient<'_> {
         Ok(bytes)
     }
 
-    /// Paid Stripe allocations, paginated by Invoice Payment identity.
+    /// Paid Stripe allocations.
     pub async fn invoice_payments(&self, id: &str) -> Result<Vec<InvoicePayment>, BillingError> {
+        self.payment_pages(id, Some("paid")).await
+    }
+
+    /// Stripe allocations, credited or not, paginated by Invoice Payment identity.
+    async fn payment_pages(
+        &self,
+        id: &str,
+        status: Option<&str>,
+    ) -> Result<Vec<InvoicePayment>, BillingError> {
         #[derive(Deserialize)]
         struct Page {
             data: Vec<InvoicePayment>,
@@ -1777,7 +1836,8 @@ impl StripeInvoiceClient<'_> {
         let mut out = Vec::new();
         let mut cursor = None::<String>;
         loop {
-            let mut query = vec![("invoice", id), ("status", "paid"), ("limit", "100")];
+            let mut query = vec![("invoice", id), ("limit", "100")];
+            query.extend(status.map(|status| ("status", status)));
             if let Some(cursor) = cursor.as_deref() {
                 query.push(("starting_after", cursor));
             }
@@ -1788,7 +1848,8 @@ impl StripeInvoiceClient<'_> {
                 p.invoice != id
                     || p.livemode != self.live_mode()
                     || p.currency != "usd"
-                    || p.status != "paid"
+                    || status.is_some_and(|status| p.status != status)
+                    || (p.status == "paid" && p.status_transitions.paid_at == 0)
                     || !stripe_identifier(&p.id, "inpay_")
             }) {
                 return Err(provider_error("Stripe payment does not match its invoice"));
@@ -1821,13 +1882,14 @@ impl StripeInvoiceClient<'_> {
         self.check_sent(id, amount_cents, invoice)
     }
 
-    /// The charges behind the invoice's payments, disputes expanded, so
+    /// Every charge attempted for the invoice, including a bank debit still
+    /// clearing and one that failed, disputes expanded, so
     /// refunds and chargebacks read back under the same snapshot discipline
     /// the invoice status does (ENG-1441). A Stripe charge names its payment
     /// intent and not its invoice, so the invoice's payments lead to it.
     pub async fn invoice_charges(&self, id: &str) -> Result<Vec<InvoiceCharge>, BillingError> {
         let mut out = Vec::new();
-        for payment in self.invoice_payments(id).await? {
+        for payment in self.payment_pages(id, None).await? {
             if let Some(intent) = payment.payment.payment_intent {
                 out.extend(self.payment_charges(&intent).await?);
             }
@@ -2310,7 +2372,7 @@ mod one_off_tests {
             .mount(&server)
             .await;
         assert!(client(&server)
-            .finalize_and_send(Uuid::nil(), "in_synthetic", None)
+            .finalize_and_send(Uuid::nil(), "in_synthetic", None, PaymentMethods::AchOnly)
             .await
             .is_err());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
@@ -2332,7 +2394,12 @@ mod one_off_tests {
             .mount(&server)
             .await;
         let error = client(&server)
-            .finalize_and_send(Uuid::nil(), "in_synthetic", Some(7_500))
+            .finalize_and_send(
+                Uuid::nil(),
+                "in_synthetic",
+                Some(7_500),
+                PaymentMethods::AchOnly,
+            )
             .await
             .unwrap_err();
         assert!(error.to_string().contains("Replacement balance differs"));
@@ -2358,7 +2425,12 @@ mod one_off_tests {
             .mount(&server)
             .await;
         let invoice = client(&server)
-            .finalize_and_send(Uuid::nil(), "in_synthetic", Some(10_000))
+            .finalize_and_send(
+                Uuid::nil(),
+                "in_synthetic",
+                Some(10_000),
+                PaymentMethods::AchOnly,
+            )
             .await
             .unwrap();
         assert_eq!((invoice.status.as_str(), invoice.total), ("open", 10_000));
@@ -2379,13 +2451,13 @@ mod one_off_tests {
             .mount(&zero)
             .await;
         let recorded = client(&zero)
-            .finalize_and_send(Uuid::nil(), "in_zero", None)
+            .finalize_and_send(Uuid::nil(), "in_zero", None, PaymentMethods::AchOnly)
             .await
             .unwrap();
         assert_eq!(recorded.status, "paid");
 
         let error = client(&zero)
-            .finalize_and_send(Uuid::nil(), "not-an-invoice", None)
+            .finalize_and_send(Uuid::nil(), "not-an-invoice", None, PaymentMethods::AchOnly)
             .await
             .unwrap_err();
         assert!(
@@ -2401,7 +2473,7 @@ mod one_off_tests {
             .mount(&draft)
             .await;
         let error = client(&draft)
-            .finalize_and_send(Uuid::nil(), "in_synthetic", None)
+            .finalize_and_send(Uuid::nil(), "in_synthetic", None, PaymentMethods::AchOnly)
             .await
             .unwrap_err();
         assert!(
@@ -2812,6 +2884,9 @@ mod one_off_tests {
             "id": "inpay_ach", "amount_paid": 100, "status_transitions": {"paid_at": 1_700_000_000},
             "payment": {"payment_intent": "pi_ach"}, "invoice": "in_ach", "livemode": false,
             "currency": "usd", "status": "paid"}, {
+            "id": "inpay_open", "amount_paid": null, "status_transitions": {"paid_at": null},
+            "payment": {"payment_intent": "pi_clearing"}, "invoice": "in_ach", "livemode": false,
+            "currency": "usd", "status": "open"}, {
             "id": "inpay_credit", "amount_paid": 100, "status_transitions": {"paid_at": 1_700_000_000},
             "payment": {}, "invoice": "in_ach", "livemode": false,
             "currency": "usd", "status": "paid"}]});
@@ -2840,6 +2915,16 @@ mod one_off_tests {
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"has_more": false,
                 "data": [{"id": "py_one", "payment_intent": "pi_ach", "livemode": false}]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/charges"))
+            .and(matchers::query_param("payment_intent", "pi_clearing"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"has_more": false,
+                "data": [{"id": "py_clearing", "payment_intent": "pi_clearing", "livemode": false,
+                    "status": "pending", "amount": 100, "created": 1_700_000_000}]})),
             )
             .mount(&server)
             .await;
@@ -2884,8 +2969,11 @@ mod one_off_tests {
         assert!(foreign.to_string().contains("invalid payment identity"));
         // A payment with no intent, such as an applied credit, has no charge.
         let charges = stripe.invoice_charges("in_ach").await.unwrap();
-        assert_eq!(charges.len(), 1);
+        assert_eq!(charges.len(), 2);
         assert_eq!(charges[0].id, "py_one");
+        // A debit still clearing is read before the payment is credited.
+        assert_eq!(charges[1].id, "py_clearing");
+        assert_eq!(charges[1].status, "pending");
         let refunds = stripe.charge_refunds("py_one").await.unwrap();
         assert_eq!(refunds.len(), 1);
         assert!(matches!(
@@ -2990,6 +3078,7 @@ mod one_off_tests {
             customer: "cus_synthetic",
             promotion_code: Some(code),
             memo: Some("Reviewed memo"),
+            payment_methods: PaymentMethods::AchOnly,
         };
         let stripe = client(&server);
         assert_eq!(
@@ -3235,6 +3324,7 @@ mod one_off_tests {
             customer: "cus_Example",
             promotion_code: None,
             memo: None,
+            payment_methods: PaymentMethods::AchOnly,
         };
         for refused in [
             client
@@ -3273,7 +3363,12 @@ mod one_off_tests {
                 .await;
         }
         let error = client(&server)
-            .finalize_and_send(Uuid::nil(), "in_synthetic", Some(10_000))
+            .finalize_and_send(
+                Uuid::nil(),
+                "in_synthetic",
+                Some(10_000),
+                PaymentMethods::AchOnly,
+            )
             .await
             .unwrap_err();
         assert!(error

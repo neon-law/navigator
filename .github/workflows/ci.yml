@@ -618,7 +618,7 @@ jobs:
           cargo test --workspace --test=acroform_fill \
               --test=compliance_filings_workflow_shapes --test=legal_workflow_shapes \
               --test=nonprofit_workflow_shapes --test=template_validate \
-              --test=cloud_agent_environment || test_status=$?
+              --test=cloud_agent_environment --test=deadline_reminders || test_status=$?
           cargo test --workspace --doc || test_status=$?
           # Report all instrumented workspace paths except live KIND and browser drivers.
           # Their behavior is verified by the release and Forgejo integration jobs.

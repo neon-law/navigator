@@ -296,9 +296,9 @@ signature during that review.
 
 ### Find a Gmail link's API id
 
-`navigator mail id '<gmail web URL or id>'` prints the Gmail API ID offline. It reads a conversation link or the
-message-specific URL from Gmail's **Show original** menu. Pass that ID to a Gmail client that takes API IDs, such as the
-Gmail connector.
+`navigator mail id '<gmail web URL or id>'` prints the Gmail API ID offline. It reads a conversation link, the
+conversation viewUrl `#all/thread-f:<n>|msg-f:<n>`, or the message-specific URL from Gmail's **Show original** menu.
+Pass that ID to a Gmail client that takes API IDs, such as the Gmail connector.
 
 A link to mail the mailbox started decodes to a `thread-a` or `msg-a` browser reference, whose number is not an API ID,
 and Gmail's API offers no lookup by it. `mail id`, `mail save`, `mail parse`, and `mail attachments` report the decoded
@@ -312,9 +312,10 @@ navigator mail search --unscoped 'rfc822msgid:<Message ID>'
 ### Read a Gmail conversation
 
 `navigator mail read <thread>` accepts a Gmail API thread ID or a conversation URL copied from Gmail, including
-`https://mail.google.com/mail/u/0/#inbox/<thread>`. For a message-specific Gmail URL, the CLI looks up the message's
-thread before displaying it. If Gmail's browser token cannot be resolved, find the API thread ID with the `rfc822msgid:`
-search above.
+`https://mail.google.com/mail/u/0/#inbox/<thread>` and the conversation viewUrl
+`https://mail.google.com/mail/?authuser=<mailbox>#all/thread-f:<n>|msg-f:<n>`. For a message-specific Gmail URL, the CLI
+looks up the message's thread before displaying it. If Gmail's browser token cannot be resolved, find the API thread ID
+with the `rfc822msgid:` search above.
 
 ## Recipients
 
@@ -417,9 +418,9 @@ filed reply.
 `navigator mail parse <reference>` files one message as a Project-scoped Communication — the same record write `file`
 makes for a whole thread, but for a single message the lawyer points at:
 
-- **Gmail reference.** Use a message ID, a one-message thread ID, or its Gmail web URL. For a thread with several
-  messages, select one message ID. The CLI fetches its RFC 822 bytes and warns if participants differ from the Project
-  contact.
+- **Gmail reference.** Use a message ID, a one-message thread ID, or its Gmail web URL, including the conversation
+  viewUrl `#all/thread-f:<n>|msg-f:<n>`. For a thread with several messages, select one message ID. The CLI fetches its
+  RFC 822 bytes and warns if participants differ from the Project contact.
 - **Local .eml.** A saved message files from its own MIME bytes. A Gmail save receipt supplies the source mailbox,
   message ID, and SENT label. For other exports, pass `--mailbox` to identify the Firm mailbox. On a refile, verified
   sender information can correct the direction of the existing Communication. Use `--visibility client` to share the

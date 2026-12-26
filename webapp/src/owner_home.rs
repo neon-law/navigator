@@ -156,7 +156,7 @@ fn firm_card(firm: &FirmCard) -> Element {
     }
 }
 
-/// A firm's brands, one row each: the brand, its public website and whether the site is live.
+/// A firm's brands, one row each: the brand and its public website.
 pub(crate) fn brand_table(keys: &[String]) -> Element {
     let sites: Vec<_> = keys
         .iter()
@@ -167,7 +167,7 @@ pub(crate) fn brand_table(keys: &[String]) -> Element {
             div { class: "empty", "No house brands attached." }
         } else {
             table { class: "table",
-                thead { tr { th { style: "width:34%", "Brand" } th { "Website" } th { style: "width:110px", "Site" } } }
+                thead { tr { th { style: "width:34%", "Brand" } th { "Website" } } }
                 tbody {
                     for site in sites {
                         tr { key: "{site.key}",
@@ -177,9 +177,6 @@ pub(crate) fn brand_table(keys: &[String]) -> Element {
                                     Some(host) => rsx! { a { class: "link", href: "https://{host}", "{host}" } },
                                     None => rsx! { span { class: "muted", "No public host" } },
                                 }
-                            }
-                            td {
-                                if site.live { span { class: "tag green", "Live" } } else { span { class: "tag grey", "Not live" } }
                             }
                         }
                     }
@@ -217,6 +214,7 @@ mod tests {
         assert!(html.contains("Entity: Guieb &#38; Shook P.C."), "{html}");
         assert!(html.contains(r#"href="https://www.neonlaw.com""#), "{html}");
         assert!(html.contains("www.deleteyourdata.com"), "{html}");
+        assert!(!html.contains(">Site<"), "{html}");
         assert!(html.contains(r#"id="owner-home""#), "{html}");
     }
 

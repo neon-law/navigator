@@ -712,8 +712,8 @@ async fn watch(
                 eprintln!("navigator: {error:#}");
             }
             let due = skills_synced.is_none_or(|at| at.elapsed() >= SKILLS_INTERVAL);
-            if host.is_none() && (requested || due) {
-                refresh_skills(&dir, json).await;
+            if requested || due {
+                refresh_skills(&dir, host, json).await;
                 skills_synced = Some(tokio::time::Instant::now());
             }
         }
@@ -722,10 +722,10 @@ async fn watch(
     signal.context("listen for Ctrl-C")
 }
 
-/// Refresh the workspace's skills and Firm rules from its primary site.
-async fn refresh_skills(dir: &Path, json: bool) {
+/// Refresh the workspace's skills and Firm rules from `host`, or its primary site.
+async fn refresh_skills(dir: &Path, host: Option<&str>, json: bool) {
     let refreshed = async {
-        let sites = Sites::read(dir, None)?;
+        let sites = Sites::read(dir, host)?;
         let Some(primary) = sites.primary() else {
             return Ok(None);
         };
@@ -2922,6 +2922,45 @@ exec '{}' "$@"
         assert_eq!(ended, ExitCode::from(2));
     }
 
+    /// The Firm files refresh on the first pass and on request, not on every pass.
+    #[tokio::test]
+    async fn a_routine_pass_between_refreshes_leaves_the_firm_files_alone() {
+        let _jj = jj_stand_in();
+        let (server, _login) = site(json!([])).await;
+        let host = server.uri();
+        let root = tempfile::tempdir().unwrap();
+        checkout_naming(root.path(), "one", &host);
+        let (send, requests) = mpsc::channel(1);
+        let interrupt = Box::pin(async move {
+            let count = async |route: &str| {
+                let requests = server.received_requests().await.unwrap();
+                requests.iter().filter(|r| r.url.path() == route).count()
+            };
+            let reached = async |route: &str, wanted: usize| {
+                while count(route).await < wanted {
+                    tokio::task::yield_now().await;
+                }
+            };
+            let (pass, refresh) = ("/app/api/projects", "/app/api/firm-libraries");
+            reached(refresh, 1).await;
+            tokio::time::pause();
+            tokio::time::advance(INTERVAL).await;
+            tokio::time::resume();
+            reached(pass, 2).await;
+            send.send(()).await.unwrap();
+            reached(refresh, 2).await;
+            assert_eq!(count(pass).await, 3, "the routine pass did not refresh");
+            Ok(())
+        });
+        let watching = watch(root.path(), Some(&host), true, true, interrupt, requests);
+        // The clock moves one interval during the watch.
+        let limit = INTERVAL + Duration::from_secs(20);
+        tokio::time::timeout(limit, watching)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn a_manual_request_runs_another_pass_without_waiting_for_the_interval() -> Result<()> {
         let _jj = jj_stand_in();
@@ -2944,6 +2983,8 @@ exec '{}' "$@"
             watch(root.path(), Some(&host), true, true, interrupt, requests),
         )
         .await??;
+        // A watch pinned to one site refreshes the Firm files too.
+        assert!(root.path().join(".agents/skills").is_dir());
         Ok(())
     }
 
@@ -2995,7 +3036,7 @@ exec '{}' "$@"
             run_sync(None, root.path(), false, false).await,
             ExitCode::FAILURE
         );
-        refresh_skills(root.path(), true).await;
+        refresh_skills(root.path(), None, true).await;
         assert_eq!(
             std::fs::read_to_string(root.path().join(".agents")).unwrap(),
             "not a folder"
@@ -3098,7 +3139,7 @@ exec '{}' "$@"
             run_sync(None, root.path(), false, false).await,
             ExitCode::from(2)
         );
-        refresh_skills(root.path(), true).await;
+        refresh_skills(root.path(), None, true).await;
         assert!(!root.path().join("AGENTS.md").exists());
     }
 

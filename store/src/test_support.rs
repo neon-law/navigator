@@ -1242,6 +1242,35 @@ pub fn postgres_test_port() -> u16 {
     })
 }
 
+/// Open a disposable native fixture for a scenario whose steps share one store.
+///
+/// # Panics
+/// Panics when the fixture server is unspecified or the fixture fails to open.
+pub async fn open_native_scenario() -> (PostgresFixture, crate::application_store::ApplicationStore)
+{
+    use sqlx::postgres::{PgConnectOptions, PgSslMode};
+
+    let database =
+        std::env::var("NAVIGATOR_TEST_POSTGRES_DATABASE").unwrap_or_else(|_| "smoke".into());
+    let options = PgConnectOptions::new()
+        .host("127.0.0.1")
+        .port(postgres_test_port())
+        .username("postgres")
+        .password("synthetic")
+        .database(&database)
+        .ssl_mode(PgSslMode::Disable)
+        .options([("session_preload_libraries", "age")]);
+    let fixture = PostgresFixture::create(options)
+        .await
+        .expect("open native scenario fixture");
+    let pg = fixture.postgres().clone();
+    let store = crate::application_store::ApplicationStore::from(pg.clone());
+    crate::postgres::PostgresDb::with_application_db(pg, seed_compiled_brands_postgres(&store))
+        .await
+        .expect("admit native scenario fixture");
+    (fixture, store)
+}
+
 /// Each actor walk uses a genuine fresh-native Origin, with no Source handle.
 pub fn with_postgres(
     test: impl std::future::Future<Output = ()>,

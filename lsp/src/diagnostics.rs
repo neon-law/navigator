@@ -15,13 +15,35 @@ use crate::position::range_to_lsp_range;
 /// diagnostic projection.
 #[must_use]
 pub fn lint_buffer(path: PathBuf, text: String) -> (SourceFile, Vec<Violation>) {
+    lint_buffer_with(path, text, |_| true)
+}
+
+/// Lint a buffer whose caller grants access only to the selected file.
+#[must_use]
+pub fn lint_buffer_without_checkout(path: PathBuf, text: String) -> (SourceFile, Vec<Violation>) {
+    lint_buffer_with(path, text, |code| {
+        !rules::CHECKOUT_ONLY_RULE_CODES.contains(&code)
+            && !matches!(
+                code,
+                rules::S104MissingKind::CODE
+                    | rules::F110JurisdictionPath::CODE
+                    | rules::F133PleadingDocketUndeclared::CODE
+            )
+    })
+}
+
+fn lint_buffer_with(
+    path: PathBuf,
+    text: String,
+    includes: impl Fn(&str) -> bool,
+) -> (SourceFile, Vec<Violation>) {
     let file = SourceFile {
         path,
         contents: text,
     };
     let rule_set: Vec<Box<dyn Rule>> = rules::navigator_classified_rules(&file);
     let mut violations = Vec::new();
-    for rule in &rule_set {
+    for rule in rule_set.iter().filter(|rule| includes(rule.code())) {
         violations.extend(rule.lint(&file));
     }
     (file, violations)
@@ -58,7 +80,7 @@ pub fn violation_to_diagnostic(text: &str, v: &Violation) -> Diagnostic {
 
 #[cfg(test)]
 mod tests {
-    use super::{lint_buffer, violation_to_diagnostic};
+    use super::{lint_buffer, lint_buffer_without_checkout, violation_to_diagnostic};
     use lsp_types::{DiagnosticSeverity, NumberOrString};
 
     #[test]
@@ -69,6 +91,17 @@ mod tests {
         );
         let codes: Vec<_> = violations.iter().map(|v| v.code).collect();
         assert!(codes.contains(&"M010"), "expected M010, got: {codes:?}");
+    }
+
+    #[test]
+    fn buffer_only_diagnostics_keep_content_checks_and_skip_checkout_reads() {
+        let path = std::path::PathBuf::from("sample/documents/example.md");
+        let text = "\tSee [the missing page](absent.md#heading).\n".to_owned();
+        let (_, editor) = lint_buffer(path.clone(), text.clone());
+        let (_, preview) = lint_buffer_without_checkout(path, text);
+        assert!(editor.iter().any(|violation| violation.code == "M057"));
+        assert!(!preview.iter().any(|violation| violation.code == "M057"));
+        assert!(preview.iter().any(|violation| violation.code == "M010"));
     }
 
     #[test]

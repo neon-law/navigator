@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::forgejo_membership::tests::UnreachableForge;
 use super::schedule_loop_tests::{stub, Quiet};
 use super::{
-    config, forgejo_backup, iceberg_archive, invoice_reconciliation, linear_backlog,
+    config, forgejo_backup, iceberg_archive, invoice_debit, invoice_reconciliation, linear_backlog,
     member_contacts, postgres_backup, project_calendar, project_recovery, purchase_activation,
     relationship_graph, workspace_credit_reconciliation, Executor, ScheduleStarter, Schedules,
 };
@@ -74,6 +74,7 @@ fn schedules(pg: &PostgresDb, target: Uuid) -> Schedules {
         stripe_invoice_reconciliation: Some(Arc::new(
             invoice_reconciliation::tests::Listed::default(),
         )),
+        invoice_debit: Some(Arc::new(invoice_debit::tests::Script::default())),
         workspace_credit_reconciliation: Some(workspace_credit_reconciliation::Context::new(
             Arc::new(Quiet),
             Arc::new(crate::CapturingNotifier::new()),

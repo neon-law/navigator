@@ -3815,6 +3815,12 @@ a.nav-link:hover {
   font-weight: 600;
 }
 
+/* What a client has paid and still owes on a partly paid invoice. */
+.portal-card__balance {
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .portal-card__meta {
   color: var(--nav-color-text-muted);
   font-size: 0.8rem;
@@ -3846,6 +3852,12 @@ a.nav-link:hover {
   background: #ecfdf5;
   border-color: #6ee7b7;
   color: #065f46;
+}
+
+.status-chip--processing {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1e40af;
 }
 
 .status-chip--due {

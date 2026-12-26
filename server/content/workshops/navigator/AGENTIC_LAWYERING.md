@@ -467,6 +467,7 @@ flowchart TB
     SI["SourceImport, 5 min"]
     PR["ProjectRecovery, 15 min"]
     DS["DeadlineSlackSweep, 15 min"]
+    ID["InvoiceDebit, 15 min"]
     HB["Heartbeat, 6 hours"]
   end
 ```

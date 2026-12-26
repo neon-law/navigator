@@ -1636,11 +1636,11 @@ fn project_draft_thread_warning(
 
 /// The Gmail message id a reference names: a Gmail web URL copied from the
 /// browser (`https://mail.google.com/mail/u/0/#inbox/<id>`, any
-/// `#<label>/…/<id>` or `#search/<query>/<id>` form, and the legacy
-/// `?th=<id>` form included), a bare Gmail message id, or the browser's
-/// `FMfcgz…` web id, decoded to its hex id. None when the reference is
-/// none of these, so a misspelled file path falls through to the caller's
-/// file handling.
+/// `#<label>/…/<id>` or `#search/<query>/<id>` form, the conversation
+/// viewUrl `#all/thread-f:<n>|msg-f:<n>`, and the legacy `?th=<id>` form
+/// included), a bare Gmail message id, or the browser's `FMfcgz…` web id,
+/// decoded to its hex id. None when the reference is none of these, so a
+/// misspelled file path falls through to the caller's file handling.
 ///
 /// The browser's id names the conversation: for a one-message thread it is
 /// the message id, and for a longer one Gmail resolves it to the thread's
@@ -1694,7 +1694,18 @@ fn reference_id_segment(reference: &str) -> Option<String> {
     fragment
         .rsplit('/')
         .find(|segment| !segment.is_empty())
-        .map(str::to_string)
+        .map(gmail_view_id_segment)
+}
+
+/// A conversation viewUrl fragment ends in `thread-f:<n>|msg-f:<n>` (the
+/// pipe may be `%7C`). The selected message is the last web-id token.
+fn gmail_view_id_segment(segment: &str) -> String {
+    let decoded = segment.replace("%7C", "|").replace("%7c", "|");
+    decoded
+        .rsplit('|')
+        .find(|part| web_id_parts(part).is_some())
+        .unwrap_or(decoded.as_str())
+        .to_string()
 }
 
 /// What a browser web id (`FMfcgz…`) decodes to.
@@ -5761,6 +5772,36 @@ mod tests {
         );
     }
 
+    /// The Gmail connector's conversation viewUrl names the thread and the
+    /// selected message in one fragment. Parse and save take the message id.
+    #[test]
+    fn a_gmail_conversation_view_url_yields_the_selected_message_id() {
+        let view =
+            "https://mail.google.com/mail/?authuser=lawyer@example.test#all/thread-f:1234567890|msg-f:9876543210";
+        let encoded =
+            "https://mail.google.com/mail/?authuser=lawyer@example.test#all/thread-f:1234567890%7Cmsg-f:9876543210";
+        let encoded_lower =
+            "https://mail.google.com/mail/?authuser=lawyer@example.test#all/thread-f:1234567890%7cmsg-f:9876543210";
+        for url in [view, encoded, encoded_lower] {
+            assert_eq!(gmail_message_id(url).as_deref(), Some("24cb016ea"), "{url}");
+            assert!(
+                matches!(
+                    gmail_thread_reference(url).unwrap(),
+                    GmailThreadReference::Message(id) if id == "24cb016ea"
+                ),
+                "{url}"
+            );
+            assert!(!reference_names_conversation(url), "{url}");
+        }
+        assert_eq!(
+            gmail_message_id(
+                "https://mail.google.com/mail/?authuser=lawyer@example.test#all/thread-f:1234567890"
+            )
+            .as_deref(),
+            Some("499602d2")
+        );
+    }
+
     #[tokio::test]
     async fn a_message_with_attachments_files_its_raw_copy_through_the_eml_door() {
         use wiremock::matchers::{body_partial_json, method, path, query_param};
@@ -9799,6 +9840,74 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             let lookups = desk.sent("GET", &message_path).await;
             assert_eq!(lookups.len(), 1);
             assert_eq!(query_value(&lookups[0], "fields"), "threadId");
+        }
+
+        /// `mail read` and `mail parse` accept the connector conversation
+        /// viewUrl and resolve the selected `msg-f:` message.
+        #[tokio::test]
+        async fn read_and_parse_accept_a_gmail_conversation_view_url() {
+            let desk = Desk::open().await;
+            let thread_id = "112210f47de98115";
+            let message_id = "24cb016ea";
+            let view = "https://mail.google.com/mail/?authuser=lawyer@example.test#all/thread-f:1234567890123456789|msg-f:9876543210";
+            desk.answer(
+                "GET",
+                &format!("/users/me/threads/{thread_id}"),
+                json!({
+                    "id": thread_id, "messages": [text_message(message_id, &["INBOX"])]
+                }),
+            )
+            .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/users/me/messages/{message_id}")))
+                .and(query_param("fields", "threadId"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"threadId": thread_id})),
+                )
+                .mount(&desk.server)
+                .await;
+            desk.run(&["read", view]).await.unwrap();
+            let lookups = desk
+                .sent("GET", &format!("/users/me/messages/{message_id}"))
+                .await;
+            assert_eq!(lookups.len(), 1);
+            assert_eq!(query_value(&lookups[0], "fields"), "threadId");
+            assert_eq!(
+                desk.sent("GET", &format!("/users/me/threads/{thread_id}"))
+                    .await
+                    .len(),
+                1
+            );
+
+            let documents = desk.door("documents");
+            mock_signing_documents(&desk.server, &documents, SIGNING_QUESTION).await;
+            desk.message(message_id, "full", text_message(message_id, &["INBOX"]))
+                .await;
+            desk.message(
+                message_id,
+                "raw",
+                json!({
+                    "raw": encoded(SIGNING_QUESTION),
+                    "threadId": thread_id,
+                    "labelIds": ["INBOX"],
+                }),
+            )
+            .await;
+            desk.answer(
+                "POST",
+                &desk.door("mail/eml"),
+                json!({
+                    "source_ref": "eml:signing-1@example.test", "deduped": false
+                }),
+            )
+            .await;
+            desk.run(&["parse", view, "--project", PROJECT])
+                .await
+                .unwrap();
+            assert!(!desk
+                .sent("GET", &format!("/users/me/messages/{message_id}"))
+                .await
+                .is_empty());
         }
 
         #[tokio::test]

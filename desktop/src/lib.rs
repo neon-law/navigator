@@ -1,6 +1,7 @@
 //! The Mac app’s local workspace and Project sync state.
 
 pub mod files;
+pub mod markdown;
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -123,6 +124,8 @@ pub struct Status {
     pub sign_in_host: Option<String>,
     /// What the last skill refresh could not bring current.
     pub missing_skills: Vec<String>,
+    /// How many times the watch refreshed the skills and Firm files.
+    pub skill_refreshes: usize,
     seen: BTreeMap<String, Project>,
 }
 
@@ -169,7 +172,10 @@ impl Status {
                     self.last_synced = Some(Utc::now());
                 }
             }
-            Event::Skills { missing } => self.missing_skills = missing,
+            Event::Skills { missing } => {
+                self.missing_skills = missing;
+                self.skill_refreshes += 1;
+            }
             Event::SiteRequired => self.watch = Watch::SiteRequired,
             Event::SignInRequired { host, message } => {
                 self.sign_in_host = host;
@@ -326,6 +332,7 @@ mod tests {
             Some("https://two.example.com")
         );
         assert_eq!(status.missing_skills, ["Firm rules need access"]);
+        assert_eq!(status.skill_refreshes, 1);
         assert_eq!(status.projects.len(), 1);
     }
 

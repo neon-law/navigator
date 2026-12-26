@@ -191,6 +191,7 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 semver = "1"
 toml = "1.1"
 toml_edit = "0.25.13"
+lsp-types = "0.97"
 tower-cookies = "0.11"
 predicates = "3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

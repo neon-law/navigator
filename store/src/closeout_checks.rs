@@ -277,6 +277,7 @@ mod tests {
             amount_cents,
             amount_paid_cents,
             carried_payment_cents: 0,
+            clearing_cents: 0,
             replacement_state: None,
             currency: "USD".into(),
             issued_on: None,

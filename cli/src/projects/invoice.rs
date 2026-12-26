@@ -165,6 +165,9 @@ pub struct DraftArgs {
     /// Why this invoice collects into Operating, kept with the approval; defaults to earned work.
     #[arg(long)]
     reason: Option<String>,
+    /// Let the client also pay by card. Goes with `--account operating`; an IOLTA invoice is paid by ACH only.
+    #[arg(long, requires = "account")]
+    allow_card: bool,
     /// A stable id for this request. Repeating it returns the first draft.
     #[arg(long)]
     request_id: Option<Uuid>,
@@ -378,11 +381,17 @@ impl DraftArgs {
             advance,
             account,
             reason,
+            allow_card,
             request_id,
         } = self;
         let items = items(lines, line_discount, write_off)?;
         if reason.is_some() && (*advance || matches!(account, Some(Account::Trust))) {
             return Err(anyhow!("--reason goes with an Operating invoice"));
+        }
+        if *allow_card && !matches!(account, Some(Account::Operating)) {
+            return Err(anyhow!(
+                "an IOLTA invoice is paid by ACH only; --allow-card goes with --account operating"
+            ));
         }
         let credit = credit
             .as_deref()
@@ -397,7 +406,7 @@ impl DraftArgs {
                 Ok(value)
             })
             .transpose()?;
-        Ok(json!({
+        let mut body = json!({
                 "request_id": request_id.unwrap_or_else(Uuid::now_v7),
                 "lines": items,
                 "terms": terms.as_str(),
@@ -410,7 +419,11 @@ impl DraftArgs {
                 "replaces_invoice_id": replaces_invoice,
                 "account": account.map(|account| if matches!(account, Account::Operating) { "operating" } else { "trust" }),
                 "operating_reason": reason,
-        }))
+        });
+        if *allow_card {
+            body["allow_card"] = json!(true);
+        }
+        Ok(body)
     }
 }
 
@@ -660,6 +673,9 @@ fn render(value: &Value) -> String {
     if let Some(coupon) = value["coupon"].as_str() {
         text.extend(["  coupon ", coupon, ", applied by Stripe\n"]);
     }
+    if value["allow_card"] == true {
+        text.push_str("  payable by ACH or card\n");
+    }
     if let Some(preview) = value.get("replacement") {
         text.extend([format!(
             "  Original total  {}  |  Payments carried  {}  |  Replacement due  {}\n",
@@ -904,6 +920,34 @@ mod tests {
         assert_eq!(operating["operating_reason"], "Earned");
     }
 
+    /// Only an Operating invoice may take a card; ACH only is the default and goes unsaid.
+    #[test]
+    fn a_card_is_offered_only_on_an_operating_invoice() {
+        let plain = body(&["create", "--line", "A=1", "--account", "operating"]).unwrap();
+        assert!(plain.get("allow_card").is_none());
+        let card = [
+            "create",
+            "--line",
+            "A=1",
+            "--allow-card",
+            "--account",
+            "operating",
+        ];
+        assert_eq!(body(&card).unwrap()["allow_card"], true);
+        let refused = body(&[
+            "create",
+            "--line",
+            "A=1",
+            "--allow-card",
+            "--account",
+            "trust",
+        ]);
+        assert!(refused
+            .unwrap_err()
+            .to_string()
+            .contains("paid by ACH only"));
+    }
+
     fn draft_args(lines: &[&str]) -> DraftArgs {
         DraftArgs {
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
@@ -923,6 +967,7 @@ mod tests {
             advance: false,
             account: None,
             reason: None,
+            allow_card: false,
             request_id: None,
         }
     }
@@ -1190,12 +1235,13 @@ mod tests {
                 "destination": null
             },
             "line_items": [{"unit_amount_cents": 2500, "description": "Retainer"}],
-            "coupon": "SPRING"
+            "coupon": "SPRING",
+            "allow_card": true
         }));
         assert!(draft.contains("$0.00"), "{draft}");
         assert!(draft.contains("Retainer"), "{draft}");
         assert!(
-            draft.contains("coupon SPRING, applied by Stripe"),
+            draft.contains("coupon SPRING, applied by Stripe\n  payable by ACH or card"),
             "{draft}"
         );
         assert!(draft.contains("Draft only: review it"), "{draft}");

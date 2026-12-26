@@ -402,6 +402,20 @@ async fn invoices_are_drafted_into_their_account_sent_on_review_and_closed_with_
         assert_eq!(approvals, [(bare.lawyer, "Earned fees for completed work".to_owned())]);
         let last = writes(&server, "invoices").await.pop().unwrap();
         assert_eq!(last.0, None, "Operating drafts are written to the platform account");
+        assert!(!last.1.contains("=card"), "an invoice is paid by ACH only unless it says otherwise: {}", last.1);
+
+        // An Operating invoice may also take a card, chosen when it is drafted and kept when it is sent.
+        let card = bare.json(&["invoice", "create", "--line", "Work=100", "--account", "operating", "--allow-card"]);
+        assert_eq!(card["allow_card"], true, "{card:#}");
+        let drafted = writes(&server, "invoices").await.pop().unwrap().1;
+        let card_id = card["id"].as_str().unwrap();
+        assert_eq!(bare.json(&["invoice", "show", card_id])["allow_card"], true);
+        assert_eq!(bare.json(&["invoice", "send", card_id])["status"], "sent");
+        let path = format!("invoices/{}", card["external_id"].as_str().unwrap());
+        let limited = writes(&server, &path).await.pop().unwrap().1;
+        for body in [drafted, limited] {
+            assert!(body.contains("=us_bank_account") && body.contains("%5B1%5D=card"), "{body}");
+        }
 
         // Another Firm's lawyer cannot see the matter at all: not by code,
         // and the invoice door itself answers 404 by id.

@@ -78,6 +78,7 @@ li small { grid-column: 1 / -1; color: var(--quiet); overflow-wrap: anywhere; }
 }
 .sidebar h2 { margin: 0 8px; font-size: 14px; font-weight: 650; }
 .root-label { margin: 4px 8px 14px; color: var(--quiet); font-size: 12px; overflow-wrap: anywhere; }
+.firm-files h3 { margin: 12px 8px 4px; font-size: 13px; overflow-wrap: anywhere; }
 .file-tree li, .chat-list li { display: block; border: 0; padding: 0; }
 .file-tree .file-tree { padding-left: 16px; }
 button.tree-row {
@@ -93,7 +94,8 @@ button.tree-row {
 .tree-note { margin: 8px; color: var(--quiet); overflow-wrap: anywhere; }
 .editor { display: flex; flex-direction: column; min-height: 0; }
 .editor-tab { align-self: flex-start; max-width: 100%; padding: 10px 16px; background: var(--surface); overflow-wrap: anywhere; }
-.editor-path { padding: 6px 16px; color: var(--quiet); border-block: 1px solid var(--line); overflow-wrap: anywhere; }
+.editor-path { display: flex; align-items: center; gap: 12px; padding: 6px 16px; color: var(--quiet); border-block: 1px solid var(--line); overflow-wrap: anywhere; }
+.editor-path span:first-child { flex: 1; min-width: 0; }
 .source { display: flex; overflow: auto; tab-size: 4; }
 .source pre { margin: 0; padding: 14px 16px; font: 13px/1.6 ui-monospace, Menlo, monospace; }
 .source .line-numbers {
@@ -104,6 +106,42 @@ button.tree-row {
     text-align: right;
     user-select: none;
 }
+.frontmatter-strip {
+    display: flex;
+    flex: none;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--line);
+}
+.frontmatter-strip button {
+    flex: none;
+    max-width: min(100%, 24rem);
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    color: inherit;
+    background: var(--surface);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.frontmatter-strip button:hover,
+.frontmatter-strip button[aria-expanded="true"] { background: var(--selected); }
+#frontmatter-value {
+    flex: none;
+    max-height: 25vh;
+    overflow: auto;
+    margin: 0;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    font: 13px/1.6 ui-monospace, Menlo, monospace;
+}
+.markdown-diagnostics { flex: none; border-bottom: 1px solid var(--line); }
+.markdown-diagnostics summary { padding: 6px 16px; cursor: pointer; color: var(--quiet); }
+.markdown-diagnostics ul { max-height: 25vh; overflow: auto; padding: 0 16px; }
+.markdown-diagnostics li { display: grid; grid-template-columns: 1fr; gap: 2px; overflow-wrap: anywhere; }
+.markdown-source { flex: 1; min-height: 0; }
 .media-preview { flex: 1; width: 100%; min-height: 0; border: 0; }
 .panel-message { padding: 24px; color: var(--quiet); }
 .panel-message h2 { margin: 0 0 6px; color: var(--foreground); font-size: 17px; }

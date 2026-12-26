@@ -169,11 +169,12 @@ soon* against the client lead.
 
 ### Slack reminders
 
-With Slack connected for the Firm, Slack reminders and the nightly digest include confirmed, open court filing dates and
-hearings. Older uncategorized rows qualify when they have a hearing role or court authority. The worker checks the
-current record at delivery and combines reminders that fall on the same day. When the Deadline is due within 24 hours,
-the reminder tags the Lawyer DRIs and the firm-side Deadline owner whose Slack accounts resolve. **Review in Navigator**
-opens the Project's Court date review.
+With Slack connected for the Firm, Slack reminders include every confirmed, open Deadline on the Project, including
+internal follow-ups and ticklers. The nightly digest lists those open Deadlines. The worker checks the current record at
+delivery and combines reminders that fall on the same day. When the Deadline is due within 24 hours, the reminder tags
+the Lawyer DRIs and the firm-side Deadline owner whose Slack accounts resolve. **Review in Navigator** opens the
+Project's Court date review on a court filing date, hearing, or status conference. Completing or cancelling a Deadline
+stops its reminders. A moved date reschedules them.
 
 ## Hearings
 

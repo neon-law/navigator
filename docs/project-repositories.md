@@ -1463,6 +1463,9 @@ The **Files** view opens `~/Navigator`. Each checkout shows `README.md` and fold
 that contain visible files. The view skips symbolic links and saved mail. It offers read-only previews for PDFs, MP4,
 M4V, MOV and WebM videos, and UTF-8 text up to 256 KiB. Video playback depends on macOS codec support.
 
+Markdown previews show YAML frontmatter in a horizontally scrollable row of field toggles. The body reflows prose to a
+120-character limit, and Navigator LSP diagnostics refer to lines in the original file.
+
 Use the green window button to enter macOS full screen.
 
 The app opens on **Chats**. Switch views and back without losing the selected file, the expanded folders, or the

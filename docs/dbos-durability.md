@@ -145,6 +145,14 @@ as unmatched if their email matches zero or multiple Forgejo accounts. The journ
 The DBOS schedule uses the verified [Project recovery archive](project-recovery-archives.md) accessors. Durable
 checkpoints track each Project's preparation and publication.
 
+## InvoiceDebit
+
+An [Invoice Debit](glossary/invoice-debit.md) clears over days, longer than a release or a pod may live, and a pending
+run belongs to the executor and release that started it. Its state is therefore the `invoice_debit` row, and the
+workflow is a short run every fifteen minutes with one step per clearing debit. A step reads Stripe, records any
+payment, and moves the row from `clearing` to `cleared` or `failed` once. A run lost with its pod is made good by the
+next slot.
+
 ## ProfitDigest
 
 The workflow checkpoints its finance query and Slack delivery separately. The Firm that owns the deployment's reporting

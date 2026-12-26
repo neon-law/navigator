@@ -45,9 +45,13 @@ invoice send <id>`; a zero-balance invoice is finalized as a record and never se
 reason, and `payment` records a full or partial payment received outside Stripe. Navigator does not calculate a card
 surcharge.
 
+The client pays a matter invoice by ACH only. `--allow-card` with `--account operating` also offers a card on that one
+invoice, chosen when it is drafted. An IOLTA invoice is always paid by ACH, so `--allow-card` is refused on it.
+
 ```bash
 navigator project invoice create --line "Retainer=1,500" --advance --terms net-15
 navigator project invoice create --line "Consultation=500" --write-off 1:Courtesy --credit 100 --credit-reason "Deposit received"
+navigator project invoice create --line "Finished work=400" --account operating --allow-card
 navigator project invoice show <id>
 navigator project invoice update <id> --due-on 2027-01-15 --memo "Thank you"
 navigator project invoice send <id>
@@ -129,6 +133,10 @@ existing ledger row using its Stripe account and invoice ID. A matching `invoice
 sent from the Stripe Dashboard visible to the client. A finalized invoice stays private until there is send evidence.
 Refresh reads [Stripe’s 30-day event history](https://docs.stripe.com/api/events/list) without sending another email.
 
+An invoice keeps the trust account it was drafted on. After its matter moves to another state, payments, refunds, voids,
+and the client PDF still use that account. An unsent draft on the earlier state's account is refused at send; delete it
+and create it again in the matter's current state.
+
 The same refresh reads the charges behind each payment. A succeeded refund is recorded as a negative payment. A bank can
 return an ACH debit after Stripe reports the invoice paid; Stripe sends it as a lost dispute. Navigator then records the
 returned amount as a negative payment, which reopens the balance, and marks the invoice disputed until a lawyer voids it
@@ -169,7 +177,7 @@ The link points to that exact Document revision. Project Cost receipts retain th
 
 Stripe notifications at `/webhook/stripe/{firm}/{account}` refresh the Firm's invoices from their authenticated provider
 account. Point each account's Stripe webhook destination there for the `invoice.*`, `invoice_payment.paid`,
-`charge.refunded`, `refund.*`, and `charge.dispute.*` events, then store its signing secret with
+`charge.pending`, `charge.refunded`, `refund.*`, and `charge.dispute.*` events, then store its signing secret with
 `navigator site firm secret set --kind webhook`. A bank can return an ACH debit after the missed-event check stops
 reading a paid invoice, so the dispute events are required. A draft deleted in Stripe before it was sent becomes void in
 Navigator, and its Time Entries and Project Costs return to unbilled.
@@ -177,6 +185,15 @@ Navigator, and its Time Entries and Project Costs return to unbilled.
 An hourly missed-event check reads every provider-bound open invoice and every recently updated one from Stripe, as
 Refresh from Stripe does, so a payment, a send, or a draft deleted in Stripe shows within the hour. It runs unless
 `NAVIGATOR_DBOS_STRIPE_INVOICE_RECONCILIATION_ENABLED=false`.
+
+## A bank debit that is still clearing
+
+Stripe keeps an invoice open until its bank debit clears, which can take four business days or more. Navigator records
+the pending charge as an [Invoice Debit](glossary/invoice-debit.md), and the invoice card reads **Processing** with the
+amount. `charge.pending` shows it at once; without that event the hourly check finds it.
+
+The DBOS workflow `InvoiceDebit` reads each clearing debit from Stripe every fifteen minutes. A cleared debit is
+recorded as a payment. A failed debit returns the card to **Due**. The hourly check's switch covers this workflow too.
 
 ## Link existing Stripe charges to time and costs
 
@@ -212,7 +229,7 @@ resources below; grant each one the access shown and leave every other resource 
 - **Invoice items: Write.** `POST /v1/invoiceitems` adds the lines of a draft.
 - **Promotion codes: Read.** `GET /v1/promotion_codes` resolves a discount code named on a draft.
 - **Events: Read.** `GET /v1/events` finds the `invoice.sent` event before a send is retried or shown to the client.
-- **Charges: Read.** `GET /v1/charges` reads the charges on a paid invoice and the charge that paid a credit top-up.
+- **Charges: Read.** `GET /v1/charges` reads the charges on an invoice and the charge that paid a credit top-up.
 - **Disputes: Read.** Expanded on each charge, to hold an invoice whose charge is contested.
 - **Refunds: Read.** `GET /v1/refunds` records a refund on the ledger.
 - **Balance transactions: Read.** Expanded on refunds and on a top-up's charge, to read Stripe's processing fee at cost.

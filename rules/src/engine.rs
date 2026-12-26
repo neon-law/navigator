@@ -80,6 +80,8 @@ pub enum DocumentKind {
     /// carrying a `title` and `description`. Gets the prose rules plus the
     /// shared content-page rules (`C001`/`C002`).
     Workshop,
+    /// Markdown slides with a checked outline.
+    Presentation,
     /// A GitHub intake notation under `templates/github/`: the
     /// questionnaire that gathers what an issue or pull request needs, and
     /// the body that renders it. It carries a questionnaire like a notation
@@ -895,6 +897,7 @@ pub fn classify_source(file: &SourceFile) -> DocumentKind {
         crate::kind::Kind::Event => DocumentKind::Event,
         crate::kind::Kind::Post => DocumentKind::BlogPost,
         crate::kind::Kind::Workshop => DocumentKind::Workshop,
+        crate::kind::Kind::Presentation => DocumentKind::Presentation,
         crate::kind::Kind::Github => DocumentKind::Github,
         // The content kinds are exhausted above; every other kind is held to
         // the notation rules.
@@ -942,6 +945,11 @@ pub fn navigator_classified_rules_with_codes(
         DocumentKind::Event => navigator_event_rules(),
         DocumentKind::BlogPost => navigator_blog_rules(),
         DocumentKind::Workshop => navigator_workshop_rules(),
+        DocumentKind::Presentation => vec![
+            Box::new(crate::S103KindEnum),
+            Box::new(crate::S104MissingKind),
+            Box::new(crate::presentation::PresentationOutline),
+        ],
         DocumentKind::Github => navigator_github_rules_with_codes(valid_codes),
     }
 }

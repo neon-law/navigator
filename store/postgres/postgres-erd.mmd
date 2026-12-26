@@ -1233,6 +1233,14 @@ erDiagram
         uuid suggested_project_id
         datetime updated_at
     }
+    invoice_debit {
+        int amount_cents
+        string charge_id
+        uuid invoice_id
+        datetime settled_at
+        datetime started_at
+        string state
+    }
     invoice_destination_approval {
         datetime approved_at
         uuid approved_by
@@ -3096,6 +3104,7 @@ erDiagram
     firm }o--|| inbox_triage : references
     message }o--|| inbox_triage : references
     project }o--|| inbox_triage : references
+    matter_invoice }o--|| invoice_debit : references
     firm }o--|| invoice_destination_approval : references
     person }o--|| invoice_destination_approval : references
     project }o--|| invoice_destination_approval : references

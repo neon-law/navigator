@@ -132,6 +132,78 @@ impl Rule for S102LinePacking {
 }
 
 impl S102LinePacking {
+    /// Reflow Markdown prose for display, leaving frontmatter and structural lines out of the packing pass.
+    #[must_use]
+    pub fn format_body(&self, file: &SourceFile) -> String {
+        let body =
+            frontmatter::split(&file.contents).map_or(file.contents.as_str(), |(_, body)| body);
+        let mut cursor = file.contents.len() - body.len();
+        let body_start = file.contents[..cursor].lines().count() + 1;
+        let lines = frontmatter::unfenced_lines(
+            body.lines()
+                .enumerate()
+                .map(|(i, line)| (body_start + i, line)),
+        );
+        let mut non_prose = non_prose_lines(&lines);
+        let mut table_end = 0;
+        for (index, pair) in lines.windows(2).enumerate() {
+            if index >= table_end
+                && pair[0].0 + 1 == pair[1].0
+                && crate::tables::is_table_row(pair[0].1)
+                && crate::tables::is_delimiter_row(pair[1].1, pair[0].1)
+            {
+                table_end = index + 2;
+                while table_end < lines.len()
+                    && lines[table_end - 1].0 + 1 == lines[table_end].0
+                    && !lines[table_end].1.trim().is_empty()
+                {
+                    table_end += 1;
+                }
+                non_prose[index..table_end].fill(true);
+            }
+        }
+        let mut formatted = String::with_capacity(body.len());
+        let mut start = 0;
+        for end in 1..=lines.len() {
+            if end < lines.len()
+                && joinable(
+                    lines[end - 1],
+                    lines[end],
+                    non_prose[end - 1],
+                    non_prose[end],
+                )
+            {
+                continue;
+            }
+            let setext_heading = lines.get(end).is_some_and(|(line_no, line)| {
+                *line_no == lines[end - 1].0 + 1 && is_setext_underline(line.trim_start())
+            });
+            let block_start = std::mem::replace(&mut start, end);
+            if non_prose[block_start] || setext_heading {
+                continue;
+            }
+            let block = &lines[block_start..end];
+            let needs_packing = block
+                .iter()
+                .any(|(_, line)| line.chars().count() > self.max)
+                || block.windows(2).any(|pair| {
+                    first_word_of(pair[1].1).is_some_and(|word| {
+                        pair[0].1.chars().count() + 1 + word.chars().count() <= self.max
+                    })
+                });
+            if !needs_packing {
+                continue;
+            }
+            if let Some(edit) = self.pack(file, &lines, block_start, end - 1) {
+                formatted.push_str(&file.contents[cursor..edit.range.start]);
+                formatted.push_str(&edit.new_text);
+                cursor = edit.range.end;
+            }
+        }
+        formatted.push_str(&file.contents[cursor..]);
+        formatted
+    }
+
     fn scan_pairs(&self, file: &SourceFile, lines: &[(usize, &str)], out: &mut Vec<Violation>) {
         let max = self.max;
         let non_prose = non_prose_lines(lines);
