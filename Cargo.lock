@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "archives"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "arrow",
@@ -1423,7 +1423,7 @@ dependencies = [
 
 [[package]]
 name = "billing"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1443,7 +1443,7 @@ dependencies = [
 
 [[package]]
 name = "billing-workflows"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2012,7 +2012,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -2082,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "cloud"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "aes-gcm 0.11.1",
  "anyhow",
@@ -3197,7 +3197,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3982,7 +3982,7 @@ dependencies = [
 
 [[package]]
 name = "document-text"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4227,7 +4227,7 @@ dependencies = [
 
 [[package]]
 name = "ephemeris"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4470,7 +4470,7 @@ dependencies = [
 
 [[package]]
 name = "features"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4724,7 +4724,7 @@ dependencies = [
 
 [[package]]
 name = "forms"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "cloud",
  "pdf",
@@ -4861,7 +4861,7 @@ dependencies = [
 
 [[package]]
 name = "gateway"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5057,7 +5057,7 @@ dependencies = [
 
 [[package]]
 name = "geotime"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -6024,7 +6024,7 @@ checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "hudson"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "archives",
@@ -6587,7 +6587,7 @@ checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 
 [[package]]
 name = "import"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "serde",
@@ -7386,7 +7386,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "live-inquiry"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7516,7 +7516,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lsp"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "lsp-types",
@@ -7708,7 +7708,7 @@ dependencies = [
 
 [[package]]
 name = "mcp"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "async-trait",
  "axum",
@@ -7840,7 +7840,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8048,7 +8048,7 @@ dependencies = [
 
 [[package]]
 name = "neon"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "axum",
@@ -8808,7 +8808,7 @@ checksum = "17359afc20d7ab31fdb42bb844c8b3bb1dabd7dcf7e68428492da7f16966fcef"
 
 [[package]]
 name = "pdf"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "chrono",
  "lopdf 0.48.0",
@@ -9320,7 +9320,7 @@ dependencies = [
 
 [[package]]
 name = "portal"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "archives",
@@ -9621,7 +9621,7 @@ dependencies = [
 
 [[package]]
 name = "project-scaffold"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "include_dir",
@@ -10203,7 +10203,7 @@ dependencies = [
 
 [[package]]
 name = "repos"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -10447,7 +10447,7 @@ dependencies = [
 
 [[package]]
 name = "rules"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "chrono",
  "forms",
@@ -10644,7 +10644,7 @@ dependencies = [
 
 [[package]]
 name = "sandbox-skills"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "serde",
 ]
@@ -10687,7 +10687,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scorpio"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "archives",
@@ -11045,7 +11045,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "arrow",
@@ -11688,7 +11688,7 @@ dependencies = [
 
 [[package]]
 name = "store"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "addr",
  "anyhow",
@@ -12359,7 +12359,7 @@ checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 
 [[package]]
 name = "telemetry"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -13262,7 +13262,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "typesafe"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "async-trait",
  "reqwest 0.13.5",
@@ -14074,7 +14074,7 @@ dependencies = [
 
 [[package]]
 name = "views"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "ammonia",
  "chrono",
@@ -14376,7 +14376,7 @@ dependencies = [
 
 [[package]]
 name = "webapp"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "ammonia",
  "axum",
@@ -15124,7 +15124,7 @@ dependencies = [
 
 [[package]]
 name = "word"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "pulldown-cmark",
  "regex",
@@ -15137,7 +15137,7 @@ dependencies = [
 
 [[package]]
 name = "workflows"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -15176,7 +15176,7 @@ dependencies = [
 
 [[package]]
 name = "workflows-service"
-version = "26.12.25"
+version = "26.12.26"
 dependencies = [
  "anyhow",
  "archives",
