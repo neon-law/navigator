@@ -1275,6 +1275,61 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn closing_a_project_keeps_its_scheduling_records_and_prevents_new_work() {
+            use crate::projects::{ClosureReason, DeadlineClose, Transition};
+
+            for (choice, expected) in [
+                (DeadlineClose::Cancel, "cancelled"),
+                (DeadlineClose::Complete, "complete"),
+            ] {
+                crate::test_support::with_required_postgres(async {
+                    let pg = PostgresDb::application().await.unwrap();
+                    let db = crate::test_support::uninitialized_store();
+                    let seed = seed(&pg).await;
+                    let project = seed.project_id;
+                    let lawyer = seed.assignee;
+                    crate::test_support::seed_signed_onboarding(&db, project, lawyer).await;
+                    let input = task_input(Some(lawyer));
+                    let task = create(&pg, project, lawyer, &input).await.unwrap();
+                    let deadline = Uuid::now_v7();
+                    sqlx::query(
+                        "INSERT INTO project_deadlines (id,project_id,title,due_at,authority_kind,authority,source,status,calendar_role,category,inserted_at,updated_at)
+                         VALUES ($1,$2,'Synthetic deadline',now(),'internal','Checklist','lawyer','open','firm','internal',now(),now())",
+                    )
+                    .bind(deadline)
+                    .bind(project)
+                    .execute(pg.pool())
+                    .await
+                    .unwrap();
+
+                    crate::projects::transition_project_with_closeout(
+                        &db, project, Transition::Close, Some(ClosureReason::EngagementCompleted),
+                        None, None, Some(lawyer), Some(choice),
+                    )
+                    .await
+                    .unwrap();
+                    let deadline = crate::project_deadlines::find(&db, project, deadline)
+                        .await.unwrap().unwrap();
+                    assert_eq!(deadline.status, expected);
+                    let completed: bool = sqlx::query_scalar(
+                        "SELECT completed_at IS NOT NULL FROM project_deadlines WHERE id=$1",
+                    )
+                    .bind(deadline.id)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+                    assert_eq!(completed, choice == DeadlineClose::Complete);
+                    assert_eq!(find_by_id(&pg, task.id).await.unwrap().state, TaskState::Done);
+                    assert!(matches!(undo_done(&pg, task.id, lawyer).await,
+                        Err(ProjectTaskError::Invalid("Tasks can only be reopened on an open Project."))));
+                    assert!(matches!(create(&pg, project, lawyer, &input).await,
+                        Err(ProjectTaskError::Invalid("Tasks can only be added to an open Project."))));
+                })
+                .await;
+            }
+        }
+
+        #[tokio::test]
         async fn a_filing_record_reads_back_and_clears() {
             let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;

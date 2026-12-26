@@ -1366,7 +1366,7 @@ mod tests {
                 assert_eq!(page.filters.view, view);
                 let names: Vec<_> = page.matters.iter().map(|m| m.name.as_str()).collect();
                 assert_eq!(names, ["A first matter", "Documented matter"]);
-                assert_eq!(page.active_matter_codes, [matter.code.clone()]);
+                assert_eq!(page.active_matter_codes.as_slice(), std::slice::from_ref(&matter.code));
             }
             store::test_support::hide_table(&pg, "onboarding_signature_evidence").await;
             let unavailable = crate::workspace_agenda::server_harness::serve(
