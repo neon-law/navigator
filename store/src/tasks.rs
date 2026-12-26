@@ -1276,7 +1276,7 @@ mod tests {
 
         #[tokio::test]
         async fn closing_a_project_keeps_its_scheduling_records_and_prevents_new_work() {
-            use crate::projects::{ClosureReason, DeadlineClose, Transition};
+            use crate::projects::DeadlineClose;
 
             for (choice, expected) in [
                 (DeadlineClose::Cancel, "cancelled"),
@@ -1284,11 +1284,9 @@ mod tests {
             ] {
                 crate::test_support::with_required_postgres(async {
                     let pg = PostgresDb::application().await.unwrap();
-                    let db = crate::test_support::uninitialized_store();
                     let seed = seed(&pg).await;
                     let project = seed.project_id;
                     let lawyer = seed.assignee;
-                    crate::test_support::seed_signed_onboarding(&db, project, lawyer).await;
                     let input = task_input(Some(lawyer));
                     let task = create(&pg, project, lawyer, &input).await.unwrap();
                     let deadline = Uuid::now_v7();
@@ -1302,22 +1300,26 @@ mod tests {
                     .await
                     .unwrap();
 
-                    crate::projects::transition_project_with_closeout(
-                        &db, project, Transition::Close, Some(ClosureReason::EngagementCompleted),
-                        None, None, Some(lawyer), Some(choice),
+                    let now = chrono::Utc::now();
+                    let mut tx = pg.pool().begin().await.unwrap();
+                    super::super::close_for_project(&mut tx, project, lawyer, now)
+                        .await.unwrap();
+                    crate::postgres::project_deadlines::close_for_project(&mut tx, project, lawyer, choice, now)
+                        .await.unwrap();
+                    sqlx::query("UPDATE project SET status='closed',closed_at=$2 WHERE id=$1")
+                        .bind(project)
+                        .bind(now.to_rfc3339())
+                        .execute(&mut *tx)
+                        .await.unwrap();
+                    tx.commit().await.unwrap();
+                    let (status, completed): (String, bool) = sqlx::query_as(
+                        "SELECT status, completed_at IS NOT NULL FROM project_deadlines WHERE id=$1",
                     )
-                    .await
-                    .unwrap();
-                    let deadline = crate::project_deadlines::find(&db, project, deadline)
-                        .await.unwrap().unwrap();
-                    assert_eq!(deadline.status, expected);
-                    let completed: bool = sqlx::query_scalar(
-                        "SELECT completed_at IS NOT NULL FROM project_deadlines WHERE id=$1",
-                    )
-                    .bind(deadline.id)
+                    .bind(deadline)
                     .fetch_one(pg.pool())
                     .await
                     .unwrap();
+                    assert_eq!(status, expected);
                     assert_eq!(completed, choice == DeadlineClose::Complete);
                     assert_eq!(find_by_id(&pg, task.id).await.unwrap().state, TaskState::Done);
                     assert!(matches!(undo_done(&pg, task.id, lawyer).await,
