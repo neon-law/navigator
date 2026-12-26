@@ -1,6 +1,6 @@
 ---
 title: "Retainer Revision"
-description: "A Retainer Revision is one dated, numbered version of a Brand's fee terms that an engagement letter pins."
+description: "A dated, numbered revision of Brand fee terms pinned by an engagement letter."
 ---
 
 One version of a [Brand](brand.md)'s standard retainer terms: `<brand>_<practice>_retainer@<n>`, with an effective date,

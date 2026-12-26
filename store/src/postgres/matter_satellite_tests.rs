@@ -952,36 +952,38 @@ async fn contract_review_patches_keep_findings_and_do_not_touch_another_review()
     pg.pool().close().await;
 }
 
-async fn testimonial_participants(pg: &PostgresDb) -> (Uuid, Uuid, Uuid) {
+async fn testimonial_participants(pg: &PostgresDb) -> (Uuid, Uuid, Uuid, Uuid) {
     let (client, notation, _) = workflow_fixture(pg).await;
     let (firm, project) = firm_for_notation(pg, notation).await;
     crate::test_support::seed_project_brand(pg, firm, "synthetic-brand").await;
     let (lawyer, other_notation, _) = workflow_fixture(pg).await;
     let (other_firm, _) = firm_for_notation(pg, other_notation).await;
+    let (admin, _, _) = workflow_fixture(pg).await;
     crate::test_support::seed_project_brand(pg, firm, "firm-website").await;
     crate::test_support::seed_project_brand(pg, other_firm, "other-website").await;
-    sqlx::query("UPDATE person SET role = 'lawyer' WHERE id = $1")
+    sqlx::query("UPDATE person SET role = CASE WHEN id = $1 THEN 'lawyer' ELSE 'admin' END WHERE id IN ($1, $2)")
         .bind(lawyer)
+        .bind(admin)
         .execute(pg.pool())
         .await
         .unwrap();
-    sqlx::query("INSERT INTO person_project_role(person_id, project_id, participation, is_client_dri) VALUES ($1, $2, 'client', true), ($3, $2, 'lawyer', false)")
-        .bind(client).bind(project).bind(lawyer).execute(pg.pool()).await.unwrap();
+    sqlx::query("INSERT INTO person_project_role(person_id, project_id, participation, is_client_dri) VALUES ($1, $2, 'client', true), ($3, $2, 'lawyer', false), ($4, $2, 'admin', false)")
+        .bind(client).bind(project).bind(lawyer).bind(admin).execute(pg.pool()).await.unwrap();
     sqlx::query("UPDATE project SET brand = 'synthetic-brand' WHERE id = $1")
         .bind(project)
         .execute(pg.pool())
         .await
         .unwrap();
-    (client, lawyer, project)
+    (client, lawyer, admin, project)
 }
 
 #[tokio::test]
-async fn testimonial_consent_requires_client_dri_and_publication_requires_matter_lawyer() {
+async fn testimonial_consent_requires_client_dri_and_publication_requires_participating_admin() {
     use crate::{persons::Role, testimonials as testimonial};
     let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
-    let (client, lawyer, project) = testimonial_participants(&pg).await;
+    let (client, lawyer, admin, project) = testimonial_participants(&pg).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(
         pg.clone(),
@@ -1011,7 +1013,11 @@ async fn testimonial_consent_requires_client_dri_and_publication_requires_matter
                     testimonial::publish(&unavailable, Some(client), Role::Client, row.id).await,
                     Err(testimonial::TestimonialError::NotAuthorized)
                 ));
-                testimonial::publish(&unavailable, Some(lawyer), Role::Lawyer, row.id)
+                assert!(matches!(
+                    testimonial::publish(&unavailable, Some(lawyer), Role::Lawyer, row.id).await,
+                    Err(testimonial::TestimonialError::NotAuthorized)
+                ));
+                testimonial::publish(&unavailable, Some(admin), Role::Admin, row.id)
                     .await
                     .unwrap();
                 assert_eq!(
@@ -1058,7 +1064,7 @@ async fn testimonial_consent_requires_client_dri_and_publication_requires_matter
                     .unwrap()
                     .is_empty());
                 assert!(matches!(
-                    testimonial::publish(&unavailable, Some(lawyer), Role::Lawyer, row.id).await,
+                    testimonial::publish(&unavailable, Some(admin), Role::Admin, row.id).await,
                     Err(testimonial::TestimonialError::NotConsented)
                 ));
             }),

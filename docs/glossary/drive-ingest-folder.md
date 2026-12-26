@@ -1,13 +1,12 @@
 ---
 title: "Drive Ingest Folder"
 description: >-
-  The Drive Ingest Folder is the folder in the Firm's Projects shared drive named for the Project code, where Workspace
-  users drop files for Navigator to import.
+  The Firm's Projects shared-drive folder named for the Project code, where Workspace users drop files for import.
 ---
 
-One folder per [Project](project.md) in the Firm's Projects shared drive, named for the Project code so no client name
-reaches the drive listing. Its Drive file id is `project.drive_folder_id`, and the repository records the same id as
-`navigator.yaml` `project.drive_folder_id`.
+One folder per [Project](project.md) in the [Firm](firm.md)'s Projects shared drive, named for the Project code so no
+client name reaches the drive listing. Its Drive file id is `project.drive_folder_id`, and the repository records the
+same id as `navigator.yaml` `project.drive_folder_id`.
 
 Drive is import-only: membership lets people drop files in, and Navigator pulls from the folder — it never treats the
 folder as a live store of client assets.

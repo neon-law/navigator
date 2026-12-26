@@ -1,6 +1,6 @@
 ---
 title: "Address"
-description: "An Address is a postal location attached to a Person, an Entity, or neither."
+description: "A postal location attached to a Person, an Entity, or neither."
 ---
 
 A postal address attached to a [Person](person.md), to an [Entity](entity.md), or to neither (the mailroom placeholder).

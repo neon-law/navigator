@@ -1,6 +1,6 @@
 ---
 title: "Record citation"
-description: "A point in a draft that names where a record says it: a page and line, a paragraph, or an exhibit page."
+description: "A Draft reference to a record page and line, paragraph, or exhibit page."
 ---
 
 A point in a draft that names where a [record document](authority.md) says what the draft says it says: `Complaint at

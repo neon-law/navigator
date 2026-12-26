@@ -1,7 +1,6 @@
 ---
 title: "Clause"
-description: >-
-  A Clause is a block of legal prose reused by a Template with explicit inputs or added by a lawyer to one Notation.
+description: "Legal prose reused by a Template with explicit inputs or added by a lawyer to one Notation."
 ---
 
 A Clause supplies operative wording. The glossary defines the vocabulary used in that wording; it does not supply the

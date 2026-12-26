@@ -1,8 +1,6 @@
 ---
 title: "Inbox Trash"
-description: >-
-  The Inbox Trash holds Conversations a lawyer moved out of the Inbox; nothing in it is deleted, and new mail restores a
-  Conversation.
+description: "Conversations a lawyer removes from the Inbox and new mail restores."
 ---
 
 Where a [Conversation](conversation.md) goes when an Owner, Lawyer, or Clerk of its Firm moves it out of the

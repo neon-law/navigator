@@ -1,11 +1,11 @@
 ---
 title: "Document"
-description: "A Document is a Project-scoped Asset with searchable metadata and a content-addressed byte pointer."
+description: "A Project-scoped Asset with searchable metadata and a content-addressed byte pointer."
 ---
 
 A matter document: a Project-scoped [Asset](asset.md) carrying the metadata callers see (`filename`, `kind`, `source`,
 `received_at`) alongside a content-addressed byte pointer. The bytes live in object storage and the `asset` row is the
-canonical pointer; raw legal-document bytes never enter Project Git.
+canonical pointer; raw legal-document bytes never enter [Project](project.md) Git.
 
 Code: `store::assets::Asset`, `store::assets::for_project`, `cloud::StorageService`.
 

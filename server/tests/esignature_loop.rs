@@ -42,6 +42,7 @@ const TEMPLATE_CODE: &str = "onboarding__letter";
 const DECLARATION_COURT: &str = "Superior Court of Washington";
 const HMAC_KEY: &str = "loop-test-hmac-key";
 const ENVELOPE_ID: &str = "ca01e447-9c64-46f2-99d7-173b9cb6d460";
+const ACCOUNT_ID: &str = "4f98c4d7-b99e-46d5-b9b8-104a6296d3c1";
 
 fn completion_body() -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
@@ -95,7 +96,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
             calls(retainer).into()
         }
     };
-    let envelope_path = format!("/v2.1/accounts/acct-guid/envelopes/{ENVELOPE_ID}");
+    let envelope_path = format!("/v2.1/accounts/{ACCOUNT_ID}/envelopes/{ENVELOPE_ID}");
     let draft = serde_json::json!({
         "envelopeId": ENVELOPE_ID,
         "status": "created",
@@ -103,7 +104,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
         "emailBlurb": "Please sign the onboarding retainer in order for us to represent you.",
     });
     Mock::given(method("POST"))
-        .and(path("/v2.1/accounts/acct-guid/envelopes"))
+        .and(path(format!("/v2.1/accounts/{ACCOUNT_ID}/envelopes")))
         .and(wiremock::matchers::body_string_contains(
             r#""status":"created""#,
         ))
@@ -146,7 +147,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
     let sender_url = "https://example.com/draft-review";
     Mock::given(method("POST"))
         .and(path(format!(
-            "/v2.1/accounts/acct-guid/envelopes/{ENVELOPE_ID}/views/sender"
+            "/v2.1/accounts/{ACCOUNT_ID}/envelopes/{ENVELOPE_ID}/views/sender"
         )))
         .respond_with(
             ResponseTemplate::new(201).set_body_json(serde_json::json!({"url": sender_url})),
@@ -158,14 +159,14 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
     // Completion to archive them.
     Mock::given(method("GET"))
         .and(path(format!(
-            "/v2.1/accounts/acct-guid/envelopes/{ENVELOPE_ID}/documents/combined"
+            "/v2.1/accounts/{ACCOUNT_ID}/envelopes/{ENVELOPE_ID}/documents/combined"
         )))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(b"%PDF-signed-retainer".to_vec()))
         .mount(&docusign)
         .await;
     Mock::given(method("GET"))
         .and(path(format!(
-            "/v2.1/accounts/acct-guid/envelopes/{ENVELOPE_ID}/documents/certificate"
+            "/v2.1/accounts/{ACCOUNT_ID}/envelopes/{ENVELOPE_ID}/documents/certificate"
         )))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(b"%PDF-certificate".to_vec()))
         .mount(&docusign)
@@ -298,7 +299,7 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
     let runtime = Arc::new(InMemoryRuntime::new());
     let provider = DocuSignSignatureProvider::new(
         docusign.uri(),
-        "acct-guid",
+        ACCOUNT_ID,
         "TOKEN",
         "signer@example.com",
         "Signer",
@@ -883,8 +884,27 @@ async fn check_signature_loop_reaches_end_through_real_provider_and_webhook() {
         nid,
         docusign,
         runtime,
+        _storage_directory,
         ..
     } = sent_loop().await;
+
+    let signers =
+        store::signatures::seal::read(storage_handle.as_ref(), nid, ENVELOPE_ID.parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(signers.account, ACCOUNT_ID.parse::<Uuid>().unwrap());
+    assert_eq!(
+        signers
+            .signers
+            .iter()
+            .map(|signer| (signer.role.as_str(), signer.mailbox.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("client", "libra@example.com"),
+            ("firm", "signer@example.com")
+        ]
+    );
 
     // End-to-end anchor proof: the retainer template's signature blocks
     // travelled template -> Typst -> rendered PDF -> DocuSign envelope.
@@ -973,7 +993,7 @@ async fn assert_declaration_recipient_checked_before_send(
 ) {
     let requests = docusign.received_requests().await.unwrap();
     let send_requests = &requests[before_send..];
-    let envelope = format!("/v2.1/accounts/acct-guid/envelopes/{ENVELOPE_ID}");
+    let envelope = format!("/v2.1/accounts/{ACCOUNT_ID}/envelopes/{ENVELOPE_ID}");
     let dispatch = send_requests
         .iter()
         .position(|request| request.method.as_str() == "PUT" && request.url.path() == envelope)
@@ -1284,7 +1304,8 @@ async fn check_redelivered_completion_is_answered_from_the_journal() {
 
     let requests = docusign.received_requests().await.unwrap();
     for document in ["combined", "certificate"] {
-        let path = format!("/v2.1/accounts/acct-guid/envelopes/{ENVELOPE_ID}/documents/{document}");
+        let path =
+            format!("/v2.1/accounts/{ACCOUNT_ID}/envelopes/{ENVELOPE_ID}/documents/{document}");
         assert_eq!(
             requests
                 .iter()

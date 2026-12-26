@@ -1,6 +1,6 @@
 ---
 title: "Inference"
-description: "Inference is running a trained model on an input to produce an output."
+description: "Running a trained model on an input."
 ---
 
 In [Assistant Chat](assistant-chat.md), an inference request gives the [LLM](llm.md) instructions and conversation

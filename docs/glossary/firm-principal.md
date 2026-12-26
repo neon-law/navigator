@@ -1,7 +1,6 @@
 ---
 title: Firm Principal
-description: >-
-  One of a Firm's owners or managing members: the only people who set or change rates for the Firm's people.
+description: "A Firm owner or managing member with exclusive authority to set or change its people's rates."
 ---
 
 A **Firm Principal** is one of a [Firm's](firm.md) owners or managing members. Only a principal sets or changes a

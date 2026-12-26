@@ -1,13 +1,11 @@
 ---
 title: "Headless Source Archive"
-description: >-
-  A Headless Source Archive is a validated ZIP of a Project's source-only files that initializes its Forgejo repository
-  as the first commit.
+description: "A validated source-only ZIP that becomes the first commit of a Project's Forgejo repository."
 ---
 
 The upload that gives a [Project](project.md) its first source commit on Forgejo. It holds only the headless source
-roots — the manifest, Drafts, templates, document pointers, seeds, tests, fixtures, and the agent contract — never a
-Portal, dependency or build output, a credential, or a legal document. Every file is UTF-8 text.
+roots — the manifest, [Drafts](draft.md), templates, document pointers, seeds, tests, fixtures, and the agent contract —
+never a Portal, dependency or build output, a credential, or a legal document. Every file is UTF-8 text.
 
 The CLI and the server apply the same rules (`rules::source_archive`): canonical ASCII paths, no links or special
 entries, bounded size and inflation, one wrapper directory stripped, and case or file-and-directory collisions refused.

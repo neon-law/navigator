@@ -1,6 +1,6 @@
 ---
 title: "Document Passage"
-description: "A Document Passage is a stretch of a document's text that a search finds by words or meaning."
+description: "A span of document text found by keyword or semantic search."
 ---
 
 A stretch of at most 1,200 characters from a document, its transcript, or a [Communication](communication.md), with its

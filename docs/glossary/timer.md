@@ -1,7 +1,6 @@
 ---
 title: Timer
-description: >-
-  A durable running clock on an attorney's work; stopping it captures a Time Entry in the same transaction.
+description: "A durable clock whose stop creates a Time Entry in the same transaction."
 ---
 
 A **Timer** is an attorney's running clock on a [Project](project.md), persisted in PostgreSQL the moment it starts —

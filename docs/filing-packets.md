@@ -147,5 +147,9 @@ draft for editing, compares the PDF and signer fields, and records approval befo
 DocuSign envelope-locking permission. A changed draft needs a new review. If the send outcome is uncertain, reconcile
 the saved envelope with DocuSign before any further action.
 
-The Project’s Documents tab, the CLI status and Firm MCP `project_status` show the same saved status. Track court
-acceptance separately after the declarant signs.
+The Project’s Documents tab, the CLI status and Firm MCP `project_status` show the same saved status. Once DocuSign
+completion files the signed proof and Certificate of Completion, Navigator creates one **File signed proof of service**
+Task linked to those Documents and the envelope. The reviewing lawyer gets the Task if they are a Project lawyer DRI.
+Otherwise it goes to the eligible lawyer DRI with the earliest Project participation. With no eligible DRI, it stays
+unassigned for the Firm to assign. Counsel sets the due date from the court record, uses the court's filing channel, and
+keeps the Task open through acceptance.

@@ -1,7 +1,6 @@
 ---
 title: "Inbox Message Asset"
-description: >-
-  One attachment on an inbound Inbox Message, stored as a content-addressed Asset and ordered as the provider sent it.
+description: "An inbound Inbox Message attachment stored as a content-addressed Asset in provider order."
 ---
 
 An [Inbox Message](inbox.md) may carry several attachments. Each one is ingested through the bare-blob lane of

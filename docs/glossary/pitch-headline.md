@@ -1,7 +1,6 @@
 ---
 title: "Pitch Headline"
-description: >-
-  A Pitch Headline is a Section that states a matter's claim in one line a client can read.
+description: "A Section stating a matter's claim in one client-readable line."
 ---
 
 A [Section](section.md) of a [Litigation Pitch](litigation-pitch.md): the matter's claim, in one line a client can read.

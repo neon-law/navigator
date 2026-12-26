@@ -114,6 +114,9 @@ pub async fn download(
         }
     };
     if !lawyer_lens {
+        if doc_id == DOC_ID_CERTIFICATE {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         match client_may_read_notation(&state.application_store, &notation_row).await {
             Ok(true) => {}
             Ok(false) => return StatusCode::NOT_FOUND.into_response(),

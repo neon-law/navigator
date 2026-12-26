@@ -1,6 +1,6 @@
 ---
 title: "Relationship Edge"
-description: "A Relationship Edge is a typed graph connection between a Person or Entity on each end."
+description: "A typed graph connection between a Person or Entity on each end."
 ---
 
 A note of a relationship in the relationship graph: a typed, directed edge with a [Person](person.md) or

@@ -1,7 +1,6 @@
 ---
 title: "Document Comment"
-description: >-
-  One reader's comment on a character range in a Review Document.
+description: "A reader's comment on a character range in a Review Document."
 ---
 
 The reader's note and quoted passage anchored within a [Review Document](review-document.md), with its resolution state

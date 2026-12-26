@@ -1,7 +1,6 @@
 ---
 title: "Project Calendar Event Backup"
-description: >-
-  A Project Calendar Event Backup preserves one Google Calendar event resource revision in iCalendar format.
+description: "One Google Calendar event revision preserved in iCalendar format."
 ---
 
 Navigator reads event resources from the private [Project Calendar](project-calendar.md) using the Firm's delegated

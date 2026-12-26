@@ -174,3 +174,80 @@ async fn public_projection_uses_chosen_attribution_and_omits_blank_identity() {
     .await;
     pg.pool().close().await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // walk the same testimonial through consent and both publication commands
+async fn testimonial_publication_requires_admin_participation_and_current_consent() {
+    use crate::persons::{NewPerson, Role};
+    use crate::test_support::{ensure_person, seed_project_on_firm, with_required_postgres};
+
+    with_required_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        let project = seed_project_on_firm(&db, None, "Sample endorsement matter").await;
+        let mut people = Vec::new();
+        for (email, role) in [
+            ("endorsement-client@example.test", Role::Client),
+            ("endorsement-lawyer@example.test", Role::Lawyer),
+            ("endorsement-clerk@example.test", Role::Clerk),
+            ("endorsement-admin@example.test", Role::Admin),
+            ("endorsement-owner@example.test", Role::Owner),
+            ("endorsement-outsider@example.test", Role::Admin),
+        ] {
+            let person = ensure_person(&db, &NewPerson::with_role("Synthetic participant", email, role)).await;
+            if email != "endorsement-outsider@example.test" {
+                projects::add_participation(&db, project.id, person.id, role.as_str()).await.unwrap();
+            }
+            people.push(person.id);
+        }
+        let [client, lawyer, clerk, admin, owner, outsider] =
+            [people[0], people[1], people[2], people[3], people[4], people[5]];
+        projects::designate_dri(&db, project.id, client, projects::DriSide::Client).await.unwrap();
+        let project_id = project.id;
+        let save = |quote, request_public| {
+            let db = &db;
+            async move {
+                save_for_client_dri(db, client, project_id, &TestimonialSubmission {
+                    quote, attribution_label: Some("Sample attribution".into()), request_public,
+                }).await
+            }
+        };
+        let initial = save("A sample endorsement.", false).await.unwrap();
+        for (actor, role) in [(admin, Role::Admin), (owner, Role::Owner)] {
+            assert!(matches!(publish(&db, Some(actor), role, initial.id).await, Err(TestimonialError::NotConsented)));
+        }
+        let current = save("A sample endorsement.", true).await.unwrap();
+        for (actor, role) in [
+            (Some(client), Role::Client), (Some(lawyer), Role::Lawyer), (Some(clerk), Role::Clerk),
+            (Some(outsider), Role::Admin), (None, Role::Owner),
+        ] {
+            assert!(matches!(publish(&db, actor, role, current.id).await, Err(TestimonialError::NotAuthorized)));
+            assert!(matches!(unpublish(&db, actor, role, current.id).await, Err(TestimonialError::NotAuthorized)));
+        }
+        assert!(publish(&db, Some(admin), Role::Admin, current.id).await.unwrap().published_at.is_some());
+        let hidden = unpublish(&db, Some(owner), Role::Owner, current.id).await.unwrap();
+        assert_eq!(hidden.consented_at, current.consented_at);
+        assert!(hidden.published_at.is_none());
+        assert!(publish(&db, Some(owner), Role::Owner, current.id).await.unwrap().published_at.is_some());
+        let revised = save("A revised sample endorsement.", true).await.unwrap();
+        assert!(revised.published_at.is_none());
+        assert_eq!(revised.id, current.id);
+
+        let pg = crate::postgres::PostgresDb::application().await.unwrap();
+        let revise_during_approval = format!(
+            "UPDATE testimonial SET quote = 'Concurrent sample edit.', consented_at = clock_timestamp(), published_at = NULL WHERE id='{}'",
+            revised.id,
+        );
+        let refused = crate::faulty_postgres::refused_after_interleaving(
+            &pg, "UPDATE testimonial AS t", &revise_during_approval,
+            &mut |db, _| Box::pin(async move {
+                matches!(publish(&db, Some(admin), Role::Admin, revised.id).await, Err(TestimonialError::NotConsented))
+            }),
+        ).await;
+        assert!(refused);
+        let edited = for_person_project(&db, client, project.id).await.unwrap().unwrap();
+        assert!(edited.published_at.is_none());
+        let approved = publish(&db, Some(admin), Role::Admin, edited.id).await.unwrap();
+        assert_eq!(approved.quote, "Concurrent sample edit.");
+        assert!(approved.published_at.is_some());
+    }).await;
+}

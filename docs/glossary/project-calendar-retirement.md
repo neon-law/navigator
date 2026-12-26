@@ -1,8 +1,7 @@
 ---
 title: "Project Calendar Retirement"
 description: >-
-  Project Calendar Retirement removes a closed or archived Project's shared calendar after its events reach PostgreSQL
-  and a published Iceberg Archive.
+  Removal of a closed or archived Project's calendar after its events reach PostgreSQL and a published Iceberg Archive.
 ---
 
 Each retirement records the Firm, Project, calendar ID, final event versions, and content digest. The [Iceberg

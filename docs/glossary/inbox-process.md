@@ -1,14 +1,13 @@
 ---
 title: "Inbox Process"
-description: >-
-  The reviewable pass that classifies a lawyer's unprocessed inbox message onto a route and records the verdict.
+description: "A reviewable classification of an unprocessed Inbox message, with its route and verdict recorded."
 ---
 
-The closed pass over the Firm's unprocessed lawyer-mailbox [Messages](email-conversation-message.md): a run classifies
-each message server-side onto a route, shows the verdict as a plan first, and records it only on an explicit apply. The
-route — `nef`, `claims_agent`, `chambers`, or `other` — is computed from transport facts (sender address, subject, and
-body markers), never posted by a client, so the plan a lawyer reviews and the verdict that is applied are the same
-computation. It is advisory: it names the desk a message belongs to, and it files nothing by itself.
+The closed pass over the [Firm](firm.md)'s unprocessed lawyer-mailbox [Messages](email-conversation-message.md): a run
+classifies each message server-side onto a route, shows the verdict as a plan first, and records it only on an explicit
+apply. The route — `nef`, `claims_agent`, `chambers`, or `other` — is computed from transport facts (sender address,
+subject, and body markers), never posted by a client, so the plan a lawyer reviews and the verdict that is applied are
+the same computation. It is advisory: it names the desk a message belongs to, and it files nothing by itself.
 
 Code: `store::inbox::ProcessState`, `store::inbox::UnprocessedRow`.
 

@@ -1,7 +1,6 @@
 ---
 title: "Conformed Copy"
-description: >-
-  The court-stamped copy of a filed document, which records what was filed and on what date.
+description: "A court-stamped copy showing what was filed and when."
 ---
 
 The court-stamped copy of a filed document, which records what was filed and on what date. It is the court's version,

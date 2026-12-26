@@ -1,8 +1,6 @@
 ---
 title: "Matter Page"
-description: >-
-  A Matter Page is one page of a matter that a Project declares in its navigator.yaml and Navigator renders through each
-  reader's own lens.
+description: "A page declared in the Project's navigator.yaml and rendered through the reader's Lens."
 ---
 
 One page of a [Matter](matter.md), declared as a `pages:` entry in the Project [Repository](repository.md)'s

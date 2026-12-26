@@ -4,9 +4,9 @@ description: An Ephemeris Reference Table contains exact daily celestial samples
 ---
 
 An Ephemeris Reference Table holds reusable celestial positions at universal civil midnight, one row per date and body,
-with explicit time, frame, source, and numerical conventions. It contains no person, Project, matter, birth location,
-timezone, consent, chart request, house calculation, or cache record. It is calculated from the same pinned DE440 source
-as the [Ephemeris](ephemeris.md), whose raw-source manifest stays a separate contract.
+with explicit time, frame, source, and numerical conventions. It contains no person, [Project](project.md), matter,
+birth location, timezone, consent, chart request, house calculation, or cache record. It is calculated from the same
+pinned DE440 source as the [Ephemeris](ephemeris.md), whose raw-source manifest stays a separate contract.
 
 Code: `ephemeris::EphemerisReferenceTable`, `ephemeris::EphemerisReferenceRow`, `scorpio::ephemeris_tables::publish`.
 

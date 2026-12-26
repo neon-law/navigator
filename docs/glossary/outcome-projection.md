@@ -1,7 +1,6 @@
 ---
 title: "Outcome Projection"
-description: >-
-  The outcome projection matter section: a contingent matter's projected profit by outcome, on the lawyer lens only.
+description: "A lawyer-only Section showing a contingent matter's projected profit by outcome."
 ---
 
 The `outcome_projection` [Section](section.md) on a [Matter Page](matter-page.md): a contingent matter's projected

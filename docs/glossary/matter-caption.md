@@ -1,8 +1,8 @@
 ---
 title: "Matter Caption"
 description: >-
-  A Matter Caption is the matter block of a litigation Project's navigator.yaml as Navigator stores it: the court, case
-  number, any judicial officer, department, and dates, parties, and counsel of record.
+  The litigation matter block in navigator.yaml as stored by Navigator, including court, case number, officer,
+  department, dates, parties, and counsel.
 ---
 
 The facts every pleading in a litigation [Matter](matter.md) shares, declared once as the `matter:` block of the Project

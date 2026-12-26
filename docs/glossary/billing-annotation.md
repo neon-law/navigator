@@ -1,6 +1,6 @@
 ---
 title: Billing Annotation
-description: A recorded Jujutsu time attestation retained for review and billing history.
+description: "A Jujutsu time attestation retained for billing and review."
 ---
 
 A **Billing Annotation** records a block of work in tenths of an hour. It links the original change, commit, and

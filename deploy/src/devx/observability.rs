@@ -1008,6 +1008,51 @@ mod tests {
         }
     }
 
+    /// The policy must select the Collector's own pods and bound every rule:
+    /// an empty `to`, an empty `ports`, or a whole-internet range admits any
+    /// destination.
+    #[test]
+    fn the_collector_reaches_only_named_destinations() {
+        let documents: Vec<serde_yaml::Value> =
+            serde_yaml::Deserializer::from_str(OTEL_COLLECTOR_YAML)
+                .map(|document| serde_yaml::Value::deserialize(document).expect("manifest parses"))
+                .collect();
+        let of_kind = |kind: &str| {
+            documents
+                .iter()
+                .find(|document| document["kind"].as_str() == Some(kind))
+                .expect("collector manifest carries the kind")
+        };
+        let policy = &of_kind("NetworkPolicy")["spec"];
+        assert_eq!(
+            policy["podSelector"]["matchLabels"],
+            of_kind("Deployment")["spec"]["template"]["metadata"]["labels"]
+        );
+        assert_eq!(policy["policyTypes"][0].as_str(), Some("Egress"));
+
+        let mut ports = std::collections::BTreeSet::new();
+        for rule in policy["egress"].as_sequence().expect("egress rules") {
+            let destinations = rule["to"].as_sequence().expect("rule names destinations");
+            assert!(!destinations.is_empty());
+            for destination in destinations {
+                if let Some(cidr) = destination["ipBlock"]["cidr"].as_str() {
+                    let prefix = cidr.split_once('/').expect("range has a prefix").1;
+                    assert!(
+                        prefix.parse::<u8>().expect("numeric prefix") >= 12,
+                        "{cidr}"
+                    );
+                }
+            }
+            for port in rule["ports"].as_sequence().expect("rule names ports") {
+                ports.insert(port["port"].as_u64().expect("numeric port"));
+            }
+        }
+        assert_eq!(
+            ports.into_iter().collect::<Vec<_>>(),
+            [53, 80, 443, 987, 988, 3000, 4317]
+        );
+    }
+
     fn unconditional_policy(role: &str, member: &str) -> Value {
         serde_json::json!({
             "bindings": [{ "role": role, "members": [member] }],

@@ -1,7 +1,6 @@
 ---
 title: "Evidence Index"
-description: >-
-  The evidence index matter section: a matter's exhibits grouped by the claim each bears on, with dates and provenance.
+description: "A Matter Page Section grouping exhibits by claim with dates and provenance."
 ---
 
 The `evidence_index` [Section](section.md) on a [Matter Page](matter-page.md): the matter's exhibits, grouped by the

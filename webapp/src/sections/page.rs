@@ -587,9 +587,7 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         synced_at,
         slug: slug.clone(),
         draft: page.draft.clone(),
-        document_on_page: sections.contains(&rules::dashboard::Section::NotationDocument),
-        workstreams_on_page: sections.contains(&rules::dashboard::Section::WorkstreamCards),
-        invoice_on_page: sections.contains(&rules::dashboard::Section::Invoice),
+        sections: &sections,
         side: side_filter(&query),
         discovery: super::discovery::discovery_filter(&query),
         viewer_person_id: person_id,
@@ -701,7 +699,7 @@ async fn build_page_context(
     project: &store::projects::Project,
     lens: PageLens,
     page: &rules::pages::PageEntry,
-    address: PageAddress,
+    address: PageAddress<'_>,
     query: &str,
     preview: bool,
 ) -> Result<super::LoadContext, ServerFnError> {
@@ -835,17 +833,13 @@ async fn load_whatsapp_timeline(
 
 /// Where the reader is: the stored page and the filters they asked for.
 #[cfg(feature = "server")]
-struct PageAddress {
+struct PageAddress<'a> {
     synced_at: String,
     slug: String,
     side: super::SideFilter,
     /// The page's `draft:` path, which names the Notation it renders.
     draft: Option<String>,
-    /// The page shows `notation_document` on this lens, so checklist steps
-    /// link to their paragraphs.
-    document_on_page: bool,
-    workstreams_on_page: bool,
-    invoice_on_page: bool,
+    sections: &'a [rules::dashboard::Section],
     discovery: super::DiscoveryFilter,
     /// The signed-in Person, whom firm work product is read as.
     viewer_person_id: Option<uuid::Uuid>,
@@ -957,8 +951,10 @@ async fn load_context(
     application_store: &store::application_store::ApplicationStore,
     project: &store::projects::Project,
     lens: PageLens,
-    address: PageAddress,
+    address: PageAddress<'_>,
 ) -> Result<super::LoadContext, ServerFnError> {
+    use rules::dashboard::Section;
+
     let mut cx = super::LoadContext::empty(lens);
     let prefix = if lens == PageLens::Client {
         "/portal"
@@ -975,6 +971,7 @@ async fn load_context(
         return Ok(cx);
     }
     let storage = consume_context::<std::sync::Arc<dyn cloud::StorageService>>();
+    let document_on_page = address.sections.contains(&Section::NotationDocument);
     cx.eligibility = super::eligibility::load(application_store, &storage, project.id, lens)
         .await
         .map_err(ServerFnError::new)?;
@@ -986,8 +983,8 @@ async fn load_context(
             code: &project.code,
             draft: address.draft.as_deref(),
             lens,
-            document_on_page: address.document_on_page,
-            workstreams_on_page: address.workstreams_on_page,
+            document_on_page,
+            workstreams_on_page: address.sections.contains(&Section::WorkstreamCards),
         },
     )
     .await
@@ -995,19 +992,16 @@ async fn load_context(
     let assets = store::assets::for_project(application_store, project.id)
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))?;
-    cx.page_draft = super::engagement::load_page_draft(
+    load_page_engagement(
         application_store,
         &storage,
-        project.id,
+        project,
+        &assets,
         address.draft.as_deref(),
+        address.sections.contains(&Section::EngagementLetter),
+        &mut cx,
     )
-    .await
-    .map_err(ServerFnError::new)?;
-    let runs = super::engagement::onboarding_runs(application_store, project.id)
-        .await
-        .map_err(ServerFnError::new)?;
-    (cx.engagement_filed_any, cx.engagement_letters) =
-        super::engagement::filed_letters(&project.code, &assets, &runs, lens);
+    .await?;
     load_docket(application_store, project, &assets, &mut cx)
         .await
         .map_err(ServerFnError::new)?;
@@ -1020,7 +1014,7 @@ async fn load_context(
     )
     .await
     .map_err(ServerFnError::new)?;
-    if address.invoice_on_page {
+    if address.sections.contains(&Section::Invoice) {
         let client_lens = lens == PageLens::Client;
         cx.invoices = crate::portal_project_detail::invoice_views(
             application_store,
@@ -1049,13 +1043,43 @@ async fn load_context(
         project,
         super::instruments::OnPage {
             draft: address.draft.as_deref(),
-            document_on_page: address.document_on_page,
+            document_on_page,
+            signature_tracker_on_page: address.sections.contains(&Section::SignatureTracker),
         },
         &mut cx,
     )
     .await
     .map_err(ServerFnError::new)?;
     Ok(cx)
+}
+
+#[cfg(feature = "server")]
+async fn load_page_engagement(
+    application_store: &store::application_store::ApplicationStore,
+    storage: &std::sync::Arc<dyn cloud::StorageService>,
+    project: &store::projects::Project,
+    assets: &[store::assets::Asset],
+    draft: Option<&str>,
+    include_engagement: bool,
+    cx: &mut super::LoadContext,
+) -> Result<(), ServerFnError> {
+    cx.page_draft =
+        super::engagement::load_page_draft(application_store, storage, project.id, draft)
+            .await
+            .map_err(ServerFnError::new)?;
+    if include_engagement {
+        cx.engagement = super::engagement::load_letter_view(
+            application_store,
+            storage.as_ref(),
+            project,
+            assets,
+            cx.lens,
+            &cx.page_draft,
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+    }
+    Ok(())
 }
 
 /// The matter's projected profit, read as the signed-in lawyer. A store

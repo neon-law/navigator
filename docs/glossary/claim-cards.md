@@ -1,7 +1,6 @@
 ---
 title: "Claim Cards"
-description: >-
-  Claim Cards is a Section that carries one card per claim on a matter, each saying what it says and where it stands.
+description: "One card per matter claim, stating the claim and its status."
 ---
 
 A [Section](section.md) of a [Litigation Pitch](litigation-pitch.md): one card per claim on the matter, each card saying

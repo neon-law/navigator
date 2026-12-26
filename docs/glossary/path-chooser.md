@@ -1,7 +1,6 @@
 ---
 title: "Path Chooser"
-description: >-
-  Path Chooser is a Section that states the path chosen for a matter, and why.
+description: "A Section stating the matter's chosen path and reason."
 ---
 
 A [Section](section.md) of a [Practice Guide](practice-guide.md): the path chosen for the matter, and why. It is one of

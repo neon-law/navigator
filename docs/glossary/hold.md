@@ -1,6 +1,6 @@
 ---
 title: "Hold"
-description: "A Hold is a paragraph of a Draft written wholly in square brackets: a drafting decision still open."
+description: "A Draft paragraph wholly in square brackets marking an open drafting decision."
 ---
 
 A paragraph of a [Draft](draft.md) written wholly in square brackets, such as `[Confirm the hearing date.]`. It parks a

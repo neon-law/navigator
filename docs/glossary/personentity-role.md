@@ -4,9 +4,9 @@ description: >-
   A Person–Entity Role records a Person's place in an Entity, such as manager, member, beneficiary, or trustee.
 ---
 
-A Person's role within an Entity, such as `manager`, `member`, `beneficiary`, or `trustee`. These are the structural
-ties the [Conflict-Check Graph](conflict-check-graph.md) walks at full confidence — the tie *is* the graph edge, `RELATE
-person->entity_role->entity`, rather than a row projected into one.
+A [Person](person.md)'s role within an Entity, such as `manager`, `member`, `beneficiary`, or `trustee`. These are the
+structural ties the [Conflict-Check Graph](conflict-check-graph.md) walks at full confidence — the tie *is* the graph
+edge, `RELATE person->entity_role->entity`, rather than a row projected into one.
 
 The `role` is one of six single nouns, the governance and ownership vocabulary that sits beside the closed [Relationship
 Edge Kind](relationship-edge-kind.md) list. Each reads "Person is the Entity's `<role>`":

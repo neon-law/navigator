@@ -1,13 +1,12 @@
 ---
 title: "Adverse To Edge"
-description: >-
-  An Adverse To Edge records that one party's interests are opposed to another's in a matter or dispute.
+description: "A record that two parties have opposing interests in a matter or dispute."
 ---
 
 The Relationship Edge kind `adverse_to`: A's interests are opposed to B's in a matter or dispute. It is the strongest
 conflict signal: a confident, direct `adverse_to` link to a current client blocks a new matter in the [Conflict-Check
-Graph](conflict-check-graph.md). `navigator project adverse add` writes one from the Project's client to a party the
-Project has referenced.
+Graph](conflict-check-graph.md). `navigator project adverse add` writes one from the [Project](project.md)'s client to a
+party the Project has referenced.
 
 Code: `model::relationship_kinds::RelationshipKind`.
 

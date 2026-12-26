@@ -1,7 +1,6 @@
 ---
 title: "Stripe Customer"
-description: >-
-  The Stripe Customer a billed Person has on one of the Firm's Stripe accounts, reused for every invoice there.
+description: "One billed Person's customer record per Firm Stripe account, reused for invoices there."
 ---
 
 When Navigator drafts a [Stripe Invoice](stripe-invoice.md), it bills the matter's client [Person](person.md) as a

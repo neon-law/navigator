@@ -63,6 +63,7 @@ pub mod pages_init;
 pub mod participant;
 pub mod pinned_gate;
 pub(crate) mod pointer_land;
+pub mod portal;
 mod private_term_screening;
 pub mod push;
 pub mod reference;

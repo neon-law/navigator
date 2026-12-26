@@ -2203,12 +2203,14 @@ fn SignatureSealShowcase() -> Element {
                             role: SealRole::Client,
                             bar_number: None,
                             signed_at: Some("2026-06-30T17:05:00-07:00".to_string()),
+                            ..SealSigner::default()
                         },
                         SealSigner {
                             name: "Nicholas Shook".to_string(),
                             role: SealRole::Firm,
                             bar_number: Some("12345".to_string()),
                             signed_at: Some("2026-06-30T17:06:00-07:00".to_string()),
+                            ..SealSigner::default()
                         },
                     ],
                     envelope_id: Some("env-seal-demo".to_string()),
@@ -2229,6 +2231,7 @@ fn SignatureSealShowcase() -> Element {
                         role: SealRole::Client,
                         bar_number: None,
                         signed_at: None,
+                        ..SealSigner::default()
                     }],
                     ..SignatureSealData::default()
                 }

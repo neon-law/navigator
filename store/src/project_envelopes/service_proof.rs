@@ -1,4 +1,4 @@
-//! Lawyer Review and release evidence for a Project Envelope containing a service proof.
+//! Lawyer Review, release, and court-filing handoff for a service-proof Project Envelope.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -7,6 +7,7 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::postgres::PostgresDb;
+use crate::tasks::{self, NewProjectTask, ProjectTaskError};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Review {
@@ -102,6 +103,81 @@ pub async fn find(
         .fetch_optional(db.pool())
         .await?
         .map(Into::into))
+}
+
+/// Create the manual court-filing Task after both completion Documents have been filed.
+/// The envelope's row lock and Task link make completion retries share one audited Task.
+pub async fn queue_filing_task(
+    db: &PostgresDb,
+    firm: Uuid,
+    account: Uuid,
+    project: Uuid,
+    envelope: Uuid,
+    [signed, certificate]: [Uuid; 2],
+) -> Result<(), ProjectTaskError> {
+    let mut tx = db.pool().begin().await?;
+    let approval = sqlx::query_scalar::<_, Json<Approval>>(
+        "SELECT e.evidence->'serviceProofApproval' FROM project_envelope e
+         JOIN project p ON p.id=e.project_id AND p.firm_id=e.firm_id
+         WHERE e.firm_id=$1 AND e.account_id=$2 AND e.project_id=$3 AND e.envelope_id=$4
+           AND e.evidence->>'status'='completed' AND e.evidence ? 'serviceProofApproval'
+           AND NOT (e.evidence ? 'serviceProofFilingTask')
+         FOR UPDATE OF e FOR SHARE OF p",
+    )
+    .bind(firm)
+    .bind(account)
+    .bind(project)
+    .bind(envelope)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(Json(approval)) = approval else {
+        return Ok(());
+    };
+    let assignee_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT r.person_id FROM person_project_role r JOIN person p ON p.id=r.person_id
+         WHERE r.project_id=$1 AND r.is_lawyer_dri AND p.role IN ('owner','admin','lawyer')
+         ORDER BY (r.person_id=$2) DESC, r.inserted_at, r.id LIMIT 1 FOR SHARE OF r,p",
+    )
+    .bind(project)
+    .bind(approval.lawyer_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let assign = if assignee_id.is_none() {
+        " Assign a lawyer DRI to file the proof."
+    } else {
+        ""
+    };
+    let task = tasks::create_task_on(
+        &mut tx,
+        project,
+        approval.lawyer_id,
+        &NewProjectTask {
+            title: "File signed proof of service".into(),
+            body: Some(format!(
+                "Verify the signed proof against the mailing record and file it through the court's filing channel. \
+                 Keep this task open through court acceptance.{assign}\n\n\
+                 Signed proof: {signed}\nDocuSign certificate: {certificate}\nEnvelope: {envelope}"
+            )),
+            assignee_id,
+            due_on: None,
+            filing: None,
+        },
+        None,
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE project_envelope SET evidence=evidence || jsonb_build_object('serviceProofFilingTask',$5::uuid)
+         WHERE firm_id=$1 AND account_id=$2 AND project_id=$3 AND envelope_id=$4",
+    )
+    .bind(firm)
+    .bind(account)
+    .bind(project)
+    .bind(envelope)
+    .bind(task.id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Persist the review alongside the draft's immutable Project and account binding.

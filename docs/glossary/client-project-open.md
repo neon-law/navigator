@@ -1,6 +1,6 @@
 ---
 title: "Client Project Open"
-description: "A Client Project Open records a client opening a Project's page on one day."
+description: "One client's opening of a Project page on one day."
 ---
 
 A Client Project Open records that a client [Person](person.md) opened a [Project](project.md)'s page in the

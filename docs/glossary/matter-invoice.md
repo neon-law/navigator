@@ -1,8 +1,6 @@
 ---
 title: "Matter Invoice"
-description: >-
-  One invoice on a Project's ledger: a Stripe invoice Navigator drafted, or money collected outside Stripe, with its
-  payments.
+description: "A Project ledger entry and payment history for a Stripe invoice or outside collection."
 ---
 
 One invoice on a [Project](project.md)'s ledger: a draft [Stripe Invoice](stripe-invoice.md) composed from a [Matter

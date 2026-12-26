@@ -1,8 +1,6 @@
 ---
 title: "Project Calendar"
-description: >-
-  A Project Calendar is the shared Google Calendar on the Firm's Workspace that holds one Project's events, shared with
-  its firm-side participants.
+description: "A Firm Workspace Google Calendar for one Project, shared with its Firm-side participants."
 ---
 
 One secondary Google Calendar per [Project](project.md), owned by the Firm's delegated Workspace calendar user and named

@@ -1,7 +1,6 @@
 ---
 title: "Matter Note"
-description: >-
-  A Matter Note is a firm-internal observation a lawyer files on a matter, rendered on the workbench's Notes tab.
+description: "A lawyer's internal observation filed on a matter and shown on the workbench's Notes tab."
 ---
 
 A firm-internal observation a lawyer files on a [Matter](matter.md) — the substance the Notes tab of the matter show

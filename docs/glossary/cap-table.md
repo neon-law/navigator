@@ -1,8 +1,6 @@
 ---
 title: "Cap Table"
-description: >-
-  A Cap Table is the record of who owns what share of a company, which the firm keeps outside Navigator and summarizes
-  on a Project as Cap Table Holdings.
+description: "A company's ownership record, held outside Navigator and summarized on a Project as Cap Table Holdings."
 ---
 
 The record of who owns what share of a company: its classes of equity, the holders of each, and the instruments that

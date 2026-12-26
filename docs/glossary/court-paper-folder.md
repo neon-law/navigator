@@ -1,8 +1,8 @@
 ---
 title: "Court Paper Folder"
 description: >-
-  A Court Paper Folder is one court filing's folder under a Motions, Pleadings, or Stipulations Work Product Matter
-  Folder, holding only Outlines, Drafts, Pre-Filing, Exhibits, and File-Ready.
+  A filing folder under Motions, Pleadings, or Stipulations with only Outlines, Drafts, Pre-Filing, Exhibits, and
+  File-Ready.
 ---
 
 A Court Paper Folder holds one court filing as it is prepared: a directory directly below `Motions (Work Product)`,

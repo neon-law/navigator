@@ -23,12 +23,14 @@ fn executed() -> SignatureSealData {
                 role: SealRole::Client,
                 bar_number: None,
                 signed_at: Some("2026-11-11T09:22:37-08:00".to_string()),
+                ..SealSigner::default()
             },
             SealSigner {
                 name: "Nicholas Shook".to_string(),
                 role: SealRole::Firm,
                 bar_number: Some("12345".to_string()),
                 signed_at: Some("2026-11-11T09:24:00-08:00".to_string()),
+                ..SealSigner::default()
             },
         ],
         envelope_id: Some("3a1f9c2e-77c4-4d58-9e0a-6b2f8d1c4e77".to_string()),
@@ -51,12 +53,14 @@ fn awaiting() -> SignatureSealData {
                 role: SealRole::Client,
                 bar_number: None,
                 signed_at: None,
+                ..SealSigner::default()
             },
             SealSigner {
                 name: "Nicholas Shook".to_string(),
                 role: SealRole::Firm,
                 bar_number: Some("12345".to_string()),
                 signed_at: None,
+                ..SealSigner::default()
             },
         ],
         provider: "docusign".to_string(),
@@ -74,6 +78,7 @@ fn declined() -> SignatureSealData {
             role: SealRole::Client,
             bar_number: None,
             signed_at: None,
+            ..SealSigner::default()
         }],
         ..SignatureSealData::default()
     }

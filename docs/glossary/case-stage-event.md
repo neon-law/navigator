@@ -1,6 +1,6 @@
 ---
 title: "Case Stage Event"
-description: "An append-only record of a Project moving from one Case Stage to another."
+description: "An append-only record of a Project's Case Stage change."
 ---
 
 A Case Stage Event names the [Project](project.md), its prior and next [Case Stages](case-stage.md), the Person who

@@ -1,8 +1,6 @@
 ---
 title: "Firm Signature"
-description: >-
-  The workflow prefix firm_signature records a lawyer-side signature, usually the firm's countersignature or closing
-  signature.
+description: "The firm_signature step records a lawyer-side signature, usually countersignature or closing."
 ---
 
 The workflow prefix `firm_signature` records a lawyer-side signature, usually the firm's countersignature or closing

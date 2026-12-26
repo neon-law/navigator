@@ -4,8 +4,8 @@ description: >-
   An internal admission record that prevents duplicate provider messages in a Conversation.
 ---
 
-Internal plumbing for [Conversation](conversation.md) intake. The Firm, channel, provider account, and provider message
-identifier together distinguish one delivery from another.
+Internal plumbing for [Conversation](conversation.md) intake. The [Firm](firm.md), channel, provider account, and
+provider message identifier together distinguish one delivery from another.
 
 Code: `store::inbox::IngestInbound`, `store::inbox::ingest_inbound`.
 

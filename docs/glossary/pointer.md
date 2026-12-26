@@ -1,6 +1,6 @@
 ---
 title: "Pointer"
-description: "A Pointer is the tracked YAML file that names one Document's current revision and never contains bytes."
+description: "Tracked YAML naming a Document's current revision without containing its bytes."
 ---
 
 The tracked YAML file in a [Project](project.md) repository that names one [Document Identity](document-identity.md)'s

@@ -114,6 +114,8 @@ pub struct NotationRunData {
     #[serde(default)]
     pub envelope_status: Option<String>,
     #[serde(default)]
+    pub signature_seal: Option<crate::components::SignatureSealData>,
+    #[serde(default)]
     pub attempts: Vec<RunAttempt>,
 }
 
@@ -182,6 +184,9 @@ fn run_body(view: &NotationRunView) -> Element {
             h1 { "Notation Run: " code { "{data.template_code}" } }
             { matter_header(data.header.as_ref(), data.reviewer.as_ref()) }
             p { a { href: "{review_href}", "Read the document on its review page" } }
+            if let Some(seal) = data.signature_seal.clone() {
+                crate::components::SignatureSeal { seal }
+            }
             if let Some(stale) = data.render.as_ref().and_then(|render| render.stale.as_ref()) {
                 p { class: "nav-callout", role: "alert",
                     "This render is stale: {stale}. Re-render it before preparing an envelope."
@@ -334,6 +339,22 @@ mod tests {
         ] {
             assert!(html.contains(expected), "{expected} missing: {html}");
         }
+    }
+
+    #[test]
+    fn the_run_shows_the_open_signature_request_without_an_execution_mark() {
+        use crate::components::{SealSigner, SignatureSealData};
+
+        let mut run = view();
+        run.data.signature_seal = Some(SignatureSealData {
+            provider: "docusign".into(),
+            signers: vec![SealSigner::default()],
+            ..SignatureSealData::default()
+        });
+        let html = dioxus_ssr::render_element(run_body(&run));
+        assert!(html.contains(r#"data-state="awaiting""#));
+        assert!(html.contains("Awaiting signature (client)."));
+        assert!(!html.contains("navigator-signature__seal"));
     }
 
     #[test]

@@ -211,6 +211,12 @@ response, and keeps a span whose status attribute is absent because an ordering 
 drop condition never matches. The tail-sampling percentage is read from `DASH0_TRACE_SAMPLING_PERCENTAGE` in the
 selected deployment, with a default of 20.
 
+The `otel-collector-egress` NetworkPolicy in the collector manifest limits where the collector connects: cluster DNS,
+the GKE metadata server, Google APIs, Dash0's published ingress addresses, and Forgejo's metrics port. It names
+addresses because a NetworkPolicy cannot name hosts, so refresh the Dash0 and Google lists from the sources in the
+manifest when they change. A rising `otelcol_exporter_send_failed_*` count after a provider change points to a missing
+range.
+
 The tail sampler keeps three kinds of trace regardless of the sampled percentage: any trace with an error span, any
 trace carrying `audit = true`, and any trace carrying `navigator.keep = true`. The two flags mean different things.
 `audit` marks the security and authorization trail (see `cli/tests/audit_fields_exported.rs`) and is never set on

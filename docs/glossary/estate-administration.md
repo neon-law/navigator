@@ -1,6 +1,6 @@
 ---
 title: Estate Administration
-description: Estate Administration is the work of carrying out a person's estate after death under applicable law.
+description: "The work of carrying out a person's estate after death under applicable law."
 ---
 
 ## Estate Administration

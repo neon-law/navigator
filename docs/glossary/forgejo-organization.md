@@ -1,7 +1,6 @@
 ---
 title: Forgejo Organization
-description: >-
-  A Firm's organization on the installation's Forgejo, named by the Firm's slug and provisioned by Navigator.
+description: "A Firm's Navigator-provisioned Forgejo organization, named by Firm slug."
 ---
 
 A **Forgejo Organization** is the namespace a [Firm](firm.md)'s Project [repositories](repository.md) live in on the

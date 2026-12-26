@@ -1,6 +1,6 @@
 ---
 title: "Iceberg Archive"
-description: "An Iceberg Archive is a Data Export with database coverage, source watermarks, and Iceberg metadata."
+description: "A Data Export with database coverage, source watermarks, and Iceberg metadata."
 ---
 
 An Iceberg Archive holds persistent PostgreSQL rows as Parquet with Iceberg metadata. A reviewed coverage manifest names

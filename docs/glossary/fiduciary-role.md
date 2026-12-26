@@ -1,8 +1,6 @@
 ---
 title: "Fiduciary Role"
-description: >-
-  A Fiduciary Role is one appointment an estate plan makes on a Project, naming who serves as trustee, executor, agent,
-  or guardian and in what successor order.
+description: "An estate plan's appointment of a trustee, executor, agent, or guardian, with successor order."
 ---
 
 One appointment an estate plan makes on a [Project](project.md): the role, the [Fiduciary](fiduciary.md) who serves in

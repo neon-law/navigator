@@ -1,8 +1,7 @@
 ---
 title: "Party"
 description: >-
-  A Party is a person or entity with a side in a matter, recorded as a caption party, a project reference, or a
-  participant.
+  A person or entity with a side in a matter, recorded in the caption, as a Project Reference, or as a participant.
 ---
 
 A [Person](person.md) or [Entity](entity.md) with a side in a [Matter](matter.md). Navigator records a party in one of

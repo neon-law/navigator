@@ -1,8 +1,6 @@
 ---
 title: "Booking Link"
-description: >-
-  A Booking Link is the address where a client books time with the firm, an appointment schedule saved to the Project
-  Calendar.
+description: "The address clients use to book a Firm appointment on the Project Calendar."
 ---
 
 `project.booking_url`: the booking page of a Google Calendar appointment schedule that saves bookings to the [Project

@@ -1,6 +1,6 @@
 ---
 title: "Deadline"
-description: "A Deadline is the Navigator record for a Project event such as a filing date, hearing, or call."
+description: "A recorded matter obligation or event, such as a filing date, hearing, or call."
 ---
 
 A dated obligation or scheduled [Event](event.md) on a [Project](project.md)'s docket. A motion due or a statutory

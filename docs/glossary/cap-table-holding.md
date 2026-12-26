@@ -1,8 +1,6 @@
 ---
 title: "Cap Table Holding"
-description: >-
-  A Cap Table Holding is one holder's shares of one class of a company's equity, recorded on a Project whose cap table
-  is in play.
+description: "One holder's equity shares of one class, recorded on a Project."
 ---
 
 One holder's shares of one class of a company's equity, recorded on a [Project](project.md) whose [Cap

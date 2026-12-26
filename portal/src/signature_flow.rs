@@ -533,17 +533,18 @@ async fn record_signature_draft(
         }
     }
 
-    let id = prepare_fresh_signature(ctx, provider, notation_id, &manifest, onboarding).await?;
+    let id = prepare_fresh_signature(ctx, provider, notation_row, &manifest, onboarding).await?;
     Ok((id, firm, onboarding))
 }
 
 async fn prepare_fresh_signature(
     ctx: &SendFlowContext<'_>,
     provider: &dyn SignatureProvider,
-    notation_id: Uuid,
+    notation: &store::notations::Notation,
     manifest: &crate::signature::SignatureManifest,
     onboarding: bool,
 ) -> Result<crate::signature::SignatureRequestId, WorkflowDriveError> {
+    let notation_id = notation.id;
     // Send the same PDF the worker persisted for review.
     let pdf_bytes = ctx
         .storage
@@ -559,6 +560,31 @@ async fn prepare_fresh_signature(
             .send_for_signature(notation_id, &pdf_bytes, manifest, SendMode::Prepare)
             .await?
     };
+    if let (Some(account), Ok(envelope)) = (provider.account_uuid(), id.0.parse()) {
+        use store::signatures::seal::{self, SignerBinding, SignerPlan};
+
+        let mut signers = Vec::with_capacity(manifest.recipients.len());
+        for recipient in &manifest.recipients {
+            let bar_number = if recipient.role == "firm" {
+                firm_signer_bar(ctx.application_store, notation.project_id, &recipient.email).await
+            } else {
+                None
+            };
+            signers.push(SignerBinding {
+                role: recipient.role.clone(),
+                mailbox: recipient.email.clone(),
+                bar_number,
+            });
+        }
+        seal::save(
+            ctx.storage.as_ref(),
+            notation_id,
+            envelope,
+            &SignerPlan { account, signers },
+        )
+        .await
+        .map_err(|error| WorkflowDriveError::Db(error.to_string()))?;
+    }
     persist_signature_request_id(ctx.application_store, notation_id, &id.0).await?;
     Ok(id)
 }
@@ -812,6 +838,71 @@ pub(crate) async fn resolve_firm_recipient(
     choose_firm_recipient(dri.as_ref(), configured, &trade_names, order)
         .map(Some)
         .map_err(Into::into)
+}
+
+/// Use the counsel of record for the same signing mailbox, or the credentials
+/// of the lawyer who holds that mailbox. Preserve the number when the plan is saved.
+pub(crate) async fn firm_signer_bar(
+    db: &store::application_store::ApplicationStore,
+    project: Uuid,
+    mailbox: &str,
+) -> Option<String> {
+    if let Some(caption) = store::matter_captions::for_project(db, project)
+        .await
+        .ok()
+        .flatten()
+    {
+        let counsel = caption.matter.counsel;
+        if !counsel.pro_per
+            && counsel.email.eq_ignore_ascii_case(mailbox)
+            && !counsel.bar_number.trim().is_empty()
+        {
+            return Some(counsel.bar_number);
+        }
+    }
+
+    let dri = store::projects::lawyer_dri_people(db, project)
+        .await
+        .ok()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|person| {
+            person.email.eq_ignore_ascii_case(mailbox)
+                || person
+                    .attorney_email
+                    .as_deref()
+                    .is_some_and(|email| email.eq_ignore_ascii_case(mailbox))
+        });
+    let person = match dri {
+        Some(person) => person,
+        None => store::persons::find_by_any_email(db, mailbox)
+            .await
+            .ok()
+            .flatten()?,
+    };
+    if !person.role.is_lawyer_tier() {
+        return None;
+    }
+    let credentials = store::credentials::for_person(db, person.id).await.ok()?;
+    let mut numbers = Vec::new();
+    for credential in credentials {
+        if credential.status == "active" && !credential.license_number.trim().is_empty() {
+            let number = match store::jurisdictions::find_by_id(db, credential.jurisdiction_id)
+                .await
+                .ok()
+                .flatten()
+            {
+                Some(jurisdiction) => {
+                    format!("{} {}", jurisdiction.code, credential.license_number)
+                }
+                None => credential.license_number,
+            };
+            numbers.push(number);
+        }
+    }
+    numbers.sort();
+    numbers.dedup();
+    (!numbers.is_empty()).then(|| numbers.join(", "))
 }
 
 fn choose_firm_recipient(

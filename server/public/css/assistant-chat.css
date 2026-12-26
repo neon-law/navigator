@@ -53,9 +53,28 @@
     align-self: end;
     background: var(--nav-color-surface-subtle);
 }
-.assistant-chat__turn p {
+.assistant-chat__turn--prompt p {
     margin: .25rem 0 0;
     white-space: pre-wrap;
+}
+.assistant-chat__reply,
+.assistant-chat__tool {
+    min-width: 0;
+    overflow-x: auto;
+}
+.assistant-chat__reply a {
+    text-decoration: underline;
+}
+.assistant-chat__tool summary {
+    cursor: pointer;
+    width: fit-content;
+    padding: .25rem .6rem;
+    border: 1px solid var(--nav-color-border);
+    border-radius: 1rem;
+}
+.assistant-chat__tool pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 .assistant-chat__composer {
     display: grid;

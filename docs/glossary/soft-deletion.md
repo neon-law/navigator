@@ -1,8 +1,7 @@
 ---
 title: "Soft Deletion"
 description: >-
-  A Soft Deletion hides a document and its whole revision chain from clients for 180 days before the retention purge
-  expunges it.
+  A Document and its revisions hidden from clients for 180 days before they become eligible for retention purge.
 ---
 
 How a [Document](document.md) leaves a Project without being destroyed on the spot. Every [Revision](revision.md) of its

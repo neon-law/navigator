@@ -1,7 +1,6 @@
 ---
 title: "Activity Log"
-description: >-
-  An Activity Log is a Section that renders a matter's activity as one dated entry per day, newest first.
+description: "Matter activity grouped by day, newest first."
 ---
 
 A [Section](section.md) of a [Matter Page](matter-page.md): the [Matter](matter.md)'s activity as one dated entry per

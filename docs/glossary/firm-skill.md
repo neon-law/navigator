@@ -1,9 +1,9 @@
 ---
 title: "Firm Skill"
-description: "A Firm Skill is a private Agent Skill that one Firm shares across its Projects."
+description: "A private Agent Skill shared across a Firm's Projects."
 ---
 
-Store the procedure at `skills/<name>/SKILL.md` in the Firm’s private Forgejo [Firm Rules
+Store the procedure at `skills/<name>/SKILL.md` in the [Firm](firm.md)’s private Forgejo [Firm Rules
 Repository](firm-rules-repository.md). For example, a Firm can specify who reviews discrepancies found during document
 review.
 

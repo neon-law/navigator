@@ -17,6 +17,7 @@ pub mod lsp;
 pub mod markdown;
 pub mod notation;
 pub mod notations;
+pub mod project_portal;
 pub mod questionnaire_preview;
 pub mod record_citation;
 pub mod slug;

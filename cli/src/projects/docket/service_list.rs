@@ -1,4 +1,4 @@
-//! Queue each service-list observation for its numbered Docket Entry.
+//! Submit the complete Service List for one numbered Docket Entry.
 
 use std::{collections::BTreeMap, process::ExitCode};
 
@@ -117,22 +117,19 @@ impl Lists {
             "{}/app/api/projects/{}/docket/{id}/service-list",
             coordinates.base, coordinates.project_id
         );
-        let contacts = list.contacts.values().collect::<Vec<_>>();
-        let mut counts = Counts::default();
-        for chunk in contacts.chunks(1000) {
-            let response = deadline::call(
-                reqwest::Client::new()
-                    .post(&url)
-                    .bearer_auth(&coordinates.token)
-                    .json(&json!({"case_number": list.case_number, "contacts": chunk})),
-                "queue service list",
-            )
-            .await?;
-            counts.add(
-                &serde_json::from_value(response).context("read the service-list queue receipt")?,
-            );
+        if list.contacts.is_empty() {
+            return Ok(Counts::default());
         }
-        Ok(counts)
+        let contacts = list.contacts.values().collect::<Vec<_>>();
+        let response = deadline::call(
+            reqwest::Client::new()
+                .post(&url)
+                .bearer_auth(&coordinates.token)
+                .json(&json!({"case_number": list.case_number, "contacts": contacts})),
+            "queue service list",
+        )
+        .await?;
+        serde_json::from_value(response).context("read the service-list queue receipt")
     }
 }
 
@@ -236,8 +233,8 @@ mod tests {
             .is_empty());
     }
 
-    #[test]
-    fn a_recipient_without_an_address_is_left_off_the_list() {
+    #[tokio::test]
+    async fn a_recipient_without_an_address_does_not_start_a_queue_request() {
         let mut notice = model::nef::parse_eml(include_bytes!(
             "../../../../model/tests/fixtures/nef/bankruptcy-transfer.eml"
         ))
@@ -246,6 +243,15 @@ mod tests {
             recipient.emails.clear();
         }
         let lists = Lists::from_notices([("SAMPLE-42", &notice)].into_iter());
-        assert!(lists.0.values().all(|list| list.contacts.is_empty()));
+        let coordinates = super::Coordinates {
+            base: "http://127.0.0.1:1".into(),
+            token: "synthetic".into(),
+            project_id: uuid::Uuid::from_u128(1),
+            project_code: "acme".into(),
+        };
+        let entry = serde_json::json!({"docket_number":"SAMPLE-42", "entry_number":notice.doc_no});
+        let saved = serde_json::json!({"id":uuid::Uuid::from_u128(2)});
+        let counts = lists.enqueue(&coordinates, &entry, &saved).await.unwrap();
+        assert_eq!((counts.enqueued, counts.already_queued), (0, 0));
     }
 }

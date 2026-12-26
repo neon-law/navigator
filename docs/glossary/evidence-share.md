@@ -7,7 +7,7 @@ description: >-
 A lawyer on the matter creates an Evidence Share from a filed WhatsApp text export. The invitation expires after 14 days
 and can be revoked. The recipient verifies the invited email address by signing in and electronically accepts the
 recorded terms before viewing or downloading the export and the image revisions selected at invitation creation. The
-share grants no Project participation.
+share grants no [Project](project.md) participation.
 
 Code: `store::evidence_shares::EvidenceShare`.
 

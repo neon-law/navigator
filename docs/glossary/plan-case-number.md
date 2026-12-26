@@ -1,7 +1,6 @@
 ---
 title: Plan Case Number
-description: >-
-  The number a Legal Plan gives one referral, which every plan email and claim cites, held on the Project.
+description: "A referral number stored on the Project and cited in every Legal Plan email and claim."
 ---
 
 A **Plan Case Number** is the number a [Legal Plan](legal-plan.md) gives one referral, kept exactly as the plan prints

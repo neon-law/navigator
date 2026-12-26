@@ -1,11 +1,11 @@
 ---
 title: "Inbox"
-description: >-
-  An Inbox is the Firm queue of inbound Conversations across supported channels before and after Project assignment.
+description: "A Firm's cross-channel queue of inbound Conversations before and after Project assignment."
 ---
 
-The Firm's queue of inbound Conversations across supported channels. An unassigned Conversation stays on the Firm. A
-separate Project attribution operation links it to a Project in the same Firm and records who moved it.
+The [Firm](firm.md)'s queue of inbound [Conversations](conversation.md) across supported channels. An unassigned
+Conversation stays on the Firm. A separate Project attribution operation links it to a Project in the same Firm and
+records who moved it.
 
 Code: `store::inbox::Conversation`, `store::inbox::ingest_inbound`, `webapp::inbox`.
 

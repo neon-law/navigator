@@ -1,6 +1,6 @@
 ---
 title: "Workflow Runtime"
-description: "The Workflow Runtime is the trait abstraction over Navigator’s durable executor."
+description: "The trait for Navigator's durable executor."
 ---
 
 [StateMachineRuntime](../../workflows/src/runtime.rs) starts one machine per Notation and advances it when a caller

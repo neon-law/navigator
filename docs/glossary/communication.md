@@ -1,11 +1,11 @@
 ---
 title: "Communication"
-description: "A Communication is one project-scoped message on a matter, including email, SMS, and an internal note."
+description: "A matter-scoped message, including email, SMS, or an internal note."
 ---
 
-One message on a matter: an email, SMS, call, or internal note. The row always names a Project. Email and SMS land here
-when an Owner assigns the conversation and move with a reassignment. Communications are server-only: a Project
-repository carries no pointer for one.
+One message on a matter: an email, SMS, call, or internal note. The row always names a [Project](project.md). Email and
+SMS land here when an Owner assigns the conversation and move with a reassignment. Communications are server-only: a
+Project repository carries no pointer for one.
 
 Code: `store::communications::Communication`, `store::communications::record_call`, `store::communications::correct`,
 `cli::projects::communication::create`.

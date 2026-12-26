@@ -79,6 +79,9 @@ mod scriptless_workspace;
 #[path = "common/scriptless_viewers.rs"]
 mod scriptless_viewers;
 
+#[path = "common/signature_seal_browser.rs"]
+mod signature_seal_browser;
+
 /// Record response status and structural failure markers, never input values or raw HTML.
 async fn failure_page_context(c: &Client) -> String {
     let result = c.execute(
@@ -992,11 +995,179 @@ async fn private_assistant_chat_submits_native_forms_and_displays_retention() {
         .unwrap();
     assert!(transcript.contains("What is a Matter?"));
     assert!(transcript.contains("A Matter is a legal engagement."));
-    assert!(c
-        .find(Locator::Css("[data-tool-name='glossary_show']"))
-        .await
-        .is_ok());
+    assert_markdown_reply_and_glossary_result(&c).await;
     c.close().await.unwrap();
+}
+
+async fn assert_markdown_reply_and_glossary_result(browser: &Client) {
+    assert_eq!(
+        browser
+            .find(Locator::Css(".assistant-chat__reply strong"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "Matter"
+    );
+    let chip = browser
+        .find(Locator::Css("[data-tool-name='glossary_show'] summary"))
+        .await
+        .unwrap();
+    assert!(chip.text().await.unwrap().contains("Matter"));
+    chip.click().await.unwrap();
+    let glossary = browser
+        .find(Locator::Css("[data-tool-name='glossary_show'] a"))
+        .await
+        .unwrap();
+    assert_eq!(
+        glossary.attr("href").await.unwrap().as_deref(),
+        Some("/glossary#matter")
+    );
+    assert!(browser
+        .find(Locator::Css("[data-tool-name='glossary_show'] pre"))
+        .await
+        .unwrap()
+        .is_displayed()
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn daybridge_matter_workspace_links_the_client_to_top_up_at_zero_credit() {
+    use views::brand::BrandKey;
+
+    if !require_harness() && !features::webdriver::harness_ready().await {
+        return;
+    }
+    practice_preview::PracticePreview::run_for_brands(&[BrandKey::Daybridge], |preview| {
+        Box::pin(async move {
+            let (_, origin) = &preview.sites[0];
+            let Some(browser) = features::webdriver::new_client_for_fixture_or_skip(origin).await
+            else {
+                return;
+            };
+            let chat = open_unfunded_daybridge_workspace(&browser, origin).await;
+            wait_for_text(&browser, "Workspace Credit: $0.00", Duration::from_secs(10)).await;
+
+            let message = "What is a Matter?";
+            fill_text_field(&browser, "#assistant-chat-prompt", message).await;
+            let document = browser
+                .execute("return performance.timeOrigin;", vec![])
+                .await
+                .unwrap();
+            let started = std::time::Instant::now();
+            scroll_and_js_click(&browser, ".assistant-chat__composer button").await;
+            wait_for_form_navigation(
+                &browser,
+                &document,
+                chat.path(),
+                started,
+                Duration::from_secs(10),
+            )
+            .await;
+            let transcript = browser
+                .find(Locator::Css(".assistant-chat__transcript"))
+                .await
+                .unwrap();
+            assert!(transcript.text().await.unwrap().contains(message));
+            let link = transcript
+                .find(Locator::Css(
+                    ".assistant-chat__reply a[href='/portal/profile#workspace-credit']",
+                ))
+                .await
+                .expect("the zero-credit reply links to the Client's top-up form");
+            assert!(link.is_displayed().await.unwrap());
+            link.follow().await.unwrap();
+            let profile = browser.current_url().await.unwrap();
+            assert_eq!(profile.origin(), chat.origin());
+            assert_eq!(profile.path(), "/portal/profile");
+            assert_eq!(profile.fragment(), Some("workspace-credit"));
+            wait_for_text(
+                &browser,
+                "Available for Assistant Chat at this Firm: $0.00",
+                Duration::from_secs(10),
+            )
+            .await;
+            assert!(browser
+                .find(Locator::Css("#workspace-credit button[type='submit']"))
+                .await
+                .unwrap()
+                .is_enabled()
+                .await
+                .unwrap());
+            browser.close().await.unwrap();
+        })
+    })
+    .await;
+}
+
+async fn open_unfunded_daybridge_workspace(browser: &Client, origin: &str) -> url::Url {
+    let brand = views::brand::BrandKey::Daybridge.as_str();
+    let db = postgres_browser_store().await.unwrap();
+    let pg = db.postgres().await.unwrap();
+    let client = store::persons::create(
+        &db,
+        &store::persons::NewPerson::new("Example Workspace Client", "workspace@example.test"),
+    )
+    .await
+    .unwrap();
+    let firm = store::firms::firm_id_for_brand_key(&db, brand)
+        .await
+        .unwrap()
+        .unwrap();
+    let project = store::projects::create(
+        &db,
+        &store::projects::NewProject {
+            code: "example-daybridge-workspace".into(),
+            name: "Example Daybridge Workspace".into(),
+            status: "open".into(),
+            brand: brand.into(),
+            firm_id: Some(firm),
+            entity_id: store::test_support::seed_entity(&db).await,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    store::projects::add_participation(&db, project.id, client.id, "client")
+        .await
+        .unwrap();
+
+    let sessions = portal::SessionStore::new(portal::test_support::TEST_SESSION_KEY);
+    let mut session = portal::SessionData::fresh("workspace-browser-client", client.role);
+    session.person_id = Some(client.id);
+    let site = url::Url::parse(origin).unwrap();
+    browser.goto(origin).await.unwrap();
+    assert_eq!(browser.current_url().await.unwrap().origin(), site.origin());
+    browser
+        .add_cookie(
+            tower_cookies::Cookie::build(("navigator_session", sessions.encode(&session)))
+                .domain(site.host_str().unwrap().to_owned())
+                .path("/")
+                .secure(true)
+                .http_only(true)
+                .same_site(tower_cookies::cookie::SameSite::Lax)
+                .build(),
+        )
+        .await
+        .unwrap();
+    browser
+        .goto(&format!(
+            "{origin}/portal/projects/{}/workspace",
+            project.code
+        ))
+        .await
+        .unwrap();
+    let chat = browser.current_url().await.unwrap();
+    assert_eq!(chat.origin(), site.origin());
+    let chat_id = chat.path().strip_prefix("/portal/chat/").unwrap();
+    let scoped = store::assistant_chat::get_for(&pg, client.id, chat_id.parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(scoped.project_id, Some(project.id));
+    chat
 }
 
 async fn seed_client_chat_projects(
@@ -7347,26 +7518,28 @@ async fn publishing_calendar_opens_a_post_and_preserves_its_month_and_brand() {
         .await
         .unwrap();
     let brand = "#publishing-calendar-brand";
+    let filtered_calendar = "/app/social/calendar?month=2026-06&brand_key=neon";
+    let timeout = Duration::from_secs(10);
     let filter = c.find(Locator::Css(brand)).await.unwrap();
     filter.select_by_value("neon").await.unwrap();
-    c.find(Locator::Css(
+    click_and_reach(
+        &c,
         "form[action='/app/social/calendar'] button[type='submit']",
-    ))
-    .await
-    .unwrap()
-    .click()
-    .await
-    .unwrap();
-    let post = c
-        .wait()
-        .for_element(Locator::XPath(
-            "//a[contains(@class, 'ct-blog') and text()='Thanks, Apple']",
-        ))
+        filtered_calendar,
+        timeout,
+    )
+    .await;
+    let post = "a.ct-blog[title^='Thanks, Apple ·']";
+    c.wait()
+        .at_most(timeout)
+        .for_element(Locator::Css(post))
         .await
         .unwrap();
-    post.click().await.unwrap();
+    scroll_and_js_click(&c, post).await;
     assert_eq!(
-        c.find(Locator::Css("#blog-post-show h1"))
+        c.wait()
+            .at_most(timeout)
+            .for_element(Locator::Css("#blog-post-show h1"))
             .await
             .unwrap()
             .text()
@@ -7374,12 +7547,13 @@ async fn publishing_calendar_opens_a_post_and_preserves_its_month_and_brand() {
             .unwrap(),
         "Thanks, Apple"
     );
-    c.find(Locator::LinkText("Back to calendar"))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
+    click_and_reach(
+        &c,
+        &format!("#blog-post-show .actions a[href='{filtered_calendar}']"),
+        filtered_calendar,
+        timeout,
+    )
+    .await;
     assert_eq!(
         c.find(Locator::Css(brand))
             .await

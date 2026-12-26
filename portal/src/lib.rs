@@ -291,6 +291,7 @@ pub mod github_oidc;
 pub mod glossary;
 mod gmail_inbox_archive;
 mod gmail_inbox_draft;
+mod project_portal_api;
 
 pub mod google_oauth;
 pub mod gov_forms;

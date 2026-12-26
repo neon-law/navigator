@@ -719,9 +719,11 @@ add --number-pending` when the number is missing and supply the date the court s
 retains its filing and remains visible on the timeline. Renumber leaves its filename in place until a known number is
 recorded against the same document.
 
-Docket ingest queues each person on a saved court notice's service list after recording the numbered Docket Entry. A
-retry reuses the entry's contact job. Run `navigator project docket service-list-status` for written, pending, and
-failed counts. The job writes a Person and a Relationship Log observation without granting Project access.
+Docket ingest files the documents and records the numbered Docket Entries before queueing the Service Lists. Each job
+records one Person and all their Relationship Log observations for that entry. Known email aliases share the Person's
+job. A retry reuses the existing work. Review any new observations reported as a conflict with an existing Person job.
+Run `navigator project docket service-list-status` for written, pending, and failed counts. Use `--skip-service-list` on
+an ingest rerun to file documents and record entries without queueing their lists.
 
 `docket renumber` lists each filing made under the older `docket/<case>/di-<n>[-<att>]-<slug>.pdf` name beside its [DKT
 Number](glossary/dkt-number.md) name; ingest still recognises those filings, so nothing is filed twice. Pass `--apply`
@@ -1360,6 +1362,17 @@ navigator project setup <code>
 ```
 
 Use `navigator project status <code>` for workspace progress or `navigator project gate` to validate a checkout.
+
+### Check what clients can open for a Project
+
+Run `navigator project portal-link <code>` for the Project's Brand portal link and the client DRI's sign-in address.
+`--all` lists the open and closed Projects where you have firm-side participation. `--json` returns structured output.
+The read identifies a placeholder address or an unavailable serving host.
+
+Run `navigator project portal-check <code>` to check the client DRI's access, visible signed engagement letter, answer
+count, and the private Slack channel for client-open notices. Use `--all` for every Project in the same scope and
+`--json` for structured output. The check exits nonzero if any Project needs attention. It records no visit and sends no
+notice.
 
 ### Invite an accepted Legal Plan member
 

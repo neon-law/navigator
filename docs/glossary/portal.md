@@ -1,7 +1,6 @@
 ---
 title: "Portal"
-description: >-
-  A Portal is a deprecated per-Project client-facing application whose place Matter Pages take.
+description: "The retired per-Project client application replaced by Matter Pages."
 ---
 
 **Deprecated.** Navigator does not build, publish, or serve a separate front-end application for a [Project](project.md)

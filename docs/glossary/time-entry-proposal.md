@@ -1,6 +1,6 @@
 ---
 title: Time Entry Proposal
-description: Time a lawyer recorded or Navigator proposed from a Project's record, waiting for approval as a Time Entry.
+description: "Attorney-recorded or Navigator-proposed matter time awaiting approval as a Time Entry."
 ---
 
 A **Time Entry Proposal** is one block of work on a [Project](project.md) that is not yet a priced [Time

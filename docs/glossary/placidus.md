@@ -1,6 +1,6 @@
 ---
 title: Placidus
-description: Placidus is a house system that divides each ecliptic point's time above and below the horizon into thirds.
+description: "A house system that divides each ecliptic point's time above and below the horizon into thirds."
 ---
 
 ## Placidus

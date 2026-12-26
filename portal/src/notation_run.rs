@@ -341,6 +341,13 @@ pub(crate) async fn resolve(
         render,
         signature_request_id: envelope.signature_request_id.clone(),
         envelope_status: envelope.state.clone(),
+        signature_seal: webapp::signature_seal_evidence::for_notation(
+            db,
+            state.storage.as_ref(),
+            &notation,
+            true,
+        )
+        .await,
     })
 }
 

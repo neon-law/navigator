@@ -1,7 +1,6 @@
 ---
 title: "SSH Public Key"
-description: >-
-  The public half of a Firm user's SSH key pair, registered once in Navigator and reconciled onto their Forgejo account.
+description: "A Firm user's public SSH key registered in Navigator and reconciled to Forgejo."
 ---
 
 A Firm user's SSH public key, owned by one [Person](person.md). A Person registers it once, on `/app/profile` or with

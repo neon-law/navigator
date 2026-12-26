@@ -1,13 +1,13 @@
 ---
 title: Ship Transcript
-description: "A Ship Transcript is the full output of one deploy roll, kept in a private sink instead of a public log."
+description: "One deployment's full output retained in a private sink."
 ---
 
 ## Ship Transcript
 
 Everything one `hudson ops ship` printed, including what `kubectl` and `gcloud` wrote, saved as a single object in a
-private sink. A Deployment Operator runs the ship with `--quiet --log-sink <URI>` when the runner's own log is readable
-by people outside the firm, as an Actions log on a public repository is.
+private sink. A [Deployment Operator](deployment-operator.md) runs the ship with `--quiet --log-sink <URI>` when the
+runner's own log is readable by people outside the firm, as an Actions log on a public repository is.
 
 The console then carries one line: ok or failed, the exit code, a correlation id, a byte count, and a hash prefix. It
 never carries anything the ship wrote. The correlation id is the Actions run id and attempt, so the transcript's key

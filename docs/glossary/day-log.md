@@ -1,7 +1,6 @@
 ---
 title: "Day Log"
-description: >-
-  A Day Log is a matter page kind that reads a matter's activity as one dated entry per day, newest first.
+description: "A Matter Page kind showing one activity entry per day, newest first."
 ---
 
 A [Matter Page](matter-page.md) kind that reads a [Matter](matter.md)'s history instead of working its deadlines: the

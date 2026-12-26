@@ -28,11 +28,6 @@ use crate::components::{
     Badge, BadgeTone, Callout, CalloutTone, Empty, NotationDocument, NotationDocumentData, Panel,
     SignatureSeal, SignatureSealData,
 };
-// The seal's state enum is read only by the server-side wiring; the default
-// wasm-safe build never names it.
-#[cfg(feature = "server")]
-use crate::components::SealState;
-
 /// What `notation_document` has to show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DocumentState {
@@ -308,61 +303,6 @@ enum BodyFailure {
     Unverified,
 }
 
-/// The executed document's signature seal, when its envelope has completed.
-///
-/// Execution reads only from the webhook's classification evidence — a
-/// completed `store::signatures` row whose `signed_at` the completion
-/// webhook stamped — never from storage presence or workflow state (the
-/// ENG-421 rule: an object at the signed key with no signature record is
-/// not an execution). The two links read only from the `CompletedDocuments`
-/// archive that same webhook wrote, so a link only renders when its
-/// document is actually on file. `None` while the envelope is live,
-/// declined, or never sent: the seal renders after the envelope completes,
-/// and not before.
-#[cfg(feature = "server")]
-async fn seal_view(
-    application_store: &store::application_store::ApplicationStore,
-    storage: &std::sync::Arc<dyn cloud::StorageService>,
-    lens: super::PageLens,
-    notation: &store::notations::Notation,
-) -> Option<SignatureSealData> {
-    let signature = store::signatures::completed_for_notation(application_store, notation.id)
-        .await
-        .ok()
-        .flatten()?;
-    let signed_at = signature.signed_at.clone()?;
-    // The download route is lensed: the lawyer twin sits under /app/lawyer.
-    let base = if lens == super::PageLens::Lawyer {
-        "/app/lawyer/notations"
-    } else {
-        "/app/notations"
-    };
-    let signed_archived = storage
-        .exists(&store::notations::signed_document_storage_key(notation.id))
-        .await
-        .unwrap_or(false);
-    let certificate_archived = storage
-        .exists(&store::notations::certificate_of_completion_storage_key(
-            notation.id,
-        ))
-        .await
-        .unwrap_or(false);
-    Some(SignatureSealData {
-        state: SealState::Signed,
-        signed_at: Some(signed_at),
-        provider: signature.provider,
-        // Per-signer lines, the envelope pointer, and the signed PDF's
-        // SHA-256 arrive with the wiring slice — the element renders what
-        // is recorded, and nothing is recorded for them here yet.
-        signers: Vec::new(),
-        envelope_id: None,
-        signed_sha256: None,
-        signed_href: signed_archived.then(|| format!("{base}/{}/documents/signed", notation.id)),
-        certificate_href: certificate_archived
-            .then(|| format!("{base}/{}/documents/certificate", notation.id)),
-    })
-}
-
 /// The view for a body read, in `state` when it succeeds.
 #[cfg(feature = "server")]
 fn document_view(body: &Result<String, BodyFailure>, state: DocumentState) -> NotationDocumentView {
@@ -493,6 +433,22 @@ async fn published_workstreams<'a>(
         .collect())
 }
 
+#[cfg(feature = "server")]
+async fn read_notation_body(
+    application_store: &store::application_store::ApplicationStore,
+    storage: &std::sync::Arc<dyn cloud::StorageService>,
+    notation: &store::notations::Notation,
+) -> Result<String, BodyFailure> {
+    match store::notations::pinned_body(application_store, storage, notation).await {
+        Ok(body) => Ok(body),
+        Err(store::notations::PinnedBodyError::MissingTemplate { .. }) => Err(BodyFailure::Missing),
+        Err(e) => {
+            tracing::error!(error = %e, notation_id = %notation.id, "notation body refused");
+            Err(BodyFailure::Unverified)
+        }
+    }
+}
+
 /// Load the Notation sections' data for `source.lens`. A clerk never
 /// receives the legal work, so the clerk lens loads nothing.
 ///
@@ -533,16 +489,7 @@ pub async fn load_notations(
     });
 
     let read = if let Some(notation) = activated {
-        let body = match store::notations::pinned_body(application_store, storage, notation).await {
-            Ok(body) => Ok(body),
-            Err(store::notations::PinnedBodyError::MissingTemplate { .. }) => {
-                Err(BodyFailure::Missing)
-            }
-            Err(e) => {
-                tracing::error!(error = %e, notation_id = %notation.id, "notation body refused");
-                Err(BodyFailure::Unverified)
-            }
-        };
+        let body = read_notation_body(application_store, storage, notation).await;
         Some((body, DocumentState::Notation))
     } else if let (super::PageLens::Lawyer, Some(code)) = (lens, code.as_deref()) {
         match store::templates::resolve_exact(application_store, Some(source.project_id), code)
@@ -581,8 +528,14 @@ pub async fn load_notations(
             )
         },
     );
-    if let Some(notation) = activated {
-        document.seal = seal_view(application_store, storage, lens, notation).await;
+    if let Some(notation) = activated.filter(|_| source.document_on_page) {
+        document.seal = crate::signature_seal_evidence::for_notation(
+            application_store,
+            storage.as_ref(),
+            notation,
+            lens == super::PageLens::Lawyer,
+        )
+        .await;
     }
     Ok(NotationsData {
         document,

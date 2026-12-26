@@ -173,6 +173,8 @@ pub mod review;
 pub mod schedules;
 pub mod sections;
 pub mod services_search;
+#[cfg(feature = "server")]
+pub mod signature_seal_evidence;
 pub mod source_repository;
 pub mod start_door;
 pub mod team_home;

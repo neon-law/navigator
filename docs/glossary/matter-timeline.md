@@ -1,8 +1,6 @@
 ---
 title: "Matter Timeline"
-description: >-
-  A Matter Timeline is a matter's Timeline tab: its dated record in one list, read through the firm's lens or the
-  client's.
+description: "A matter's dated record in one list, shown through the Firm or client Lens."
 ---
 
 The Timeline tab of a [Matter](matter.md) (`/app/projects/{code}/matter-timeline`). It reads stored records only and

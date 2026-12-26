@@ -1,11 +1,11 @@
 ---
 title: "Sample Matter Fixture"
-description: "A Sample Matter Fixture is one of the synthetic matters applied alongside the canonical seed."
+description: "One of the synthetic matters applied alongside the canonical seed."
 ---
 
 One of the synthetic matters applied idempotently alongside the canonical seed. The `dev` profile applies the fixture at
-boot. Hosted staging loads its synthetic Project portfolio through an explicit operator apply. The matters span
-different forms of legal work and populate the firm, clerk, and client surfaces.
+boot. Hosted staging loads its synthetic [Project](project.md) portfolio through an explicit operator apply. The matters
+span different forms of legal work and populate the firm, clerk, and client surfaces.
 
 Code: `store::seed::seed_sample_portfolio`.
 

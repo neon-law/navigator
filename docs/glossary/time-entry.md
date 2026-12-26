@@ -1,7 +1,6 @@
 ---
 title: Time Entry
-description: >-
-  One attorney's attributed block of work on a matter — minutes, billable flag, and the rate captured at creation.
+description: "One attorney's attributed matter work with minutes, billable status, and rate at creation."
 ---
 
 A **Time Entry** is one [attorney's](person.md) block of work on a [Project](project.md), in whole minutes, attributed

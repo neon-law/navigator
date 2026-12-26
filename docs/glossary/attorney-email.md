@@ -1,11 +1,11 @@
 ---
 title: "Attorney Email"
-description: "The address a lawyer practices under, kept apart from the email they sign in with."
+description: "A lawyer's practice email, separate from their sign-in address."
 ---
 
 A lawyer-tier [Person](person.md) can record the address they practice under in `person.attorney_email`. Google sign-in
-may use one domain while the lawyer practices under the Firm's. The Person's primary `email` stays the sign-in identity;
-the attorney email claims no mailbox, so changing it never changes how the lawyer signs in.
+may use one domain while the lawyer practices under the [Firm](firm.md)'s. The Person's primary `email` stays the
+sign-in identity; the attorney email claims no mailbox, so changing it never changes how the lawyer signs in.
 
 When it is set, `navigator counsel block` prints it, and `navigator notation envelope prepare` names the Firm signer at
 it when the lawyer is the Project's DRI. When it is empty, both use the sign-in email. `navigator site whoami` labels

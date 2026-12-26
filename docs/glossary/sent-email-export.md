@@ -1,8 +1,6 @@
 ---
 title: "Sent Email Export"
-description: >-
-  The daily copy of each closed day of Sent Email rows to an Iceberg table, and the ledger that lets PostgreSQL purge
-  them after a year.
+description: "A daily Iceberg copy of closed days of Sent Email, with a ledger for PostgreSQL purge after a year."
 ---
 
 The Sent Email Export copies every closed UTC day of [Sent Email](sent-email.md) rows from PostgreSQL to an Apache

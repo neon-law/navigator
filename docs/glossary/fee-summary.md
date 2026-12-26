@@ -1,7 +1,6 @@
 ---
 title: "Fee Summary"
-description: >-
-  A Fee Summary is a Section that says what pursuing a matter's claims costs, on the reader's lens.
+description: "A Section showing the cost of pursuing the matter's claims through the reader's Lens."
 ---
 
 A [Section](section.md) of a [Litigation Pitch](litigation-pitch.md): what pursuing the matter's claims costs, shown on

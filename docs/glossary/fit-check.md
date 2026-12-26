@@ -1,8 +1,6 @@
 ---
 title: Fit Check
-description: >-
-  A Fit Check is a short set of questions on a Brand's public page that tells a visitor whether a published offer suits
-  them.
+description: "Questions on a Brand's public page that help visitors assess whether an offer suits them."
 ---
 
 A short set of questions on a [Brand](brand.md)'s public page. Each question lists its answers from best fit to worst,

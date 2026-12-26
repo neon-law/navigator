@@ -1,6 +1,6 @@
 ---
 title: "Firm Integrations"
-description: "Firm Integrations are the provider choices and settings shared by a Firm's Projects."
+description: "The provider choices and settings shared by a Firm's Projects."
 ---
 
 On the [Firm](firm.md) overview, an Owner or the Firm's Admin selects Google Workspace or Microsoft 365, and DocuSign or

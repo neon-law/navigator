@@ -1,6 +1,6 @@
 ---
 title: "Document Index"
-description: "The Document Index lists a Project's live documents and messages, each with a short summary."
+description: "A Project's live documents and messages with brief summaries."
 ---
 
 One row for each live [Document](document.md) revision and [Communication](communication.md) on a Project: its version,

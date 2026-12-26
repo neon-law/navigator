@@ -1,6 +1,6 @@
 ---
 title: "House Brand"
-description: "A House Brand is a compiled routing key that maps a request's host to its public site and presentation."
+description: "A compiled routing key that maps a request's host to its public site and presentation."
 ---
 
 A compiled routing key: one variant of `views::brand::BrandKey`, with its own `Branding` (hosts, fonts, logos, copy).

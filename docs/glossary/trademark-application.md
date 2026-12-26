@@ -1,6 +1,6 @@
 ---
 title: "Trademark Application"
-description: "A Trademark Application is the YAML file a Project keeps for one United States trademark."
+description: "The Project YAML file for one United States trademark."
 ---
 
 A Trademark Application is one YAML file at `trademarks/<slug>.yaml` in a [Project](project.md) checkout describing one

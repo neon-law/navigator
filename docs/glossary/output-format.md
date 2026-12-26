@@ -1,6 +1,6 @@
 ---
 title: "Output Format"
-description: "An Output Format is the frame a notation renders in, set by its output key or its Notation Kind."
+description: "The frame a notation renders in, set by its output key or its Notation Kind."
 ---
 
 The frame wrapped around a rendered notation: the template's own `output:` value, else the default its [Notation

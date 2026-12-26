@@ -1,8 +1,7 @@
 ---
 title: "Handoff Bundle"
 description: >-
-  A Handoff Bundle is the verified set of current legal files one recipient may receive from a Project, with an
-  immutable checksum manifest.
+  Verified current legal files a named recipient may receive from a Project, with an immutable checksum manifest.
 ---
 
 What a recipient — the client, successor counsel, or another participant — takes away from a [Project](project.md). It

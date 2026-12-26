@@ -4,8 +4,8 @@ description: "A Project Slack Delivery Reconciliation records an attributed post
 ---
 
 A Project Slack Delivery Reconciliation resolves an unresolved client-view notice as posted or verified not-posted. The
-privileged operation records its identity, ownership epoch, authorized Person actor and private evidence reference.
-Actor attribution does not authenticate an independently supplied capture or prove source quiescence.
+privileged operation records its identity, ownership epoch, authorized [Person](person.md) actor and private evidence
+reference. Actor attribution does not authenticate an independently supplied capture or prove source quiescence.
 
 Code: `store::project_slack_deliveries::reconciliation::reconcile`.
 

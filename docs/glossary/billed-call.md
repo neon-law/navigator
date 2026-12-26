@@ -1,6 +1,6 @@
 ---
 title: Billed Call
-description: "One completed phone call's billed time: the provider's duration rounded up to six-minute tenths."
+description: "One completed call's provider duration rounded up to six-minute billing increments."
 ---
 
 A **Billed Call** is one completed phone call's time on the record: an idempotent PostgreSQL row keyed on the call's

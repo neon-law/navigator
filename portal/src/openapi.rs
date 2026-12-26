@@ -3755,6 +3755,50 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/portal-links": {
+          "get": {
+            "x-mcp-tool": "project_portal_link",
+            "summary": "Read client Matter Page links",
+            "description": "Lists Projects in the lawyer's firm-side participation, including closed Projects. Each result has the Brand, its portal URL or a reason it is unavailable, and the client DRI's sign-in address when available.",
+            "parameters": [{ "name": "project", "in": "query", "schema": { "type": "string" }, "description": "Project code. Omit to list all accessible Projects." }],
+            "responses": {
+              "200": { "description": "Project portal links", "content": { "application/json": {
+                "schema": { "type": "array", "items": { "type": "object", "properties": {
+                  "project_code": { "type": "string" }, "brand": { "type": "string" },
+                  "portal_url": { "type": ["string", "null"], "format": "uri" },
+                  "host_gap": { "enum": ["no_serving_host", "wrong_brand_host", null] },
+                  "sign_in_email": { "type": ["string", "null"] }, "placeholder_address": { "type": "boolean" }
+                } } }
+              } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "No Project in firm-side participation scope" }
+            }
+          }
+        },
+        "/app/api/projects/portal-readiness": {
+          "get": {
+            "summary": "Check client access to the Matter Page",
+            "description": "Reports Brand host, client DRI sign-in address, client page access, visible signed engagement letter, answer count and private Slack channel. Requires lawyer-tier firm-side participation. This check records no visit and sends no notice.",
+            "parameters": [{ "name": "project", "in": "query", "schema": { "type": "string" }, "description": "Project code. Omit to check all accessible Projects." }],
+            "responses": {
+              "200": { "description": "Portal readiness and reasons per Project", "content": { "application/json": {
+                "schema": { "type": "array", "items": { "type": "object", "properties": {
+                  "project_code": { "type": "string" }, "brand": { "type": "string" },
+                  "portal_url": { "type": ["string", "null"], "format": "uri" }, "host_gap": { "type": ["string", "null"] },
+                  "sign_in_email": { "type": ["string", "null"] }, "placeholder_address": { "type": "boolean" },
+                  "client_dri_present": { "type": "boolean" }, "page_renders": { "type": "boolean" },
+                  "signed_engagement_letter_visible": { "type": "boolean" }, "visible_answers": { "type": "integer", "minimum": 0 },
+                  "private_slack_channel_recorded": { "type": "boolean" }, "ready": { "type": "boolean" },
+                  "reasons": { "type": "array", "items": { "type": "string" } }
+                } } }
+              } } },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer tier required" },
+              "404": { "description": "No Project in firm-side participation scope" }
+            }
+          }
+        },
         "/app/api/projects/{id}/portal-invitation": {
           "get": {
             "summary": "Read invitation details for an accepted Legal Plan Project",
@@ -3819,7 +3863,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/testimonials/{id}/publish": {
           "post": {
             "summary": "Publish a consented testimonial",
-            "description": "Lawyer/admin approval sets `published_at`; the testimonial must already carry client consent and the approver must participate on the project's firm side.",
+            "description": "An Admin or Owner who participates on the Project’s firm side may approve a testimonial with current public consent. A client edit requires a fresh approval.",
             "parameters": [
               { "name": "id", "in": "path", "required": true,
                 "schema": { "type": "string", "format": "uuid" } }
@@ -3829,6 +3873,9 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "$ref": "#/components/schemas/Testimonial" }
               } } },
               "401": { "description": "No authenticated session", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "403": { "description": "Admin or Owner required", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } },
               "404": { "description": "No testimonial in scope", "content": { "application/json": {
@@ -3843,7 +3890,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/testimonials/{id}/unpublish": {
           "post": {
             "summary": "Unpublish a testimonial",
-            "description": "Lawyer/admin approval removes `published_at` and therefore website visibility while preserving the client's consent record.",
+            "description": "An Admin or Owner who participates on the Project’s firm side may remove a testimonial from the public website while preserving the client’s consent record.",
             "parameters": [
               { "name": "id", "in": "path", "required": true,
                 "schema": { "type": "string", "format": "uuid" } }
@@ -3853,6 +3900,9 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "$ref": "#/components/schemas/Testimonial" }
               } } },
               "401": { "description": "No authenticated session", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              } } },
+              "403": { "description": "Admin or Owner required", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } },
               "404": { "description": "No testimonial in scope", "content": { "application/json": {
@@ -5258,7 +5308,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/projects/{id}/docket/{entry_id}/service-list": {
           "post": {
             "summary": "Queue a numbered Docket Entry's court service contacts",
-            "description": "Queue one durable Person and Relationship Log write per contact from the saved court notice. Replaying a contact for the same entry returns its existing job. A service-list observation grants no role or access.",
+            "description": "Submit the complete Service List for this entry. One durable job writes the Person and all their Relationship Log observations. Known mailbox aliases share the Person’s job. Replaying the same entry and Person returns the existing work. The observations grant no Project access.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
               { "name": "entry_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
@@ -5267,7 +5317,7 @@ fn canonical_document(base: &str) -> Value {
               "type": "object", "required": ["case_number", "contacts"], "additionalProperties": false,
               "properties": {
                 "case_number": { "type": "string", "maxLength": 160 },
-                "contacts": { "type": "array", "maxItems": 1000, "items": {
+                "contacts": { "type": "array", "items": {
                   "type": "object", "required": ["name", "email"], "additionalProperties": false,
                   "properties": {
                     "name": { "type": "string", "maxLength": 300 },
@@ -5281,7 +5331,8 @@ fn canonical_document(base: &str) -> Value {
               "200": { "description": "New and existing jobs", "content": { "application/json": { "schema": { "type": "object" } } } },
               "400": { "description": "Invalid service list or unnumbered entry" },
               "401": { "description": "No authenticated session" },
-              "404": { "description": "No in-scope Docket Entry" }
+              "404": { "description": "No in-scope Docket Entry" },
+              "409": { "description": "A Person's existing job did not accept the newly submitted observations" }
             }
           }
         },

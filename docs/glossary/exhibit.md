@@ -1,8 +1,6 @@
 ---
 title: "Exhibit"
-description: >-
-  An Exhibit is a filed Asset classified with the exhibit kind, a document offered or attached in support of a filing or
-  hearing.
+description: "A filed Asset classified as an exhibit and offered or attached in support of a filing or hearing."
 ---
 
 A document offered or attached in support of a filing, a declaration, or a hearing. In Navigator an exhibit is an
