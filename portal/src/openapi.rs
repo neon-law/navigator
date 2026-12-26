@@ -989,6 +989,45 @@ fn add_inbox_import_operation(document: &mut Value) {
 }
 
 fn add_cli_operations(document: &mut Value) {
+    document["paths"]["/app/api/mail/plan"] = json!({
+        "post": {
+            "summary": "Build a read-only per-Project client email readiness plan for a template",
+            "description": "List existing unsent drafts in the lawyer's mailbox first, pass any matching Project codes or recipient addresses, then set drafts_checked to true. While drafts_checked is false, any otherwise-ready Project is held with drafts_not_checked.",
+            "requestBody": {
+                "required": true,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "required": ["template"],
+                            "properties": {
+                                "template": { "type": "string" },
+                                "drafts_checked": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "description": "Set to true after listing existing unsent drafts in the mailbox and supplying any matches."
+                                },
+                                "existing_draft_projects": {
+                                    "type": "array",
+                                    "items": { "type": "string" }
+                                },
+                                "existing_draft_recipients": {
+                                    "type": "array",
+                                    "items": { "type": "string", "format": "email" }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "responses": {
+                "200": { "description": "One readiness row per readable Project without creating, changing, or sending mail" },
+                "400": { "description": "Missing template name" },
+                "401": { "description": "Sign in required" },
+                "403": { "description": "Lawyer role required" }
+            }
+        }
+    });
     document["paths"]["/app/api/mail-signature"] = json!({
         "get": {
             "summary": "Read the signed-in lawyer's mail signature",

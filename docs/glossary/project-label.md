@@ -14,6 +14,9 @@ Assignments are visible within the label's Firm. Firm administrators manage the 
 participants manage assignments. The Projects page displays active labels and groups its filters by category. A
 selection matches any chosen label within each category and requires a match in every selected category.
 
+Assigning the `do-not-email` label key holds the Project from client email plans for safety or a dispute. Removing the
+assignment or retiring the label lifts that hold.
+
 The table is `project_label`.
 
 The table is `project_label_assignment`.
