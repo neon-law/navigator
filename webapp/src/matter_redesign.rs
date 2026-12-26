@@ -586,7 +586,7 @@ fn team_contact(
     let email = p.person_email.trim();
     rsx! {
         li {
-            button { class: "matter-team-contact", r#type: "button", "command": "show-modal", "commandfor": "{contact}", "aria-haspopup": "dialog",
+            button { class: "nav-team-contact", r#type: "button", "command": "show-modal", "commandfor": "{contact}", "aria-haspopup": "dialog",
                 if let Some(src) = &p.avatar_url {
                     img { class: "avatar", src: "{src}", alt: "", width: "28", height: "28" }
                 } else {
@@ -613,7 +613,7 @@ fn matter_info_dialog(id: &str, title: &str, body: Element) -> Element {
         dialog { id: "{id}", class: "matter-info-dialog", "closedby": "any", "aria-labelledby": "{id}-title",
             header { class: "matter-info-dialog__heading",
                 h2 { id: "{id}-title", "{title}" }
-                button { class: "btn", r#type: "button", "command": "close", "commandfor": "{id}", "Close" }
+                button { class: "nav-btn nav-btn--secondary", r#type: "button", "command": "close", "commandfor": "{id}", "Close" }
             }
             div { class: "matter-info-dialog__body", {body} }
         }
