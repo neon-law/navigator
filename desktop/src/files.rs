@@ -1,5 +1,6 @@
 //! Read-only access to one local workspace.
 
+use std::collections::BTreeMap;
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Seek};
@@ -44,6 +45,29 @@ fn includes_file_path(path: &Path, directory: bool) -> bool {
     }
 }
 
+/// Where sync keeps each Firm's rules repository and separate Firm Library.
+const FIRM_FOLDERS: [(&str, &str); 2] = [(".firm", "Rules"), (".firm-library", "Library")];
+
+fn includes_library_path(path: &Path, directory: bool) -> bool {
+    let mut parts = path.components().map(|part| match part {
+        Component::Normal(name) if visible_name(name.as_bytes()) => Some(name),
+        _ => None,
+    });
+    let (Some(Some(folder)), Some(Some(firm))) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let mut inside = parts.peekable();
+    FIRM_FOLDERS.iter().any(|(name, _)| folder == *name)
+        && firm_name(firm)
+        && (directory || inside.peek().is_some())
+        && inside.all(|part| part.is_some())
+}
+
+/// Sync clones into a dot folder first, then renames it to the Firm's slug.
+fn firm_name(name: &OsStr) -> bool {
+    !name.as_bytes().starts_with(b".")
+}
+
 fn visible_name(name: &[u8]) -> bool {
     !matches!(name, b"." | b".." | b".git" | b".jj" | b".DS_Store")
 }
@@ -73,6 +97,14 @@ pub struct Entry {
     pub path: PathBuf,
     pub name: String,
     pub directory: bool,
+}
+
+/// One Firm's shared files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Firm {
+    pub slug: String,
+    /// The repository's own files, or a Rules and a Library folder when the Firm keeps two.
+    pub entries: Vec<Entry>,
 }
 
 /// How the preview shows a file.
@@ -142,24 +174,48 @@ pub fn home_label(path: &Path, home: &Path) -> String {
     )
 }
 
+/// Which files of the folder a [`Workspace`] shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// Each Project's README, documents and drafts.
+    Projects,
+    /// Each Firm's rules repository and Firm Library.
+    Library,
+}
+
+impl View {
+    fn includes(self, path: &Path, directory: bool) -> bool {
+        match self {
+            Self::Projects => includes_file_path(path, directory),
+            Self::Library => includes_library_path(path, directory),
+        }
+    }
+}
+
 #[derive(Clone)]
-pub struct Workspace(Arc<OwnedFd>);
+pub struct Workspace {
+    root: Arc<OwnedFd>,
+    view: View,
+}
 
 impl PartialEq for Workspace {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.root, &other.root) && self.view == other.view
     }
 }
 
 impl Workspace {
-    pub fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path, view: View) -> io::Result<Self> {
         // Strip trailing separators and "." so NOFOLLOW also applies to the root.
         let path: PathBuf = path.components().collect();
-        Ok(Self(Arc::new(fs::open(path, DIR_FLAGS, Mode::empty())?)))
+        Ok(Self {
+            root: Arc::new(fs::open(path, DIR_FLAGS, Mode::empty())?),
+            view,
+        })
     }
 
     fn directory(&self, path: &Path) -> io::Result<OwnedFd> {
-        let start = fs::openat(&*self.0, ".", DIR_FLAGS, Mode::empty())?;
+        let start = fs::openat(&*self.root, ".", DIR_FLAGS, Mode::empty())?;
         // Walk from the open root descriptor. NOFOLLOW applies even if a
         // folder is replaced by a symlink after it appeared in the tree.
         path.components().try_fold(start, |parent, part| {
@@ -174,13 +230,43 @@ impl Workspace {
     }
 
     pub fn entries(&self, path: &Path) -> io::Result<Vec<Entry>> {
-        let depth = path.components().count();
-        if depth > 1 && !includes_file_path(path, true) {
+        let project_root = self.view == View::Projects && path.components().count() <= 1;
+        if !project_root && !self.view.includes(path, true) {
             return Err(outside_view());
         }
         let mut entries = self.visible_children(path)?;
         entries.retain(|entry| !entry.directory || self.contains_file(&entry.path));
         Ok(entries)
+    }
+
+    /// The Firms with synced files, for [`View::Library`].
+    pub fn firms(&self) -> io::Result<Vec<Firm>> {
+        let mut firms = BTreeMap::<String, Vec<Entry>>::new();
+        for (folder, label) in FIRM_FOLDERS {
+            let found = match self.read_entries(Path::new(folder)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                found => found?,
+            };
+            for entry in found {
+                let firm = entry.directory && firm_name(OsStr::new(&entry.name));
+                if firm && self.contains_file(&entry.path) {
+                    firms.entry(entry.name).or_default().push(Entry {
+                        name: label.into(),
+                        ..entry
+                    });
+                }
+            }
+        }
+        firms
+            .into_iter()
+            .map(|(slug, entries)| {
+                let entries = match entries.as_slice() {
+                    [only] => self.entries(&only.path)?,
+                    _ => entries,
+                };
+                Ok(Firm { slug, entries })
+            })
+            .collect()
     }
 
     fn visible_children(&self, path: &Path) -> io::Result<Vec<Entry>> {
@@ -189,7 +275,7 @@ impl Workspace {
             if path.as_os_str().is_empty() {
                 entry.directory
             } else {
-                includes_file_path(&entry.path, entry.directory)
+                self.view.includes(&entry.path, entry.directory)
             }
         });
         Ok(entries)
@@ -243,7 +329,7 @@ impl Workspace {
     }
 
     fn file(&self, path: &Path) -> io::Result<File> {
-        if !includes_file_path(path, false) {
+        if !self.view.includes(path, false) {
             return Err(outside_view());
         }
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
@@ -349,7 +435,7 @@ mod tests {
         .unwrap();
         fs::write(root.path().join("README.md"), "Outside a checkout").unwrap();
 
-        let workspace = Workspace::open(root.path()).unwrap();
+        let workspace = Workspace::open(root.path(), View::Projects).unwrap();
         let names = |path| {
             workspace
                 .entries(Path::new(path))
@@ -387,6 +473,107 @@ mod tests {
         }
     }
 
+    fn write(root: &Path, path: &str) {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "Synthetic\n").unwrap();
+    }
+
+    #[test]
+    fn the_library_lists_every_file_of_each_firm_once() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(root.path(), View::Library).unwrap();
+        assert!(workspace.firms().unwrap().is_empty());
+        for path in [
+            ".firm/shared-firm/AGENTS.md",
+            ".firm/shared-firm/library.yaml",
+            ".firm/shared-firm/drafts/letter.md",
+            ".firm/shared-firm/clauses/library.yaml",
+            ".firm/shared-firm/skills/review/SKILL.md",
+            ".firm/shared-firm/.git/config",
+            ".firm/shared-firm/.jj/repo",
+            ".firm/two-repositories/skills/review/SKILL.md",
+            ".firm-library/two-repositories/retainers/library.yaml",
+            ".firm/.tmpclone/checkout/README.md",
+            ".firm/loose.md",
+            "sample/README.md",
+        ] {
+            write(root.path(), path);
+        }
+        fs::create_dir_all(root.path().join(".firm/empty-firm/drafts")).unwrap();
+
+        let firms = workspace.firms().unwrap();
+        let names = |entries: &[Entry]| {
+            let names: Vec<_> = entries.iter().map(|entry| entry.name.clone()).collect();
+            names.join(" ")
+        };
+        let listed: Vec<_> = firms
+            .iter()
+            .map(|firm| (firm.slug.as_str(), names(&firm.entries)))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "shared-firm",
+                    "clauses drafts skills AGENTS.md library.yaml".to_owned()
+                ),
+                ("two-repositories", "Rules Library".to_owned()),
+            ]
+        );
+        for (folder, inside) in [
+            (&firms[1].entries[0].path, "skills"),
+            (&firms[1].entries[1].path, "retainers"),
+        ] {
+            assert_eq!(names(&workspace.entries(folder).unwrap()), inside);
+        }
+        let manifest = Path::new(".firm/shared-firm/library.yaml");
+        assert_eq!(
+            workspace.preview(manifest).unwrap(),
+            Preview::Text("Synthetic\n".into())
+        );
+        let projects = Workspace::open(root.path(), View::Projects).unwrap();
+        assert!(projects.preview(manifest).is_err());
+        assert_eq!(names(&projects.entries(Path::new("")).unwrap()), "sample");
+    }
+
+    #[test]
+    fn the_library_refuses_links_and_everything_outside_a_firm() {
+        let root = tempfile::tempdir().unwrap();
+        for path in [
+            ".firm/sample-firm/README.md",
+            ".firm/sample-firm/.git/config",
+            ".firm/.tmpclone/README.md",
+            ".firm/loose.md",
+            "sample/README.md",
+        ] {
+            write(root.path(), path);
+        }
+        symlink(
+            root.path().join("sample"),
+            root.path().join(".firm/sample-firm/linked"),
+        )
+        .unwrap();
+        let workspace = Workspace::open(root.path(), View::Library).unwrap();
+        for path in [
+            ".firm/sample-firm/.git/config",
+            ".firm/sample-firm/linked/README.md",
+            ".firm/sample-firm/../../sample/README.md",
+            ".firm/.tmpclone/README.md",
+            ".firm/loose.md",
+            "sample/README.md",
+        ] {
+            assert!(workspace.preview(Path::new(path)).is_err(), "{path}");
+        }
+        for path in ["", ".firm", "sample", ".firm/sample-firm/linked"] {
+            assert!(workspace.entries(Path::new(path)).is_err(), "{path}");
+        }
+        assert_eq!(workspace.firms().unwrap()[0].entries.len(), 1);
+
+        symlink(root.path().join(".firm"), root.path().join(".firm-library")).unwrap();
+        assert!(workspace.firms().is_err());
+    }
+
     #[test]
     fn links_and_paths_outside_the_root_stay_closed() {
         let outside = tempfile::tempdir().unwrap();
@@ -397,9 +584,9 @@ mod tests {
         fs::write(outside.path().join("outside.txt"), "outside").unwrap();
         fs::write(sample.join("README.md"), "inside").unwrap();
         symlink(&root, outside.path().join("linked-root")).unwrap();
-        let workspace = Workspace::open(&root).unwrap();
+        let workspace = Workspace::open(&root, View::Projects).unwrap();
 
-        assert!(Workspace::open(&outside.path().join("linked-root/")).is_err());
+        assert!(Workspace::open(&outside.path().join("linked-root/"), View::Projects).is_err());
         assert!(workspace
             .preview(Path::new("sample/documents/../../../outside.txt"))
             .is_err());
@@ -432,7 +619,7 @@ mod tests {
         let folder = root.path().join("sample/documents");
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("example.txt"), "Text").unwrap();
-        let workspace = Workspace::open(root.path()).unwrap();
+        let workspace = Workspace::open(root.path(), View::Projects).unwrap();
         let original_permissions = fs::metadata(&folder).unwrap().permissions();
 
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
@@ -447,9 +634,14 @@ mod tests {
     #[test]
     fn a_workspace_equals_its_clones_only() {
         let root = tempfile::tempdir().unwrap();
-        let workspace = Workspace::open(root.path()).unwrap();
+        let workspace = Workspace::open(root.path(), View::Projects).unwrap();
         assert!(workspace == workspace.clone());
-        assert!(workspace != Workspace::open(root.path()).unwrap());
+        assert!(workspace != Workspace::open(root.path(), View::Projects).unwrap());
+        let library = Workspace {
+            view: View::Library,
+            ..workspace.clone()
+        };
+        assert!(workspace != library);
     }
 
     #[test]
@@ -458,7 +650,7 @@ mod tests {
         fs::create_dir(root.path().join("folder")).unwrap();
         fs::write(root.path().join("file"), "text").unwrap();
         symlink("file", root.path().join("link")).unwrap();
-        let folder = Workspace::open(root.path())
+        let folder = Workspace::open(root.path(), View::Projects)
             .unwrap()
             .directory(Path::new(""))
             .unwrap();
@@ -480,7 +672,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let docs = root.path().join("sample/documents");
         fs::create_dir_all(&docs).unwrap();
-        let workspace = Workspace::open(root.path()).unwrap();
+        let workspace = Workspace::open(root.path(), View::Projects).unwrap();
         fs::write(docs.join("binary"), [0]).unwrap();
         fs::write(docs.join("invalid"), [0xff]).unwrap();
         fs::write(
@@ -521,7 +713,7 @@ mod tests {
         fs::create_dir(sample.join("documents/.jj")).unwrap();
         fs::write(sample.join("documents/.jj/hidden.pdf"), &body).unwrap();
 
-        let workspace = Workspace::open(root.path()).unwrap();
+        let workspace = Workspace::open(root.path(), View::Projects).unwrap();
         let letter = Path::new("sample/documents/letter.pdf");
         assert_eq!(
             workspace.preview(letter).unwrap(),
@@ -555,7 +747,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let docs = root.path().join("sample/documents");
         fs::create_dir_all(&docs).unwrap();
-        let workspace = Workspace::open(root.path()).unwrap();
+        let workspace = Workspace::open(root.path(), View::Projects).unwrap();
         for (name, header, kind, content_type) in [
             (
                 "clip.mp4",

@@ -1,9 +1,9 @@
-//! The macOS Files pane and its read-only Project file previews.
+//! The macOS Files and Library panes and their read-only file previews.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use desktop::files::{home_label, Entry, MediaKind, Preview as Contents, Workspace};
+use desktop::files::{home_label, Entry, MediaKind, Preview as Contents, View, Workspace};
 use desktop::markdown::Markdown;
 use dioxus::prelude::*;
 use lsp_types::{DiagnosticSeverity, NumberOrString};
@@ -14,8 +14,16 @@ fn workspace_root() -> Option<PathBuf> {
     std::env::home_dir().map(|home| home.join("Navigator"))
 }
 
+/// What the Library pane needs from the last sync.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Refreshed {
+    pub count: usize,
+    pub missing: Vec<String>,
+}
+
+/// One pane over the Navigator Folder. The Library reloads after each `refreshed` sync.
 #[component]
-pub(super) fn Browse() -> Element {
+pub(super) fn Browse(view: View, refreshed: ReadSignal<Refreshed>) -> Element {
     let root = use_hook(workspace_root);
     let label = root
         .as_ref()
@@ -25,7 +33,7 @@ pub(super) fn Browse() -> Element {
         let root = root.clone();
         async move {
             let root = root.ok_or("This account has no home folder.")?;
-            let opened = read_disk(move || Workspace::open(&root)).await?;
+            let opened = read_disk(move || Workspace::open(&root, view)).await?;
             let media = MediaSource::start(opened.clone())
                 .await
                 .map_err(|error| error.to_string());
@@ -35,7 +43,7 @@ pub(super) fn Browse() -> Element {
 
     rsx! {
         match &*workspace.read() {
-            Some(Ok((opened, media))) => rsx! { Browser { workspace: opened.clone(), media: media.clone(), label } },
+            Some(Ok((opened, media))) => rsx! { Browser { workspace: opened.clone(), view, refreshed, media: media.clone(), label } },
             Some(Err(error)) => rsx! {
                 div { class: "panel-message", role: "status",
                     h2 { "Workspace unavailable" }
@@ -53,6 +61,8 @@ pub(super) fn Browse() -> Element {
 #[component]
 fn Browser(
     workspace: Workspace,
+    view: View,
+    refreshed: ReadSignal<Refreshed>,
     media: Result<MediaSource, String>,
     label: Option<String>,
 ) -> Element {
@@ -64,11 +74,14 @@ fn Browser(
         div { class: "workbench",
             aside { class: "sidebar",
                 div { class: "sidebar-heading",
-                    h2 { "Files" }
+                    h2 { if view == View::Library { "Library" } else { "Files" } }
                     button { class: "sidebar-action", onclick: move |_| refresh += 1, "Refresh" }
                 }
                 if let Some(label) = label { p { class: "root-label", title: "{label}", "{label}" } }
-                FileTree { key: "{refresh}", path: PathBuf::new(), selected }
+                match view {
+                    View::Projects => rsx! { FileTree { key: "{refresh}", path: PathBuf::new(), selected } },
+                    View::Library => rsx! { Firms { key: "{refresh}", refreshed, selected } },
+                }
             }
             section { class: "editor", aria_label: "File preview",
                 if let Some(path) = selected() {
@@ -80,6 +93,44 @@ fn Browser(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Every Firm's shared files, and what the last sync could not refresh.
+#[component]
+fn Firms(refreshed: ReadSignal<Refreshed>, selected: Signal<Option<PathBuf>>) -> Element {
+    let workspace = use_context::<Workspace>();
+    let mut firms = use_resource(move || {
+        let workspace = workspace.clone();
+        let sync = refreshed.read().count;
+        async move { (sync, read_disk(move || workspace.firms()).await) }
+    });
+    rsx! {
+        for item in &refreshed.read().missing {
+            p { key: "{item}", class: "tree-note alert", role: "status", "Not updated: {item}" }
+        }
+        match &*firms.read() {
+            Some((_, Ok(firms))) if firms.is_empty() => rsx! {
+                p { class: "tree-note", "No Firm files yet. Open Sync to download them." }
+            },
+            Some((sync, Ok(firms))) => rsx! {
+                for firm in firms {
+                    section { key: "{sync}-{firm.slug}", class: "firm-files", aria_label: "{firm.slug}",
+                        h3 { "{firm.slug}" }
+                        ul { class: "file-tree",
+                            for entry in &firm.entries {
+                                FileRow { key: "{entry.path:?}", entry: entry.clone(), selected }
+                            }
+                        }
+                    }
+                }
+            },
+            Some((_, Err(error))) => rsx! {
+                p { class: "tree-note", role: "status", "{error}" }
+                button { onclick: move |_| firms.restart(), "Retry" }
+            },
+            None => rsx! { p { class: "tree-note", role: "status", "Loading…" } },
         }
     }
 }
@@ -340,5 +391,56 @@ mod tests {
 
         click(&mut dom);
         assert!(!dioxus_ssr::render(&dom).contains("An example title"));
+    }
+
+    #[component]
+    fn Pane(workspace: Workspace, missing: Vec<String>) -> Element {
+        let refreshed = use_signal(|| Refreshed { count: 1, missing });
+        rsx! {
+            Browser {
+                workspace,
+                view: View::Library,
+                refreshed,
+                media: Err::<MediaSource, _>("No media here".to_owned()),
+                label: None,
+            }
+        }
+    }
+
+    async fn library(root: &Path, missing: &[&str]) -> String {
+        let workspace = Workspace::open(root, View::Library).unwrap();
+        let missing = missing.iter().map(|&item| item.to_owned()).collect();
+        let mut dom = VirtualDom::new_with_props(Pane, PaneProps { workspace, missing });
+        dom.rebuild_in_place();
+        dom.wait_for_suspense().await;
+        while dioxus_ssr::render(&dom).contains("Loading…") {
+            dom.wait_for_work().await;
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        }
+        dioxus_ssr::render(&dom)
+    }
+
+    #[tokio::test]
+    async fn the_library_groups_files_by_firm_and_says_what_did_not_update() {
+        let root = tempfile::tempdir().unwrap();
+        let html = library(root.path(), &[]).await;
+        assert!(html.contains("Open Sync to download them."), "{html}");
+        assert!(!html.contains("Not updated"), "{html}");
+
+        for folder in [".firm/sample-firm", ".firm-library/sample-firm"] {
+            let folder = root.path().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("README.md"), "Synthetic").unwrap();
+        }
+        let html = library(root.path(), &["Firm `sample-firm` has local edits"]).await;
+        for text in [
+            "<h2>Library</h2>",
+            "<h3>sample-firm</h3>",
+            "<span>Rules</span>",
+            "<span>Library</span>",
+            "Not updated: Firm `sample-firm` has local edits",
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
     }
 }

@@ -78,6 +78,7 @@ li small { grid-column: 1 / -1; color: var(--quiet); overflow-wrap: anywhere; }
 }
 .sidebar h2 { margin: 0 8px; font-size: 14px; font-weight: 650; }
 .root-label { margin: 4px 8px 14px; color: var(--quiet); font-size: 12px; overflow-wrap: anywhere; }
+.firm-files h3 { margin: 12px 8px 4px; font-size: 13px; overflow-wrap: anywhere; }
 .file-tree li, .chat-list li { display: block; border: 0; padding: 0; }
 .file-tree .file-tree { padding-left: 16px; }
 button.tree-row {
