@@ -5,41 +5,29 @@
 //! flushes any pending OpenTelemetry export. Every `main` calls it with its
 //! service name; nothing else hand-rolls a subscriber.
 //!
-//! Three export decisions, chosen by `OTEL_EXPORTER_OTLP_ENDPOINT` and the
-//! OpenObserve variables:
+//! `OTEL_EXPORTER_OTLP_ENDPOINT` makes the one export decision:
 //!
 //! - **Unset (dev / CI / OSS fork)** — a human-readable `fmt` layer to stdout
 //!   and nothing else. Zero OTel cost, no network.
-//! - **Set with no OpenObserve variables** — stdout switches to structured JSON
-//!   and the process exports all three signals over plain OTLP/gRPC to a
-//!   collector. The collector owns backend credentials and fan-out.
-//! - **Set with the complete OpenObserve contract** — stdout switches to
-//!   **structured JSON** and the process exports **traces, metrics, and logs**
-//!   directly over OTLP/gRPC to OpenObserve. `OTEL_EXPORTER_OTLP_ENDPOINT`
-//!   selects the endpoint; `NAVIGATOR_OPENOBSERVE_USERNAME`,
-//!   `NAVIGATOR_OPENOBSERVE_PASSWORD`, `NAVIGATOR_OPENOBSERVE_ORGANIZATION`,
-//!   and `NAVIGATOR_OPENOBSERVE_STREAM` authenticate and route every signal.
-//!   A partial OpenObserve contract falls back safely to stdout instead of
-//!   attempting an unauthenticated export. The stdout JSON layer stays on in
-//!   both exporting modes, so an export outage never means a lost local log
-//!   line.
+//! - **Set** — stdout switches to structured JSON and the process exports all
+//!   three signals over plain OTLP/gRPC to a collector. The collector owns
+//!   backend credentials and routing. The stdout JSON layer stays on, so an
+//!   export outage never means a lost local log line.
 //!
 //! **The one rule for anyone adding a span, metric, or log field (legal- and
 //! engineering-council standing order): identifiers and counts, never
 //! content.** A `notation_id`, a `service` name, an `outcome`, a duration, a
 //! status code — yes. A client name, an answer body, an email address, a
 //! document body — never. The [`SanitizingSubscriber`] is the source-side
-//! backstop: it rejects unsafe log records before stdout or direct OpenObserve
-//! OTLP export. Telemetry leaves the firm's trust boundary; client content does
+//! backstop: it rejects unsafe log records before stdout or OTLP export. Telemetry leaves the firm's trust boundary; client content does
 //! not.
 
-use base64::Engine as _;
 use opentelemetry::metrics::Meter;
 use opentelemetry::propagation::{Extractor, Injector};
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry::KeyValue;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
-use opentelemetry_otlp::{WithExportConfig, WithTonicConfig};
+use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
@@ -119,8 +107,8 @@ struct ExportProviders {
 
 /// The source-side content boundary for every log sink.
 ///
-/// Direct OpenObserve receives the same events that the process writes to
-/// stdout, so a backend-side allow-list cannot protect either copy. This
+/// The collector receives the same events that the process writes to stdout,
+/// so a backend-side allow-list cannot protect both copies. This
 /// subscriber rejects an event before delegating it to the configured layers
 /// when one of its values is clearly content-bearing. Rejection is deliberate:
 /// retaining a partial event would make an opaque id look like evidence about a
@@ -315,67 +303,6 @@ impl<S: Subscriber> Subscriber for SanitizingSubscriber<S> {
     }
 }
 
-/// The complete direct-OTLP contract OpenObserve requires. Keeping the
-/// credential fields here, instead of at each exporter call site, guarantees
-/// traces, metrics, and logs authenticate and land in the same organization
-/// and stream.
-#[derive(Debug, Eq, PartialEq)]
-struct OpenObserveExportConfig {
-    endpoint: String,
-    authorization: String,
-    organization: String,
-    stream: String,
-}
-
-/// The process-side OTLP contract. A plain collector deliberately carries no
-/// metadata; direct OpenObserve is the only backend-specific branch here.
-#[derive(Debug, Eq, PartialEq)]
-enum OtlpExportConfig {
-    Collector { endpoint: String },
-    OpenObserve(OpenObserveExportConfig),
-}
-
-impl OtlpExportConfig {
-    fn endpoint(&self) -> &str {
-        match self {
-            Self::Collector { endpoint } => endpoint,
-            Self::OpenObserve(config) => &config.endpoint,
-        }
-    }
-
-    fn metadata(&self) -> opentelemetry_otlp::tonic_types::metadata::MetadataMap {
-        match self {
-            Self::Collector { .. } => opentelemetry_otlp::tonic_types::metadata::MetadataMap::new(),
-            Self::OpenObserve(config) => config.metadata(),
-        }
-    }
-}
-
-impl OpenObserveExportConfig {
-    fn metadata(&self) -> opentelemetry_otlp::tonic_types::metadata::MetadataMap {
-        let mut metadata = opentelemetry_otlp::tonic_types::metadata::MetadataMap::new();
-        metadata.insert(
-            "authorization",
-            self.authorization
-                .parse()
-                .expect("Basic authorization is valid gRPC metadata"),
-        );
-        metadata.insert(
-            "organization",
-            self.organization
-                .parse()
-                .expect("OpenObserve organization is valid gRPC metadata"),
-        );
-        metadata.insert(
-            "stream-name",
-            self.stream
-                .parse()
-                .expect("OpenObserve stream is valid gRPC metadata"),
-        );
-        metadata
-    }
-}
-
 /// Normalize the raw `OTEL_EXPORTER_OTLP_ENDPOINT` value: an unset, empty, or
 /// whitespace-only endpoint means "do not export" and yields `None`. Factored
 /// out so the dev/prod branch decision is unit-testable without mutating
@@ -384,81 +311,18 @@ fn normalize_endpoint(raw: Option<String>) -> Option<String> {
     raw.filter(|v| !v.trim().is_empty())
 }
 
-fn required_config_value(name: &str, raw: Option<String>, missing: &mut Vec<String>) -> String {
-    raw.filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| {
-            missing.push(name.to_string());
-            String::new()
-        })
-}
-
-/// Build the process-side OTLP contract. An unset endpoint preserves stdout-
-/// only development. An endpoint with no OpenObserve values is a plain
-/// collector contract. Once any OpenObserve value is set, all four credential
-/// and routing values are mandatory: partial configuration must never cause an
-/// unauthenticated export attempt.
-fn otlp_export_config(
-    endpoint: Option<String>,
-    username: Option<String>,
-    password: Option<String>,
-    organization: Option<String>,
-    stream: Option<String>,
-) -> Result<Option<OtlpExportConfig>, String> {
-    let Some(endpoint) = normalize_endpoint(endpoint) else {
-        return Ok(None);
-    };
-
-    let configured = [&username, &password, &organization, &stream]
-        .into_iter()
-        .filter(|value| value.as_ref().is_some_and(|value| !value.trim().is_empty()))
-        .count();
-    if configured == 0 {
-        return Ok(Some(OtlpExportConfig::Collector { endpoint }));
-    }
-
-    let mut missing = Vec::new();
-    let username = required_config_value("NAVIGATOR_OPENOBSERVE_USERNAME", username, &mut missing);
-    let password = required_config_value("NAVIGATOR_OPENOBSERVE_PASSWORD", password, &mut missing);
-    let organization = required_config_value(
-        "NAVIGATOR_OPENOBSERVE_ORGANIZATION",
-        organization,
-        &mut missing,
-    );
-    let stream = required_config_value("NAVIGATOR_OPENOBSERVE_STREAM", stream, &mut missing);
-    if !missing.is_empty() {
-        return Err(format!(
-            "OTEL_EXPORTER_OTLP_ENDPOINT is set but OpenObserve export is disabled because {} {} missing",
-            missing.join(", "),
-            if missing.len() == 1 { "is" } else { "are" }
-        ));
-    }
-
-    let authorization = format!(
-        "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"))
-    );
-    Ok(Some(OtlpExportConfig::OpenObserve(
-        OpenObserveExportConfig {
-            endpoint,
-            authorization,
-            organization,
-            stream,
-        },
-    )))
-}
-
 /// Build the trace / metric / log OTLP providers for `endpoint`, all sharing a
 /// single [`Resource`] (DRY: one resource, three providers — never three
 /// resources that can drift). Building an exporter does **not** open a
 /// connection — tonic connects lazily on first export — so this is safe to call
 /// offline (and the unit tests do exactly that).
 fn build_export_providers(
-    config: &OtlpExportConfig,
+    endpoint: &str,
     service_name: &str,
     release: Option<&str>,
 ) -> ExportProviders {
     // Tag every signal with the deployed release (`YY.M.D`) under the OTel
-    // `service.version` convention, so a span/metric/log in OpenObserve says
+    // `service.version` convention, so a span/metric/log says
     // which release emitted it. This is the headless
     // counterpart to `web`'s `GET /version`: the worker and the trigger
     // CronJobs have no HTTP surface, but they self-report their release here.
@@ -473,8 +337,7 @@ fn build_export_providers(
     // Traces — one batch span exporter.
     let span_exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_tonic()
-        .with_endpoint(config.endpoint())
-        .with_metadata(config.metadata())
+        .with_endpoint(endpoint)
         .build()
         .expect("build OTLP span exporter");
     let tracer = SdkTracerProvider::builder()
@@ -485,8 +348,7 @@ fn build_export_providers(
     // Metrics — periodic OTLP push.
     let metric_exporter = opentelemetry_otlp::MetricExporter::builder()
         .with_tonic()
-        .with_endpoint(config.endpoint())
-        .with_metadata(config.metadata())
+        .with_endpoint(endpoint)
         .build()
         .expect("build OTLP metric exporter");
     let reader = opentelemetry_sdk::metrics::PeriodicReader::builder(metric_exporter).build();
@@ -499,8 +361,7 @@ fn build_export_providers(
     // resource binds all three signals to one `service.name`.
     let log_exporter = opentelemetry_otlp::LogExporter::builder()
         .with_tonic()
-        .with_endpoint(config.endpoint())
-        .with_metadata(config.metadata())
+        .with_endpoint(endpoint)
         .build()
         .expect("build OTLP log exporter");
     let logger = SdkLoggerProvider::builder()
@@ -542,13 +403,7 @@ pub fn init(default_service_name: &str) -> TelemetryGuard {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
 
-    let export_config = otlp_export_config(
-        std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok(),
-        std::env::var("NAVIGATOR_OPENOBSERVE_USERNAME").ok(),
-        std::env::var("NAVIGATOR_OPENOBSERVE_PASSWORD").ok(),
-        std::env::var("NAVIGATOR_OPENOBSERVE_ORGANIZATION").ok(),
-        std::env::var("NAVIGATOR_OPENOBSERVE_STREAM").ok(),
-    );
+    let endpoint = normalize_endpoint(std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok());
 
     let service_name = std::env::var("OTEL_SERVICE_NAME")
         .ok()
@@ -566,7 +421,7 @@ pub fn init(default_service_name: &str) -> TelemetryGuard {
 
     // JSON to stdout when exporting so a deployment's log viewer parses each
     // field; human-readable otherwise. Boxed so both arms share one type.
-    let fmt_layer = if export_config.as_ref().is_ok_and(Option::is_some) {
+    let fmt_layer = if endpoint.is_some() {
         tracing_subscriber::fmt::layer()
             .json()
             .event_format(ReleaseJson::new(release.clone()))
@@ -575,30 +430,23 @@ pub fn init(default_service_name: &str) -> TelemetryGuard {
         tracing_subscriber::fmt::layer().boxed()
     };
 
-    let config = match export_config {
-        Ok(Some(config)) => config,
-        stdout_only => {
-            tracing::subscriber::set_global_default(SanitizingSubscriber::new(
-                tracing_subscriber::registry()
-                    .with(env_filter)
-                    .with(fmt_layer),
-            ))
-            .expect("install telemetry subscriber");
-            if let Err(error) = stdout_only {
-                tracing::warn!(%error, "telemetry initialized (stdout only)");
-            } else {
-                tracing::info!(
-                    service = %service_name,
-                    release = %release_label,
-                    "telemetry initialized (stdout only)"
-                );
-            }
-            return TelemetryGuard {
-                tracer: None,
-                meter: None,
-                logger: None,
-            };
-        }
+    let Some(endpoint) = endpoint else {
+        tracing::subscriber::set_global_default(SanitizingSubscriber::new(
+            tracing_subscriber::registry()
+                .with(env_filter)
+                .with(fmt_layer),
+        ))
+        .expect("install telemetry subscriber");
+        tracing::info!(
+            service = %service_name,
+            release = %release_label,
+            "telemetry initialized (stdout only)"
+        );
+        return TelemetryGuard {
+            tracer: None,
+            meter: None,
+            logger: None,
+        };
     };
 
     let ExportProviders {
@@ -606,7 +454,7 @@ pub fn init(default_service_name: &str) -> TelemetryGuard {
         meter,
         logger,
         ..
-    } = build_export_providers(&config, &service_name, release.as_deref());
+    } = build_export_providers(&endpoint, &service_name, release.as_deref());
 
     opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
 
@@ -619,7 +467,7 @@ pub fn init(default_service_name: &str) -> TelemetryGuard {
 
     // Bridge `tracing` log records to the OTLP logger. This is the third layer
     // alongside the stdout fmt layer — logs **dual-emit** (stdout JSON *and*
-    // OTLP), with the sanitizing subscriber in front of both direct sinks.
+    // OTLP), with the sanitizing subscriber in front of both sinks.
     let otel_log_layer = OpenTelemetryTracingBridge::new(&logger);
 
     tracing::subscriber::set_global_default(SanitizingSubscriber::new(
@@ -1787,18 +1635,6 @@ mod tests {
             "{stdout}"
         );
         assert!(stdout.contains("unknown"), "{stdout}");
-        // An incomplete export contract keeps the logs and names what is missing.
-        let endpoint = ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9");
-        let user = ("NAVIGATOR_OPENOBSERVE_USERNAME", "synthetic");
-        let stdout = boot(name, &[endpoint, user]);
-        assert!(
-            stdout.contains("telemetry initialized (stdout only)"),
-            "{stdout}"
-        );
-        assert!(
-            stdout.contains("NAVIGATOR_OPENOBSERVE_PASSWORD"),
-            "{stdout}"
-        );
     }
 
     const BOOT_CHILD: &str = "NAVIGATOR_TELEMETRY_TEST_CHILD";
@@ -1811,10 +1647,6 @@ mod tests {
             .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
             .env_remove("OTEL_SERVICE_NAME")
             .env_remove("NAVIGATOR_RELEASE_TAG")
-            .env_remove("NAVIGATOR_OPENOBSERVE_USERNAME")
-            .env_remove("NAVIGATOR_OPENOBSERVE_PASSWORD")
-            .env_remove("NAVIGATOR_OPENOBSERVE_ORGANIZATION")
-            .env_remove("NAVIGATOR_OPENOBSERVE_STREAM")
             .env_remove("RUST_LOG")
             .env(BOOT_CHILD, "1")
             .envs(environment.iter().copied())
@@ -2039,9 +1871,8 @@ mod tests {
 
     use super::{
         build_export_providers, current_trace_context_headers, normalize_endpoint,
-        otlp_export_config, parent_context_from, trace_context_headers, AuthEvent, AuthProvider,
-        AuthSignInReason, FunnelChannel, FunnelEvent, OtlpExportConfig, SanitizingSubscriber,
-        AUTH_SIGN_IN,
+        parent_context_from, trace_context_headers, AuthEvent, AuthProvider, AuthSignInReason,
+        FunnelChannel, FunnelEvent, SanitizingSubscriber, AUTH_SIGN_IN,
     };
 
     #[test]
@@ -2325,147 +2156,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unset_endpoint_is_stdout_only() {
-        assert_eq!(otlp_export_config(None, None, None, None, None), Ok(None));
-    }
-
-    #[test]
-    fn a_complete_openobserve_contract_keeps_its_direct_credentials() {
-        let config = otlp_export_config(
-            Some("http://openobserve:5081".to_string()),
-            Some("root@example.com".to_string()),
-            Some("secret".to_string()),
-            Some("navigator".to_string()),
-            Some("default".to_string()),
-        )
-        .expect("complete OpenObserve configuration is valid")
-        .expect("an endpoint enables export");
-
-        assert_eq!(
-            config,
-            OtlpExportConfig::OpenObserve(super::OpenObserveExportConfig {
-                endpoint: "http://openobserve:5081".into(),
-                organization: "navigator".into(),
-                stream: "default".into(),
-                authorization: "Basic cm9vdEBleGFtcGxlLmNvbTpzZWNyZXQ=".into(),
-            })
-        );
-        let metadata = config.metadata();
-        assert_eq!(
-            metadata
-                .get("authorization")
-                .and_then(|value| value.to_str().ok()),
-            Some("Basic cm9vdEBleGFtcGxlLmNvbTpzZWNyZXQ=")
-        );
-        assert_eq!(
-            metadata
-                .get("organization")
-                .and_then(|value| value.to_str().ok()),
-            Some("navigator")
-        );
-        assert_eq!(
-            metadata
-                .get("stream-name")
-                .and_then(|value| value.to_str().ok()),
-            Some("default")
-        );
-    }
-
-    #[test]
-    fn an_endpoint_without_openobserve_values_is_a_plain_collector_contract() {
-        let config = otlp_export_config(
-            Some("http://otel-collector:4317".to_string()),
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("a plain collector endpoint is valid")
-        .expect("an endpoint enables export");
-
-        assert!(matches!(
-            &config,
-            OtlpExportConfig::Collector { endpoint } if endpoint == "http://otel-collector:4317"
-        ));
-        assert!(config.metadata().is_empty());
-    }
-
-    #[test]
-    fn a_partial_openobserve_contract_is_refused() {
-        let error = otlp_export_config(
-            Some("http://openobserve:5081".to_string()),
-            Some("root@example.com".to_string()),
-            None,
-            Some("navigator".to_string()),
-            Some("default".to_string()),
-        )
-        .expect_err("an endpoint without complete credentials must not export");
-
-        assert!(error.contains("NAVIGATOR_OPENOBSERVE_PASSWORD"));
-    }
-
-    /// A single OpenObserve value is still a partial contract.
-    ///
-    /// This is the boundary the plain-collector branch is one step away from:
-    /// it reads "no OpenObserve values at all" as a collector, so the very
-    /// next case — exactly one value, which is what a half-applied Secret or
-    /// a typo'd key looks like — is the one that must not be mistaken for a
-    /// collector and exported unauthenticated. Each of the four is checked,
-    /// because the count is what decides and any one of them must trip it.
-    #[test]
-    fn a_single_openobserve_value_is_still_a_partial_contract() {
-        let endpoint = || Some("http://openobserve:5081".to_string());
-        let set = || Some("only-one".to_string());
-
-        for (name, config) in [
-            (
-                "NAVIGATOR_OPENOBSERVE_USERNAME",
-                otlp_export_config(endpoint(), set(), None, None, None),
-            ),
-            (
-                "NAVIGATOR_OPENOBSERVE_PASSWORD",
-                otlp_export_config(endpoint(), None, set(), None, None),
-            ),
-            (
-                "NAVIGATOR_OPENOBSERVE_ORGANIZATION",
-                otlp_export_config(endpoint(), None, None, set(), None),
-            ),
-            (
-                "NAVIGATOR_OPENOBSERVE_STREAM",
-                otlp_export_config(endpoint(), None, None, None, set()),
-            ),
-        ] {
-            let error =
-                config.expect_err("one OpenObserve value must never export as a plain collector");
-            assert!(
-                !error.contains(name),
-                "{name} is the value that was set; the error must name the missing three"
-            );
-        }
-    }
-
-    /// Whitespace is not configuration.
-    ///
-    /// `required_config_value` already treats a blank value as missing, so a
-    /// contract of four blanks has to reach the collector branch rather than
-    /// the error branch — otherwise a Secret projected with an empty key
-    /// turns a working collector export into stdout-only.
-    #[test]
-    fn blank_openobserve_values_are_a_plain_collector_contract() {
-        let config = otlp_export_config(
-            Some("http://otel-collector:4317".to_string()),
-            Some("  ".to_string()),
-            Some(String::new()),
-            Some("\t".to_string()),
-            Some(String::new()),
-        )
-        .expect("blank OpenObserve values are absent, not partial")
-        .expect("an endpoint enables export");
-
-        assert!(matches!(config, OtlpExportConfig::Collector { .. }));
-    }
-
-    #[test]
     fn normalize_endpoint_treats_unset_empty_and_blank_as_no_export() {
         assert_eq!(normalize_endpoint(None), None);
         assert_eq!(normalize_endpoint(Some(String::new())), None);
@@ -2475,8 +2165,8 @@ mod tests {
     #[test]
     fn normalize_endpoint_keeps_a_real_endpoint() {
         assert_eq!(
-            normalize_endpoint(Some("http://openobserve:5081".to_string())),
-            Some("http://openobserve:5081".to_string())
+            normalize_endpoint(Some("http://otel-collector:4317".to_string())),
+            Some("http://otel-collector:4317".to_string())
         );
     }
 
@@ -2530,16 +2220,8 @@ mod tests {
             "OTEL_RESOURCE_ATTRIBUTES",
             "k8s.pod.name=telemetry-test-pod,service.instance.id=telemetry-test-pod",
         );
-        let config = otlp_export_config(
-            Some("http://127.0.0.1:5081".to_string()),
-            Some("root@example.com".to_string()),
-            Some("secret".to_string()),
-            Some("navigator".to_string()),
-            Some("default".to_string()),
-        )
-        .expect("complete test config is valid")
-        .expect("test endpoint enables export");
-        let providers = build_export_providers(&config, "telemetry-test", Some("26.6.23"));
+        let providers =
+            build_export_providers("http://127.0.0.1:4317", "telemetry-test", Some("26.6.23"));
         assert_eq!(
             providers
                 .resource
@@ -2547,42 +2229,15 @@ mod tests {
                 .map(|value| value.to_string()),
             Some("telemetry-test-pod".to_string())
         );
-        // All three signals are present; shutting down flushes (no-op here,
-        // nothing batched) without panicking or requiring a live OpenObserve.
-        let _ = providers.tracer.shutdown();
-        let _ = providers.meter.shutdown();
-        let _ = providers.logger.shutdown();
-        std::env::remove_var("OTEL_RESOURCE_ATTRIBUTES");
-    }
-
-    /// The same three providers build from the plain collector contract.
-    ///
-    /// This is the contract every deployed binary now uses — the OpenObserve
-    /// branch is the exception — so the empty metadata map has to survive the
-    /// exporter builders' `expect`s for all three signals, not just compile.
-    ///
-    /// Multi-thread for the reason the OpenObserve case above documents.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn export_providers_build_all_three_signals_for_a_collector() {
-        let config = otlp_export_config(
-            Some("http://127.0.0.1:4317".to_string()),
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("a collector endpoint is a valid contract")
-        .expect("test endpoint enables export");
-        assert!(matches!(config, OtlpExportConfig::Collector { .. }));
-
-        let providers = build_export_providers(&config, "telemetry-test", None);
-        // The guard flushes and shuts down all three providers.
+        // The guard flushes and shuts down all three providers without a live
+        // collector.
         super::TelemetryGuard {
             tracer: Some(providers.tracer),
             meter: Some(providers.meter),
             logger: Some(providers.logger),
         }
         .shutdown();
+        std::env::remove_var("OTEL_RESOURCE_ATTRIBUTES");
     }
 
     /// The cross-service propagation contract, fully offline: a known span
@@ -2767,11 +2422,11 @@ mod tests {
     }
 
     #[test]
-    fn direct_export_subscriber_rejects_unsafe_values_but_keeps_safe_fields() {
+    fn the_sanitizing_subscriber_rejects_unsafe_values_but_keeps_safe_fields() {
         use tracing_subscriber::layer::SubscriberExt;
 
         let stdout = Buf::default();
-        let openobserve = Buf::default();
+        let export = Buf::default();
         // `without_time` keeps the wall clock out of the rendered lines: the
         // formatter's default timestamp carries sub-second digits, and the
         // `212` assertion below would otherwise trip whenever those digits
@@ -2781,20 +2436,20 @@ mod tests {
             .without_time()
             .with_writer(stdout.writer())
             .with_target(false);
-        let openobserve_layer = tracing_subscriber::fmt::layer()
+        let export_layer = tracing_subscriber::fmt::layer()
             .json()
             .without_time()
-            .with_writer(openobserve.writer())
+            .with_writer(export.writer())
             .with_target(false);
         let subscriber = SanitizingSubscriber::new(
             tracing_subscriber::registry()
                 .with(stdout_layer)
-                .with(openobserve_layer),
+                .with(export_layer),
         );
 
         tracing::subscriber::with_default(subscriber, emit_synthetic_records);
 
-        for rendered in [stdout.text(), openobserve.text()] {
+        for rendered in [stdout.text(), export.text()] {
             assert_safe_output(&rendered);
         }
     }

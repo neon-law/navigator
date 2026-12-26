@@ -380,7 +380,7 @@ fn the_export_contract_matches_what_the_records_emit() {
 /// pinned by [`every_agent_authorization_field_survives_the_export_boundary`]
 /// — that gate is scoped to the content-free a2a.rs records alone (see the
 /// module docs on "Why this covers `a2a.rs` alone"). But the *safe* fields
-/// those other sites emit still need to survive redaction for a Dash0 log
+/// those other sites emit still need to survive redaction for a log
 /// query grouped by `event` to return the OIDC/API/CI/rate-limit events at
 /// all, and nothing else guards that. A plain membership check against the
 /// allow-list, not a source scan: the fields these sites deliberately do NOT
@@ -400,13 +400,13 @@ fn oidc_api_ci_and_rate_limit_events_still_survive_redaction() {
             "`{key}` must stay on the collector's allow-list: portal/src/oauth.rs, \
              portal/src/api_audit.rs, portal/src/rate_limit.rs, and portal/src/ci_auth.rs \
              all emit `target: \"audit\"` records carrying it, and losing it here silently \
-             empties a Dash0 log query grouped by that key."
+             empties a log query grouped by that key."
         );
     }
 }
 
 #[test]
-fn dash0_is_an_additive_exporter_after_redaction_for_every_signal() {
+fn every_signal_is_redacted_before_it_is_batched_for_export() {
     let root = workspace_root();
     let collector = fs::read_to_string(root.join(COLLECTOR)).expect("read the collector config");
     // Dash0 routes on the `Dash0-Dataset` header exactly as spelled here. An
@@ -417,61 +417,22 @@ fn dash0_is_an_additive_exporter_after_redaction_for_every_signal() {
         "otlp/dash0:\n        endpoint: ${env:DASH0_ENDPOINT}\n        headers:\n          Authorization: \"Bearer ${env:DASH0_TOKEN}\"\n          Dash0-Dataset: \"${env:DASH0_DATASET}\""
     ));
 
-    for signal in ["traces", "metrics", "logs"] {
-        let marker = if signal == "traces" {
-            "        traces:\n          receivers:".to_string()
-        } else {
-            format!("        {signal}:\n")
-        };
-        let start = collector
-            .find(&marker)
-            .unwrap_or_else(|| panic!("collector is missing the {signal} pipeline"));
-        let pipeline = &collector[start..];
-        let end = if signal == "traces" {
-            pipeline
-                .find("\n        traces/dash0:\n")
-                .unwrap_or_else(|| {
-                    ["metrics", "logs"]
-                        .into_iter()
-                        .filter_map(|candidate| pipeline.find(&format!("\n        {candidate}:\n")))
-                        .min()
-                        .unwrap_or(pipeline.len())
-                })
-        } else {
-            ["traces", "metrics", "logs"]
-                .into_iter()
-                .filter(|candidate| *candidate != signal)
-                .filter_map(|candidate| pipeline.find(&format!("\n        {candidate}:\n")))
-                .min()
-                .unwrap_or(pipeline.len())
-        };
-        let pipeline = &pipeline[..end];
-        let redaction = pipeline
-            .find("redaction")
-            .expect("each signal pipeline runs redaction");
-        let batch = pipeline
-            .find("batch")
-            .expect("each signal pipeline batches after redaction");
-        assert!(redaction < batch, "{signal} redaction must precede batch");
-        if signal == "traces" {
-            assert!(
-                pipeline.contains("exporters: [googlecloud]"),
-                "Google Cloud keeps its existing trace lane"
-            );
-            assert!(
-                collector.contains("traces/dash0:\n          receivers: [otlp]"),
-                "Dash0 has a separate trace lane"
-            );
-            assert!(
-                collector.contains("exporters: [otlp/dash0]"),
-                "Dash0 receives the filtered trace lane"
-            );
-        } else {
-            assert!(
-                pipeline.contains("exporters: [googlecloud, otlp/dash0]"),
-                "{signal} keeps googlecloud and fans out to Dash0"
-            );
-        }
+    let pipelines = &collector[collector
+        .find("\n      pipelines:\n")
+        .expect("collector declares pipelines")..];
+    let processors: Vec<_> = pipelines
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("processors: ["))
+        .collect();
+    assert_eq!(
+        processors.len(),
+        3,
+        "one pipeline each: traces, metrics, logs"
+    );
+    for chain in processors {
+        let redaction = chain.find("redaction,").expect("the pipeline redacts");
+        let batch = chain.find("batch]").expect("the pipeline batches last");
+        assert!(redaction < batch, "redaction must precede batch: {chain}");
     }
 }
 

@@ -206,7 +206,7 @@ live on Forgejo's retained `/var/lib/gitea` claim and need their own backup, res
 | --- | --- |
 | `k8s/base/` | The `navigator` namespace, shared by every overlay |
 | `k8s/base/web/` | The `navigator-web` Deployment, its Secret, and its repository volume |
-| `k8s/staging/` | A complete provider-neutral runtime: base, web, Rauthy, OpenObserve, ClamAV |
+| `k8s/staging/` | A complete provider-neutral runtime: base, web, Rauthy, ClamAV |
 | `k8s/postgres/` | PostgreSQL, roles, migrations, backups, and the restore drill |
 | `k8s/overlays/kind/` | The full local stack: staging plus SeaweedFS and PostgreSQL |
 | `k8s/overlays/kind-deps/` | The `dev up` stack: the same, minus `web`, which runs on the host |

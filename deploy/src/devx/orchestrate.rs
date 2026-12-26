@@ -231,7 +231,6 @@ fn prepare_native_dependencies(
             "statefulset/seaweedfs",
             "deployment/rauthy",
             "deployment/clamav",
-            "deployment/openobserve",
         ] {
             kube.wait_rollout(resource, "1200s")?;
         }
@@ -355,7 +354,6 @@ fn native_role_environment(
     for (service, local, remote) in [
         ("service/navigator-seaweedfs", cfg.seaweedfs_s3_port, 8333),
         ("service/clamav", cfg.clamav_port, 3310),
-        ("service/openobserve", cfg.openobserve_port, 5080),
     ] {
         pids.push(port_forward(service, local, remote, cfg, &state)?);
         state.write_pids(&pids)?;

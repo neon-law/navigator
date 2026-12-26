@@ -14,26 +14,21 @@ was the nightly email, which was the thing that broke. This page exists so that 
 
 Every binary calls [`telemetry::init`](../telemetry/src/lib.rs) once in `main` and holds the returned guard until exit.
 There is no per-binary subscriber wiring anymore — web, the `workflows-service` worker, and all seven `*-trigger` jobs
-share the one crate. The endpoint and OpenObserve variables select one of three process contracts:
+share the one crate. The endpoint selects one of two process contracts:
 
-| | Unset (stdout-only) | Plain collector contract | Complete OpenObserve contract |
-| --- | --- | --- | --- |
-| stdout | human-readable `fmt` | **structured JSON** and OTLP | **structured JSON** and OTLP |
-| traces | — | OTLP/gRPC → collector | OTLP/gRPC → OpenObserve |
-| metrics | — | OTLP/gRPC → collector | OTLP/gRPC → OpenObserve |
-| logs | — | OTLP/gRPC → collector and stdout JSON | OTLP/gRPC → OpenObserve and stdout JSON |
-| credentials | — | none in the process | Basic auth, organization, and stream |
+| | Unset (console) | Collector |
+| --- | --- | --- |
+| stdout | human-readable `fmt` | **structured JSON** |
+| traces | — | OTLP/gRPC → collector |
+| metrics | — | OTLP/gRPC → collector |
+| logs | stdout | OTLP/gRPC → collector and stdout JSON |
 
-`OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_SERVICE_NAME` name the exporter and service. The four `NAVIGATOR_OPENOBSERVE_*`
-values supply Basic authentication, organization, and stream routing for the direct OpenObserve contract. When none of
-those four values is set, an endpoint is a plain collector contract with no authentication metadata. When one to three
-are set, the process rejects the partial OpenObserve contract and remains stdout-only. The guard's drop flushes batched
-spans/metrics — important for the short-lived trigger jobs, which would otherwise exit before the periodic exporter
-fires.
+Local development and CI leave the endpoint unset and read logs on the console. `OTEL_EXPORTER_OTLP_ENDPOINT` and
+`OTEL_SERVICE_NAME` name the exporter and service. The process holds no backend credentials; the collector does. The
+guard's drop flushes batched spans/metrics — important for the short-lived trigger jobs, which would otherwise exit
+before the periodic exporter fires.
 
-Nothing about the plain collector contract replaces the OpenTelemetry environment variables.
-`OTEL_EXPORTER_OTLP_HEADERS` and its per-signal variants still apply in every exporting mode — the OpenObserve metadata
-is merged with them rather than substituted for them — so pointing the collector contract at a backend that needs its
+`OTEL_EXPORTER_OTLP_HEADERS` and its per-signal variants still apply, so pointing a process at a backend that needs its
 own header is a deployment change, not a Rust change.
 
 ## What is instrumented
@@ -193,43 +188,37 @@ The collector also scrapes Forgejo's `/metrics` (`prometheus/forgejo`) with the 
 `app.ini`. [`dash0-forgejo-check-rules.yaml`](../examples/deploy/k8s/observability/dash0-forgejo-check-rules.yaml)
 alerts on these signals.
 
-## Where it lands: direct OpenObserve
+## Where it lands: one backend per signal
 
-Traces, metrics, and logs speak OTLP/gRPC directly to the OpenObserve organization and stream named in their
-environment. There is no collector hop and therefore no shared collector credential or backend fan-out to operate. The
-telemetry contract is deliberately fail-closed at the source: the shared subscriber rejects a log event before either
-the stdout formatter or the direct OTLP log bridge sees it when a value is an email address, phone number, government
-identifier, document/body-like string, or an explicitly content-bearing field. Approved opaque identifiers and bounded
-enum/status fields remain unchanged. This control applies to audit and non-audit events alike; OpenObserve's stream
-retention and access policy is a separate deployment control, not the privacy boundary.
+| Signal | Dash0 configured | Dash0 absent |
+| --- | --- | --- |
+| traces | Dash0 | Cloud Trace |
+| metrics | Dash0 | Cloud Monitoring |
+| logs | Cloud Logging | Cloud Logging |
 
-## Where it lands: collector fan-out
+Each signal has one backend because a second copy is billed by volume.
 
-The `examples/deploy` process path uses the plain collector contract: binaries send OTLP/gRPC to the in-cluster
-collector Service without OpenObserve credentials. The collector runs the existing `memory_limiter`, resource detection,
-fail-closed `redaction`, and `batch` processors before the exporters. Google Cloud keeps its existing sampled trace
-lane. Dash0 receives a separate trace lane that drops successful health, readiness, version, crawler, and static-asset
-request spans before tail sampling. The filter keeps every 4xx/5xx response, and keeps a span whose status attribute is
-absent because an ordering comparison against nil is false, so the drop condition never matches. Dash0's tail-sampling
-percentage is read from `DASH0_TRACE_SAMPLING_PERCENTAGE`, with a default of 20; the selected deployment can set a
-different value for staging or production. The filter and Dash0 sampler never change the Google Cloud trace lane. A
-processor belongs to exactly one pipeline, so per-backend filtering costs a second trace lane: both lanes receive from
-the same `otlp` receiver, resource detection and redaction therefore run once per lane, and each lane holds its own
-`num_traces` tail-sampling buffer. That is collector CPU and memory spent to reduce Dash0 ingest, and it scales with
-span volume. Metrics and logs remain shared fan-out pipelines because trace sampling cannot reduce their billable
-records.
+The shared subscriber fails closed at the source: it rejects a log event before either the stdout formatter or the OTLP
+log bridge sees it when a value is an email address, phone number, government identifier, document/body-like string, or
+an explicitly content-bearing field. Approved opaque identifiers and bounded enum/status fields remain unchanged. This
+control applies to audit and non-audit events alike; a backend's retention and access policy is a separate deployment
+control, not the privacy boundary.
 
-Both tail samplers keep three kinds of trace regardless of the sampled percentage: any trace with an error span, any
+Binaries send OTLP/gRPC to the in-cluster collector Service without credentials. The collector runs `memory_limiter`,
+resource detection, fail-closed `redaction`, and `batch` before every exporter. The trace pipeline also drops successful
+health, readiness, version, crawler, and static-asset request spans before tail sampling. The filter keeps every 4xx/5xx
+response, and keeps a span whose status attribute is absent because an ordering comparison against nil is false, so the
+drop condition never matches. The tail-sampling percentage is read from `DASH0_TRACE_SAMPLING_PERCENTAGE` in the
+selected deployment, with a default of 20.
+
+The tail sampler keeps three kinds of trace regardless of the sampled percentage: any trace with an error span, any
 trace carrying `audit = true`, and any trace carrying `navigator.keep = true`. The two flags mean different things.
 `audit` marks the security and authorization trail (see `cli/tests/audit_fields_exported.rs`) and is never set on
 routine work. `navigator.keep` marks a workflow root span whose run must always be visible: `finance_aggregate.run`,
 `email_summary.run`, `notation.handler`, `project_slack.client_project_view`, and `project_slack.main_push`. It is a
 boolean flag carrying no identifier, so a new workflow root span opts in by setting it. The collector's redaction
-processor runs before tail sampling and deletes any key not on its allow-list, so `navigator.keep` is on that list;
-`keep-navigator` is declared in `tail_sampling/googlecloud`, in `tail_sampling/dash0`, and in the Dash0 block the CLI
-renders into a deployment, and a test in `deploy/src/devx/observability.rs` keeps the three in step. The change takes
-effect on the next roll of the collector and the worker; the sampled percentage is unchanged and still governs every
-other trace.
+processor runs before tail sampling and deletes any key not on its allow-list, so `navigator.keep` is on that list, and
+a test in `deploy/src/devx/observability.rs` holds both.
 
 Dash0 is an optional per-deployment integration declared by a nonblank `DASH0_ENDPOINT` in the selected deployment row's
 `[env]` coordinates. A row without that endpoint need not carry `DASH0_DATASET` or `DASH0_TOKEN`; the deployment plan
@@ -237,49 +226,28 @@ reports the token as `integration not declared by this deployment` and `ops ship
 `SecretProviderClass`. When the endpoint is present, `DASH0_DATASET` must also be a nonblank coordinate and
 `DASH0_TOKEN` must be present in the encrypted Secret Manager input. The deployment, Secret Manager, and ship gates
 refuse a missing value by name, so a half-configured row cannot be silently rendered as a Google-only pipeline. With all
-three values present, the renderer substitutes the endpoint and dataset and enables the separate Dash0 trace lane plus
-the shared metrics/logs fan-out. The token remains a `secretKeyRef` and never enters application arguments or committed
-plaintext.
+three values present, the renderer substitutes the endpoint and dataset and sends traces and metrics to Dash0. The token
+remains a `secretKeyRef` and never enters application arguments or committed plaintext.
 
 The collector's own metrics (`otelcol_exporter_sent_*`, `otelcol_exporter_send_failed_*`, `otelcol_processor_dropped_*`,
-…) reach the same fan-out as every other signal: a `prometheus/self` receiver scrapes the collector's own `:8888`
-`telemetry.metrics` endpoint into the `metrics` pipeline, so exporter health redacts, batches, and exports to
-`googlecloud` and `otlp/dash0` exactly like application metrics, instead of reaching Cloud Monitoring (via Google
-Managed Prometheus's separate external scrape of the same port) only. `exporter` is on the allow-list for this reason —
-it names a collector component (e.g. `otlp/dash0`), never client data.
+…) reach the same backend as every other metric: a `prometheus/self` receiver scrapes the collector's own `:8888`
+`telemetry.metrics` endpoint into the `metrics` pipeline, so exporter health redacts, batches, and exports exactly like
+application metrics. Google Managed Prometheus also scrapes the same port into Cloud Monitoring, so the alert on a
+failing exporter does not depend on that exporter. `exporter` is on the allow-list for this reason — it names a
+collector component (e.g. `otlp/dash0`), never client data.
 
 The collector exporter uses OTLP/gRPC with `Authorization: Bearer …` and a `Dash0-Dataset` header, following the [Dash0
 exporter contract](https://www.dash0.com/guides/otlp-grpc-exporter). Select the account's regional endpoint and
 deployment-specific dataset and token before rollout. Verify the collector's running configuration and backend receipt
-after applying changes; application image rollout alone does not apply the collector manifest. Direct OpenObserve
-remains a separate supported export contract.
+after applying changes; application image rollout alone does not apply the collector manifest.
 
 Use the [Iceberg archive](iceberg-archive.md) for PostgreSQL logical data exports. The deployment's telemetry exports
 and retention are configured separately.
 
-## Seeing telemetry locally: OpenObserve
+## Seeing telemetry locally
 
-`hudson dev up` creates an OpenObserve Deployment and Service in KIND, waits for its rollout, and port-forwards the UI
-and direct OTLP/gRPC endpoints. It writes this complete development-only contract to `.devx/env`:
-
-```text
-NAVIGATOR_OPENOBSERVE_URL=http://localhost:5080
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:5081
-NAVIGATOR_OPENOBSERVE_USERNAME=root@example.com
-NAVIGATOR_OPENOBSERVE_PASSWORD=…
-NAVIGATOR_OPENOBSERVE_ORGANIZATION=default
-NAVIGATOR_OPENOBSERVE_STREAM=default
-```
-
-Use `NAVIGATOR_KIND_OPENOBSERVE_PORT` and `NAVIGATOR_KIND_OPENOBSERVE_OTLP_PORT` to select different host ports. KIND
-storage is `emptyDir`, so recreating the pod removes local telemetry. Host `web` started after sourcing `.devx/env`
-exports directly; in-cluster `web` and `workflows-service` receive the same complete contract from
-`navigator-openobserve`.
-
-Open `NAVIGATOR_OPENOBSERVE_URL`, sign in with the generated development credentials, and use Explorer to select the
-`default` organization and the stream for traces, logs, or metrics. Search by `service_name = neon-server` for the host
-loop or `navigator-web` for the deployed application and embedded DBOS executor. Use `RUST_LOG=info` to include the
-caller span. An empty `OTEL_EXPORTER_OTLP_ENDPOINT` keeps logging on stdout.
+Local processes log to the console. Use `RUST_LOG=info` to include the caller span. To inspect traces or metrics, run an
+OpenTelemetry collector and set `OTEL_EXPORTER_OTLP_ENDPOINT` to its OTLP/gRPC address.
 
 ## Debugging a workflow
 

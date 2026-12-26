@@ -13,7 +13,6 @@ resources:
   - ../base
   - ../base/web
   - ../base/rauthy
-  - ../base/openobserve
   - ../base/clamav
   - brand-bundle.yaml
 

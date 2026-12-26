@@ -50,7 +50,7 @@
 //! neither would a macro imported unqualified (`use tracing::warn;` then
 //! `warn!(…)`); no crate does that today. The gate is a ratchet on new code
 //! rather than a proof of absence. It also says nothing about the export path
-//! beyond these source call sites: the selected direct `OpenObserve` subscriber
+//! beyond these source call sites: the telemetry subscriber
 //! has its own runtime enforcement, which is why this static ratchet remains a
 //! separate, narrower control.
 

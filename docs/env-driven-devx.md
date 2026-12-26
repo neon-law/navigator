@@ -47,7 +47,7 @@ Variables are named `NAVIGATOR_<scope>_<thing>` so `.env.example` reads as one c
 
 The host ports split into two categories with very different blast radius:
 
-- **Port-forward ports:** PostgreSQL, SeaweedFS S3, and OpenObserve UI and OTLP ingress. The host application binds its
+- **Port-forward ports:** PostgreSQL, SeaweedFS S3, and ClamAV. The host application binds its
   HTTP and DBOS ingress listeners in the worktree’s allocated port slot.
 - **Create-time NodePort mappings:** ingress HTTP/HTTPS and Rauthy, rendered into `k8s/kind-config.yaml`.
 

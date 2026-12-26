@@ -59,8 +59,6 @@ const WORKTREE_WEB_PORT_BASE: u16 = 20_600;
 /// port the same way it gets `web` one. `20_300` is the one 100-band in the
 /// worktree window no other tier member claims.
 const WORKTREE_DELETE_YOUR_DATA_WEB_PORT_BASE: u16 = 20_300;
-const WORKTREE_OPENOBSERVE_PORT_BASE: u16 = 20_700;
-const WORKTREE_OPENOBSERVE_OTLP_PORT_BASE: u16 = 20_800;
 const WORKTREE_CLAMAV_PORT_BASE: u16 = 21_100;
 /// `SurrealDB`, the store the workspace is porting onto (#1093). It takes
 /// one port per slot like every other tier member: isolation comes from
@@ -774,8 +772,6 @@ fn worktree_kind_config(base: &KindConfig, root: &Path, slot: u16) -> KindConfig
     cfg.seaweedfs_s3_port = WORKTREE_SEAWEEDFS_S3_PORT_BASE + slot;
     cfg.web_port = WORKTREE_WEB_PORT_BASE + slot;
     cfg.delete_your_data_web_port = WORKTREE_DELETE_YOUR_DATA_WEB_PORT_BASE + slot;
-    cfg.openobserve_port = WORKTREE_OPENOBSERVE_PORT_BASE + slot;
-    cfg.openobserve_otlp_port = WORKTREE_OPENOBSERVE_OTLP_PORT_BASE + slot;
     cfg.clamav_port = WORKTREE_CLAMAV_PORT_BASE + slot;
     cfg.forgejo_port = WORKTREE_FORGEJO_PORT_BASE + slot;
     cfg.postgres_port = WORKTREE_POSTGRES_PORT_BASE + slot;
@@ -812,8 +808,6 @@ fn worktree_slot_has_listener(
         cfg.web_port,
         // The complete native cohost uses its own slot, never a retired engine port.
         cfg.web_port.saturating_add(700),
-        cfg.openobserve_port,
-        cfg.openobserve_otlp_port,
         cfg.clamav_port,
         cfg.forgejo_port,
         cfg.postgres_port,
@@ -2023,8 +2017,6 @@ mod tests {
             first.seaweedfs_s3_port,
             first.web_port,
             first.delete_your_data_web_port,
-            first.openobserve_port,
-            first.openobserve_otlp_port,
         ];
         assert_eq!(
             host_ports.into_iter().collect::<BTreeSet<_>>().len(),
@@ -2149,8 +2141,6 @@ mod tests {
             cfg.seaweedfs_s3_port,
             cfg.web_port,
             cfg.delete_your_data_web_port,
-            cfg.openobserve_port,
-            cfg.openobserve_otlp_port,
             cfg.clamav_port,
             cfg.forgejo_port,
             cfg.postgres_port,

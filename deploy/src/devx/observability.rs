@@ -115,7 +115,7 @@ const DASH0_TOKEN_KEY: &str = "DASH0_TOKEN";
 const DASH0_ENDPOINT_PLACEHOLDER: &str = "YOUR_DASH0_ENDPOINT";
 const DASH0_DATASET_PLACEHOLDER: &str = "YOUR_DASH0_DATASET";
 const DASH0_TRACE_SAMPLING_PERCENTAGE_KEY: &str = "DASH0_TRACE_SAMPLING_PERCENTAGE";
-const DASH0_TRACE_SAMPLING_PERCENTAGE_PLACEHOLDER: &str = "YOUR_DASH0_TRACE_SAMPLING_PERCENTAGE";
+const TRACE_SAMPLING_PERCENTAGE_PLACEHOLDER: &str = "YOUR_TRACE_SAMPLING_PERCENTAGE";
 const DEFAULT_DASH0_TRACE_SAMPLING_PERCENTAGE: &str = "20";
 const WEB_SECRET_NAME_PLACEHOLDER: &str = "YOUR_WEB_SECRET_NAME";
 const DASH0_EXPORTER_BLOCK: &str = r#"      # Render-time opt-in: the renderer removes this exporter when
@@ -131,63 +131,13 @@ const DASH0_COORDINATE_ENV_BLOCK: &str = r"            - name: DASH0_ENDPOINT
             - name: DASH0_DATASET
               value: YOUR_DASH0_DATASET
 ";
-/// The metrics pipeline's exporters as the template declares them. With Dash0
-/// configured, metrics go to Dash0 alone: a second copy in Cloud Monitoring
-/// is billed by volume and nothing reads it there.
-const METRICS_EXPORTERS_TEMPLATE: &str =
-    "metricstransform, batch]\n          exporters: [googlecloud, otlp/dash0]";
-const METRICS_EXPORTERS_DASH0: &str = "metricstransform, batch]\n          exporters: [otlp/dash0]";
-const DASH0_TRACES_PIPELINE: &str = r"        traces/dash0:
-          receivers: [otlp]
-          processors: [memory_limiter, resourcedetection, redaction, filter/dash0_noise, tail_sampling/dash0, batch]
-          exporters: [otlp/dash0]
-";
-const DASH0_FILTER_BLOCK: &str = r#"      # Dash0-only noise filter. These are successful operational or static
-      # HTTP requests that carry no application decision. The status guard
-      # keeps every 4xx/5xx response; a span whose status attribute is absent
-      # is also kept, because an ordering comparison against nil is false and
-      # so the drop condition never matches. error_mode=ignore covers the
-      # remaining evaluation errors (a non-string route reaching IsMatch).
-      filter/dash0_noise:
-        error_mode: ignore
-        traces:
-          span:
-            - 'attributes["http.route"] == "/health" and attributes["http.response.status_code"] < 400'
-            - 'attributes["http.route"] == "/readyz" and attributes["http.response.status_code"] < 400'
-            - 'attributes["http.route"] == "/app/health" and attributes["http.response.status_code"] < 400'
-            - 'attributes["http.route"] == "/app/readyz" and attributes["http.response.status_code"] < 400'
-            - 'attributes["http.route"] == "/version" and attributes["http.response.status_code"] < 400'
-            - 'attributes["http.route"] == "/robots.txt" and attributes["http.response.status_code"] < 400'
-            - 'attributes["http.route"] == "/sitemap.xml" and attributes["http.response.status_code"] < 400'
-            - 'attributes["http.route"] == "/llms.txt" and attributes["http.response.status_code"] < 400'
-            - 'IsMatch(attributes["http.route"], "^/(assets|public)/") and attributes["http.response.status_code"] < 400'
-"#;
-const DASH0_SAMPLING_ENV_BLOCK: &str = r#"            - name: DASH0_TRACE_SAMPLING_PERCENTAGE
-              value: "YOUR_DASH0_TRACE_SAMPLING_PERCENTAGE"
-"#;
-const DASH0_TAIL_SAMPLING_BLOCK: &str = r"      tail_sampling/dash0:
-        decision_wait: 10s
-        num_traces: 50000
-        policies:
-          - name: keep-errors
-            type: status_code
-            status_code:
-              status_codes: [ERROR]
-          - name: keep-audit
-            type: boolean_attribute
-            boolean_attribute:
-              key: audit
-              value: true
-          - name: keep-navigator
-            type: boolean_attribute
-            boolean_attribute:
-              key: navigator.keep
-              value: true
-          - name: probabilistic-rest
-            type: probabilistic
-            probabilistic:
-              sampling_percentage: ${env:DASH0_TRACE_SAMPLING_PERCENTAGE}
-";
+/// The trace and metric exporters as the template declares them. One backend
+/// receives each signal, because a second copy is billed by volume and nothing
+/// reads it: Dash0 when it is configured, Google Cloud otherwise. Logs name
+/// Google Cloud alone in the template.
+const TRACE_AND_METRIC_EXPORTERS: &str = "exporters: [googlecloud, otlp/dash0]";
+const DASH0_EXPORTERS: &str = "exporters: [otlp/dash0]";
+const GOOGLE_CLOUD_EXPORTERS: &str = "exporters: [googlecloud]";
 
 /// The narrow GKE control-plane response required to reach the Kubernetes
 /// API from Rust without depending on an operator's kubeconfig or a
@@ -258,7 +208,8 @@ pub fn run_observability(opts: &ObservabilityOpts) -> Result<()> {
     eprintln!(
         "==> observability ready. Roll the binaries so they pick up the endpoint \
          (a `devx ship` set-image, or `kubectl rollout restart`), then look for \
-         traces in Cloud Trace + the `navigator.workflow.trigger.fired` metric."
+         traces and the `navigator.workflow.trigger.fired` metric in Dash0, or in \
+         Google Cloud when the deployment declares no Dash0."
     );
     Ok(())
 }
@@ -798,8 +749,8 @@ fn gsa_exists(cfg: &ShipConfig, gsa: &str) -> Result<bool> {
 }
 
 /// Render a deploy-side manifest by substituting the project, namespace, and
-/// web Secret placeholders and, when fully configured, enabling the Dash0
-/// exporter and its trace lane at `sampling_percentage`. Pure so the
+/// web Secret placeholders and the trace `sampling_percentage`, and sending
+/// traces and metrics to Dash0 when it is fully configured. Pure so the
 /// substitution is unit-testable.
 pub fn render_manifest(
     template: &str,
@@ -816,27 +767,23 @@ pub fn render_manifest(
     let rendered = template
         .replace(PROJECT_PLACEHOLDER, project_id)
         .replace(NAMESPACE_PLACEHOLDER, namespace)
-        .replace(WEB_SECRET_NAME_PLACEHOLDER, secret_name);
+        .replace(WEB_SECRET_NAME_PLACEHOLDER, secret_name)
+        .replace(
+            TRACE_SAMPLING_PERCENTAGE_PLACEHOLDER,
+            sampling_percentage.trim(),
+        );
     // The removal blocks are matched against the template verbatim, so the
     // absent branch has to run before any DASH0_* placeholder is substituted
     // — otherwise the removal text no longer matches what is there.
     let rendered = match dash0 {
         Some((endpoint, dataset)) => rendered
-            .replace(METRICS_EXPORTERS_TEMPLATE, METRICS_EXPORTERS_DASH0)
+            .replace(TRACE_AND_METRIC_EXPORTERS, DASH0_EXPORTERS)
             .replace(DASH0_ENDPOINT_PLACEHOLDER, endpoint)
-            .replace(DASH0_DATASET_PLACEHOLDER, dataset)
-            .replace(
-                DASH0_TRACE_SAMPLING_PERCENTAGE_PLACEHOLDER,
-                sampling_percentage.trim(),
-            ),
+            .replace(DASH0_DATASET_PLACEHOLDER, dataset),
         None => rendered
             .replace(DASH0_EXPORTER_BLOCK, "")
             .replace(DASH0_COORDINATE_ENV_BLOCK, "")
-            .replace(DASH0_SAMPLING_ENV_BLOCK, "")
-            .replace(DASH0_TRACES_PIPELINE, "")
-            .replace(DASH0_FILTER_BLOCK, "")
-            .replace(DASH0_TAIL_SAMPLING_BLOCK, "")
-            .replace(", otlp/dash0", ""),
+            .replace(TRACE_AND_METRIC_EXPORTERS, GOOGLE_CLOUD_EXPORTERS),
     };
     if template.contains(CONFIG_CHECKSUM_PLACEHOLDER) {
         let checksum = collector_config_checksum(&rendered)?;
@@ -987,78 +934,78 @@ mod tests {
         ShipConfig::from_deployment(&deployment).expect("synthetic deployment config resolves")
     }
 
-    /// The tail-sampling policies a collector keeps, by name and type, in
-    /// order, with the sampled-rest percentage dropped (it legitimately differs
-    /// between the Google Cloud lane and the environment-driven Dash0 lane).
-    fn keep_policies(processor: &serde_yaml::Value) -> Vec<(String, String, serde_yaml::Value)> {
-        processor["policies"]
-            .as_sequence()
-            .expect("tail sampler lists policies")
-            .iter()
-            .map(|policy| {
-                let name = policy["name"].as_str().expect("policy name").to_owned();
-                let kind = policy["type"].as_str().expect("policy type").to_owned();
-                let body = if kind == "probabilistic" {
-                    serde_yaml::Value::Null
-                } else {
-                    policy[kind.as_str()].clone()
-                };
-                (name, kind, body)
+    /// The collector config a rendered (or template) manifest carries.
+    fn collector_config(manifest: &str) -> serde_yaml::Value {
+        serde_yaml::Deserializer::from_str(manifest)
+            .map(|document| serde_yaml::Value::deserialize(document).expect("manifest parses"))
+            .find_map(|document| {
+                let config = document.get("data")?.get("config.yaml")?.as_str()?;
+                Some(serde_yaml::from_str(config).expect("collector config parses"))
             })
-            .collect()
+            .expect("collector manifest carries config.yaml")
     }
 
     /// `navigator.keep` is read by the sampler *after* the fail-closed
-    /// redaction processor, so the three places that spell the keep policies
-    /// (both collector lanes and the Dash0 block the CLI splices in) must
-    /// agree, and the attribute must be on the redaction allow-list.
+    /// redaction processor, so it must be on the redaction allow-list.
     #[test]
-    fn the_navigator_keep_policy_is_in_step_across_all_three_copies() {
-        let config = serde_yaml::Deserializer::from_str(OTEL_COLLECTOR_YAML)
-            .map(serde_yaml::Value::deserialize)
-            .filter_map(Result::ok)
-            .find_map(|document| {
-                document
-                    .get("data")
-                    .and_then(|data| data.get("config.yaml"))
-                    .and_then(serde_yaml::Value::as_str)
-                    .map(str::to_owned)
-            })
-            .expect("collector manifest carries config.yaml");
-        let config: serde_yaml::Value = serde_yaml::from_str(&config).expect("config parses");
+    fn the_sampler_keeps_navigator_traces_and_redaction_lets_the_flag_through() {
+        let config = collector_config(OTEL_COLLECTOR_YAML);
         let processors = &config["processors"];
-        let google = keep_policies(&processors["tail_sampling/googlecloud"]);
-        let dash0 = keep_policies(&processors["tail_sampling/dash0"]);
-        let embedded: serde_yaml::Value =
-            serde_yaml::from_str(DASH0_TAIL_SAMPLING_BLOCK).expect("embedded Dash0 block parses");
-        let embedded = keep_policies(&embedded["tail_sampling/dash0"]);
-
-        assert_eq!(
-            google, dash0,
-            "the two collector lanes keep different traces"
-        );
-        assert_eq!(
-            dash0, embedded,
-            "the embedded Dash0 block drifted from the manifest"
-        );
-
-        let keep = google
-            .iter()
-            .find(|(name, _, _)| name == "keep-navigator")
-            .expect("keep-navigator policy is missing");
-        assert_eq!(keep.1, "boolean_attribute");
-        assert_eq!(keep.2["key"].as_str(), Some("navigator.keep"));
-        assert_eq!(keep.2["value"].as_bool(), Some(true));
-
-        let allowed = processors["redaction"]["allowed_keys"]
+        let keep = processors["tail_sampling"]["policies"]
             .as_sequence()
-            .expect("redaction allow-list");
+            .expect("tail sampler lists policies")
+            .iter()
+            .find(|policy| policy["name"].as_str() == Some("keep-navigator"))
+            .expect("keep-navigator policy is missing");
+        assert_eq!(keep["type"].as_str(), Some("boolean_attribute"));
+        assert_eq!(
+            keep["boolean_attribute"]["key"].as_str(),
+            Some("navigator.keep")
+        );
+        assert_eq!(keep["boolean_attribute"]["value"].as_bool(), Some(true));
         assert!(
-            allowed
+            processors["redaction"]["allowed_keys"]
+                .as_sequence()
+                .expect("redaction allow-list")
                 .iter()
                 .any(|key| key.as_str() == Some("navigator.keep")),
             "redaction runs before tail sampling and would delete navigator.keep"
         );
+    }
+
+    /// Each signal reaches exactly one backend.
+    #[test]
+    fn traces_and_metrics_go_to_dash0_when_configured_and_logs_stay_in_google_cloud() {
+        for (dash0, backend) in [
+            (
+                Some(("https://ingest.dash0.example", "staging")),
+                "otlp/dash0",
+            ),
+            (None, "googlecloud"),
+        ] {
+            let rendered = render_manifest(
+                OTEL_COLLECTOR_YAML,
+                "my-org-prod",
+                "example-a",
+                "sample-web-secrets",
+                dash0,
+                DEFAULT_DASH0_TRACE_SAMPLING_PERCENTAGE,
+            )
+            .expect("collector manifest renders");
+            let config = collector_config(&rendered);
+            for (signal, exporter) in [
+                ("traces", backend),
+                ("metrics", backend),
+                ("logs", "googlecloud"),
+            ] {
+                assert_eq!(
+                    config["service"]["pipelines"][signal]["exporters"],
+                    serde_yaml::Value::from(vec![exporter]),
+                    "{signal}"
+                );
+            }
+            assert_pipelines_match_declared_processors(&rendered);
+        }
     }
 
     fn unconditional_policy(role: &str, member: &str) -> Value {
@@ -1289,24 +1236,10 @@ mod tests {
         assert!(!rendered.contains("navigator-web-secrets"));
         assert!(rendered.contains("value: https://ingest.dash0.example"));
         assert!(rendered.contains("value: staging"));
-        assert!(rendered.contains("name: DASH0_TRACE_SAMPLING_PERCENTAGE"));
+        assert!(rendered.contains("name: TRACE_SAMPLING_PERCENTAGE"));
         assert!(rendered.contains("value: \"20\""));
         assert!(rendered.contains("endpoint: ${env:DASH0_ENDPOINT}"));
         assert!(rendered.contains("Dash0-Dataset: \"${env:DASH0_DATASET}\""));
-        for (signal, exporters) in [
-            ("metrics", "exporters: [otlp/dash0]"),
-            ("logs", "exporters: [googlecloud, otlp/dash0]"),
-        ] {
-            let marker = format!("        {signal}:\n");
-            let start = rendered
-                .find(&marker)
-                .unwrap_or_else(|| panic!("collector is missing the {signal} pipeline"));
-            let line = rendered[start..]
-                .lines()
-                .find(|line| line.trim_start().starts_with("exporters:"))
-                .expect("pipeline declares exporters");
-            assert_eq!(line.trim(), exporters, "{signal} pipeline exporters");
-        }
         assert!(rendered.contains("secretKeyRef:"));
         assert!(rendered.contains("name: DASH0_TOKEN"));
         assert!(rendered.contains("key: DASH0_TOKEN"));
@@ -1344,51 +1277,20 @@ mod tests {
         assert_eq!(token_secret_name, Some("sample-web-secrets"));
     }
 
-    /// The Dash0 trace lane drops successful operational noise; the Google
-    /// Cloud lane keeps the traffic it always kept.
     #[test]
-    fn the_dash0_trace_lane_filters_noise_and_leaves_google_cloud_alone() {
-        let rendered = render_manifest(
-            OTEL_COLLECTOR_YAML,
-            "my-org-prod",
-            "example-a",
-            "sample-web-secrets",
-            Some(("https://ingest.dash0.example", "staging")),
-            DEFAULT_DASH0_TRACE_SAMPLING_PERCENTAGE,
-        )
-        .expect("collector manifest renders");
-
-        let traces_start = rendered
-            .find("        traces:\n          receivers:")
-            .expect("collector is missing the Google Cloud trace pipeline");
-        let traces_end = rendered
-            .find("        traces/dash0:\n")
-            .expect("collector is missing the Dash0 trace pipeline");
-        let google_traces = &rendered[traces_start..traces_end];
-        assert!(google_traces.contains("tail_sampling/googlecloud"));
-        assert!(google_traces.contains("exporters: [googlecloud]"));
-        assert!(!google_traces.contains("filter/dash0_noise"));
-
-        let filter_start = rendered
-            .find("      filter/dash0_noise:\n")
-            .expect("collector is missing the Dash0 noise filter");
-        let filter_end = rendered[filter_start..]
-            .find("      # Tail sampling")
-            .map(|offset| filter_start + offset)
-            .expect("collector is missing the tail-sampling processors");
-        let dash0_filter = &rendered[filter_start..filter_end];
-        assert!(dash0_filter.contains("attributes[\"http.route\"] == \"/health\""));
-        assert!(
-            dash0_filter.contains("attributes[\"http.response.status_code\"] < 400"),
-            "the noise filter must keep 4xx and 5xx responses"
-        );
-
-        let dash0_traces_end = rendered
-            .find("        metrics:\n")
-            .expect("collector is missing the metrics pipeline");
-        let dash0_traces = &rendered[traces_end..dash0_traces_end];
-        assert!(dash0_traces.contains("tail_sampling/dash0"));
-        assert!(dash0_traces.contains("exporters: [otlp/dash0]"));
+    fn the_noise_filter_keeps_error_responses() {
+        let config = collector_config(OTEL_COLLECTOR_YAML);
+        let conditions = config["processors"]["filter/noise"]["traces"]["span"]
+            .as_sequence()
+            .expect("the noise filter lists span conditions");
+        assert!(!conditions.is_empty());
+        for condition in conditions {
+            assert!(
+                condition.as_str().is_some_and(|condition| condition
+                    .ends_with("attributes[\"http.response.status_code\"] < 400")),
+                "the noise filter must keep 4xx and 5xx responses: {condition:?}"
+            );
+        }
     }
 
     /// `EnvVar.value` is a string in the Kubernetes API. An unquoted numeric
@@ -1444,40 +1346,17 @@ mod tests {
         }
         assert!(env.iter().any(|variable| {
             variable.get("name").and_then(serde_yaml::Value::as_str)
-                == Some(DASH0_TRACE_SAMPLING_PERCENTAGE_KEY)
+                == Some("TRACE_SAMPLING_PERCENTAGE")
         }));
     }
 
     /// Every processor a pipeline names must be declared, and every declared
     /// processor must be named by some pipeline.
     ///
-    /// Both directions matter. The forward one is what the collector itself
-    /// refuses to start on. The reverse is what a render that strips the
-    /// Dash0 lane gets wrong: dropping the pipeline but leaving
-    /// `filter/dash0_noise` and `tail_sampling/dash0` behind ships a
-    /// `ConfigMap` carrying processors nothing uses — one of them still
-    /// interpolating a `DASH0_*` env var the same render just removed.
+    /// The collector refuses to start on an undeclared processor, and an
+    /// unused one is dead configuration.
     fn assert_pipelines_match_declared_processors(rendered: &str) {
-        let collector: serde_yaml::Value = serde_yaml::Deserializer::from_str(rendered)
-            .map(|document| serde_yaml::Value::deserialize(document).expect("rendered YAML parses"))
-            .find(|document| {
-                document.get("kind").and_then(serde_yaml::Value::as_str) == Some("ConfigMap")
-                    && document
-                        .get("metadata")
-                        .and_then(|metadata| metadata.get("name"))
-                        .and_then(serde_yaml::Value::as_str)
-                        == Some("otel-collector-config")
-            })
-            .and_then(|document| {
-                document
-                    .get("data")
-                    .and_then(|data| data.get("config.yaml"))
-                    .and_then(serde_yaml::Value::as_str)
-                    .map(|config| {
-                        serde_yaml::from_str(config).expect("the collector config parses")
-                    })
-            })
-            .expect("the rendered collector ConfigMap carries a parseable config");
+        let collector = collector_config(rendered);
 
         let declared: std::collections::BTreeSet<String> = collector
             .get("processors")
@@ -1519,7 +1398,7 @@ mod tests {
     }
 
     #[test]
-    fn render_omits_dash0_from_every_pipeline_when_coordinates_are_absent() {
+    fn render_leaves_no_dash0_coordinate_when_it_is_absent() {
         let rendered = render_manifest(
             OTEL_COLLECTOR_YAML,
             "my-org-prod",
@@ -1531,30 +1410,10 @@ mod tests {
         .expect("collector manifest renders");
 
         assert!(!rendered.contains("otlp/dash0"));
-        assert!(!rendered.contains("traces/dash0:"));
-        assert!(!rendered.contains("filter/dash0_noise"));
-        assert!(!rendered.contains("tail_sampling/dash0"));
-        assert!(!rendered.contains(DASH0_TRACE_SAMPLING_PERCENTAGE_KEY));
-        assert!(!rendered.contains(DASH0_TRACE_SAMPLING_PERCENTAGE_PLACEHOLDER));
         assert!(!rendered.contains(DASH0_ENDPOINT_PLACEHOLDER));
         assert!(!rendered.contains(DASH0_DATASET_PLACEHOLDER));
-        for signal in ["traces", "metrics", "logs"] {
-            let marker = if signal == "traces" {
-                "        traces:\n          receivers:".to_string()
-            } else {
-                format!("        {signal}:\n")
-            };
-            let start = rendered
-                .find(&marker)
-                .unwrap_or_else(|| panic!("collector is missing the {signal} pipeline"));
-            let pipeline = &rendered[start..];
-            assert!(
-                pipeline.contains("exporters: [googlecloud]"),
-                "{signal} keeps the Google Cloud exporter when Dash0 is absent"
-            );
-        }
+        assert!(rendered.contains("value: \"20\""));
         assert!(rendered.contains("project: my-org-prod"));
-        assert_pipelines_match_declared_processors(&rendered);
     }
 
     #[test]
@@ -1569,7 +1428,7 @@ mod tests {
         )
         .expect("a valid environment-specific rate renders");
         assert!(rendered.contains("value: \"5.5\""));
-        assert!(rendered.contains("sampling_percentage: ${env:DASH0_TRACE_SAMPLING_PERCENTAGE}"));
+        assert!(rendered.contains("sampling_percentage: ${env:TRACE_SAMPLING_PERCENTAGE}"));
 
         let error = render_manifest(
             OTEL_COLLECTOR_YAML,

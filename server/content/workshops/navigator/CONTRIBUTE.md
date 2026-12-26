@@ -168,9 +168,9 @@ SECURITY.md for private vulnerability reports.
 **Scope is not the gate — the local KIND loop is.** A contribution may be as ambitious as the problem demands: a
 sweeping refactor, a new service beside the existing ones, even replacing a subsystem. What every change must do is run
 inside the local KIND cluster that `cargo run --release -p hudson -- dev up` stands up — the loop that already runs
-PostgreSQL, Rauthy, SeaweedFS, and OpenObserve in one KIND dependency tier. A change that introduces a new dependency
-wires it into that loop in the same pull request, with a KIND manifest beside the existing ones, so the whole stack
-still comes up locally.
+PostgreSQL, Rauthy, SeaweedFS, and ClamAV in one KIND dependency tier. A change that introduces a new dependency wires
+it into that loop in the same pull request, with a KIND manifest beside the existing ones, so the whole stack still
+comes up locally.
 
 That rule keeps the local dependencies reproducible. PostgreSQL stores application data and DBOS state. Object storage
 holds document bytes. Use the local stand-ins to test the application's behavior, then verify the selected deployment's

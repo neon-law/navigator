@@ -36,7 +36,7 @@ API, the anonymous protocol ingress, and the Dioxus router constructors a brand 
 build if one reaches for `store`, `workflows`, or the auth machinery. A page that needs a gate wraps itself in
 `portal::gated` rather than composing an authorization layer of its own.
 
-`web` binds `3001`. OpenObserve owns the worktree-selected UI port (5080 by default).
+`web` binds `3001`.
 
 ## The inbox slice
 
