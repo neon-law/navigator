@@ -11,6 +11,7 @@ name = "navigator-desktop"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
