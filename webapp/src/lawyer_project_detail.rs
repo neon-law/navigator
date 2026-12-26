@@ -1284,10 +1284,14 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
                 .into_iter()
                 .map(|person| (person.id, person.name))
                 .collect();
+        let threads = store::communications::inbox_threads(id)
+            .await
+            .map_err(server_error)?;
         crate::lawyer_project_communications::communication_views(
             &thread,
             &onboarding_files,
             &authors,
+            &threads,
         )
     } else {
         (Vec::new(), Vec::new())

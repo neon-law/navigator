@@ -343,6 +343,7 @@ pub fn routes(
             "/app/inbox/{conversation_id}/messages/{message_id}/notes",
             post(crate::inbox_workspace_actions::add_note),
         )
+        .route("/app/inbox/{conversation_id}/file", post(crate::inbox_thread_filing::file_post))
         .route(
             "/app/inbox/{conversation_id}/gmail/archive",
             post(crate::gmail_inbox_archive::start),

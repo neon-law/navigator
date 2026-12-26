@@ -648,7 +648,7 @@ pub(super) mod tests {
     pub(crate) struct ArchiveFixture {
         pub(crate) state: AdminState,
         pub(crate) owner: Uuid,
-        project: Uuid,
+        pub(crate) project: Uuid,
         pub(crate) target: GmailPersonalTarget,
     }
 

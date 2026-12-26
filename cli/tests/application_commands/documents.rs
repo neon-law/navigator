@@ -352,6 +352,56 @@ async fn inbox_process_plans_dry_then_records_and_writes_the_attachments() {
 }
 
 #[tokio::test]
+async fn inbox_file_lists_the_thread_then_files_exactly_the_confirmed_list() {
+    let site = Site::start().await;
+    let door = "/app/api/inbox/file-thread";
+    let list = json!({
+        "project_id": MATTER,
+        "revision": "r1",
+        "messages": [{
+            "message_id": MESSAGE,
+            "direction": "inbound",
+            "occurred_at": "2026-12-01T00:00:00Z",
+            "state": "on_file",
+            "attachments": [
+                { "asset_id": MATTER, "position": 0, "filename": "a.pdf", "state": "on_file" },
+                { "asset_id": MATTER, "position": 1, "filename": "b.pdf", "state": "not_filed" },
+            ],
+        }],
+    });
+    site.answer("POST", door, 200, list).await;
+
+    let args = ["inbox", "file", MESSAGE, "--project", "alpha"];
+    let printed = site.navigator(&args).await;
+    let printed = printed.succeeded();
+    for line in [
+        "Attachment   b.pdf\tnot filed".to_string(),
+        format!("Next         navigator inbox file {MESSAGE} --project alpha --confirm r1"),
+    ] {
+        assert!(printed.contains(&line), "{line}: {printed}");
+    }
+
+    let stale = [&args[..], &["--confirm", "r0"]].concat();
+    site.navigator(&stale)
+        .await
+        .refused(1, "the thread changed");
+
+    let confirmed = [&args[..], &["--confirm", "r1", "--kind", "exhibit"]].concat();
+    let ran = site.navigator(&confirmed).await;
+    assert!(ran.succeeded().contains("Filing has started."));
+    let requests = site.server.received_requests().await.unwrap();
+    let sent: serde_json::Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+    assert_eq!(
+        sent["approval"],
+        json!({
+            "review_revision": "r1",
+            "messages": [MESSAGE],
+            "kinds": [{ "message_id": MESSAGE, "position": 1, "kind": "exhibit" }],
+        })
+    );
+}
+
+#[tokio::test]
 async fn inbox_attachments_reports_a_refused_attachment_and_writes_nothing() {
     let site = Site::start().await;
     site.answer("POST", "/app/api/inbox/process", 200, plan())

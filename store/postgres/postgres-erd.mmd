@@ -1223,6 +1223,15 @@ erDiagram
         datetime inserted_at
         uuid message_id
     }
+    inbox_thread_filing {
+        uuid approved_by
+        uuid conversation_id
+        uuid id
+        datetime inserted_at
+        json items
+        uuid project_id
+        string review_revision
+    }
     inbox_triage {
         string disposition
         uuid firm_id
@@ -3112,6 +3121,9 @@ erDiagram
     message }o--|| inbox_message_asset : references
     message }o--|| inbox_message_note : references
     person }o--|| inbox_message_note : references
+    inbox_conversation }o--|| inbox_thread_filing : references
+    person }o--|| inbox_thread_filing : references
+    project }o--|| inbox_thread_filing : references
     firm }o--|| inbox_triage : references
     message }o--|| inbox_triage : references
     project }o--|| inbox_triage : references

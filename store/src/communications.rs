@@ -1251,6 +1251,29 @@ pub async fn for_project(
     read_thread(db, project_id, None, false).await
 }
 
+/// The Inbox Conversation behind each Communication filed from the Inbox.
+/// Only filed Messages appear, so the rest of a mailbox stays out of a
+/// Project's correspondence.
+///
+/// # Errors
+///
+/// Propagates any database error.
+pub async fn inbox_threads(
+    project_id: Uuid,
+) -> Result<std::collections::HashMap<Uuid, Uuid>, CommunicationError> {
+    let pg = authority::authority().await?;
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT c.id, m.conversation_id FROM communication c
+         JOIN message m ON c.source_ref = 'inbox:' || m.id::text OR m.communication_id = c.id
+         WHERE c.project_id = $1",
+    )
+    .bind(project_id)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(CommunicationsAuthorityError::from)?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Whether the matter's thread holds any message at all — including a
 /// firm-internal note, which [`for_project_client_visible`] hides but which
 /// is still a reference. The matter-delete guard.

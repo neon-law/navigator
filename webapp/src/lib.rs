@@ -106,6 +106,7 @@ pub mod home;
 pub mod html_escape;
 pub mod inbox;
 mod inbox_composer;
+pub mod inbox_thread_filing;
 pub mod inbox_triage;
 pub mod intake_review;
 pub mod item_drawer;

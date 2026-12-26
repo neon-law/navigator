@@ -305,6 +305,7 @@ pub mod inbound_email;
 pub mod inbox;
 pub(crate) mod inbox_api;
 pub mod inbox_sms;
+mod inbox_thread_filing;
 pub mod inbox_transport;
 mod inbox_workspace_actions;
 pub mod intake;
