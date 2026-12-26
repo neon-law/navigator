@@ -21,6 +21,8 @@ mod firm_journal_api;
 mod legal_plan_claim_forms_api;
 #[path = "legal_plans_api.rs"]
 mod legal_plans_api;
+#[path = "mail_plan_api.rs"]
+mod mail_plan_api;
 #[path = "notation_answers_api.rs"]
 mod notation_answers_api;
 #[path = "plan_claims_api.rs"]
@@ -219,6 +221,7 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
                 .layer(DefaultBodyLimit::max(crate::private_chart::MAX_BODY_BYTES)),
         ),
         ("POST", "/app/api/people", post(create_person)),
+        ("POST", "/app/api/mail/plan", post(mail_plan_api::plan)),
         ("GET", "/app/api/mail-signature", get(mail_signature)),
         ("GET", "/app/api/mail-provider", get(crate::firm_admin_api::mail_provider)),
         ("PUT", "/app/api/firms/{id}/mail-provider", put(crate::firm_admin_api::set_mail_provider)),

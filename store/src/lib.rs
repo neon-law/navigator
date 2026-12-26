@@ -120,6 +120,7 @@ pub mod legal_plan_claim_forms;
 pub mod legal_plans;
 pub mod letters;
 pub mod listing;
+pub mod mail_plan;
 pub mod mail_signatures;
 pub mod mailrooms;
 pub mod matter_captions;
