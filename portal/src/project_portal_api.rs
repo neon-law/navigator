@@ -81,7 +81,7 @@ async fn check_project(
     }
     let (page_renders, signed_letter, answers) = match contact.as_ref() {
         Some(client) if link.portal_url.is_some() => {
-            if client_can_open(db, client, project).await? {
+            if client_can_open(db, client.person_id, client.role, project.id).await? {
                 let signed_letter =
                     webapp::portal_project_detail::client_signed_engagement_visible(
                         db,
@@ -119,17 +119,16 @@ async fn check_project(
     })
 }
 
-async fn client_can_open(
+pub(crate) async fn client_can_open(
     db: &ApplicationStore,
-    client: &ClientContact,
-    project: &Project,
+    person_id: uuid::Uuid,
+    role: store::persons::Role,
+    project_id: uuid::Uuid,
 ) -> Result<bool, ApiError> {
-    if client.role != store::persons::Role::Client
-        || !store::persons::is_admitted(db, client.person_id).await?
-    {
+    if role != store::persons::Role::Client || !store::persons::is_admitted(db, person_id).await? {
         return Ok(false);
     }
-    store::projects::can_access_as_client(db, Some(client.person_id), project.id)
+    store::projects::can_access_as_client(db, Some(person_id), project_id)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))
 }

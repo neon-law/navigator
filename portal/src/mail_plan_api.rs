@@ -10,7 +10,9 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
-use store::mail_plan::{evaluate_plan, load_project_inputs, ClientEmailPlanRequest};
+use store::mail_plan::{
+    evaluate_plan, load_project_inputs, ClientEmailPlanRequest, ProjectEmailPlanInput,
+};
 use views::brand::{project_portal_href, BrandKey, DEFAULT_BRANDING};
 
 use super::{ApiError, ApiState, LawyerSession};
@@ -45,19 +47,8 @@ pub(super) async fn plan(
     })
     .await
     .map_err(|error| ApiError::Db(error.to_string()))?;
-    // A letter signed through a Notation shows on the client page without a filed document.
     for project in &mut inputs {
-        if let (false, Some(client)) = (project.signed_letter_visible, &project.recipient) {
-            project.signed_letter_visible =
-                webapp::portal_project_detail::client_signed_engagement_visible(
-                    &state.application_store,
-                    state.storage.as_ref(),
-                    project.project_id,
-                    client.person_id,
-                )
-                .await
-                .map_err(ApiError::Db)?;
-        }
+        load_client_page_facts(&state, project).await?;
     }
     let plan = evaluate_plan(
         &input.template,
@@ -67,6 +58,35 @@ pub(super) async fn plan(
         &input.existing_draft_recipients,
     );
     Ok((StatusCode::OK, Json(plan)).into_response())
+}
+
+async fn load_client_page_facts(
+    state: &ApiState,
+    project: &mut ProjectEmailPlanInput,
+) -> Result<(), ApiError> {
+    let db = &state.application_store;
+    let Some(client) = &project.recipient else {
+        return Ok(());
+    };
+    let Some(person) = store::persons::find_by_id(db, client.person_id).await? else {
+        return Ok(());
+    };
+    project.client_page_available =
+        crate::project_portal_api::client_can_open(db, person.id, person.role, project.project_id)
+            .await?;
+    // A letter signed through a Notation shows on the client page without a filed document.
+    if project.client_page_available && !project.signed_letter_visible {
+        project.signed_letter_visible =
+            webapp::portal_project_detail::client_signed_engagement_visible(
+                db,
+                state.storage.as_ref(),
+                project.project_id,
+                person.id,
+            )
+            .await
+            .map_err(ApiError::Db)?;
+    }
+    Ok(())
 }
 
 fn resolve_brand(
@@ -86,9 +106,7 @@ fn resolve_brand(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use store::mail_plan::{
-        ClientEmailHoldReason, ClientEmailReadiness, ClientEmailRecipient, ProjectEmailPlanInput,
-    };
+    use store::mail_plan::{ClientEmailHoldReason, ClientEmailReadiness, ClientEmailRecipient};
     use uuid::Uuid;
 
     #[test]
@@ -124,6 +142,7 @@ mod tests {
                     name: format!("Client {code}"),
                     email: format!("{code}@client.test"),
                 }),
+                client_page_available: true,
                 signed_letter_visible: true,
                 signed_letter_name: Some("2026.12.01_engagement-letter_signed.pdf".into()),
                 visible_documents: vec!["2026.12.01_engagement-letter_signed.pdf".into()],

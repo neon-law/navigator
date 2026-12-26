@@ -86,6 +86,8 @@ pub enum ClientEmailHoldReason {
     PlaceholderOrMissingAddress,
     MissingBrandCc,
     MissingPortalLink,
+    /// The client DRI cannot sign in and open the Project's page.
+    ClientPageUnavailable,
     NoSignedLetterVisible,
     ExistingUnsentDraft,
     DraftsNotChecked,
@@ -104,6 +106,7 @@ pub struct ProjectEmailPlanInput {
     pub portal_link: Option<String>,
     pub closure_reason: Option<String>,
     pub recipient: Option<ClientEmailRecipient>,
+    pub client_page_available: bool,
     pub signed_letter_visible: bool,
     pub signed_letter_name: Option<String>,
     pub visible_documents: Vec<String>,
@@ -240,6 +243,9 @@ fn evaluate_row(
     {
         reasons.push(ClientEmailHoldReason::MissingPortalLink);
     }
+    if input.recipient.is_some() && !input.client_page_available {
+        reasons.push(ClientEmailHoldReason::ClientPageUnavailable);
+    }
     if !input.signed_letter_visible {
         reasons.push(ClientEmailHoldReason::NoSignedLetterVisible);
     }
@@ -305,6 +311,7 @@ mod tests {
                 name: format!("Client {code}"),
                 email: email.into(),
             }),
+            client_page_available: true,
             signed_letter_visible: true,
             signed_letter_name: Some("2026.12.01_engagement-letter_signed.pdf".into()),
             visible_documents: vec!["2026.12.01_engagement-letter_signed.pdf".into()],

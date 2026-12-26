@@ -268,6 +268,11 @@ async fn seed_synthetic_firm(world: &mut MailPlanWorld) {
             format!("notation-{tag}@client.test"),
         ),
         (
+            "no-access",
+            "Synthetic unadmitted client",
+            format!("no-access-{tag}@client.test"),
+        ),
+        (
             "do-not-email",
             "Synthetic held client",
             format!("dana-{tag}@client.test"),
@@ -276,6 +281,11 @@ async fn seed_synthetic_firm(world: &mut MailPlanWorld) {
         let person = store::persons::create(&db, &NewPerson::with_role(name, email, Role::Client))
             .await
             .expect("client");
+        if key == "no-access" {
+            store::persons::set_admitted(&db, person.id, false)
+                .await
+                .expect("withdraw admission");
+        }
         clients.insert(key, person.id);
     }
 
@@ -295,6 +305,13 @@ async fn seed_synthetic_firm(world: &mut MailPlanWorld) {
             false,
             Some("no-letter"),
             visibility::INTERNAL,
+        ),
+        (
+            "no-access",
+            "open",
+            false,
+            Some("no-access"),
+            visibility::CLIENT,
         ),
         (
             "notation-letter",
@@ -615,6 +632,10 @@ async fn check_hold_reasons(world: &mut MailPlanWorld) {
             vec![ClientEmailHoldReason::PlaceholderOrMissingAddress],
         ),
         ("no-dri", vec![ClientEmailHoldReason::NoClientDri]),
+        (
+            "no-access",
+            vec![ClientEmailHoldReason::ClientPageUnavailable],
+        ),
         (
             "no-letter",
             vec![ClientEmailHoldReason::NoSignedLetterVisible],

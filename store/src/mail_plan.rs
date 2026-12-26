@@ -21,6 +21,7 @@ use crate::projects::{project_client_dri, PersonProjectRole, Project};
 /// Load read-only planning inputs for an already-authorized list of Projects.
 ///
 /// `resolve_brand` maps `(brand, project_code)` to `(brand_cc, portal_link)`.
+/// `client_page_available` starts `false`; the caller sets it after checking the client's access.
 ///
 /// # Errors
 /// Returns a database error if any read-only query fails.
@@ -81,6 +82,7 @@ pub async fn load_project_inputs(
                 portal_link,
                 closure_reason: project.closure_reason.clone(),
                 recipient,
+                client_page_available: false,
                 signed_letter_visible,
                 signed_letter_name,
                 visible_documents,
@@ -317,7 +319,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let inputs = load_project_inputs(&pg, &[ready, held], |_, code| {
+        let mut inputs = load_project_inputs(&pg, &[ready, held], |_, code| {
             (
                 Some("contact@neonlaw.com".into()),
                 Some(format!("https://www.neonlaw.com/portal/projects/{code}")),
@@ -325,6 +327,9 @@ mod tests {
         })
         .await
         .unwrap();
+        for input in &mut inputs {
+            input.client_page_available = true;
+        }
         let plan = evaluate_plan("client-update", &inputs, true, &[], &[]);
         assert_eq!(plan.rows.len(), 2);
         assert_eq!(plan.rows[0].project_code, "syn-held");
