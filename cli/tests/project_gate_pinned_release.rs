@@ -88,7 +88,14 @@ fn a_mismatched_release_delegates_before_current_rules_or_autofixes() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"pinned-gate-output\n");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("pinned-gate-diagnostic"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("pinned-gate-diagnostic"));
+    assert!(
+        stderr.starts_with(
+            "navigator project gate: Project uses Navigator 26.10.24 (navigator.yaml)\n"
+        ),
+        "{stderr}"
+    );
     assert_eq!(
         fs::read_to_string(&fixture.record).unwrap(),
         format!("{}\nproject\ngate\n", fixture.repository.display())
@@ -98,6 +105,25 @@ fn a_mismatched_release_delegates_before_current_rules_or_autofixes() {
         b"# Synthetic Project  \n",
         "the current binary must not autofix files before dispatch"
     );
+}
+
+#[test]
+fn a_manifest_without_a_pin_says_so() {
+    let fixture = Fixture::new("26.10.24", 0);
+    let gate = || {
+        let output = fixture
+            .command()
+            .args(["project", "gate", "--tracked-files"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let manifest = fixture.repository.join("navigator.yaml");
+    fs::write(&manifest, "project:\n  name: synthetic\n").unwrap();
+    let unpinned = "navigator project gate: navigator.yaml pins no Navigator version\n";
+    assert!(gate().starts_with(unpinned), "{}", gate());
+    fs::remove_file(manifest).unwrap();
+    assert!(!gate().contains("Navigator version"), "{}", gate());
 }
 
 #[test]
@@ -139,7 +165,12 @@ fn the_matching_release_does_not_run_an_unnecessary_cached_binary() {
         .output()
         .unwrap();
     assert_ne!(output.status.code(), Some(17), "{output:?}");
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("refusing to delegate again"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("refusing to delegate again"));
+    assert!(
+        !stderr.contains("Project uses Navigator"),
+        "the process that delegated already said it: {stderr}"
+    );
     assert!(!fixture.record.exists());
 }
 

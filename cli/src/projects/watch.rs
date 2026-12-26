@@ -33,6 +33,9 @@ pub(super) struct Project {
     pub(super) code: String,
     pub(super) status: String,
     repository_url: Option<String>,
+    /// The release the Project's repository pins, as its site last read it.
+    #[serde(default)]
+    navigator_version: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -505,6 +508,9 @@ enum WatchEvent<'a> {
     Project {
         code: &'a str,
         state: ProjectState,
+        /// The Navigator release the Project's repository pins, when its site knows one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        navigator_version: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
@@ -575,7 +581,11 @@ fn failure_event<'a>(host: Option<&'a str>, error: &anyhow::Error) -> WatchEvent
     }
 }
 
-fn project_event<'a>(code: &'a str, outcome: &Result<(Checkout, usize)>) -> WatchEvent<'a> {
+fn project_event<'a>(
+    code: &'a str,
+    navigator_version: Option<&'a str>,
+    outcome: &Result<(Checkout, usize)>,
+) -> WatchEvent<'a> {
     let (state, message) = match outcome {
         Err(error) => (ProjectState::NeedsAttention, Some(format!("{error:#}"))),
         Ok((_, failed)) if *failed > 0 => (
@@ -597,6 +607,7 @@ fn project_event<'a>(code: &'a str, outcome: &Result<(Checkout, usize)>) -> Watc
     WatchEvent::Project {
         code,
         state,
+        navigator_version,
         message,
     }
 }
@@ -767,7 +778,7 @@ async fn poll(
             // Its checkouts stay on screen, marked as behind.
             let outcome = Err(error);
             for code in sites.owners.iter().filter(|(_, owner)| *owner == site) {
-                emit(json, &project_event(code.0, &outcome));
+                emit(json, &project_event(code.0, None, &outcome));
                 tried.insert(code.0.clone());
             }
             failures.extend(outcome.err().map(|error| (site, error)));
@@ -821,7 +832,8 @@ async fn poll_site(
             Ok((checkout, failed))
         }
         .await;
-        emit(json, &project_event(&project.code, &outcome));
+        let version = project.navigator_version.as_deref();
+        emit(json, &project_event(&project.code, version, &outcome));
         tried.insert(project.code.clone());
         if let Err(error) = outcome {
             eprintln!("navigator: Project {}: {error:#}", project.code);
@@ -1654,6 +1666,7 @@ exec '{}' "$@"
             code: "matter".into(),
             status: "pitch".into(),
             repository_url: Some(origin.to_str().unwrap().into()),
+            navigator_version: None,
         };
         Ok((project, origin, other))
     }
@@ -1808,6 +1821,7 @@ exec '{}' "$@"
             code: code.into(),
             status: "open".into(),
             repository_url: url.map(str::to_owned),
+            navigator_version: None,
         }
     }
 
@@ -2295,6 +2309,7 @@ exec '{}' "$@"
             code: "Not A Code".into(),
             status: "open".into(),
             repository_url: Some(String::new()),
+            navigator_version: None,
         }];
         let report = checkout_preview(&missing, "https://site.example.test", projects).unwrap();
         assert_eq!(report.len(), 1);
@@ -2515,7 +2530,7 @@ exec '{}' "$@"
     #[test]
     fn json_events_name_each_state_a_reader_acts_on() {
         let line = |event: &WatchEvent| serde_json::to_value(event).unwrap();
-        let project = |outcome| line(&project_event("sample", &outcome));
+        let project = |outcome| line(&project_event("sample", Some("26.12.1"), &outcome));
         for (outcome, state, message) in [
             (Ok((Checkout::Current, 0)), "synced", json!(null)),
             (
@@ -2538,6 +2553,7 @@ exec '{}' "$@"
             let event = project(outcome);
             assert_eq!(event["event"], "project");
             assert_eq!(event["code"], "sample");
+            assert_eq!(event["navigator_version"], "26.12.1");
             assert_eq!(event["state"], state);
             assert_eq!(event["message"], message);
         }

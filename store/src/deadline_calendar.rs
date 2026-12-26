@@ -4822,6 +4822,7 @@ mod tests {
             plan_accepted_on: None,
             plan_closed_on: None,
             kit_version: None,
+            navigator_version: None,
             inserted_at: "2026-10-30T00:00:00+00:00".into(),
             updated_at: "2026-10-30T00:00:00+00:00".into(),
         }

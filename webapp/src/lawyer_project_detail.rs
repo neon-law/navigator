@@ -270,6 +270,10 @@ pub struct LawyerDetailView {
     /// `None` when the matter has no repository there or the read failed.
     #[serde(default)]
     pub last_committed_at: Option<String>,
+    /// The Navigator release the matter's repository pins
+    /// (`store::projects::Project::navigator_version`); `None` until one is read.
+    #[serde(default)]
+    pub navigator_version: Option<String>,
     /// A `closed` matter with no offboarding letter on file
     /// (`store::projects::matter_flags`), shown as a warning badge.
     #[serde(default)]
@@ -1423,6 +1427,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         entity_name,
         opened_at: project.inserted_at,
         last_committed_at,
+        navigator_version: project.navigator_version,
         missing_offboarding_letter,
         letters,
         lawyer_dris,

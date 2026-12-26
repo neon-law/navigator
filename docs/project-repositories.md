@@ -1051,6 +1051,18 @@ The canonical `AGENTS.md` states the same contract, including deliberate client-
 change to it reaches each Project repository when that repository runs `navigator project repository sync-skills` at its
 next CLI bump.
 
+## The Navigator version a Project uses
+
+The top-level `version:` in the `navigator.yaml` on `main` is the Navigator version the Project uses. Navigator stores a
+copy as `project.navigator_version`, so no page reads Git to show it. A push to `main` refreshes the copy through the
+Firm's signed Forgejo webhook, and the [Nightly Project Update](glossary/nightly-project-update.md) refreshes it for
+every open Project. Both read `main`, never a checkout or an unmerged branch.
+
+The copy appears under **Details** on the matter's Overview, in Navigator Desktop's Sync view, and as
+`navigator_version` in `GET /app/api/projects` for the Firm's side. `navigator project gate` prints the version from the
+checkout it runs on. A Project with no repository, no readable pin, or no read yet has an unknown version, and Navigator
+never substitutes its own release. A closed Project keeps the version it closed with.
+
 ## The CI gate
 
 A Project repository carries two Forgejo Actions workflows, `.forgejo/workflows/gate.yml` and

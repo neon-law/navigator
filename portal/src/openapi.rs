@@ -8957,6 +8957,8 @@ fn canonical_document(base: &str) -> Value {
               "git_initialized_at": { "type": ["string", "null"] },
               "forge_provisioned_at": { "type": ["string", "null"],
                                       "description": "Stamped only once `repository_url` was created or adopted; `null` means not done or unknown." },
+              "navigator_version":  { "type": ["string", "null"],
+                                      "description": "The Navigator release pinned by `version:` in the `navigator.yaml` on the repository's main branch, or `null` when no pin has been read." },
               "closed_at":          { "type": ["string", "null"] },
               "calendar_id":        { "type": ["string", "null"],
                                       "description": "The Project's shared Google Calendar id, or `null` before it is created." },

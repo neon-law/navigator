@@ -17,11 +17,13 @@ It takes no path. The gate runs on a whole repository, and it finds that reposit
 beside it in the directory it was started from; anywhere else it refuses (exit `2`) rather than reporting a clean scan
 over the files it never read. Run it from the root.
 
-A Project repository's top-level `version:` in `navigator.yaml` selects the exact gate release. When the installed CLI
-is a different published release, it runs the pinned release before checking or fixing content, including under
-`--tracked-files`. It forwards the gate flags, output, and exit status. Local checks therefore use the same rules as the
-pinned CI gate. A local build names no published release: `navigator --version` prints its version with a `-dev` suffix,
-and it runs the gate itself, saying so, so the change it carries is what the gate tests.
+The gate first prints the [Navigator version the Project
+uses](project-repositories.md#the-navigator-version-a-project-uses). The top-level `version:` in `navigator.yaml`
+selects the exact gate release. When the installed CLI is a different published release, it runs the pinned release
+before checking or fixing content, including under `--tracked-files`. It forwards the gate flags, output, and exit
+status. Local checks therefore use the same rules as the pinned CI gate. A local build names no published release:
+`navigator --version` prints its version with a `-dev` suffix, and it runs the gate itself, saying so, so the change it
+carries is what the gate tests.
 
 The CLI downloads a missing release from the public Navigator release, verifies its archive checksum and executable
 version, and caches it under `$XDG_CACHE_HOME/navigator/releases/` (or `$HOME/.cache/navigator/releases/`). Later runs

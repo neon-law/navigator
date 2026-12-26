@@ -85,6 +85,12 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
     if let Some(reference) = since {
         arguments.extend(["--since", reference.as_str()]);
     }
+    // The delegated release runs this too; the first process has said it.
+    if std::env::var_os(DELEGATED_RELEASE).is_none() {
+        if let Some(line) = version_line(&root) {
+            eprintln!("navigator project gate: {line}");
+        }
+    }
     match run(&root, crate::published_cli_version(), &arguments).await {
         Ok(Some(outcome)) => outcome,
         Ok(None) if tracked_files => crate::run_tracked_files_gate(),
@@ -97,6 +103,17 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// What the manifest says about the Project's Navigator version. A missing or
+/// unreadable manifest says nothing here; the gate reports it as a finding.
+fn version_line(root: &Path) -> Option<String> {
+    let contents = std::fs::read_to_string(root.join(super::manifest::FILE)).ok()?;
+    let version = rules::project_manifest::pinned_version(&contents).ok()?;
+    Some(version.map_or_else(
+        || "navigator.yaml pins no Navigator version".into(),
+        |version| format!("Project uses Navigator {version} (navigator.yaml)"),
+    ))
 }
 
 /// Delegate before the installed release reads or fixes Project content. A

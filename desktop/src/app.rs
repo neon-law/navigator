@@ -422,6 +422,7 @@ fn StatusView(
                 li { key: "{code}",
                     strong { "{code}" }
                     span { class: if project.state == ProjectState::NeedsAttention { "alert" }, "{project.state.label()}" }
+                    small { {project.version_label()} }
                     if let Some(message) = &project.message {
                         small { "{message}" }
                     }
@@ -501,7 +502,7 @@ mod tests {
         let html = page(&[
             r#"{"event":"started","directories":["/synthetic/Example Team","/synthetic/Other Team"]}"#,
             r#"{"event":"project","code":"sample-divorce","state":"needs_attention","message":"no repository URL is visible"}"#,
-            r#"{"event":"project","code":"sample-estate","state":"synced"}"#,
+            r#"{"event":"project","code":"sample-estate","state":"synced","navigator_version":"26.12.1"}"#,
             r#"{"event":"project","code":"sample-litigation","state":"local_work","message":"kept local work, behind by 2"}"#,
             r#"{"event":"pass","projects":3}"#,
         ]);
@@ -511,6 +512,8 @@ mod tests {
             "/synthetic/Other Team",
             "Your edits kept",
             "no repository URL is visible",
+            "<small>Navigator 26.12.1</small>",
+            "<small>Navigator version unknown</small>",
         ] {
             assert!(html.contains(text), "{text}: {html}");
         }

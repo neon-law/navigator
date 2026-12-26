@@ -118,6 +118,12 @@ pub struct Project {
     /// kit is applied so the digest's template-effect query can compare
     /// cohorts.
     pub kit_version: Option<String>,
+    /// The Navigator release this Project's repository pins: the `version:`
+    /// of the `navigator.yaml` on its main branch, as [`record_manifest`] last
+    /// read it. `None` when no pin has been read, and never filled in from the
+    /// running server's or a CLI's own release.
+    #[serde(default)]
+    pub navigator_version: Option<String>,
     pub description: Option<String>,
     pub drive_folder_id: Option<String>,
     /// The full URL of the one source repository holding this Project's
@@ -2108,6 +2114,28 @@ pub async fn set_internal_slack_channel(
     let (channel_id, channel_url) = validate_internal_slack_channel(channel_id, channel_url)?;
     let pg = authority().await?;
     set_internal_slack_channel_on(&pg, project_id, channel_id, channel_url).await
+}
+
+/// Record the Navigator release pinned by the `navigator.yaml` on the
+/// Project's main branch. `manifest` is that file's text, or `None` when the
+/// repository has none. A manifest without a readable `version:` clears the
+/// recorded release, so a reader sees an unknown version rather than a stale
+/// one. A caller whose read failed records nothing.
+///
+/// # Errors
+///
+/// When the write fails.
+pub async fn record_manifest(
+    project_id: Uuid,
+    manifest: Option<&str>,
+) -> Result<(), ProjectCommandError> {
+    let version = manifest
+        .and_then(|manifest| rules::project_manifest::pinned_version(manifest).ok())
+        .flatten();
+    let pg = authority().await?;
+    crate::postgres::projects::set_navigator_version_on(&pg, project_id, version.as_deref())
+        .await
+        .map_err(|error| ProjectCommandError::Db(error.to_string()))
 }
 
 /// Set or clear the matter's governing jurisdiction.
