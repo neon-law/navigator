@@ -52,11 +52,11 @@ async fn section(world: &mut EnvironmentWorld, heading: String, relative: String
         .find(&marker)
         .unwrap_or_else(|| panic!("{relative} must carry {heading}"))
         + marker.len();
-    world.text = text[start..]
+    text[start..]
         .split("\n## ")
         .next()
         .unwrap_or_default()
-        .to_owned();
+        .clone_into(&mut world.text);
 }
 
 #[given(regex = r#"^the module docs of "([^"]+)"$"#)]
