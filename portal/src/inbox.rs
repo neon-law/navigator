@@ -162,12 +162,18 @@ pub(crate) async fn ingest_shared_mailbox(
     )
     .await
     .map_err(|error| error.to_string())?;
-    if author.is_some() {
+    // Mail that reaches nobody outside the Firm names no client to match.
+    if counterparty.eq_ignore_ascii_case(&mailbox.address) {
         return Ok(());
     }
-    store::inbox_triage::stage_mailbox_review(db, mailbox.firm_id, ingested.message_id, &sender)
-        .await
-        .map_err(|error| error.to_string())
+    store::inbox_triage::stage_mailbox_review(
+        db,
+        mailbox.firm_id,
+        ingested.message_id,
+        &counterparty,
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Ingest a parsed inbound email's clean attachments as content-addressed

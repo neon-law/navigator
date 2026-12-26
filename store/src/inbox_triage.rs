@@ -683,8 +683,10 @@ fn filing_source_is_reviewable(
     if message.direction == crate::inbox::direction::INBOUND {
         return true;
     }
-    // Imported sent mail is already delivered. Inbox-created drafts and
-    // outbound sends have no historical archive and cannot enter this lane.
+    // Imported sent mail and a teammate's copy relayed by a shared mailbox are
+    // already delivered. Inbox-created drafts and outbound sends have no
+    // archived original and cannot enter this lane.
+    let relayed = format!("inbound/inbox/{}/", conversation.firm_id);
     conversation.channel == crate::inbox::channel::EMAIL
         && message.direction == crate::inbox::direction::OUTBOUND
         && message.delivery_state == crate::inbox::delivery::RECEIVED
@@ -692,7 +694,11 @@ fn filing_source_is_reviewable(
         && message
             .raw_storage_key
             .as_deref()
-            .and_then(|key| key.strip_prefix("mail/")?.split_once('.'))
+            .and_then(|key| {
+                key.strip_prefix("mail/")
+                    .or_else(|| key.strip_prefix(relayed.as_str()))?
+                    .split_once('.')
+            })
             .is_some_and(|(digest, extension)| {
                 digest.len() == 64
                     && digest.bytes().all(|byte| byte.is_ascii_hexdigit())

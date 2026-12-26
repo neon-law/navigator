@@ -12,7 +12,8 @@ Code: `store::inbox::mailboxes::Mailbox`, `store::inbox::mailboxes::visible_mail
 
 A shared mailbox reads the author of a relayed message from the Google Group's original-author headers when the Group
 rewrote `From` to its own address. A message from a Firm teammate that passes DKIM for the teammate's domain joins its
-thread as the Firm's outgoing mail. Any other message is inbound and waits for review.
+thread as the Firm's outgoing mail. Any other message is inbound. Both wait for review: outgoing mail is matched to a
+Project by its outside recipient, and inbound mail by its author. A person approves the Project before either is filed.
 
 An Inbox Mailbox scopes [Inbox Ingress](inbox-ingress.md). The same original can have independent receipt and review
 history in two mailboxes. [Project](project.md) participation continues to govern access to filed records.
