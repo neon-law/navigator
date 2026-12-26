@@ -1657,10 +1657,10 @@ mod tests {
             assert_eq!(selected.len(), 1);
             assert_eq!(selected[0].deadline_id, deadline.id);
             assert_eq!(selected[0].stage, Stage::DueToday);
+            let log_text = logs.text();
             assert!(
-                !logs.text().contains("Call the clerk"),
-                "logs carry Deadline ids, not titles: {}",
-                logs.text()
+                !log_text.contains("Call the clerk"),
+                "logs carry Deadline ids, not titles: {log_text}"
             );
 
             let slack = Arc::new(workflows::CapturingSlackBot::new());
@@ -1676,10 +1676,10 @@ mod tests {
             assert_eq!(posted[0].0, "CINTERNAL");
             assert!(posted[0].1.contains("Call the clerk"));
             assert!(posted[0].1.contains(&deadline.id.to_string()));
+            let posted_text = &posted[0].1;
             assert!(
-                !posted[0].1.contains("review=court-dates"),
-                "internal follow-up does not open Court date review: {}",
-                posted[0].1
+                !posted_text.contains("review=court-dates"),
+                "internal follow-up does not open Court date review: {posted_text}"
             );
         })
         .await;
@@ -1736,13 +1736,7 @@ mod tests {
             delivery.send(&selected[0]).await.unwrap();
             assert_eq!(slack.posted_messages().len(), 1);
             let after_move = candidates(&db, Utc::now()).await.unwrap();
-            assert!(
-                after_move.iter().all(|reminder| {
-                    reminder.deadline_id != deadline.id
-                        || reminder.revision == moved.calendar_sequence
-                }),
-                "a moved date reschedules onto the new revision"
-            );
+            assert!(after_move.is_empty(), "a moved date is no longer due today");
 
             let completed = project_deadlines::complete(&db, project.id, deadline.id)
                 .await
