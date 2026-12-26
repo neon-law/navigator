@@ -1043,7 +1043,7 @@ pub(crate) async fn file_external_completion(
     docs: crate::signature::CompletedDocuments,
     kind: &str,
     retainer: Option<&str>,
-) -> Result<(), crate::signature::SignatureError> {
+) -> Result<[uuid::Uuid; 2], crate::signature::SignatureError> {
     use crate::signature::SignatureError;
     let completed = envelope
         .completed_date_time
@@ -1074,7 +1074,8 @@ pub(crate) async fn file_external_completion(
         .trim_end_matches('-');
     let stem = if stem.is_empty() { "docusign" } else { stem };
     let day = completed.format("%Y.%m.%d");
-    for (suffix, bytes, signing) in [
+    let mut filed = [uuid::Uuid::nil(); 2];
+    for (asset_id, (suffix, bytes, signing)) in filed.iter_mut().zip([
         (
             "signed",
             docs.signed_pdf,
@@ -1084,7 +1085,7 @@ pub(crate) async fn file_external_completion(
             }),
         ),
         ("certificate", docs.certificate_pdf, None),
-    ] {
+    ]) {
         let slug = format!("{day}_{stem}-{envelope_id}_{suffix}.pdf");
         let prior_name = format!("docusign_{envelope_id}_{suffix}.pdf");
         let existing = store::assets::find_filed_copy(
@@ -1116,9 +1117,10 @@ pub(crate) async fn file_external_completion(
                 .await
                 .map_err(|error| SignatureError::Provider(error.to_string()))?;
             }
+            *asset_id = existing.id;
             continue;
         }
-        file_signed_copy_back(
+        *asset_id = file_signed_copy_back(
             db,
             storage,
             project,
@@ -1134,7 +1136,7 @@ pub(crate) async fn file_external_completion(
         )
         .await?;
     }
-    Ok(())
+    Ok(filed)
 }
 
 /// Ingest one webhook-retrieved copy onto its matter, exactly once per
@@ -1156,7 +1158,7 @@ async fn file_signed_copy_back(
     secondary_key: &str,
     bytes: Vec<u8>,
     signing: Option<store::documents::Signing>,
-) -> Result<(), crate::signature::SignatureError> {
+) -> Result<uuid::Uuid, crate::signature::SignatureError> {
     let mut metadata = serde_json::json!({
         store::document_pointers::DOCUSIGN_ENVELOPE_METADATA_KEY: envelope_id,
     });
@@ -1169,7 +1171,7 @@ async fn file_signed_copy_back(
         metadata: Some(metadata),
         ..store::documents::DocumentIdentity::default()
     };
-    store::documents::ingest_bytes_exactly_once_as(
+    let filed = store::documents::ingest_bytes_exactly_once_as(
         db,
         storage,
         &store::documents::IngestArgs {
@@ -1187,7 +1189,7 @@ async fn file_signed_copy_back(
     )
     .await
     .map_err(|e| crate::signature::SignatureError::Provider(e.to_string()))?;
-    Ok(())
+    Ok(filed.asset_id)
 }
 
 #[cfg(test)]

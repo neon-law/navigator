@@ -76,7 +76,8 @@ pub async fn observe(
                 'navigatorKind',project_envelope.evidence->'navigatorKind',
                 'navigatorRetainer',project_envelope.evidence->'navigatorRetainer',
                 'serviceProofReview',project_envelope.evidence->'serviceProofReview',
-                'serviceProofApproval',project_envelope.evidence->'serviceProofApproval'))
+                'serviceProofApproval',project_envelope.evidence->'serviceProofApproval',
+                'serviceProofFilingTask',project_envelope.evidence->'serviceProofFilingTask'))
              ELSE '{}'::jsonb END
          WHERE project_envelope.observed_at<=excluded.observed_at
            AND (COALESCE(project_envelope.evidence->>'status','') NOT IN ('voided','deleted')
