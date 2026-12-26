@@ -249,6 +249,7 @@ fn random_refactor_skill_grounds_a_file_against_stdlib_and_repo() {
     let root = repo_root();
     let skill_path = root.join(CANONICAL_SKILLS).join("random-refactor/SKILL.md");
     let skill = fs::read_to_string(&skill_path).expect("read canonical random-refactor skill");
+    let skill_words = skill.split_whitespace().collect::<Vec<_>>().join(" ");
 
     for required in [
         "/random-refactor",
@@ -282,10 +283,49 @@ fn random_refactor_skill_grounds_a_file_against_stdlib_and_repo() {
         "instrument-coverage",
         "coverage floor",
         "required_line_coverage",
+        "Rust Cucumber",
+        "Given",
+        "When",
+        "Then",
+        "features/tests/features/",
+        "navigator glossary list",
+        "docs/glossary/",
+        "DBOS",
+        "Effect Keys",
+        "Rust caching",
     ] {
         assert!(
-            skill.contains(required),
+            skill_words.contains(required),
             "random-refactor skill must contain {required:?}"
+        );
+    }
+}
+
+/// The chug skill must require plain-English Given/When/Then Rust Cucumber
+/// scenarios grounded in the glossary, DBOS workflows for multi-step durable
+/// flows, and Rust-only code so builds stay on Rust caching alone.
+#[test]
+fn chug_skill_enforces_cucumber_glossary_dbos_and_rust_only() {
+    let root = repo_root();
+    let skill_path = root.join(CANONICAL_SKILLS).join("chug/SKILL.md");
+    let skill = fs::read_to_string(&skill_path).expect("read canonical chug skill");
+    let skill_words = skill.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    for required in [
+        "Rust Cucumber",
+        "Given",
+        "When",
+        "Then",
+        "features/tests/features/",
+        "navigator glossary list",
+        "docs/glossary/",
+        "DBOS",
+        "Effect Keys",
+        "Rust caching",
+    ] {
+        assert!(
+            skill_words.contains(required),
+            "chug skill must contain {required:?}"
         );
     }
 }
@@ -294,7 +334,7 @@ fn random_refactor_skill_grounds_a_file_against_stdlib_and_repo() {
 /// a conscious choice made when the catalog owner decides that skill should
 /// grow. Add an entry here to put a new skill under the same policy instead
 /// of writing another bespoke size-gate test.
-const SKILL_DOCUMENTATION_SIZE_POLICIES: &[(&str, usize)] = &[("random-refactor", 83)];
+const SKILL_DOCUMENTATION_SIZE_POLICIES: &[(&str, usize)] = &[("random-refactor", 100)];
 
 /// Every skill named in [`SKILL_DOCUMENTATION_SIZE_POLICIES`] must stay at or
 /// under its ceiling. One shared test enforces every policy so the check
