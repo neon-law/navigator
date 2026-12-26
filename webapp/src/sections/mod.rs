@@ -536,7 +536,8 @@ pub(crate) fn InvoiceCard(row: crate::portal_project_detail::InvoiceView) -> Ele
                 }
             }
             div { class: "portal-card__aside",
-                span { class: "status-chip{tone}", "{row.status}" }
+                span { class: "nav-visually-hidden", "Status: {row.status}" }
+                span { class: "status-chip{tone}", aria_hidden: "true", "{row.status}" }
                 match &row.pdf {
                     InvoicePdfView::Ready { number, href } => rsx! {
                         a { class: "nav-link", href: "{href}", aria_label: "Download invoice PDF for {number}",

@@ -968,6 +968,8 @@ mod tests {
         assert_eq!(here.asked("sky=noon&weather=&utm=x"), here);
         let rain = here.asked("weather=rain");
         assert!(rain.chosen && rain.sky == Sky::Dusk && rain.weather == Weather::Rain);
+        let dawn = here.asked("sky=dawn");
+        assert!(dawn.chosen && dawn.sky == Sky::Dawn && dawn.weather == here.weather);
         assert_eq!(here.next_sky(), "/?sky=night&weather=fog#view");
         assert_eq!(here.next_weather(), "/?sky=dusk&weather=clear#view");
     }

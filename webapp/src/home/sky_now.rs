@@ -2,6 +2,8 @@
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use tokio::task::JoinHandle;
+
 use super::golden_gate::{Scene, Sky, Weather};
 
 /// The station at San Francisco International Airport. The request carries nothing about the visitor.
@@ -9,24 +11,33 @@ const STATION: &str = "https://api.weather.gov/stations/KSFO/observations/latest
 const KEEP: Duration = Duration::from_mins(15);
 
 /// The last weather read, and when the server last asked.
-static LAST: Mutex<(Weather, Option<Instant>)> = Mutex::new((Weather::Clear, None));
+type Report = Mutex<(Weather, Option<Instant>)>;
+
+static LAST: Report = Mutex::new((Weather::Clear, None));
 
 /// The present scene. A stale report is refreshed behind the page, so a slow or absent service never delays a visitor.
 pub(super) fn scene() -> Scene {
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if last.1.is_none_or(|asked| asked.elapsed() > KEEP) {
-        last.1 = Some(Instant::now());
-        tokio::spawn(async {
-            if let Some(weather) = observe(STATION).await {
-                LAST.lock().unwrap_or_else(PoisonError::into_inner).0 = weather;
-            }
-        });
-    }
+    let (weather, _) = weather(&LAST, STATION);
     Scene {
         sky: Sky::now(),
-        weather: last.0,
+        weather,
         chosen: false,
     }
+}
+
+/// The last weather read, and the refresh this call started when that report was stale.
+fn weather(report: &'static Report, station: &'static str) -> (Weather, Option<JoinHandle<()>>) {
+    let mut last = report.lock().unwrap_or_else(PoisonError::into_inner);
+    let fresh = last.1.is_some_and(|asked| asked.elapsed() <= KEEP);
+    let refresh = (!fresh).then(|| {
+        last.1 = Some(Instant::now());
+        tokio::spawn(async move {
+            if let Some(weather) = observe(station).await {
+                report.lock().unwrap_or_else(PoisonError::into_inner).0 = weather;
+            }
+        })
+    });
+    (last.0, refresh)
 }
 
 async fn observe(station: &str) -> Option<Weather> {
@@ -56,24 +67,46 @@ async fn observe(station: &str) -> Option<Weather> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
+
+    const RAIN: &str = r#"{"properties":{"textDescription":"Light Rain"}}"#;
+    const OK: StatusCode = StatusCode::OK;
+    const DOWN: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+
+    async fn station(status: StatusCode, body: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(move || async move {
+            (status, [("content-type", "application/geo+json")], body)
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    }
 
     #[tokio::test]
     async fn a_station_report_names_the_weather_and_a_failure_names_none() {
-        async fn serve(status: axum::http::StatusCode, body: &'static str) -> Option<Weather> {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/", listener.local_addr().unwrap());
-            let app = axum::Router::new().fallback(move || async move {
-                (status, [("content-type", "application/geo+json")], body)
-            });
-            tokio::spawn(async move { axum::serve(listener, app).await });
-            observe(&url).await
-        }
-        let ok = axum::http::StatusCode::OK;
-        let rain = r#"{"properties":{"textDescription":"Light Rain"}}"#;
-        assert_eq!(serve(ok, rain).await, Some(Weather::Rain));
+        assert_eq!(observe(&station(OK, RAIN).await).await, Some(Weather::Rain));
         let blank = r#"{"properties":{"textDescription":""}}"#;
-        assert_eq!(serve(ok, blank).await, None);
-        let down = axum::http::StatusCode::SERVICE_UNAVAILABLE;
-        assert_eq!(serve(down, rain).await, None);
+        assert_eq!(observe(&station(OK, blank).await).await, None);
+        assert_eq!(observe(&station(DOWN, RAIN).await).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_page_shows_the_last_report_and_refreshes_a_stale_one_behind_it() {
+        for (status, then) in [(OK, Weather::Rain), (DOWN, Weather::Fog)] {
+            let report: &'static Report = Box::leak(Box::new(Mutex::new((Weather::Fog, None))));
+            let url: &'static str = station(status, RAIN).await.leak();
+
+            let (shown, refresh) = weather(report, url);
+            assert_eq!(shown, Weather::Fog, "the page does not wait for the report");
+            refresh
+                .expect("a report never asked for is stale")
+                .await
+                .unwrap();
+
+            let (shown, refresh) = weather(report, url);
+            assert_eq!(shown, then, "{status}");
+            assert!(refresh.is_none(), "a fresh report is not asked for again");
+        }
     }
 }

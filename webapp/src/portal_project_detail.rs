@@ -1641,7 +1641,7 @@ mod render_tests {
             ],
             ..Default::default()
         });
-        for expected in [">Due<", ">Paid<", "2026-01-15", "2026-04-15"] {
+        for expected in ["Status: Due", "Status: Paid", "2026-01-15", "2026-04-15"] {
             assert!(html.contains(expected), "{expected}");
         }
     }
