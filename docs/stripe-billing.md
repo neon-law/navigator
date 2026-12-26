@@ -128,6 +128,10 @@ existing ledger row using its Stripe account and invoice ID. A matching `invoice
 sent from the Stripe Dashboard visible to the client. A finalized invoice stays private until there is send evidence.
 Refresh reads [Stripe’s 30-day event history](https://docs.stripe.com/api/events/list) without sending another email.
 
+An invoice keeps the trust account it was drafted on. After its matter moves to another state, payments, refunds, voids,
+and the client PDF still use that account. An unsent draft on the earlier state's account is refused at send; delete it
+and create it again in the matter's current state.
+
 The same refresh reads the charges behind each payment. A succeeded refund is recorded as a negative payment. A bank can
 return an ACH debit after Stripe reports the invoice paid; Stripe sends it as a lost dispute. Navigator then records the
 returned amount as a negative payment, which reopens the balance, and marks the invoice disputed until a lawyer voids it
