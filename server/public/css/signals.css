@@ -1,34 +1,76 @@
-/* Signals: Mendocino Coast. Sea mist, a headland, and slow waves. */
+/* Signals: the Golden Gate in broken colour, hung beside the offer on warm canvas. */
 .signals {
-  --sg-ink: #1f3a44;
-  --sg-deep: #14505c;
-  --sg-foam: #f7fbfa;
+  --sg-ink: #2c3550;
+  --sg-deep: #33477a;
+  --sg-foam: #fbf7ee;
+  --sg-vermilion: #a83a25;
+  --sg-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --nav-color-surface: var(--sg-foam);
   --nav-color-text: var(--sg-ink);
-  --nav-color-text-muted: #43606a;
-  --nav-color-border: #7f9ca3;
+  --nav-color-text-muted: #565d75;
+  --nav-color-border: #8a8ca3;
   --nav-color-primary: var(--sg-deep);
   --nav-color-danger: #9d271d;
   color-scheme: light;
   overflow: hidden;
   border-radius: 1rem;
   color: var(--sg-ink);
-  background: linear-gradient(#e4eff1, #f6ede0 24rem, var(--sg-foam) 40rem);
+  background: var(--sg-foam);
 }
 
 .sg-hero {
-  max-width: 44rem;
-  padding: clamp(2rem, 7vw, 5rem) clamp(1rem, 5vw, 4rem) 1rem;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: clamp(1.5rem, 4vw, 3.5rem);
+  align-items: center;
+  padding: clamp(1rem, 3vw, 2.5rem);
+}
+
+.sg-words {
+  padding-inline-start: clamp(0rem, 2vw, 1.5rem);
+}
+
+.sg-figure {
+  margin: 0;
+}
+
+/* A mat and a thin gilt edge, so the scene reads as a hung picture. */
+.sg-painting {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  border: 1px solid #b79a5b;
+  outline: .5rem solid #fffdf7;
+  box-shadow: 0 1.25rem 2.5rem .25rem rgb(44 53 80 / 22%);
+}
+
+/* The mark, then the two words that change the view. */
+.sg-sky {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-block-start: 1.25rem;
+}
+
+.signals .sg-sky a {
+  padding-block: .5rem;
+  text-decoration-style: dotted;
+  text-underline-offset: .3em;
 }
 
 .signals :is(h1, h2, h3) {
   color: var(--sg-deep);
-  line-height: 1.15;
+  font-family: var(--sg-serif);
+  font-weight: 500;
+  line-height: 1.12;
 }
 
 .signals h1 {
   margin-block: .5rem 1rem;
-  font-size: clamp(2rem, 5vw, 3.5rem);
+  font-size: clamp(2.25rem, 5vw, 3.75rem);
+  letter-spacing: -.015em;
+  text-wrap: balance;
 }
 
 .sg-firm {
@@ -45,10 +87,10 @@
   min-height: 2.75rem;
   margin-block: .5rem;
   padding: .625rem 1.25rem;
-  border: 1px solid var(--sg-deep);
+  border: 1px solid var(--sg-vermilion);
   border-radius: 2rem;
   color: white;
-  background: var(--sg-deep);
+  background: var(--sg-vermilion);
   font: inherit;
   font-weight: 700;
   text-decoration: none;
@@ -56,7 +98,7 @@
 }
 
 .signals :is(a, button, input):focus-visible {
-  outline: 3px solid #99520e;
+  outline: 3px solid var(--sg-deep);
   outline-offset: 3px;
 }
 
@@ -65,20 +107,9 @@
   text-decoration: underline;
 }
 
-.sg-coast {
-  display: block;
-  width: 100%;
-  height: clamp(8rem, 18vw, 15rem);
-}
-
-.sg-bluff { fill: #7d8b6a; }
-.sg-wave--far { fill: #8fbcc2; }
-.sg-wave--mid { fill: #4f929d; }
-.sg-wave--near { fill: var(--sg-deep); }
-
 .sg-shore {
   padding: 2rem clamp(1rem, 5vw, 4rem) 3rem;
-  background: var(--sg-foam);
+  border-block-start: 1px solid #e4dac4;
 }
 
 .sg-plan {
@@ -86,6 +117,9 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
   gap: 1rem 2rem;
 }
+
+.sg-fog { opacity: .82; }
+.sg-air { opacity: .7; }
 
 .sg-price {
   font-weight: 700;
@@ -95,13 +129,23 @@
   margin-block-start: 2rem;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .sg-wave { animation: sg-swell 9s ease-in-out infinite alternate; }
-  .sg-wave--mid { animation-duration: 7s; animation-direction: alternate-reverse; }
-  .sg-wave--near { animation-duration: 11s; }
+@media (max-width: 48rem) {
+  .sg-hero { grid-template-columns: minmax(0, 1fr); }
+  .sg-painting { aspect-ratio: 1; }
 }
 
-@keyframes sg-swell {
-  from { transform: translateX(-40px); }
-  to { transform: translateX(40px); }
+/* Fog drifts and the light on the water breathes. */
+@media (prefers-reduced-motion: no-preference) {
+  .sg-fog { animation: sg-drift 24s ease-in-out infinite alternate; }
+  .sg-glints { animation: sg-shimmer 5s ease-in-out infinite alternate; }
+}
+
+@keyframes sg-drift {
+  from { transform: translateX(-14px); }
+  to { transform: translateX(22px); }
+}
+
+@keyframes sg-shimmer {
+  from { opacity: .65; }
+  to { opacity: 1; }
 }
