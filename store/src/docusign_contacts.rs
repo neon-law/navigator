@@ -85,6 +85,9 @@ pub struct DocuSignContactSyncReport {
 pub enum DocuSignContactsError {
     #[error("docusign contacts provider: {0}")]
     Provider(String),
+    /// The request was sent, but its outcome is unknown.
+    #[error("docusign contacts provider sent no usable reply: {0}")]
+    ReplyLost(String),
     #[error("database: {0}")]
     Db(String),
 }
@@ -509,8 +512,8 @@ async fn create_or_recover(
     listed_before: &[DocuSignContact],
 ) -> Result<DocuSignContact, DocuSignContactsError> {
     let error = match book.create_contact(&contact.name, &contact.emails).await {
-        Ok(created) => return Ok(created),
-        Err(error) => error,
+        Err(error @ DocuSignContactsError::ReplyLost(_)) => error,
+        settled => return settled,
     };
     let listed = book.list_contacts().await.unwrap_or_default();
     let mut added = listed.into_iter().filter(|remote| {

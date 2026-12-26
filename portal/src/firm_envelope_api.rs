@@ -196,7 +196,8 @@ pub(super) async fn sync_contacts(
     )
     .await
     .map_err(|error| match error {
-        docusign_contacts::DocuSignContactsError::Provider(msg) => {
+        docusign_contacts::DocuSignContactsError::Provider(msg)
+        | docusign_contacts::DocuSignContactsError::ReplyLost(msg) => {
             ApiError::SignatureUnavailable(crate::signature::SignatureError::Provider(msg))
         }
         docusign_contacts::DocuSignContactsError::Db(msg) => internal(msg),

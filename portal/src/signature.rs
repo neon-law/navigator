@@ -3236,7 +3236,7 @@ impl store::docusign_contacts::DocuSignAddressBook for DocuSignSignatureProvider
             }))
             .send()
             .await
-            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+            .map_err(|e| DocuSignContactsError::ReplyLost(e.to_string()))?;
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
@@ -3247,7 +3247,7 @@ impl store::docusign_contacts::DocuSignAddressBook for DocuSignSignatureProvider
         let payload: DocuSignContactListResponse = response
             .json()
             .await
-            .map_err(|e| DocuSignContactsError::Provider(e.to_string()))?;
+            .map_err(|e| DocuSignContactsError::ReplyLost(e.to_string()))?;
         let item = payload.contacts.into_iter().next().ok_or_else(|| {
             DocuSignContactsError::Provider("create contact returned empty list".into())
         })?;
@@ -5478,7 +5478,13 @@ mod tests {
             provider.update_contact("ds-1", "Synthetic Signer", &emails),
             provider.delete_contact("ds-1"),
         );
-        assert!(listed.is_err() && created.is_err() && updated.is_err() && deleted.is_err());
+        assert!(listed.is_err() && updated.is_err() && deleted.is_err());
+        assert!(matches!(
+            created,
+            Err(store::docusign_contacts::DocuSignContactsError::ReplyLost(
+                _
+            ))
+        ));
     }
 
     #[tokio::test]

@@ -309,7 +309,8 @@ async fn reports_existing_and_ambiguous_remote_matches_and_isolates_firms() {
 struct FailOnSecondCreate {
     inner: FakeDocuSignAddressBook,
     creates: std::sync::atomic::AtomicUsize,
-    loses_reply: bool,
+    contact_appears: bool,
+    error: fn(String) -> docusign_contacts::DocuSignContactsError,
 }
 
 #[async_trait::async_trait]
@@ -330,12 +331,10 @@ impl docusign_contacts::DocuSignAddressBook for FailOnSecondCreate {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             + 1;
         if n == 2 {
-            if self.loses_reply {
+            if self.contact_appears {
                 self.inner.create_contact(name, emails).await?;
             }
-            return Err(docusign_contacts::DocuSignContactsError::Provider(
-                "injected second create failure".into(),
-            ));
+            return Err((self.error)("injected second create failure".into()));
         }
         self.inner.create_contact(name, emails).await
     }
@@ -383,7 +382,8 @@ async fn partial_failure_persists_earlier_links_so_retry_finishes_cleanly() {
     let book = FailOnSecondCreate {
         inner: FakeDocuSignAddressBook::default(),
         creates: std::sync::atomic::AtomicUsize::new(0),
-        loses_reply: false,
+        contact_appears: false,
+        error: docusign_contacts::DocuSignContactsError::Provider,
     };
     let err = docusign_contacts::sync_firm_contacts(&pg, firm, "acct-partial", &book, false)
         .await
@@ -427,7 +427,8 @@ async fn a_contact_whose_create_reply_was_lost_is_linked_and_later_removed() {
     let book = FailOnSecondCreate {
         inner: FakeDocuSignAddressBook::default(),
         creates: std::sync::atomic::AtomicUsize::new(0),
-        loses_reply: true,
+        contact_appears: true,
+        error: docusign_contacts::DocuSignContactsError::ReplyLost,
     };
 
     let synced = docusign_contacts::sync_firm_contacts(&pg, firm, "acct-lost", &book, false)
@@ -446,6 +447,35 @@ async fn a_contact_whose_create_reply_was_lost_is_linked_and_later_removed() {
         .unwrap();
     assert_eq!(closed.removed, 2);
     assert!(book.inner.snapshot().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_create_never_claims_a_contact_someone_else_just_added() {
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let (firm, entity, jurisdiction) = seed_firm(&pg, "refused").await;
+    let project = open_project(&pg, firm, entity, jurisdiction, "refused", "refused-open").await;
+    for (name, email) in [
+        ("First Signer", "first@example.test"),
+        ("Second Signer", "second@example.test"),
+    ] {
+        let person = seed_person_with_alias(&pg, name, email, &format!("alias-{email}")).await;
+        participation::add_on(&pg, project, person).await.unwrap();
+    }
+    let book = FailOnSecondCreate {
+        inner: FakeDocuSignAddressBook::default(),
+        creates: std::sync::atomic::AtomicUsize::new(0),
+        contact_appears: true,
+        error: docusign_contacts::DocuSignContactsError::Provider,
+    };
+
+    docusign_contacts::sync_firm_contacts(&pg, firm, "acct-refused", &book, false)
+        .await
+        .unwrap_err();
+    let retry = docusign_contacts::sync_firm_contacts(&pg, firm, "acct-refused", &book, false)
+        .await
+        .unwrap();
+    assert_eq!((retry.unchanged, retry.needs_review), (1, 1));
 }
 
 #[tokio::test]
