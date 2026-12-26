@@ -44,7 +44,10 @@ pub(crate) fn checkout_hosts(root: &Path) -> Vec<String> {
             .as_deref()
             .and_then(views::brand::BrandKey::parse)
         {
-            hosts.extend([true, false].map(|staging| brand.environment_host(staging).to_owned()));
+            hosts.extend(
+                [views::brand::STAGING_HOST, ""]
+                    .map(|host| brand.environment_host(host).to_owned()),
+            );
         }
     }
     hosts.into_iter().collect()
@@ -268,7 +271,7 @@ project:
         }
         let hosts = checkout_hosts(root.path());
         let vesta = views::brand::BrandKey::parse("vesta").unwrap();
-        for host in [brand.uri().as_str(), vesta.environment_host(false)] {
+        for host in [brand.uri().as_str(), vesta.canonical_host()] {
             assert!(hosts.iter().any(|named| named == host), "{hosts:?}");
         }
         crate::serving_host::learn(hosts).await;

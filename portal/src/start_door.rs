@@ -69,7 +69,7 @@ struct Offer {
 
 impl Offer {
     fn personal_formation(&self, brand: views::brand::BrandKey) -> bool {
-        brand == views::brand::BrandKey::Neon
+        brand.serves_navigator_site()
             && self.funnel_id == "notation:nevada-llc-formation"
             && self.template == store::personal_projects::FORMATION
     }

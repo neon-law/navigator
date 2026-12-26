@@ -128,7 +128,7 @@ fn the_firm_sitemap_expands_each_talk_into_its_readable_faces_only() {
     // No other brand publishes the firm's catalog.
     assert!(BrandKey::ALL
         .iter()
-        .filter(|key| **key != BrandKey::Neon)
+        .filter(|key| !key.serves_navigator_site())
         .all(|key| !neon::sitemap_for(&catalog, *key)
             .iter()
             .any(|path| path.contains("synthetic"))));
@@ -182,13 +182,13 @@ fn every_indexed_page_is_one_the_brand_publishes() {
 }
 
 #[test]
-fn only_neon_publishes_the_navigator_repository_quickstart() {
+fn only_the_navigator_site_publishes_the_navigator_repository_quickstart() {
     for key in BrandKey::ALL {
         let index = neon::llms_for(&[], *key);
-        if *key == BrandKey::Neon {
+        if key.serves_navigator_site() {
             let introduction = index
                 .introduction
-                .expect("Neon publishes a Navigator quickstart");
+                .expect("the Navigator site publishes a quickstart");
             assert!(introduction.contains("navigator project scaffold"));
             assert!(introduction.contains("Read https://www.neonlaw.com/llms.txt"));
         } else {

@@ -155,7 +155,7 @@ async fn records_whose_subject_is_absent_are_left_for_a_later_boot() {
         seed_answers(&db, &mut report).await.unwrap();
         seed_fixture_intake_access(&db).await.unwrap();
         seed_sample_invoices(&db).await.unwrap();
-        align_canonical_brand_seats(&db, Uuid::now_v7())
+        align_canonical_brand_seats(&db, |_| Uuid::now_v7())
             .await
             .unwrap();
         assert_eq!(report.persons_updated, 0);
@@ -383,7 +383,7 @@ async fn a_brand_worn_by_another_firm_returns_to_the_canonical_seat() {
                 .await
                 .unwrap();
         }
-        align_canonical_brand_seats(&db, home).await.unwrap();
+        align_canonical_brand_seats(&db, |_| home).await.unwrap();
         let seat = crate::firms::firm_id_for_brand_key(&db, ESTATE_BRAND)
             .await
             .unwrap();

@@ -60,7 +60,7 @@ bands:
         items:
           - title: Request access
             body:
-              - - text: Contact Neon Law
+              - - text: "Contact {site_name}"
                   href: /contact
                 - text: " to check availability and request access for ChatGPT."
           - title: Connect your Navigator account
@@ -72,8 +72,8 @@ bands:
               - - text: "Under Connection, select Server URL and enter "
                 - text: https://www.neonlaw.com/portal/mcp
                   code: true
-                - text: " for Neon Law staging matters. Set Authentication to OAuth."
-              - - text: Sign in to Neon Law staging with your invited test account.
+                - text: " for staging matters. Set Authentication to OAuth."
+              - - text: Sign in to the staging site with your invited test account.
               - - text: "Guieb & Shook clients use "
                 - text: https://www.guiebshook.com/portal/mcp
                   code: true

@@ -43,6 +43,7 @@ use crate::persons::Role;
 /// ([`brand_key_exists`]), which this constant seeds, so a Firm may wear
 /// any key a `brand` row now names, runtime-created ones included.
 pub const CLOSED_BRAND_KEYS: &[&str] = &[
+    "navigator",
     "neon",
     "delete-your-data",
     "signals",

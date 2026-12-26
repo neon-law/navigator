@@ -29,7 +29,7 @@ Feature: Workshop "Operating Neon Law Navigator"
   Scenario: Remember — the workshop is registered on the firm surface
     When a reader visits "/workshops/operating-navigator"
     Then the response status is 200
-    And the page title is "Neon Law | Workshops | Operating Navigator"
+    And the page title is "Navigator | Workshops | Operating Navigator"
     And the page shows no "not accepting clients" banner
 
   Scenario: Remember — the class is public, so no login door stands in front of it

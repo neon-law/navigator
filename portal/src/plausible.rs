@@ -78,7 +78,7 @@ pub const fn script_id(key: BrandKey) -> Option<&'static str> {
         BrandKey::DeleteYourData => Some("pa-h5nRTkQB8L0g9LJDlCctG"),
         BrandKey::Abhaya => Some("pa-VFh7XqWwYjyX-p1k26flH"),
         BrandKey::Daybridge => Some("pa-j2JWmqoBTNJPRb64xIZ2o"),
-        BrandKey::Signals | BrandKey::Cinch => None,
+        BrandKey::Navigator | BrandKey::Signals | BrandKey::Cinch => None,
     }
 }
 
@@ -409,6 +409,7 @@ mod tests {
     #[test]
     fn each_brand_reports_its_own_fixed_registered_domain() {
         for (key, domain) in [
+            (BrandKey::Navigator, "navigator.law"),
             (BrandKey::Neon, "neonlaw.com"),
             (BrandKey::DeleteYourData, "deleteyourdata.com"),
             (BrandKey::Vesta, "vestaestateplanning.com"),

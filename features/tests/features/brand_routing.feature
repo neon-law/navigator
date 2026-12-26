@@ -5,9 +5,9 @@ Feature: Public routing on the firm's own host
   firm holds the root on its own registered hosts. A path with no firm page
   answers `404`, the same answer as a path that never existed.
 
-  This harness drives every scenario against the firm's own host, so
-  `og:site_name` is "Neon Law" throughout — that name is what these scenarios
-  assert; its absence marks a page mounted under the wrong brand. The
+  A scenario that names no host is served by the default brand, so
+  `og:site_name` is "Navigator" there; another name marks a page mounted
+  under the wrong brand. The
   exhaustive host-by-brand matrix (a registered host answering its own
   brand, an unregistered host redirecting) lives in `server/tests/routes.rs`,
   which drives one composed router directly rather than building a whole app
@@ -28,7 +28,7 @@ Feature: Public routing on the firm's own host
   Scenario: The firm's front door is the site root
     When a visitor opens /
     Then the response status is 200
-    And the page is branded "Neon Law"
+    And the page is branded "Navigator"
 
   Scenario Outline: A launched practice host serves its authored home page
     When a visitor opens / on host "<host>"
@@ -41,6 +41,7 @@ Feature: Public routing on the firm's own host
     Examples:
       | host                           | brand                    | title                                      | copy                                  |
       | www.neonlaw.com            | Neon Law                 | Neon Law \| Home                           | Exacting Agentic Lawyering |
+      | www.navigator.law          | Navigator                | Navigator \| Home                          | Exacting Agentic Lawyering |
       | www.deleteyourdata.com     | DeleteYourData.com       | DeleteYourData.com \| Home                  | Remove your Personal Information from the Internet |
       | www.vestaestateplanning.com | Vesta Estate Planning    | Vesta Estate Planning \| Home    | Your life is part of a larger story.   |
       | www.abhayaimmigration.com   | Abhaya Immigration       | Abhaya Immigration \| Home       | Your next chapter, without fear.       |

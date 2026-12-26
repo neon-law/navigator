@@ -1546,7 +1546,7 @@ async fn read_brand_hosted_firms(
             views::brand::registered_brand_key(domain)
                 .or_else(|| views::brand::brand_key_for_apex(domain))
         })
-        .filter(|brand| *brand != views::brand::BrandKey::Neon);
+        .filter(|brand| !brand.serves_navigator_site());
     let Some(brand) = brand else {
         return BTreeMap::new();
     };

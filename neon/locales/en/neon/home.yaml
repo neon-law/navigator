@@ -27,7 +27,7 @@ company:
   simulator_note: This example assumes the $5,000 contract fee has been earned under your engagement letter. The deposit remains your money until fees are earned. Additional work and expenses are excluded. Unearned funds return to you when the engagement ends.
   packages: [Services, Employment, Privacy]
   pricing_heading: Good counsel. Clear numbers.
-  video_label: Neon Law presentation
+  video_label: "{site_name} presentation"
   membership_label: Counsel on call.
   membership_prefix: From
   membership_price: "$50"

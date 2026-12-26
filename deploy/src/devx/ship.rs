@@ -1106,8 +1106,8 @@ struct AdditionalBrandBinding {
     host: &'static str,
 }
 
-/// Production adds the other registered brand hosts and the standalone sale host.
-/// Staging serves only its public host.
+/// Every other registered brand host on the deployment's own tier. Production
+/// adds the standalone sale host.
 fn additional_brand_hosts(public_host: &str, staging: bool) -> Vec<&'static str> {
     additional_brand_bindings(public_host, staging)
         .into_iter()
@@ -1116,21 +1116,18 @@ fn additional_brand_hosts(public_host: &str, staging: bool) -> Vec<&'static str>
 }
 
 fn additional_brand_bindings(public_host: &str, staging: bool) -> Vec<AdditionalBrandBinding> {
-    if staging {
-        return Vec::new();
-    }
     views::brand::release_brand_hosts()
         .into_iter()
-        .filter(|(_, host)| !views::brand::is_staging_host(host))
+        .filter(|(_, host)| views::brand::is_staging_host(host) == staging)
         .map(|(key, host)| AdditionalBrandBinding {
             certificate: has_own_certificate(key).then(|| brand_certificate_name(key)),
             host,
         })
         // Keep the existing DNS target and certificate for the standalone sale page.
-        .chain([AdditionalBrandBinding {
+        .chain((!staging).then(|| AdditionalBrandBinding {
             certificate: Some("navigator-web-delete-your-debt".into()),
             host: views::brand::DOMAIN_SALE_HOST,
-        }])
+        }))
         .filter(|binding| !binding.host.eq_ignore_ascii_case(public_host))
         .collect()
 }
@@ -7042,7 +7039,7 @@ mod tests {
             .lines()
             .filter_map(|line| line.trim().strip_prefix("- host: "))
             .collect();
-        assert_eq!(web_hosts, [views::brand::STAGING_HOST]);
+        assert_eq!(web_hosts, [views::brand::STAGING_HOST, "www.navigator.law"]);
         assert_eq!(replicas_for_row("example-staging", &get).unwrap(), 1);
         assert!(
             ShipConfig::from_lookup("example-staging", get)
@@ -9003,9 +9000,14 @@ mod tests {
             !additional_brand_hosts("www.guiebshook.com", false).contains(&"www.guiebshook.com"),
             "the public host is not repeated as an additional host"
         );
-        assert!(
-            additional_brand_hosts("www.neonlaw.com", true).is_empty(),
-            "staging serves only its public host"
+        assert_eq!(
+            additional_brand_hosts("www.neonlaw.com", true),
+            ["www.navigator.law"]
+        );
+        assert_eq!(
+            additional_brand_hosts("www.navigator.law", true),
+            ["www.neonlaw.com"],
+            "either staging Brand may be the public host"
         );
     }
 
@@ -9022,7 +9024,7 @@ mod tests {
     fn the_apex_stays_off_the_certificate_and_ingress() {
         let production = additional_brand_hosts("navigator.example.invalid", false);
         for key in released_keys() {
-            if *key == views::brand::BrandKey::default() {
+            if views::brand::is_staging_host(key.canonical_host()) {
                 continue;
             }
             let Some(apex) = key.apex() else {
@@ -9055,7 +9057,7 @@ mod tests {
     #[test]
     fn every_registered_brand_reaches_its_own_certificate_regardless_of_launch_status() {
         for key in released_keys() {
-            if *key == views::brand::BrandKey::default() {
+            if views::brand::is_staging_host(key.canonical_host()) {
                 continue;
             }
             for host in key.hosts() {
@@ -9171,7 +9173,7 @@ mod tests {
         names.extend(
             released_keys()
                 .copied()
-                .filter(|key| !staging && *key != views::brand::BrandKey::Neon)
+                .filter(|key| views::brand::is_staging_host(key.canonical_host()) == staging)
                 .filter(|key| key.canonical_host() != public_host)
                 .filter(|key| has_own_certificate(*key))
                 .map(brand_certificate_name),
@@ -9216,13 +9218,13 @@ mod tests {
         let production = firm_certificate_hosts("www.guiebshook.com", false);
         assert_eq!(
             firm_certificate_hosts("www.neonlaw.com", true),
-            ["www.neonlaw.com"]
+            ["www.neonlaw.com", "www.navigator.law"]
         );
         for key in released_keys() {
             let www = key.canonical_host();
             assert_eq!(
                 production.iter().filter(|host| *host == www).count(),
-                usize::from(*key != views::brand::BrandKey::Neon),
+                usize::from(!key.serves_navigator_site()),
                 "{www} is on the production Firm certificate exactly when production serves it"
             );
         }
@@ -9420,7 +9422,7 @@ mod tests {
         assert!(firm_domains.contains(&views::brand::DOMAIN_SALE_HOST));
         let mut certificate_names = vec!["navigator-web".to_string(), firm_name.clone()];
         for key in released_keys() {
-            if *key == views::brand::BrandKey::default() {
+            if views::brand::is_staging_host(key.canonical_host()) {
                 continue;
             }
             assert!(
@@ -9479,7 +9481,7 @@ mod tests {
             .collect();
         assert!(hosts.contains(&views::brand::DOMAIN_SALE_HOST));
         for key in released_keys() {
-            if *key == views::brand::BrandKey::default() {
+            if views::brand::is_staging_host(key.canonical_host()) {
                 continue;
             }
             assert!(

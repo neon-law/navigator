@@ -70,7 +70,7 @@ bands:
     anchor: video
     overline: Video
     heading: Presentation
-    label: Neon Law presentation
+    label: "{site_name} presentation"
     asset_key: img/neon-home/neon-home-presentation.mp4
   - kind: cta
     heading: Explore Navigator

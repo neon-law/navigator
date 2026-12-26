@@ -140,6 +140,9 @@ const NEON_LAW_FIRM_ENTITY_ID: Uuid = uuid::uuid!("e2926a11-65a6-4e94-802c-241df
 /// Every other compiled Brand belongs to the canonical practice.
 const NEON_LAW_BRAND: &str = "neon";
 
+/// The base Brand. The Firm that holds [`NEON_LAW_BRAND`] holds it too.
+const NAVIGATOR_BRAND: &str = "navigator";
+
 /// The seeded practice's first Admin DRI (ENG-499). `User.yaml` carries the
 /// canonical `role: admin` assignment for this email; [`seed_practice`]
 /// resolves the row by it, so the two agree on which person opens the
@@ -3302,6 +3305,13 @@ struct CompiledBrand {
 /// Each row must exist before `seed_practice` attaches its Brand Key.
 const COMPILED_BRANDS: &[CompiledBrand] = &[
     CompiledBrand {
+        key: NAVIGATOR_BRAND,
+        website_url: "https://www.navigator.law",
+        name: "Navigator",
+        typeface: "gorp-serif",
+        primary_hex: "#007c91",
+    },
+    CompiledBrand {
         key: "neon",
         website_url: "https://www.neonlaw.com",
         name: "Neon Law",
@@ -3563,7 +3573,7 @@ async fn seed_practice(
     };
     let neon_owner = seat_neon_brand(application_store, neon_target, carried, staging).await?;
     let owner_of = |key: &str| {
-        if key == NEON_LAW_BRAND {
+        if [NAVIGATOR_BRAND, NEON_LAW_BRAND].contains(&key) {
             neon_owner
         } else {
             firm.id
@@ -3576,7 +3586,7 @@ async fn seed_practice(
             Err(error) => return Err(error.into()),
         }
     }
-    align_canonical_brand_seats(application_store, firm.id).await?;
+    align_canonical_brand_seats(application_store, owner_of).await?;
     seed_portal_theme(application_store, &firm, PRACTICE_PORTAL_THEME).await?;
     Ok(())
 }
@@ -3623,10 +3633,10 @@ async fn seat_neon_brand(
     }
 }
 
-/// Return each compiled Brand but `neon` to the canonical Firm on boot.
+/// Return each compiled Brand but `neon` to the Firm `owner_of` names on boot.
 async fn align_canonical_brand_seats(
     application_store: &ApplicationStore,
-    firm_id: Uuid,
+    owner_of: impl Fn(&str) -> Uuid,
 ) -> anyhow::Result<()> {
     for &key in crate::firms::CLOSED_BRAND_KEYS {
         if key == NEON_LAW_BRAND {
@@ -3636,6 +3646,7 @@ async fn align_canonical_brand_seats(
         else {
             continue;
         };
+        let firm_id = owner_of(key);
         if current == firm_id {
             continue;
         }

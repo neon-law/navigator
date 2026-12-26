@@ -84,6 +84,8 @@ pub fn shared_catalog() -> &'static views::locales::shared::SharedCatalog {
 #[must_use]
 pub fn catalog_yaml(key: BrandKey, page: &str) -> Option<&'static str> {
     match (key, page) {
+        // One site under two names: the catalog fills in each Brand's own.
+        (BrandKey::Navigator, _) => catalog_yaml(BrandKey::Neon, page),
         (BrandKey::Neon, "home") => Some(NEON_HOME_YAML),
         (BrandKey::Neon, "free-resources") => Some(NEON_FREE_RESOURCES_YAML),
         (BrandKey::Vesta, "home") => Some(VESTA_HOME_YAML),

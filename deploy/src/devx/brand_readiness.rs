@@ -175,15 +175,14 @@ fn declares_brand(body: &str, site_name: &str) -> bool {
 
 /// Every (key, host) pair this deployment's environment must prove ready from
 /// the release inventory (`views::brand::release_brand_hosts`): its own public
-/// host, and on a production row every host but the staging host — the same
+/// host, and every other host on the same tier — the same
 /// split `ops ship` serves through `additional_brand_bindings`. The staging
 /// value is resolved by [`ShipConfig`].
 pub(crate) fn release_targets(public_host: &str, staging: bool) -> Vec<(BrandKey, &'static str)> {
     views::brand::release_brand_hosts()
         .into_iter()
         .filter(|(_, host)| {
-            host.eq_ignore_ascii_case(public_host)
-                || (!staging && !views::brand::is_staging_host(host))
+            host.eq_ignore_ascii_case(public_host) || views::brand::is_staging_host(host) == staging
         })
         .collect()
 }
@@ -587,18 +586,24 @@ mod tests {
         let production = release_targets("www.guiebshook.com", false);
         let full_registry: Vec<(BrandKey, &str)> = views::brand::release_brand_hosts()
             .into_iter()
-            .filter(|(key, _)| *key != BrandKey::Neon)
+            .filter(|(key, _)| !key.serves_navigator_site())
             .collect();
         assert_eq!(production, full_registry);
         assert!(production.contains(&(BrandKey::Daybridge, "www.daybridgedivorce.com")));
         assert_eq!(
             release_targets("www.neonlaw.com", true),
-            [(BrandKey::Neon, "www.neonlaw.com")]
+            [
+                (BrandKey::Navigator, "www.navigator.law"),
+                (BrandKey::Neon, "www.neonlaw.com")
+            ]
         );
         assert_eq!(
             release_targets("www.neonlaw.com", false),
-            views::brand::release_brand_hosts(),
-            "a production row still on the staging host proves every release host"
+            views::brand::release_brand_hosts()
+                .into_iter()
+                .filter(|(key, _)| *key != BrandKey::Navigator)
+                .collect::<Vec<_>>(),
+            "a production row on a staging host proves it and every production host"
         );
     }
 

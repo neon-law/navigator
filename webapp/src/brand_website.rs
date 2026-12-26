@@ -17,6 +17,10 @@ struct CompiledSite {
 
 const COMPILED_SITES: &[CompiledSite] = &[
     CompiledSite {
+        key: "navigator",
+        www: "www.navigator.law",
+    },
+    CompiledSite {
         key: "neon",
         www: "www.neonlaw.com",
     },

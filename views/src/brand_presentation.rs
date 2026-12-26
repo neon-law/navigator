@@ -459,7 +459,9 @@ impl BrandKey {
     #[must_use]
     pub fn default_typeface(self) -> &'static Typeface {
         match self {
-            Self::Neon => typeface_by_id("gorp-serif").expect("gorp-serif is catalogued"),
+            Self::Navigator | Self::Neon => {
+                typeface_by_id("gorp-serif").expect("gorp-serif is catalogued")
+            }
             Self::DeleteYourData => {
                 typeface_by_id("plus-jakarta-sans").expect("plus-jakarta-sans is catalogued")
             }
@@ -489,7 +491,8 @@ impl BrandKey {
             // brand was drawn; for Abhaya it is the point of the choice,
             // since Mukta carries Devanagari as well as Latin and a second
             // display face would not.
-            Self::Neon
+            Self::Navigator
+            | Self::Neon
             | Self::DeleteYourData
             | Self::GuiebShook
             | Self::Vesta
@@ -504,7 +507,9 @@ impl BrandKey {
     #[must_use]
     pub fn default_palette(self) -> &'static Palette {
         match self {
-            Self::Neon => palette_by_id("neon-teal").expect("neon-teal is catalogued"),
+            Self::Navigator | Self::Neon => {
+                palette_by_id("neon-teal").expect("neon-teal is catalogued")
+            }
             Self::DeleteYourData => {
                 palette_by_id("delete-your-data").expect("delete-your-data is catalogued")
             }
