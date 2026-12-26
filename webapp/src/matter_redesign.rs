@@ -1,8 +1,8 @@
 //! The matter page in the redesign's markup (the prototype's `matterView` and `matterOverview` in
 //! `navigator/v1/app.js`): the header with its crumb, title, actions, stage bar and tabs, and the Overview body.
 //!
-//! Every value comes from the same [`LawyerDetailView`] the workbench has always loaded; only the markup changed.
-//! The write controls stay plain forms, so the page works without JavaScript.
+//! The workbench supplies matter and participation data through [`LawyerDetailView`]. The Overview opens
+//! jurisdiction and contact details in native dialogs, and the workbench write controls use plain forms.
 use chrono::NaiveDate;
 use dioxus::prelude::*;
 
@@ -503,6 +503,7 @@ fn upcoming_card(view: &LawyerDetailView, today: NaiveDate) -> Element {
 
 fn details_card(view: &LawyerDetailView) -> Element {
     let client = view.client_dris.join(", ");
+    let jurisdiction = view.jurisdiction.as_deref().unwrap_or("Not set");
     let resource = |kind: ResourceKind| {
         view.resources
             .resources
@@ -520,7 +521,7 @@ fn details_card(view: &LawyerDetailView) -> Element {
                 if let Some(entity) = &view.entity_name { dt { "Entity" } dd { "{entity}" } }
                 dt { "Brand" } dd { "{view.brand_name}" }
                 dt { "Jurisdiction" }
-                dd { match &view.jurisdiction { Some(name) => rsx! { "{name}" }, None => rsx! { span { class: "muted", "Not set" } } } }
+                dd { button { class: "nav-row-open matter-fact-open", r#type: "button", "command": "show-modal", "commandfor": "matter-jurisdiction", "aria-haspopup": "dialog", "{jurisdiction}" } }
                 dt { "Trust account" }
                 dd { match &view.trust_account { Some(name) => rsx! { "{name}" }, None => rsx! { span { class: "muted", "None: trust invoices are refused" } } } }
                 if let Some(jurisdiction) = &view.onboarding_jurisdiction {
@@ -539,6 +540,14 @@ fn details_card(view: &LawyerDetailView) -> Element {
                     dt { "Slack" } dd { a { class: "link", href: "{url}", target: "_blank", rel: "noopener", "Private channel" } }
                 }
             }
+            {matter_info_dialog("matter-jurisdiction", "Jurisdiction", rsx! {
+                dl { class: "facts",
+                    dt { "Matter jurisdiction" } dd { "{jurisdiction}" }
+                    if let Some(onboarding) = &view.onboarding_jurisdiction {
+                        dt { "Onboarding jurisdiction" } dd { "{onboarding}" }
+                    }
+                }
+            })}
         }
     }
 }
@@ -552,26 +561,61 @@ fn team_card(view: &LawyerDetailView) -> Element {
         div { class: "card",
             div { class: "card-head", h2 { "Team" } div { class: "right", a { class: "link", href: "{participants}", "Participants" } } }
             if people.is_empty() { div { class: "empty", "No one is on this matter yet." } }
-            ul { class: "feed",
+            ul { class: "feed matter-team",
                 for p in people {
-                    li {
-                        span { class: "avatar", "{initials(&p.person_name)}" }
-                        div {
-                            b { "{p.person_name}" }
-                            div { class: "meta",
-                                {role_label(&RoleOnMatter {
-                                    lead: p.is_lawyer_dri,
-                                    primary: p.is_client_dri,
-                                    participation: &p.participation,
-                                    tier: &p.person_role,
-                                    label: p.role_label.as_deref(),
-                                    clients,
-                                })}
-                            }
-                        }
-                    }
+                    {team_contact(p, clients)}
                 }
             }
+        }
+    }
+}
+
+fn team_contact(
+    p: &crate::lawyer_project_participation::ParticipationRow,
+    clients: usize,
+) -> Element {
+    let contact = format!("matter-contact-{}", p.id);
+    let role = role_label(&RoleOnMatter {
+        lead: p.is_lawyer_dri,
+        primary: p.is_client_dri,
+        participation: &p.participation,
+        tier: &p.person_role,
+        label: p.role_label.as_deref(),
+        clients,
+    });
+    let email = p.person_email.trim();
+    rsx! {
+        li {
+            button { class: "nav-team-contact", r#type: "button", "command": "show-modal", "commandfor": "{contact}", "aria-haspopup": "dialog",
+                if let Some(src) = &p.avatar_url {
+                    img { class: "avatar", src: "{src}", alt: "", width: "28", height: "28" }
+                } else {
+                    span { class: "avatar", "aria-hidden": "true", "{initials(&p.person_name)}" }
+                }
+                span { b { "{p.person_name}" } span { class: "meta", "{role}" } }
+            }
+            {matter_info_dialog(&contact, &p.person_name, rsx! {
+                dl { class: "facts",
+                    dt { "Role" } dd { "{role}" }
+                    dt { "Email" }
+                    dd {
+                        if email.is_empty() { "No email address on file." }
+                        else { a { class: "link", href: "mailto:{email}", "{email}" } }
+                    }
+                }
+            })}
+        }
+    }
+}
+
+fn matter_info_dialog(id: &str, title: &str, body: Element) -> Element {
+    rsx! {
+        dialog { id: "{id}", class: "matter-info-dialog", "closedby": "any", "aria-labelledby": "{id}-title",
+            header { class: "matter-info-dialog__heading",
+                h2 { id: "{id}-title", "{title}" }
+                button { class: "nav-btn nav-btn--secondary", r#type: "button", "command": "close", "commandfor": "{id}", "Close" }
+            }
+            div { class: "matter-info-dialog__body", {body} }
         }
     }
 }
@@ -656,7 +700,7 @@ fn billing_card(view: &LawyerDetailView) -> Element {
     }
 }
 
-/// The Overview tab's two columns: key dates, Upcoming and the description on the left; details, team and billing
+/// The Overview tab's two columns: description, key dates and Upcoming on the left; details, team and billing
 /// on the right. The page's own extras (stage history, testimonial, closing note) follow in `extras`.
 pub fn overview(view: &LawyerDetailView, extras: Element) -> Element {
     let today = parse_day(&view.today).unwrap_or_else(|| chrono::Utc::now().date_naive());
@@ -667,14 +711,14 @@ pub fn overview(view: &LawyerDetailView, extras: Element) -> Element {
     rsx! {
         div { class: "two",
             div { class: "stack",
-                {key_dates(view, today)}
-                {upcoming_card(view, today)}
                 if let Some(description) = description {
                     div { class: "card",
                         div { class: "card-head", h2 { "About this matter" } }
                         p { class: "card-body", style: "white-space:pre-wrap;overflow-wrap:anywhere;margin:0", "{description}" }
                     }
                 }
+                {key_dates(view, today)}
+                {upcoming_card(view, today)}
                 {extras}
             }
             div { class: "stack",
@@ -1614,7 +1658,10 @@ mod tests {
     /// details with the calendar and Slack, the team by role, and billing with trust.
     #[test]
     fn the_overview_shows_each_card_from_the_matter() {
-        let view = busy_matter();
+        let mut view = busy_matter();
+        view.participations[1].id = "lead".into();
+        view.participations[1].avatar_url = Some("/app/people/abc/avatar".into());
+        view.participations[1].person_email = "nora@example.test".into();
         let html = dioxus_ssr::render_element(overview(&view, rsx! { p { "Extra card" } }));
         for expected in [
             "Overdue answer",
@@ -1625,7 +1672,9 @@ mod tests {
             "A dispute about donuts.",
             "Cruller LLC",
             "Guieb Shook",
-            "<dt>Jurisdiction</dt><dd>California</dd>",
+            r#"commandfor="matter-jurisdiction" aria-haspopup="dialog">California</button>"#,
+            r#"<dialog id="matter-jurisdiction" class="matter-info-dialog""#,
+            "<dt>Matter jurisdiction</dt><dd>California</dd>",
             "<dt>Trust account</dt><dd>CA IOLTA</dd>",
             "<dt>Onboarding jurisdiction</dt><dd>CA</dd>",
             r#"datetime="2026-01-02T03:04:05Z" data-local"#,
@@ -1639,9 +1688,18 @@ mod tests {
             "more on Deadlines",
             "Extra card",
             r#"title="Nora Lead""#,
+            r#"src="/app/people/abc/avatar""#,
+            r#"command="show-modal" commandfor="matter-contact-lead""#,
+            r#"<dialog id="matter-contact-lead" class="matter-info-dialog""#,
+            r#"href="mailto:nora@example.test""#,
+            "No email address on file.",
+            ">PR</span>",
         ] {
             assert!(html.contains(expected), "{expected}: {html}");
         }
+        let description = html.find("About this matter").expect("description heading");
+        let upcoming = html.find("Upcoming").expect("upcoming heading");
+        assert!(description < upcoming);
         assert!(
             !html.contains("guiebshook.com"),
             "the brand reads by name, not host: {html}"
@@ -1669,6 +1727,7 @@ mod tests {
             html.contains("Jurisdiction") && html.contains("Not set"),
             "{html}"
         );
+        assert!(!html.contains("About this matter"), "{html}");
     }
 
     #[test]
