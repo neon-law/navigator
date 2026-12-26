@@ -186,7 +186,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_receipt_for_missing_records_sends_nothing() {
+    async fn a_receipt_for_missing_records_only_logs_a_warning() {
         store::test_support::with_required_postgres(async {
             let email = workflows::CapturingEmail::new();
             let receipts = FilingReceipts::new(
@@ -205,8 +205,11 @@ mod tests {
                 review_revision: chrono::Utc::now(),
                 assignment_id: None,
             };
+            let logs = crate::test_logs::capture();
             receipts.send(&approval, None).await;
             assert!(email.captured().is_empty());
+            assert!(logs.text().contains("Inbox filing receipt was not sent"));
+            assert!(logs.text().contains(&approval.message_id.to_string()));
         })
         .await;
     }
