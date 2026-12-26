@@ -1,4 +1,4 @@
-//! Database-free checks for Brand social providers and publication receipts.
+//! Brand Post Markdown metadata and database-free checks for social publication.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -174,6 +174,78 @@ fn x_text_eligible(text: &str) -> bool {
         })
         .sum();
     !text.trim().is_empty() && weight.saturating_add(candidates.saturating_mul(23)) <= 280
+}
+
+/// Authored metadata from a Brand's Post Markdown file.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostSourceMetadata {
+    pub kind: PostReceiptKind,
+    pub brand: String,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub status: PostSourceStatus,
+    pub publish_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_asset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vertical_video: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tiktok_ai_generated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facebook_caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instagram_caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threads_caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub youtube_caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tiktok_caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linkedin_caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_caption: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<PostSourceAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub social_links: Option<Vec<PostReceiptLink>>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PostSourceStatus {
+    Draft,
+    Scheduled,
+    Published,
+}
+
+impl PostSourceStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Scheduled => "scheduled",
+            Self::Published => "published",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostSourceAccount {
+    pub provider: SocialProvider,
+    /// The approved account identifier, never its authorization credential.
+    pub account: String,
+}
+
+/// A Post Markdown file prepared for the same Blog record API as legacy YAML.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostSourceInput {
+    pub post_source: PostSourceMetadata,
+    pub body_markdown: String,
 }
 
 /// Frontmatter fields that describe a Post's public provider receipts.

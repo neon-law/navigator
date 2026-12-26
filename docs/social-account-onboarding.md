@@ -341,6 +341,17 @@ connected accounts, approved provider `account_ids`, and uploaded video dimensio
 retains its publication identity; an already-public Post cannot be sent again. `status` reads receipts; `link` records a
 public provider permalink without sending. See [publish-social-post](../.agents/skills/publish-social-post/SKILL.md).
 
+`navigator site blog record post.md --host <host>` applies approved Post Markdown to the selected deployment.
+Frontmatter names `kind: post`, the `brand` and `slug`, the `title` and `description`, the `status` (`draft`,
+`scheduled`, or `published`), and `publish_at` with its UTC offset. The text after frontmatter is the article body. A
+scheduled or published video includes its uploaded `video_asset` and a boolean `vertical_video` matching the measured
+orientation. Provider captions use fields such as `instagram_caption`. List each approved destination under `accounts`
+with its `provider` and authorized `account` identifier. A future schedule with social destinations is recorded as a
+draft with its requested time. Approve and schedule it through the publishing command or the calendar. Cancel an
+approved future social schedule before changing its source. Recording an article that is already public preserves its
+first publication time and provider receipts. A source link must match a recorded provider link or a confirmed receipt.
+The `record post.yaml` command still records an already-published website Post.
+
 `navigator site blog export-receipts <brand> <slug>` prints deterministic YAML fields for the Post's Markdown
 frontmatter. Each link needs a confirmed receipt and a provider permalink tied to the Brand's recorded handle. A URL
 that does not identify its account needs an exact matching link already recorded on the Post. Review the generated

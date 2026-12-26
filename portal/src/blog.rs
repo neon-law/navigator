@@ -6,22 +6,7 @@
 //! rendering reads the deployment's asset base, which is why it happens at
 //! request time rather than when the row is written.
 
-/// The sanitizer every Post body passes through: the default safe tag and
-/// URL-scheme allowlists, plus `class` for the authored layout grids.
-fn sanitize(html: &str) -> String {
-    ammonia::Builder::default()
-        .add_generic_attributes(["class"])
-        .clean(html)
-        .to_string()
-}
-
-/// The served HTML for a Post's Markdown body.
-#[must_use]
-pub fn render_body(markdown: &str) -> String {
-    views::components::code::frame_code_blocks(&sanitize(
-        &crate::marketing::loader::render_markdown_html(markdown),
-    ))
-}
+pub use views::markdown::render_post as render_body;
 
 /// The served HTML for a Post: its Markdown rendered, or, for a row written
 /// before Markdown was stored, its stored HTML.

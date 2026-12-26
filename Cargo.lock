@@ -9321,7 +9321,6 @@ dependencies = [
 name = "portal"
 version = "26.12.25"
 dependencies = [
- "ammonia",
  "anyhow",
  "archives",
  "arrow",
@@ -14076,6 +14075,7 @@ dependencies = [
 name = "views"
 version = "26.12.25"
 dependencies = [
+ "ammonia",
  "chrono",
  "forms",
  "model",

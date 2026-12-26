@@ -574,7 +574,7 @@ fn add_relationship_log_operation(document: &mut Value) {
 }
 
 fn record_post_schema() -> Value {
-    json!({
+    let legacy = json!({
         "type":"object","additionalProperties":false,
         "required":["brand","slug","title","description","body_markdown","publish_at"],
         "properties":{
@@ -585,7 +585,41 @@ fn record_post_schema() -> Value {
             "publish_at":{"type":"string","format":"date-time","description":"Actual publication time, no later than now."},
             "video_asset":{"type":"string","description":"Existing MP4 below img/<brand>/; measured before recording."}
         }
-    })
+    });
+    let authored = json!({
+        "type":"object","additionalProperties":false,
+        "required":["post_source","body_markdown"],
+        "properties":{
+            "body_markdown":{"type":"string"},
+            "post_source":{
+                "type":"object","additionalProperties":false,
+                "required":["kind","brand","slug","title","description","status","publish_at"],
+                "properties":{
+                    "kind":{"const":"post"},
+                    "brand":{"type":"string"},"slug":{"type":"string"},
+                    "title":{"type":"string","maxLength":120},"description":{"type":"string","maxLength":200},
+                    "status":{"type":"string","enum":["draft","scheduled","published"]},
+                    "publish_at":{"type":"string","format":"date-time"},
+                    "video_asset":{"type":"string"},"vertical_video":{"type":"boolean"},
+                    "tiktok_ai_generated":{"type":"boolean"},
+                    "facebook_caption":{"type":"string"},"instagram_caption":{"type":"string"},
+                    "threads_caption":{"type":"string"},"youtube_caption":{"type":"string"},
+                    "tiktok_caption":{"type":"string"},"linkedin_caption":{"type":"string"},"x_caption":{"type":"string"},
+                    "accounts":{"type":"array","items":{"type":"object","additionalProperties":false,
+                        "required":["provider","account"],"properties":{
+                            "provider":{"type":"string","enum":["facebook","instagram","threads","youtube","linkedin","x","tiktok"]},
+                            "account":{"type":"string"}
+                        }}},
+                    "social_links":{"type":"array","items":{"type":"object","additionalProperties":false,
+                        "required":["provider","account","post_id","permalink"],"properties":{
+                            "provider":{"type":"string"},"account":{"type":"string"},
+                            "post_id":{"type":"string"},"permalink":{"type":"string","format":"uri"}
+                        }}}
+                }
+            }
+        }
+    });
+    json!({"oneOf":[legacy, authored]})
 }
 
 fn add_blog_operations(document: &mut Value) {
@@ -617,7 +651,7 @@ fn add_blog_operations(document: &mut Value) {
             "/app/api/blog/record",
             "post",
             "recordBrandPost",
-            "Record a published website Post without provider delivery",
+            "Record authored Post Markdown or published website copy",
             vec![],
             Some(record_post_schema()),
             "201",
@@ -663,6 +697,9 @@ fn add_blog_operations(document: &mut Value) {
         if let Some(schema) = body {
             operation["requestBody"] =
                 json!({"required":true,"content":{"application/json":{"schema":schema}}});
+        }
+        if id == "recordBrandPost" {
+            operation["responses"]["200"] = json!({"description":"Existing Post recorded"});
         }
         document["paths"][path][method] = operation;
     }

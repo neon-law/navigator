@@ -5393,6 +5393,93 @@ async fn blog_listing_after_post_appears(c: &Client, title: &str) -> String {
     }
 }
 
+async fn record_post_from_browser(c: &Client, post: serde_json::Value) {
+    c.goto(&format!("{}/app/admin/blog", base_url()))
+        .await
+        .unwrap();
+    c.wait()
+        .at_most(Duration::from_secs(20))
+        .for_element(Locator::Css("input[name='_csrf']"))
+        .await
+        .unwrap();
+    let record = c
+        .execute_async(
+            "const [post, done] = arguments; \
+         const token = document.querySelector(\"input[name='_csrf']\").value; \
+         fetch('/app/api/blog/record', { \
+           method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': token}, \
+           body: JSON.stringify(post) \
+         }).then(async response => done([response.status, await response.text()])) \
+           .catch(() => done([0, 'request failed']));",
+            vec![post],
+        )
+        .await
+        .unwrap();
+    assert_eq!(record[0], 201, "{record}");
+}
+
+async fn verify_authored_post_previews(c: &Client, tag: &str, now: chrono::DateTime<chrono::Utc>) {
+    let article_slug = format!("e2e-article-{tag}");
+    let article_title = format!("E2E authored article {tag}");
+    let marker = format!("Approved article copy {tag}");
+    let authored = serde_json::json!({
+        "post_source": {
+            "kind": "post",
+            "brand": "neon",
+            "slug": article_slug,
+            "title": article_title,
+            "description": "A synthetic authored article.",
+            "status": "published",
+            "publish_at": now - chrono::Duration::minutes(1),
+        },
+        "body_markdown": format!("**{marker}**\n\n<script>window.postPreviewScript = true;</script>"),
+    });
+    record_post_from_browser(c, authored.clone()).await;
+    c.goto(&format!("{}/blog/{article_slug}", base_url()))
+        .await
+        .unwrap();
+    let public = c.find(Locator::Css(".blog-post strong")).await.unwrap();
+    assert_eq!(public.text().await.unwrap(), marker);
+    assert!(c.find(Locator::Css(".blog-post script")).await.is_err());
+
+    let scheduled_slug = format!("{article_slug}-scheduled");
+    let mut scheduled = authored;
+    scheduled["post_source"]["slug"] = serde_json::json!(scheduled_slug);
+    scheduled["post_source"]["status"] = serde_json::json!("scheduled");
+    scheduled["post_source"]["publish_at"] = serde_json::json!(now + chrono::Duration::days(30));
+    record_post_from_browser(c, scheduled).await;
+    assert_eq!(
+        fetch_status(c, &format!("/blog/{scheduled_slug}")).await,
+        404,
+        "a future article remains private"
+    );
+    c.goto(&format!("{}/app/social/calendar", base_url()))
+        .await
+        .unwrap();
+    assert!(
+        c.execute(
+            "return [...document.querySelectorAll('#social-calendar .ct-article-preview strong')].some(e => e.textContent === arguments[0])",
+            vec![serde_json::json!(marker)],
+        ).await.unwrap().as_bool().unwrap_or(false),
+        "the scheduled article shares the public renderer in the calendar"
+    );
+
+    c.goto(&format!("{}/app/admin/blog", base_url()))
+        .await
+        .unwrap();
+    assert!(
+        c.execute(
+            "return [...document.querySelectorAll('#brand-blog-catalog .ct-article-preview strong')].some(e => e.textContent === arguments[0])",
+            vec![serde_json::json!(marker)],
+        ).await.unwrap().as_bool().unwrap_or(false),
+        "the catalog previews the authored article's rendered copy"
+    );
+    assert!(c
+        .find(Locator::Css(".ct-article-preview script"))
+        .await
+        .is_err());
+}
+
 /// The public `/blog` lists every bundled Neon Post once beside a projected
 /// Post, and the Owner's catalog explains each provider's eligibility from the
 /// measured video without selecting an account.
@@ -5452,9 +5539,7 @@ async fn the_blog_merges_its_listings_and_the_catalog_explains_video_eligibility
     }
 
     login_as_owner(&c).await;
-    c.goto(&format!("{}/app/admin/blog", base_url()))
-        .await
-        .unwrap();
+    verify_authored_post_previews(&c, &tag, now).await;
     // Each Post's media and eligibility sit inside its fold, so read the catalog's whole text, not only what shows.
     let catalog = c
         .execute(

@@ -149,6 +149,12 @@ pub enum PostError {
     NotFound,
     #[error("invalid Blog Post status")]
     InvalidStatus,
+    #[error("social account {0} is not connected to the Brand")]
+    UnavailableSocialAccount(String),
+    #[error("cancel the approved social schedule before changing its Post source")]
+    ApprovedSchedule,
+    #[error("the Post changed during import; read its current state before retrying")]
+    ConcurrentPostEdit,
     #[error("social account `{0}` belongs to another Brand")]
     CrossBrandSocialAccount(String),
     #[error("video asset `{0}` was uploaded for another Brand")]
@@ -822,22 +828,8 @@ pub async fn encode_social_link(
         .collect();
     links.push(link.clone());
     links.sort_by(|a, b| a.provider.cmp(&b.provider));
-    set_links(db, post_id, links).await?;
+    set_links(post_id, &links, None).await?;
     Ok(link)
-}
-
-/// Replace a Post's social links: display data, never a send.
-async fn set_links(
-    _db: &ApplicationStore,
-    post_id: Uuid,
-    links: Vec<SocialLink>,
-) -> Result<(), PostError> {
-    let pg = authority::authority().await?;
-    let query = sqlx::query("UPDATE post SET social_links = $2, updated_at = now() WHERE id = $1")
-        .bind(post_id)
-        .bind(sqlx::types::Json(links));
-    authority::execute(&pg, query).await?;
-    Ok(())
 }
 
 /// Apply one seeded Post: create it when its Brand+slug is new, and leave an
@@ -1040,11 +1032,38 @@ fn source_digest(post: &SourcePost<'_>, selected: &[String]) -> String {
 /// video whose measured orientation contradicts `vertical_video`, a selected
 /// destination the media cannot satisfy, and a move of an already-public
 /// Post's publication time.
-#[allow(clippy::too_many_lines)]
 pub async fn import_source(
     db: &ApplicationStore,
     post: &SourcePost<'_>,
     now: DateTime<Utc>,
+) -> Result<ImportResult, PostError> {
+    let existing = find_by_brand_slug(db, post.brand_key, post.slug).await?;
+    import_post_source(db, post, now, existing.as_ref(), false).await
+}
+
+/// Apply a reviewed Markdown source against the same projection read by its
+/// authorized caller. An existing social schedule keeps its approved copy and
+/// a public Post cannot return to draft through this import.
+///
+/// # Errors
+/// Refuses unavailable accounts, concurrent projection changes and the same
+/// invalid or out-of-scope content as [`import_source`].
+pub async fn import_authored_source(
+    db: &ApplicationStore,
+    post: &SourcePost<'_>,
+    now: DateTime<Utc>,
+    existing: Option<&Post>,
+) -> Result<ImportResult, PostError> {
+    import_post_source(db, post, now, existing, true).await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn import_post_source(
+    db: &ApplicationStore,
+    post: &SourcePost<'_>,
+    now: DateTime<Utc>,
+    existing: Option<&Post>,
+    authored: bool,
 ) -> Result<ImportResult, PostError> {
     if !matches!(post.status, "draft" | "scheduled" | "published") {
         return Err(PostError::InvalidStatus);
@@ -1094,18 +1113,22 @@ pub async fn import_source(
             })?;
         }
     }
+    if authored {
+        if let Some(account) = unresolved_accounts.first() {
+            return Err(PostError::UnavailableSocialAccount(account.clone()));
+        }
+    }
     let selected: Vec<String> = resolved.into_iter().map(|(_, key)| key).collect();
-
-    let existing = find_by_brand_slug(db, post.brand_key, post.slug).await?;
     // SQLx stores PostgreSQL timestamps with microsecond precision.
     let publish_at = post.publish_at.trunc_subsecs(6);
 
-    // A scheduled time that has already passed publishes the article and
-    // schedules no social send.
-    let source_status = if post.status == "scheduled" && publish_at <= now {
-        "published"
-    } else {
-        post.status
+    let source_status = match post.status {
+        // A due import records the website publication without a social send.
+        "scheduled" if publish_at <= now => "published",
+        // Authored aliases can propose destinations. Only the explicit
+        // scheduling command admits a Post with destinations to the worker.
+        "scheduled" if authored && !selected.is_empty() => "draft",
+        status => status,
     };
     let (id, status, change) = match existing {
         None => (
@@ -1120,10 +1143,18 @@ pub async fn import_source(
             let current_at = row.publish_at;
             let live = row.status == "published"
                 || (row.status == "scheduled" && current_at.is_some_and(|at| at <= now));
+            if authored && live && source_status == "draft" {
+                return Err(PostError::InvalidStatus);
+            }
+            let digest = source_digest(post, &selected);
             let held = row.status == "cancelled"
                 && source_status == "scheduled"
                 && current_at == Some(publish_at);
-            let status = if held {
+            let approved_replay = authored
+                && row.status == "scheduled"
+                && current_at == Some(publish_at)
+                && row.source_digest.as_deref() == Some(digest.as_str());
+            let status = if held || approved_replay {
                 row.status.clone()
             } else if live && source_status != "draft" {
                 if current_at != Some(publish_at) {
@@ -1136,7 +1167,6 @@ pub async fn import_source(
             } else {
                 source_status.to_string()
             };
-            let digest = source_digest(post, &selected);
             if row.source_digest.as_deref() == Some(digest.as_str()) && row.status == status {
                 if links_changed {
                     (id, status, ImportChange::Receipts)
@@ -1150,6 +1180,15 @@ pub async fn import_source(
             }
         }
     };
+    if authored
+        && matches!(change, ImportChange::Schedule | ImportChange::Editorial)
+        && existing.is_some_and(|row| {
+            row.status == "scheduled" && !row.selected_social_accounts.is_empty()
+        })
+    {
+        return Err(PostError::ApprovedSchedule);
+    }
+    let expected_update = existing.filter(|_| authored).map(|row| row.updated_at);
     let social_scheduled = status == "scheduled" && publish_at > now && !selected.is_empty();
     let result = ImportResult {
         post_id: id,
@@ -1163,7 +1202,7 @@ pub async fn import_source(
         return Ok(result);
     }
     if change == ImportChange::Receipts {
-        set_links(db, id, post.social_links.to_vec()).await?;
+        set_links(id, post.social_links, expected_update).await?;
         return Ok(result);
     }
     let digest = source_digest(post, &selected);
@@ -1176,12 +1215,13 @@ pub async fn import_source(
         digest,
     };
     let created = change == ImportChange::Created;
-    if Box::pin(write_pg(&pg, post, write, created)).await? == 0 && created {
-        // A concurrent import created this Brand+slug first; classify
-        // this source against the row it wrote.
-        return Box::pin(import_source(db, post, now)).await;
+    let written = write_pg(&pg, post, write, created, expected_update).await?;
+    match (written, authored, created) {
+        (0, true, _) => Err(PostError::ConcurrentPostEdit),
+        // Classify the source against the concurrent import's new row.
+        (0, false, true) => Box::pin(import_source(db, post, now)).await,
+        _ => Ok(result),
     }
-    Ok(result)
 }
 
 /// The columns an import decides beyond its source.
@@ -1193,6 +1233,26 @@ struct Written {
     digest: String,
 }
 
+/// Replace a Post's social links without sending to any provider.
+async fn set_links(
+    id: Uuid,
+    links: &[SocialLink],
+    expected_update: Option<DateTime<Utc>>,
+) -> Result<(), PostError> {
+    let pg = authority::authority().await?;
+    let update = sqlx::query(
+        "UPDATE post SET social_links = $2, updated_at = now()
+         WHERE id = $1 AND ($3::timestamptz IS NULL OR updated_at = $3)",
+    )
+    .bind(id)
+    .bind(sqlx::types::Json(links))
+    .bind(expected_update);
+    if authority::execute(&pg, update).await? == 0 {
+        return Err(PostError::ConcurrentPostEdit);
+    }
+    Ok(())
+}
+
 /// Create or update one imported Post in PostgreSQL; returns the rows
 /// written. The unique Brand+slug decides a race over the creation: the
 /// loser writes nothing.
@@ -1201,6 +1261,7 @@ async fn write_pg(
     post: &SourcePost<'_>,
     write: Written,
     created: bool,
+    expected_update: Option<DateTime<Utc>>,
 ) -> Result<u64, SocialAuthorityError> {
     let sql = if created {
         "INSERT INTO post (id, brand_key, slug, title, description, body_html, body_markdown, \
@@ -1217,7 +1278,7 @@ async fn write_pg(
          facebook_caption = $14, instagram_caption = $15, threads_caption = $16, \
          youtube_caption = $17, selected_social_accounts = $18, source_digest = $19, \
          social_links = $20, tiktok_caption = $21, linkedin_caption = $22, x_caption = $23, \
-         updated_at = now() WHERE id = $1"
+         updated_at = now() WHERE id = $1 AND ($24::timestamptz IS NULL OR updated_at = $24)"
     };
     let query = sqlx::query(sql)
         .bind(write.id)
@@ -1243,6 +1304,11 @@ async fn write_pg(
         .bind(post.captions.tiktok.map(str::to_owned))
         .bind(post.captions.linkedin.map(str::to_owned))
         .bind(post.captions.x.map(str::to_owned));
+    let query = if created {
+        query
+    } else {
+        query.bind(expected_update)
+    };
     authority::execute(pg, query).await
 }
 
@@ -1882,6 +1948,102 @@ mod tests {
                 receipts[0].provider_post_id.as_deref(),
                 Some("synthetic-remote-1")
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn authored_post_replays_without_resending_and_refuses_stale_or_approved_edits() {
+        use crate::social_publications::{admit, due_or_future_scheduled, for_posts, Admission};
+
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            test_support::seed_compiled_brands_postgres(&db).await;
+            let (_, admin, brand) = practice(&db, "authored-post").await;
+            let now = Utc::now();
+            let mut post = source(&brand, "authored", "Authored");
+            post.status = "scheduled";
+            post.publish_at = now + chrono::Duration::days(1);
+            post.body_markdown = Some("The reviewed **article**.");
+            let accounts = [alias("facebook", "synthetic-page")];
+            post.accounts = &accounts;
+            assert!(matches!(
+                import_authored_source(&db, &post, now, None).await,
+                Err(PostError::UnavailableSocialAccount(_))
+            ));
+            assert!(find_by_brand_slug(&db, &brand, post.slug)
+                .await
+                .unwrap()
+                .is_none());
+            connect_account(
+                &db,
+                admin,
+                &brand,
+                crate::social_accounts::SocialProvider::Facebook,
+                "synthetic-page",
+            )
+            .await;
+            let written = import_authored_source(&db, &post, now, None).await.unwrap();
+            let saved = find_by_id(&db, written.post_id).await.unwrap().unwrap();
+            assert_eq!(saved.body_markdown.as_deref(), post.body_markdown);
+            assert_eq!(saved.status, "draft");
+            assert_eq!(saved.selected_social_accounts.len(), 1);
+            assert!(!written.social_scheduled);
+            assert!(due_or_future_scheduled(&db, 10).await.unwrap().is_empty());
+            assert!(for_posts(&db, &[written.post_id]).await.unwrap().is_empty());
+            let repeat = import_authored_source(&db, &post, now, Some(&saved))
+                .await
+                .unwrap();
+            assert_eq!(repeat.change, ImportChange::Unchanged);
+            assert!(matches!(
+                import_authored_source(&db, &post, now, None).await,
+                Err(PostError::ConcurrentPostEdit)
+            ));
+
+            let approved = import_source(&db, &post, now).await.unwrap();
+            assert!(approved.social_scheduled);
+            let scheduled = find_by_id(&db, written.post_id).await.unwrap().unwrap();
+            let approved_replay = import_authored_source(&db, &post, now, Some(&scheduled))
+                .await
+                .unwrap();
+            assert_eq!(approved_replay.change, ImportChange::Unchanged);
+            post.title = "Changed while scheduled";
+            assert!(matches!(
+                import_authored_source(&db, &post, now, Some(&scheduled)).await,
+                Err(PostError::ApprovedSchedule)
+            ));
+            publish_scheduled(&db, written.post_id).await.unwrap();
+            let published = find_by_id(&db, written.post_id).await.unwrap().unwrap();
+            let admission = admit(&db, written.post_id, "facebook").await.unwrap();
+            let receipts = for_posts(&db, &[written.post_id]).await.unwrap();
+            assert_eq!(receipts.len(), 1);
+            assert_eq!(admission, Admission::Admitted(receipts[0].clone()));
+            let now = post.publish_at + chrono::Duration::minutes(1);
+            post.status = "draft";
+            assert!(matches!(
+                import_authored_source(&db, &post, now, Some(&published)).await,
+                Err(PostError::InvalidStatus)
+            ));
+            post.status = "published";
+            let edited = import_authored_source(&db, &post, now, Some(&published))
+                .await
+                .unwrap();
+            assert_eq!(edited.change, ImportChange::Editorial);
+            assert!(!edited.social_scheduled);
+
+            post.title = "Stale edit";
+            assert!(matches!(
+                import_authored_source(&db, &post, now, Some(&published)).await,
+                Err(PostError::ConcurrentPostEdit)
+            ));
+            assert!(matches!(
+                set_links(written.post_id, &[], Some(published.updated_at)).await,
+                Err(PostError::ConcurrentPostEdit)
+            ));
+            assert_eq!(for_posts(&db, &[written.post_id]).await.unwrap(), receipts);
+            let current = find_by_id(&db, written.post_id).await.unwrap().unwrap();
+            assert_eq!(current.title, "Changed while scheduled");
+            assert_eq!(current.publish_at, published.publish_at);
         })
         .await;
     }

@@ -30,6 +30,9 @@ pub struct BlogPostRow {
     pub title: String,
     pub status: String,
     pub publish_at: String,
+    /// Article HTML rendered by the same sanitizer as the public Blog.
+    #[serde(default)]
+    pub article_html: Option<String>,
     pub video_asset: Option<String>,
     #[serde(default)]
     pub video_url: Option<String>,
@@ -387,6 +390,10 @@ pub async fn blog_catalog_page() -> Result<BlogCatalogPage, ServerFnError> {
                 publish_at: post
                     .publish_at
                     .map_or_else(|| "Immediately".into(), |at| at.to_rfc3339()),
+                article_html: post
+                    .body_markdown
+                    .as_deref()
+                    .map(views::markdown::render_post),
                 video_url: post
                     .video_asset
                     .as_deref()
@@ -622,6 +629,17 @@ fn social_links_list(row: &BlogPostRow) -> Element {
     }
 }
 
+fn article_preview(row: &BlogPostRow) -> Element {
+    rsx! {
+        if let Some(article) = row.article_html.as_ref() {
+            details { class: "ct-article-preview",
+                summary { "Article preview" }
+                div { dangerous_inner_html: "{article}" }
+            }
+        }
+    }
+}
+
 /// The Post's video, its declared and measured orientation, and each
 /// provider's eligibility. Eligibility explains; it never selects an account.
 fn media_and_eligibility(row: &BlogPostRow) -> Element {
@@ -786,7 +804,10 @@ fn social_calendar_body(page: &BlogCatalogPage) -> Element {
                             button { class: "btn sm", r#type: "submit", "Cancel schedule" }
                         }
                     }
-                    div { class: "card-body ct-card__body", {media_and_eligibility(row)} }
+                    div { class: "card-body ct-card__body",
+                        {article_preview(row)}
+                        {media_and_eligibility(row)}
+                    }
                 }
             }
         });
@@ -992,6 +1013,7 @@ fn brand_blog_catalog_body(page: &BlogCatalogPage) -> Element {
                                 }
                                 div { class: "ct-post__body",
                                     p { class: "small muted", "Slug: {row.slug}. Publish: {row.publish_at}." }
+                                    {article_preview(row)}
                                     {media_and_eligibility(row)}
                                     {social_links_list(row)}
                                     for (label, caption) in row.captions() {
@@ -1239,6 +1261,7 @@ mod tests {
                     title: "A welcome post".into(),
                     status: "scheduled".into(),
                     publish_at: "2026-10-12T09:00:00-07:00".into(),
+                    article_html: Some("<p>Approved <strong>article copy</strong>.</p>".into()),
                     video_asset: Some("img/neon/social/intro.mp4".into()),
                     video_url: Some("https://assets.example.test/intro.mp4".into()),
                     vertical_video: false,
@@ -1275,6 +1298,7 @@ mod tests {
                     title: "A draft".into(),
                     status: "draft".into(),
                     publish_at: "Immediately".into(),
+                    article_html: None,
                     video_asset: None,
                     video_url: None,
                     vertical_video: false,
@@ -1401,6 +1425,21 @@ mod tests {
             calendar_month(Some("invalid"), None, today).month,
             "2026-10"
         );
+    }
+
+    #[test]
+    fn the_catalog_and_calendar_preview_the_same_authored_copy() {
+        let page = page();
+        for display in [brand_blog_catalog_body(&page), social_calendar_body(&page)] {
+            let html = dioxus_ssr::render_element(display);
+            assert!(html.contains("Article preview"), "{html}");
+            assert_eq!(
+                html.matches("<p>Approved <strong>article copy</strong>.</p>")
+                    .count(),
+                1,
+                "only the authored article gets a preview"
+            );
+        }
     }
 
     #[test]
