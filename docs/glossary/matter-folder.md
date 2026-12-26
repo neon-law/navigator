@@ -1,6 +1,6 @@
 ---
 title: "Matter Folder"
-description: "A Matter Folder is one of the lawyer-facing folders in a Project checkout that hold git-ignored bytes."
+description: "A lawyer-facing folder for git-ignored bytes in a Project checkout."
 ---
 
 A folder below `documents/` in a Project checkout that holds Git-ignored [Document](document.md) bytes. A Project's

@@ -1,6 +1,6 @@
 ---
 title: Delta T
-description: Delta T is TT minus UT1, the time correction connecting uniform clocks to Earth's rotation.
+description: "TT minus UT1, the time correction connecting uniform clocks to Earth's rotation."
 ---
 
 ## Delta T

@@ -1,6 +1,6 @@
 ---
 title: "Derived Relationship Log"
-description: "A Derived Relationship Log row places a Project's Relationship Log row in a lawyer's or a Firm's graph."
+description: "A Project Relationship Log row reflected in a lawyer's or Firm's graph."
 ---
 
 A Derived Relationship Log row places one Project-scoped [Relationship Log](relationship-log.md) row in a lawyer's or a

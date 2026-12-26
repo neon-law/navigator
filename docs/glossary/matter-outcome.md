@@ -1,7 +1,6 @@
 ---
 title: Matter Outcome
-description: >-
-  What actually happened when a matter resolved, and the fee and costs the firm received.
+description: "A matter's actual resolution and the fees and costs the Firm received."
 ---
 
 A **Matter Outcome** records how a matter resolved: its result (`won`, `settled`, `lost` or `dismissed`), the date, the

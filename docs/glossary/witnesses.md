@@ -1,8 +1,6 @@
 ---
 title: "Witnesses"
-description: >-
-  The workflow prefix witnesses records respondent-side witness signatures and resolves through the same Signature step
-  kind as _signature / _signatures.
+description: "The witnesses step records respondent-side witness signatures through the Signature step kind."
 ---
 
 The workflow prefix `witnesses` records respondent-side witness signatures and resolves through the same Signature step

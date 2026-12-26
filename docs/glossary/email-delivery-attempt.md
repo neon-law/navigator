@@ -1,6 +1,6 @@
 ---
 title: "Email Delivery Attempt"
-description: "An Email Delivery Attempt records one admitted send of an Email Receipt to Slack."
+description: "One admitted attempt to send an Email Receipt to Slack."
 ---
 
 An Email Delivery Attempt records the correlation key, state, and provider outcome for one admitted send. A repeated

@@ -1,8 +1,6 @@
 ---
 title: "DKT Number"
-description: >-
-  The four-digit, zero-padded court entry number that prefixes a Docket Filings document's name; it equals its Docket
-  Entry's number.
+description: "The zero-padded four-digit Docket Entry number that prefixes its filed document's name."
 ---
 
 The four-digit, zero-padded court entry number that prefixes a [Docket Filings](docket-filings.md) document's name; it

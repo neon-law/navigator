@@ -5,7 +5,7 @@ description: "A Death Check, not currently offered, starts a Vesta estate plan's
 
 A service that sets the triggers in a [Vesta Estate Planning](vesta-estate-planning.md) estate plan in motion when the
 client dies. The client and the firm write those triggers while drafting the plan: who to tell, which claims to file
-(such as life insurance), and which accounts to close. No Brand currently offers it.
+(such as life insurance), and which accounts to close. No [Brand](brand.md) currently offers it.
 
 It is client-English, not a schema noun: like [Referral](referral.md), it names an offer. Any copy that offers it
 promises the check, not any probate, tax, insurance, or removal outcome.

@@ -4,8 +4,8 @@ description: "A Social Account connects one Brand to an authorized provider acco
 ---
 
 A provider account authorized to publish and manage social interactions for one [`Brand`](brand.md). Its OAuth tokens
-are encrypted with the owning Firm's runtime KMS key; readers see account identity and granted scopes, never tokens.
-Revocation disables Navigator's use of the connection while preserving its audit metadata.
+are encrypted with the owning [Firm](firm.md)'s runtime KMS key; readers see account identity and granted scopes, never
+tokens. Revocation disables Navigator's use of the connection while preserving its audit metadata.
 
 Code: `store::social_accounts::SocialAccount`, `store::social_accounts::connect`.
 

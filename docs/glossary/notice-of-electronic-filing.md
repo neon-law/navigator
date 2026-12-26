@@ -1,8 +1,6 @@
 ---
 title: "Notice of Electronic Filing"
-description: >-
-  A Notice of Electronic Filing is the email a court's CM/ECF system sends for each docket entry, carrying one free-look
-  link and the Service List.
+description: "A CM/ECF email for a Docket Entry with a free-look link and Service List."
 ---
 
 The email a federal court's CM/ECF system sends to every registered recipient when a [Docket Entry](docket-entry.md) is

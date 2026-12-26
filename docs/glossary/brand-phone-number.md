@@ -1,6 +1,6 @@
 ---
 title: Brand Phone Number
-description: "A Firm's registered Twilio receiving number: the E.164 callee that maps an inbound webhook to its Brand."
+description: "A Firm's registered Twilio number that routes inbound webhooks to a Brand."
 ---
 
 One of a [Firm](firm.md)'s receiving numbers: an E.164 callee, the [Brand](brand.md) it speaks for, its Twilio account,

@@ -1,8 +1,6 @@
 ---
 title: Firm Assumption
-description: >-
-  A Firm's stated premise the CEO Digest checks actuals against, held as append-only versioned rows so history is the
-  table.
+description: "A Firm premise tested by the CEO Digest, with append-only version history."
 ---
 
 A **Firm Assumption** is a stated premise a [Firm](firm.md) holds about its own plan work — for example the target

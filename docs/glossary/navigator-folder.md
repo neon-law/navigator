@@ -1,6 +1,6 @@
 ---
 title: "Navigator Folder"
-description: "The Navigator Folder is ~/Navigator, the one folder on your computer that holds your matters."
+description: "The ~/Navigator folder that holds local matters."
 ---
 
 The Navigator Folder is `~/Navigator`. Each matter you work on is a [Project](project.md) folder inside it, at

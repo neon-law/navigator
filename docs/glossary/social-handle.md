@@ -1,6 +1,6 @@
 ---
 title: "Social Handle"
-description: "A Social Handle is the public name a Brand holds on a provider, recorded before a Post links to it."
+description: "The public name a Brand holds on a provider, recorded before a Post links to it."
 ---
 
 The public name a [`Brand`](brand.md) holds on a social provider: `NeonLawUSA` on X for `neon`. It is not a credential

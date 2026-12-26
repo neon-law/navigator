@@ -1,8 +1,6 @@
 ---
 title: "Service"
-description: >-
-  A Service is one record that one served document reached one recipient by one method on one date, from which a
-  certificate of service is composed.
+description: "One document's delivery to one recipient by one method on one date, used for a certificate of service."
 ---
 
 One served document × one recipient × one method × one date. A Service is the Project-scoped record that a filed

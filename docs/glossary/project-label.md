@@ -1,6 +1,6 @@
 ---
 title: Project Label
-description: A Firm-defined classification that can be assigned to one or more Projects.
+description: "A Firm-defined classification for one or more Projects."
 ---
 
 A **Project Label** is a reusable classification in a [Firm](firm.md)'s catalog. A category groups related labels for

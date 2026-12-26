@@ -1,6 +1,6 @@
 ---
 title: "Open Term"
-description: "An Open Term is a {{question_code}} in a Draft that its questionnaire has not answered yet."
+description: "A Draft's unanswered questionnaire placeholder in {{question_code}} form."
 ---
 
 A `{{question_code}}` expression in a [Draft](draft.md), such as `{{person__client.name}}`, that the questionnaire has

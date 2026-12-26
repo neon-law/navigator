@@ -1,6 +1,6 @@
 ---
 title: "Attorney Calendar"
-description: "An Attorney Calendar is a Google Calendar id recorded on a Person for free/busy or their own events."
+description: "A Person's Google Calendar ID for availability or the attorney's own events."
 ---
 
 One Google Calendar id recorded on a [Person](person.md): the `primary` calendar, extra `freebusy` calendars, or a

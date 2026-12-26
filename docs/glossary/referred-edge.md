@@ -4,8 +4,8 @@ description: >-
   A Referred Edge records that one party referred another to the Firm as a referral source.
 ---
 
-The Relationship Edge kind `referred`: A referred B to the Firm, so A is a referral source. It runs the opposite way
-from a [Referral](referral.md), which is a Matter the Firm hands to outside counsel.
+The Relationship Edge kind `referred`: A referred B to the [Firm](firm.md), so A is a referral source. It runs the
+opposite way from a [Referral](referral.md), which is a Matter the Firm hands to outside counsel.
 
 Code: `model::relationship_kinds::RelationshipKind`.
 

@@ -1,6 +1,6 @@
 ---
 title: "Firm Brand"
-description: "A Firm Brand records that one Firm wears one Brand, the link Project ownership is checked against."
+description: "A Firm's link to a Brand, used to check Project ownership."
 ---
 
 Which [Brands](brand.md) a [Firm](firm.md) wears: one row per Firm and [Brand Key](brand-key.md), unique on the pair and

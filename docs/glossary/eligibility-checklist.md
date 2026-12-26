@@ -1,7 +1,6 @@
 ---
 title: "Eligibility Checklist"
-description: >-
-  An Eligibility Checklist is a Section that carries what the client must satisfy for a matter's chosen path to stand.
+description: "A Section listing what a client must satisfy for the matter's chosen path."
 ---
 
 A [Section](section.md) of a [Practice Guide](practice-guide.md): what the client must satisfy for the chosen path to

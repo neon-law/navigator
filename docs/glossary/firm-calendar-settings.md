@@ -4,9 +4,10 @@ description: >
   Firm Calendar Settings select the Google Workspace mailbox that owns a Firm's Project Calendars.
 ---
 
-A Firm Owner reads the shared [Project Calendar](project-calendar.md) mailbox with `navigator site firm calendar-owner
-<slug>`. Use `--owner <mailbox>` to select Google Calendar for that Firm with either mail suite. Use `--clear` to clear
-shared Calendar ownership. A consumer Gmail account cannot grant Workspace delegation.
+A [Firm](firm.md) Owner reads the shared [Project Calendar](project-calendar.md) mailbox with
+`navigator site firm calendar-owner <slug>`. Use `--owner <mailbox>` to select Google Calendar for that Firm with either
+mail suite. Use `--clear` to clear shared Calendar ownership. A consumer Gmail account cannot grant Workspace
+delegation.
 
 Code: `store::firms::calendar_owner`.
 

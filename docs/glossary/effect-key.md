@@ -1,6 +1,6 @@
 ---
 title: "Effect Key"
-description: "An Effect Key is the deterministic name of a durable step's side effect, so a repeated step writes once."
+description: "A deterministic identifier that lets a repeated durable step apply its side effect once."
 ---
 
 The deterministic name of one durable [Step](step.md)'s side effect: `{workflow_id}/{step_id}`, returned by

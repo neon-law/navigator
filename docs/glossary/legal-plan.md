@@ -1,7 +1,6 @@
 ---
 title: Legal Plan
-description: >-
-  A panel program a Firm performs work for, held as Firm-scoped rows with the plan's own contact and service levels.
+description: "A Firm-scoped panel program with its own contacts and service levels."
 ---
 
 A **Legal Plan** is a panel program the [Firm](firm.md) performs work for — ARAG, LegalShield, and the like. The

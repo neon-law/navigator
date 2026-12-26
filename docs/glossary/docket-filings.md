@@ -1,6 +1,6 @@
 ---
 title: "Docket Filings"
-description: "Docket Filings is the Matter Folder for court papers and documents filed through docket ingest."
+description: "The Matter Folder for court papers and documents filed through docket ingest."
 ---
 
 The [Matter Folder](matter-folder.md) at `documents/Docket Filings/` for court papers. [Documents](document.md) with

@@ -1,7 +1,6 @@
 ---
 title: "Extract"
-description: >-
-  The workflow prefix extract is a system wait state for structured-data extraction from a previously ingested artifact.
+description: "The extract system State waits for structured data from an ingested artifact."
 ---
 
 The workflow prefix `extract` is a system wait state for structured-data extraction from a previously ingested artifact.

@@ -1,6 +1,6 @@
 ---
 title: "Counsel Signature"
-description: "A Counsel Signature is the line where counsel e-signs a court filing as /s/ Name."
+description: "The /s/ Name line where counsel electronically signs a filing."
 ---
 
 The line in a pleading where [Counsel](counsel.md) e-signs the filing, written `<!-- counsel-signature -->` in its own

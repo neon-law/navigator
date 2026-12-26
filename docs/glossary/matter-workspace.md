@@ -1,6 +1,6 @@
 ---
 title: "Matter Workspace"
-description: "The link that opens a private Assistant Chat narrowed to one Project."
+description: "A link to a private Assistant Chat scoped to one Project."
 ---
 
 **Matter Workspace** opens an [Assistant Chat](assistant-chat.md) narrowed to one [Project](project.md). Each

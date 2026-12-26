@@ -1,7 +1,6 @@
 ---
 title: "Rule Clocks"
-description: >-
-  Rule Clocks is a Section that carries each deadline clock a matter runs against, and how close it is.
+description: "A Section showing each matter deadline clock and time remaining."
 ---
 
 A [Section](section.md) of a [Practice Guide](practice-guide.md): each clock the matter runs against, and how close it

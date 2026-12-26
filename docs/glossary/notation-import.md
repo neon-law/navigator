@@ -1,7 +1,6 @@
 ---
 title: "Notation Import"
-description: >-
-  Carrying an edited Word document back into the notation Template it was rendered from.
+description: "Importing an edited Word document into its source Template."
 ---
 
 An edited `.docx` carries the provenance from `navigator notation word`, including the template path, template hash, and

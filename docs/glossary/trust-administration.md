@@ -1,6 +1,6 @@
 ---
 title: Trust Administration
-description: Trust Administration is the work of carrying out a trust under its terms and applicable law.
+description: "The work of carrying out a trust under its terms and applicable law."
 ---
 
 ## Trust Administration

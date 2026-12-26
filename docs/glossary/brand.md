@@ -1,6 +1,6 @@
 ---
 title: "Brand"
-description: "A Brand is a storefront identity a Firm owns, recorded as one row in the brand table."
+description: "A Firm's storefront identity, recorded in the brand table."
 ---
 
 A storefront identity one [Firm](firm.md) owns: a display `name`, a [Brand Key](brand-key.md), the owning `firm_id`, and

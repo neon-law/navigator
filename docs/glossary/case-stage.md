@@ -1,6 +1,6 @@
 ---
 title: "Case Stage"
-description: "Where a matter sits in the Firm's ordered workflow — Firm-authored vocabulary with an audited history."
+description: "A matter's position in its Firm's ordered workflow, with audited history."
 ---
 
 Where a [Matter](matter.md) sits in the [Firm](firm.md)'s own workflow — intake, pleading, discovery, trial prep, and so

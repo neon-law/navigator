@@ -1,7 +1,6 @@
 ---
 title: "Closeout Check"
-description: >-
-  A Closeout Check is one of two derived facts about a matter at its close: billing complete and testimonial complete.
+description: "Whether a closing matter has completed billing or its testimonial."
 ---
 
 A **Closeout Check** is one of two facts derived for a [Project](project.md) when it closes. Neither is stored; each is

@@ -1,6 +1,6 @@
 ---
 title: "Ridgeview"
-description: "Ridgeview is the Reno mailroom the Firm uses to receive mail and packages and send certified mail."
+description: "The Reno mailroom the Firm uses to receive mail and packages and send certified mail."
 ---
 
 Ridgeview means Ridgeview Mail Center in Reno, Nevada. The Firm uses this [Mailroom](mailroom.md) to receive mail and

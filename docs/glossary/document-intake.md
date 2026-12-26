@@ -1,8 +1,6 @@
 ---
 title: "Document Intake"
-description: >-
-  The workflow prefix document_intake files an inbound artifact, such as a transcript or executed PDF, into the matter
-  through the shared document-ingestion path.
+description: "The document_intake step files an inbound artifact through shared document ingestion."
 ---
 
 The workflow prefix `document_intake` files an inbound artifact, such as a transcript or executed PDF, into the matter

@@ -1,6 +1,6 @@
 ---
 title: "Brand Key"
-description: "A Brand Key is the short machine name that identifies one Brand across the whole deployment."
+description: "The deployment-wide identifier of a Brand."
 ---
 
 The machine name of one [Brand](brand.md): `brand.brand_key`, such as `neon` or `delete-your-data`. The `brand` row is

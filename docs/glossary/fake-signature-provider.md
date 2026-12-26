@@ -1,8 +1,7 @@
 ---
 title: "Fake signature provider"
 description: >-
-  The local signature loop: a FakeSignatureProvider that proves the send → sign → webhook → file path with envelopes on
-  disk and no DocuSign connection.
+  A local on-disk signature provider that exercises sending, signing, webhook delivery, and filing without DocuSign.
 ---
 
 The Fake signature provider is the `fake` value of `NAVIGATOR_SIGNATURE_PROVIDER`: a [Signature](signature.md) provider

@@ -1,6 +1,6 @@
 ---
 title: "Signature Packet"
-description: "A Signature Packet is one PDF of local documents and PDFs with every signature field placed in advance."
+description: "One PDF combining local documents with all signature fields placed."
 ---
 
 A Signature Packet is one PDF assembled from ordered parts. Each part is a local Markdown document with [Signature

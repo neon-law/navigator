@@ -1,8 +1,6 @@
 ---
 title: "Legal Hold"
-description: >-
-  A Legal Hold keeps a document's whole revision chain out of the retention purge, however long it has been soft-
-  deleted.
+description: "Protection of a Document's full revision chain from retention purge, including after soft deletion."
 ---
 
 A stamp (`legal_hold_at`) a lawyer places on a [Document Identity](document-identity.md), set on every

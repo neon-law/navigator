@@ -3,12 +3,12 @@ title: "Firm Rules Repository"
 description: "The private Forgejo repository a Firm binds to supply supplemental Agent Skills and instructions."
 ---
 
-A Firm Admin or Owner creates a private repository in the Firm's recorded Forgejo organization and enters its name in
-**Firm rules repository** on the Firm edit page. Navigator verifies the repository with a dedicated Forgejo reader bound
-to that repository. The Firm detail page links to it. The organization name comes from the Firm's Forgejo record and can
-differ from the Navigator Firm slug. The [Firm Library](firm-library.md) is the Firm's shared catalog of Drafts and
-defaults. A Firm can name its Firm Library, `library`, as the rules repository so skills, Drafts, and Clauses live in
-one repository; `navigator sync` then keeps a single checkout under `.firm/<firm-slug>/`.
+A [Firm](firm.md) Admin or Owner creates a private repository in the Firm's recorded Forgejo organization and enters its
+name in **Firm rules repository** on the Firm edit page. Navigator verifies the repository with a dedicated Forgejo
+reader bound to that repository. The Firm detail page links to it. The organization name comes from the Firm's Forgejo
+record and can differ from the Navigator Firm slug. The [Firm Library](firm-library.md) is the Firm's shared catalog of
+Drafts and defaults. A Firm can name its Firm Library, `library`, as the rules repository so skills, Drafts, and Clauses
+live in one repository; `navigator sync` then keeps a single checkout under `.firm/<firm-slug>/`.
 
 Put supplemental skills at `skills/<name>/SKILL.md` and shared Firm instructions in `AGENTS.md`. Run `navigator sync` to
 refresh `.firm/<firm-slug>/` and link the skills under `.agents/skills/<firm-slug>/`. Each Project receives only its

@@ -1,8 +1,8 @@
 ---
 title: "Evidence"
 description: >-
-  The provenance a lawyer records for an exhibit: the date it bears, its source, how confidently it was identified, and
-  the claim references it supports.
+  The provenance a lawyer records for an exhibit, including date, source, identification confidence, and supported
+  claims.
 ---
 
 The provenance a lawyer records for an [Exhibit](exhibit.md) when filing it: the date the exhibit itself bears (a

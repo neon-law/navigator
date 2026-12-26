@@ -1,7 +1,6 @@
 ---
 title: "Drive Export"
-description: >-
-  A Drive Export copies a Project's current documents to a Google shared drive after every merge to main.
+description: "An export of a Project's current documents to a Google shared drive on each merge to main."
 ---
 
 Navigator storage stays the authority for a [Project](project.md)'s documents. The export is a readable copy. Navigator

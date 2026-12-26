@@ -1,12 +1,12 @@
 ---
 title: "Signature Block"
-description: "A Signature Block is a Template placeholder that becomes an e-signature field on a rendered document."
+description: "A Template placeholder rendered as an e-signature field."
 ---
 
-A `{{ signer.field }}` placeholder in a Template body that becomes an e-signature field on the rendered document. The
-dot separates it from a data placeholder like `{{client_name}}`, which is filled with a questionnaire answer: a
-signature block expands to a visible signature line plus an invisible anchor token in the PDF text layer that the
-e-signature provider keys its field off.
+A `{{ signer.field }}` placeholder in a [Template](template.md) body that becomes an e-signature field on the rendered
+document. The dot separates it from a data placeholder like `{{client_name}}`, which is filled with a questionnaire
+answer: a signature block expands to a visible signature line plus an invisible anchor token in the PDF text layer that
+the e-signature provider keys its field off.
 
 Code: `rules::f107::signature_placeholders`, `rules::f107::signer_set`, `rules::f107::F107SignaturePlaceholders`.
 

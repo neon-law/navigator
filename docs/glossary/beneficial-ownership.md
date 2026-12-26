@@ -1,6 +1,6 @@
 ---
 title: "Beneficial Ownership"
-description: "Beneficial Ownership records whether a journal quantity belongs to the Firm or to a client."
+description: "Whether a journal quantity belongs to the Firm or a client."
 ---
 
 Beneficial Ownership is independent of the account holding a quantity and its asset type. A Firm-owned journal can

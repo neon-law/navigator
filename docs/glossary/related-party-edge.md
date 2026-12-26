@@ -1,7 +1,6 @@
 ---
 title: "Related Party Edge"
-description: >-
-  A Related Party Edge records that two parties are related by family, affiliation, or common control.
+description: "A record of family relationship, affiliation, or common control between two parties."
 ---
 
 The Relationship Edge kind `related_party`: A and B are related — family, affiliates, or entities under common control.

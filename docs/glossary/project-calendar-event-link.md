@@ -1,6 +1,6 @@
 ---
 title: "Project Calendar Event Link"
-description: "A Project Calendar Event Link records which Google Calendar event mirrors which deadline or task."
+description: "A link from a Deadline or Task to its Google Calendar mirror."
 ---
 
 The [Project Calendar](project-calendar.md) syncs both ways. A date, time, title, reminder or note changed in Google

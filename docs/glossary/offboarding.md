@@ -1,10 +1,10 @@
 ---
 title: "Offboarding"
-description: "Offboarding is the codebase term for a Notation that closes a matter."
+description: "A Notation that closes a matter."
 ---
 
-The codebase term for the Notation that **closes a matter**, the mirror of onboarding. With clients it is the **closing
-letter**: the firm-signed letter confirming the representation is concluded, seeded as
+The codebase term for the [Notation](notation.md) that **closes a matter**, the mirror of onboarding. With clients it is
+the **closing letter**: the firm-signed letter confirming the representation is concluded, seeded as
 [`offboarding__letter`](../../templates/notations/neon_law/offboarding__letter.md) (the filename stem is its stable
 template code). An open Project with no Notations is a pitch, and its offboarding letter may be its first Notation so it
 can close without an engagement.

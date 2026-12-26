@@ -1,7 +1,6 @@
 ---
 title: "Drive ingest"
-description: >-
-  Drive ingest sweeps a Project's Google Drive dropbox folder into the matter as screened, receipt-verified documents.
+description: "Import of screened, receipt-verified files from a Project's Google Drive dropbox."
 ---
 
 Drive ingest is the channel that sweeps a [Project](project.md)'s recorded Google Drive dropbox folder into the matter

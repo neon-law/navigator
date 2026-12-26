@@ -1,6 +1,6 @@
 ---
 title: "Noncash Property"
-description: "Noncash Property is identified property recorded by quantity or ownership interest in a Firm journal."
+description: "Identified property recorded by quantity or ownership interest in a Firm journal."
 ---
 
 Noncash Property has its own property identity and exact quantity or ownership interest. Its custody evidence,

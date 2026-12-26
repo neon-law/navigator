@@ -1,7 +1,6 @@
 ---
 title: "Agent Of Edge"
-description: >-
-  An Agent Of Edge records that one party acts on another's behalf with authority, such as a registered agent.
+description: "A record of one party's authority to act for another."
 ---
 
 The Relationship Edge kind `agent_of`: A acts on B's behalf with authority — a registered agent, a collector, or a

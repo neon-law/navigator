@@ -5,9 +5,9 @@ description: "Checks local feedback against authorized Project, Person, and Enti
 
 The Pre-Filing PII Check flags private identifiers before publication. A Clerk, Lawyer, Admin, or Owner signed in
 through `navigator site login` runs the authenticated check. It applies when Git `user.email` is on `neonlaw.com` or
-`guiebshook.com`, the identities that can hold matter data; for any other identity the command skips Project screening
-and keeps the local checks. The Project scope is the caller's normal participation scope, including supervised Projects
-for Clerks.
+`guiebshook.com`, the identities that can hold matter data; for any other identity the command skips
+[Project](project.md) screening and keeps the local checks. The Project scope is the caller's normal participation
+scope, including supervised Projects for Clerks.
 
 The CLI keeps the draft and Git content local. It sends blinded candidates to Navigator. The server evaluates them with
 a fresh key for the batch and returns a proof and keyed term outputs. The CLI verifies the proof and identifies matches

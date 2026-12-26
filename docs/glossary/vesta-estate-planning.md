@@ -1,6 +1,6 @@
 ---
 title: "Vesta Estate Planning"
-description: "Vesta Estate Planning is the Guieb & Shook P.C. practice for wills, trusts, and tailored estate plans."
+description: "The Guieb & Shook P.C. practice for wills, trusts, and tailored estate plans."
 ---
 
 The Guieb & Shook P.C. practice for estate planning: wills, trusts, powers of attorney, and health-care directives

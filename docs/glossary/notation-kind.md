@@ -1,6 +1,6 @@
 ---
 title: "Notation Kind"
-description: "A Notation Kind is the kind value of a template, which names what it is and picks its default output."
+description: "A Template's kind value, which identifies it and sets its default output."
 ---
 
 The `kind:` frontmatter key names what a Navigator Markdown file *is*. It is the only discriminator: the checker reads

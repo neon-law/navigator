@@ -1,7 +1,6 @@
 ---
 title: "Litigation Pitch"
-description: >-
-  A Litigation Pitch is a matter page kind that pitches a matter's claims and their cost on one page.
+description: "A Matter Page kind presenting a matter's claims and cost on one page."
 ---
 
 A [Matter Page](matter-page.md) kind that pitches a matter: the [Pitch Headline](pitch-headline.md) states the claim in

@@ -1,6 +1,6 @@
 ---
 title: "Firm"
-description: "A Firm is an owning legal practice."
+description: "An owning legal practice."
 ---
 
 An owning practice and the tenancy boundary for [Projects](project.md) and the people who work them: `project.firm_id`

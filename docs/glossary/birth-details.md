@@ -1,6 +1,6 @@
 ---
 title: Birth Details
-description: Birth Details are the date, local time, city, and country a Person saves for an Astrology Chart.
+description: "A Person's saved birth date, local time, city, and country for an Astrology Chart."
 ---
 
 ## Birth Details

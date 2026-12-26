@@ -1,6 +1,6 @@
 ---
 title: "Contact Preference"
-description: "How a Person prefers to be reached: by phone, by text or by email."
+description: "A Person's preferred contact channel, whether phone, text, or email."
 ---
 
 A [Person](person.md)’s preferred way to be reached: `phone`, `text` or `email`. A matter’s Contacts tab and the firm’s

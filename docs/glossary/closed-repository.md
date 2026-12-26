@@ -1,7 +1,6 @@
 ---
 title: "Closed Repository"
-description: >-
-  A Closed Repository is a ZIP archive of a Project's final working tree, filed when the repository is no longer needed.
+description: "A filed ZIP of a Project's final working tree when the repository is no longer needed."
 ---
 
 An [Asset](asset.md) kind (`kind: closed_repository`): a ZIP of a closed [Project](project.md)'s repository working tree

@@ -1,6 +1,6 @@
 ---
 title: "Derived Condition"
-description: "A Derived Condition is a named Boolean value computed from a Notation's answers at render time."
+description: "A named Boolean value computed from a Notation's answers at render time."
 ---
 
 A Derived Condition names a Boolean expression in a [Notation](notation.md). Its operands are declared yes-or-no states

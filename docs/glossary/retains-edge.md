@@ -1,7 +1,6 @@
 ---
 title: "Retains Edge"
-description: >-
-  A Retains Edge records that one party engages another to act for it, such as counsel, a collector, or a vendor.
+description: "A record that one party engages another, such as counsel, a collector, or a vendor."
 ---
 
 The Relationship Edge kind `retains`: A engages B to act for it — as counsel, as a collector, or as a vendor of

@@ -1,6 +1,6 @@
 ---
 title: "Hudson"
-description: "Hudson is Navigator's operator CLI for deployments, infrastructure and local development."
+description: "Navigator's operator CLI for deployment, infrastructure, and local development."
 ---
 
 Navigator's **operator CLI**: the `hudson` binary, built from the `hudson` package under `deploy/`. A [Deployment

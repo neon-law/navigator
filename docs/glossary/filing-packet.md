@@ -1,9 +1,8 @@
 ---
 title: "Filing Packet"
 description: >-
-  A Filing Packet is the set of papers a lawyer reviews for filing: a revision manifest that pins the exact Document
-  revisions reviewed, and a Court Paper Folder's packet.yaml that drives the packet check, promote, serve, and view
-  verbs.
+  Documents for lawyer review, with a manifest pinning revisions and the Court Paper Folder's packet.yaml for packet
+  commands.
 ---
 
 A Filing Packet is the set of papers a lawyer reviews for filing, held by two manifests. The revision manifest lists

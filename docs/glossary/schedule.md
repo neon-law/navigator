@@ -1,6 +1,6 @@
 ---
 title: "Schedule"
-description: "A Schedule is a questionnaire answer made of repeating rows whose cells are text, a number, or a date."
+description: "A questionnaire answer made of repeating rows whose cells are text, a number, or a date."
 ---
 
 A [Question Type](question-type.md) (`schedule`) whose answer is a list of rows. Each column is `text`, `number`, or

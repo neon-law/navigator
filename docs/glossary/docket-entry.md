@@ -1,7 +1,6 @@
 ---
 title: "Docket Entry"
-description: >-
-  One typed entry on a litigation case's docket — the court's own record of what was filed or served.
+description: "A typed entry in the court docket recording what was filed or served."
 ---
 
 One typed entry on a litigation case's docket — the court's own record of what was filed or served. It is the generic

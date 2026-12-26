@@ -1,8 +1,6 @@
 ---
 title: "Outstanding Balance"
-description: >-
-  The Outstanding Balance is what a matter's client still owes: invoiced minus paid across the matter's Matter Invoices,
-  drafts and voided invoices excluded.
+description: "The amount invoiced less payments on a matter, excluding drafts and voids."
 ---
 
 **Outstanding Balance** is one of the two per-matter financial projections, beside [Work In

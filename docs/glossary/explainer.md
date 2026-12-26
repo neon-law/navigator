@@ -1,6 +1,6 @@
 ---
 title: "Explainer"
-description: "An Explainer is a Brand's public page that explains a process or prepares questions for a legal review."
+description: "A Brand's public page explaining a process or preparing questions for legal review."
 ---
 
 An Explainer is a [Brand](brand.md)'s public educational page. It introduces a process or helps a visitor organize

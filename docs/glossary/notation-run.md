@@ -1,7 +1,6 @@
 ---
 title: "Notation Run"
-description: >-
-  A Notation Run is one pass through a Notation's own embedded workflow, with what each state produced.
+description: "One execution of a Notation's embedded workflow, with each State's results."
 ---
 
 One pass through the workflow a [Notation](notation.md) carries in its pinned Template's frontmatter. The run records

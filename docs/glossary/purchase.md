@@ -1,6 +1,6 @@
 ---
 title: "Purchase"
-description: "A Purchase is a payment recorded before Stripe collects it and activated once Stripe verifies it."
+description: "A payment recorded before Stripe collects it and activated once Stripe verifies it."
 ---
 
 A payment Navigator records in PostgreSQL before calling Stripe and activates after server-side verification. Billing

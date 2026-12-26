@@ -1,6 +1,6 @@
 ---
 title: Lilith
-description: Lilith is the Moon's mean apogee, the farthest point of its mean orbit, shown on an Astrology Chart.
+description: "The Moon's mean apogee, the farthest point of its mean orbit, shown on an Astrology Chart."
 ---
 
 ## Lilith

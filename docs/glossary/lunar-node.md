@@ -1,6 +1,6 @@
 ---
 title: Lunar Node
-description: A Lunar Node is where the Moon's orbit crosses the ecliptic, ascending at the North Node.
+description: "Where the Moon's orbit crosses the ecliptic, ascending at the North Node."
 ---
 
 ## Lunar Node

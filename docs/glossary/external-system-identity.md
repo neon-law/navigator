@@ -1,6 +1,6 @@
 ---
 title: "External System Identity"
-description: "An External System Identity connects a Person to their identifier in a third-party system."
+description: "A Person's identifier in an external system."
 ---
 
 The identifier a third-party system issues for a [Person](person.md) — a GitHub numeric id, a Slack `U…`, a Google

@@ -1,6 +1,6 @@
 ---
 title: "Assistant Turn"
-description: "An Assistant Turn is one ordered entry in an Assistant Chat."
+description: "One ordered entry in an Assistant Chat."
 ---
 
 One ordered entry in an [Assistant Chat](assistant-chat.md). A turn is exactly one of four kinds:

@@ -1,9 +1,9 @@
 ---
 title: "Mailroom"
-description: "A Mailroom is a named physical mail-receiving destination with an Address."
+description: "A named physical mail-receiving destination with an Address."
 ---
 
-A physical mail-receiving destination — an Address with a name. Letters land here.
+A physical mail-receiving destination — an [Address](address.md) with a name. Letters land here.
 
 Code: `store::mailrooms::Mailroom`, `store::mailrooms::find_or_create`.
 

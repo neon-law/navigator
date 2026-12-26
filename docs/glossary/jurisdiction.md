@@ -1,11 +1,11 @@
 ---
 title: "Jurisdiction"
 description: >-
-  A Jurisdiction is a US state, federal jurisdiction, or foreign jurisdiction used to organize an Entity or issue a
-  Credential, or Global for a Template written for no single body of law.
+  A US state, federal jurisdiction, or foreign jurisdiction used to organize an Entity or issue a Credential, or Global
+  for a Template written for no single body of law.
 ---
 
-A US state, federal jurisdiction, or foreign jurisdiction that an Entity can be organized under, or that a
+A US state, federal jurisdiction, or foreign jurisdiction that an [Entity](entity.md) can be organized under, or that a
 [Credential](credential.md) is issued by. Identified by short code (`NV`, `CA`, `US`, …).
 
 Code: `store::jurisdictions::Jurisdiction`, `store::jurisdictions::find_by_code`.

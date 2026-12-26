@@ -1,6 +1,6 @@
 ---
 title: Astrology Chart
-description: An Astrology Chart presents celestial longitudes on a zodiac wheel with a text alternative.
+description: "Celestial longitudes on a zodiac wheel with a text alternative."
 ---
 
 An Astrology Chart presents celestial longitudes on a zodiac wheel, with a text alternative listing each position.

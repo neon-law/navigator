@@ -1,6 +1,6 @@
 ---
 title: Deployment Reader
-description: "A Deployment Reader is a read-only service account declared in a deployment's access declaration."
+description: "A read-only service account declared in a deployment's access declaration."
 ---
 
 ## Deployment Reader

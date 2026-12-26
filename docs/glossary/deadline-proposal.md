@@ -1,22 +1,20 @@
 ---
 title: "Deadline Proposal"
-description: "A Deadline Proposal is a cited date for a lawyer to review before recording a Deadline."
+description: "A cited court date awaiting lawyer approval before entry as a Deadline."
 ---
 
-A candidate court date in a [Project](project.md). An express date cites a signed order. A calculated date cites the
-triggering record and a filed [Authority](authority.md). A Hearing may cite a served notice, a court calendar record or
-a clerk’s written confirmation. Each citation identifies the original file version, digest and highlighted passage.
+A candidate court date for a [Project](project.md). An express date cites a signed order. A calculated date cites its
+triggering record and filed [Authority](authority.md). A [Hearing](hearing.md) may cite a served notice, court calendar,
+or written clerk confirmation. Each citation records the original file version, digest, and passage.
 
 Code: `model::deadline_proposals::Kind`, `store::deadline_proposals::stage`.
 
-The table is `deadline_proposal`. Each row preserves the submitted revision and its source receipts. The lawyer's
-decision and the publication status belong to that revision.
+The table is `deadline_proposal`. Each revision retains its source receipts, lawyer decision, and publication status.
 
-A lawyer or supervised clerk can prepare a proposal. The reviewing lawyer confirms the displayed revision or returns it
-for correction. DBOS publishes the approved revision as a [Deadline](deadline.md). Until approval, a proposal stays in
-the review queue. A later amendment keeps the existing effective date until the lawyer confirms the change.
+A lawyer or supervised clerk prepares the proposal. The reviewing lawyer confirms the displayed revision or returns it
+for correction. DBOS publishes only the approved revision as a [Deadline](deadline.md). The existing effective date
+governs pending amendment approval.
 
-Home and Deadlines link pending proposals to their Project’s court date review. Selecting a Firm narrows the queue to
-that Firm’s participating Projects.
+Home and Deadlines link to the Project's review queue. The selected [Firm](firm.md) limits it to participating Projects.
 
 [Queue and review court dates](../deadline-proposals.md) describes the CLI, evidence and keyboard controls.

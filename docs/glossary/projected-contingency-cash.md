@@ -1,7 +1,7 @@
 ---
 title: "Projected Contingency Cash"
 description: >-
-  The Firm Finances dashboard's rollup of expected contingency cash by quarter, brand and lead lawyer, naming no matter.
+  A dashboard rollup of expected contingency cash by quarter, Brand, and lead lawyer, without identifying matters.
 ---
 
 **Projected Contingency Cash** is a section on the Firm Finances dashboard, beside the trailing-30-day invoice graphs,

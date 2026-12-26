@@ -1,8 +1,6 @@
 ---
 title: "Section"
-description: >-
-  A Section is one registered building block of a Matter Page, such as a deadline board or an invoice, rendered by its
-  own component.
+description: "A registered Matter Page building block rendered by its own component."
 ---
 
 One building block of a [Matter Page](matter-page.md): a boundary note, a deadline board, a list of files, an invoice,

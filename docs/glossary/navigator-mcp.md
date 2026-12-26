@@ -1,9 +1,10 @@
 ---
 title: "Navigator MCP"
-description: "Navigator MCP is the workspace's agent surface."
+description: "The workspace's agent surface."
 ---
 
-Navigator MCP exposes one tool catalog through A2A and MCP so clients can drive Neon Law Navigator's workflows.
+Navigator MCP exposes one tool catalog through A2A and MCP so clients can drive [Neon Law
+Navigator](neon-law-navigator.md)'s workflows.
 
 - **A2A** (Agent2Agent) serves a session-gated agent card at `/app/api/mcp.json` and JSON-RPC at `/app/api/mcp/rpc`.
   Callers name the tool in `metadata.skill`. A pluggable [`AgentRouter`](../../portal/src/agent_router.rs) can map

@@ -1,6 +1,6 @@
 ---
 title: "Model Gateway"
-description: "The one contract every Legal Sandbox model backend answers, so metered usage is provider-independent."
+description: "The shared Legal Sandbox model contract for provider-independent metering."
 ---
 
 The Model Gateway is the provider-agnostic seam the [Legal Sandbox](legal-sandbox.md) runs every

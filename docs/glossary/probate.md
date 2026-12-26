@@ -1,6 +1,6 @@
 ---
 title: Probate
-description: Probate is the legal process for handling an estate after death under applicable law.
+description: "The legal process for handling an estate after death under applicable law."
 ---
 
 ## Probate

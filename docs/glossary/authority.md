@@ -1,8 +1,7 @@
 ---
 title: "Authority"
 description: >-
-  An Authority is a case, statute, court rule, regulation, administrative proceeding, or secondary source held as global
-  reference data.
+  A case, statute, court rule, regulation, administrative proceeding, or secondary source held as global reference data.
 ---
 
 One case, statute, court rule, regulation, administrative proceeding, or secondary source, held as **global reference

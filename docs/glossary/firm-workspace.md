@@ -1,6 +1,6 @@
 ---
 title: "Firm Workspace"
-description: "A Firm Workspace is a private source repository for reusable Firm skills, Drafts, and Clauses."
+description: "A private source repository for reusable Firm skills, Drafts, and Clauses."
 ---
 
 A Firm Workspace keeps a [Firm](firm.md)'s reusable source together. Keep client files and answers in Navigator-managed

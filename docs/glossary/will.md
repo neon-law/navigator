@@ -1,7 +1,6 @@
 ---
 title: "Will"
-description: >-
-  A kind:will legal instrument — a last will and testament that renders plain, with no letterhead chrome.
+description: "A last will and testament of kind:will, rendered without letterhead."
 ---
 
 A last will and testament, as Navigator's [Notation Kind](notation-kind.md) `will`: a legal instrument the firm drafts,

@@ -1,8 +1,6 @@
 ---
 title: "E-Filing Transaction"
-description: >-
-  One submission an e-filing service provider (EFSP) accepted for delivery to a court, recorded on a Project with the
-  status the provider last reported.
+description: "An EFSP-accepted court submission and its latest provider-reported status on the Project."
 ---
 
 One submission an e-filing service provider (EFSP) accepted for delivery to a court, recorded on a [Project](project.md)

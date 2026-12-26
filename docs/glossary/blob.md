@@ -1,6 +1,6 @@
 ---
 title: "Blob"
-description: "A Blob is the stored bytes of one Document revision, addressed by sha256 in Navigator storage."
+description: "The stored bytes of one Document revision, addressed by sha256 in Navigator storage."
 ---
 
 The stored bytes of one [Document](document.md) revision, addressed by their `sha256` in Navigator storage. Two

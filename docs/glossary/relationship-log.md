@@ -1,6 +1,6 @@
 ---
 title: "Relationship Log"
-description: "A Relationship Log is an append-only audit trail of relationship changes."
+description: "An append-only audit trail of relationship changes."
 ---
 
 An append-only audit trail of relationship changes — an actor's action on a subject, such as `person joined entity` or

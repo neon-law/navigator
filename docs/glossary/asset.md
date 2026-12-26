@@ -1,6 +1,6 @@
 ---
 title: "Asset"
-description: "An Asset is one row in the assets table that stores a pointer to a static byte artifact."
+description: "A database row pointing to stored bytes."
 ---
 
 One row in the `assets` table: the canonical store for a static byte artifact. It holds the byte pointer (content type,

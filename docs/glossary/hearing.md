@@ -1,6 +1,6 @@
 ---
 title: "Hearing"
-description: "A Hearing is a court appearance recorded as a timed Deadline in Navigator."
+description: "A court appearance recorded as a timed Deadline."
 ---
 
 A court appearance recorded as a [Deadline](deadline.md) with the hearing role, shown as a timed [Event](event.md) on

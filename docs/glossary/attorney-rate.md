@@ -1,7 +1,6 @@
 ---
 title: Attorney Rate
-description: >-
-  One attorney's effective-dated hourly price, firm-wide or as a per-matter override.
+description: "An attorney's effective-dated hourly rate, firm-wide or per matter."
 ---
 
 An **Attorney Rate** is the hourly price of one [attorney's](person.md) work — either the firm default (`project_id`

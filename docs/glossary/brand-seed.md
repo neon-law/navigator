@@ -1,12 +1,12 @@
 ---
 title: "Brand Seed"
-description: "A Brand Seed is the data layer a Site applies on every boot of its binary, including production."
+description: "Data a Site applies on each boot, including production."
 ---
 
 The seed layer a serving binary (a `Site`) applies on every boot, **including production**. It is keyed to the binary,
-not to a request's resolved [House Brand](house-brand.md): `neon` seeds the Firm's own entities and postal identities
-whichever House Brand a request resolves to, and `tenant` deliberately seeds none of ours. A brand crate declares its
-`BrandSeed` in the `Site` it hands the run loop, so the running binary chooses the set, not configuration.
+not to a request's resolved [House Brand](house-brand.md): `neon` seeds the [Firm](firm.md)'s own entities and postal
+identities whichever House Brand a request resolves to, and `tenant` deliberately seeds none of ours. A brand crate
+declares its `BrandSeed` in the `Site` it hands the run loop, so the running binary chooses the set, not configuration.
 
 Code: `store::seed::BrandSeed`.
 
