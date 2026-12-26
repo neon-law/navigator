@@ -1398,6 +1398,9 @@ lawyer lens, read from the same skeletons the gate checks.
 
 ## Local checkouts
 
+The [Navigator Folder](glossary/navigator-folder.md) is `~/Navigator`. Start every agent session there: your matters,
+Firm templates and skills, and the `navigator` command are all within reach.
+
 Every Project checkout lives at `~/Navigator/<code>`. No setting, flag, or cloud folder moves it, so a skill, script, or
 agent can name that path directly. Google Drive holds copies of documents, never a checkout.
 
@@ -1427,16 +1430,18 @@ remotes. Add `--json` to write one event per line for another program: `started`
 and `failed`. `navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see
 individual workspace skill and link changes.
 
-`brew install neon-law/navigator/navigator` installs the Mac app beside the CLI. Open it with `navigator desktop` or its
-Navigator icon in the Dock while it is running. The app runs Project watch in its **Sync** view and needs `jj` and `git`
-for sync. `scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI and app icon inside it.
+`brew install neon-law/navigator/navigator` installs [Navigator Desktop](glossary/navigator-desktop.md), the Mac app,
+beside the CLI. Open it with `navigator desktop` or its Navigator icon in the Dock while it is running. The app runs
+Project watch in its **Sync** view and needs `jj` and `git` for sync. `scripts/bundle-mac-app.sh` builds `Navigator.app`
+with the CLI and app icon inside it.
 
 The **Files** view opens only `~/Navigator`. Each checkout shows its `documents/` folder, `README.md`, and `drafts/`
 folder. The Files view skips symbolic links and saved mail and offers read-only previews for UTF-8 text up to 256 KiB.
 Use the green window button to enter macOS full screen.
 
-Switch to **Chats** and back without losing the selected file, the expanded folders, or the conversation. Chats use
-local demo replies and last until the app quits. The chat reads the messages you type and has no access to your files.
+The app opens on **Chats**. Switch views and back without losing the selected file, the expanded folders, or the
+conversation. Chats use local demo replies and last until the app quits. The chat reads the messages you type and has no
+access to your files.
 
 Run `navigator sync --source` to clone or refresh the Navigator source repository at `~/Navigator/Navigator`. Use
 `--dry-run` to preview the destination without fetching. The source checkout uses its verified upstream and preserves
@@ -1456,7 +1461,7 @@ Verify Jujutsu and Git status, the Forgejo remote, and the relative skill links.
 --dry-run` and run `navigator project gate` in each checkout, then update scheduled paths. Remove the old destination
 only after retaining any files you still need.
 
-### The workspace root
+### What sync adds to the Navigator Folder
 
 The same sync maintains `~/Navigator` around the checkouts in two layers:
 
@@ -1510,11 +1515,6 @@ be mapped to a slug, and the Firm checkout has no local edits. Sync preserves ma
 
 These are **source** roots. Git never stores legal files. Drive is an optional ingest dropbox read through its API, not
 the working-file store, and no workstation mount of it is read.
-
-Choosing a new root does not move an existing workspace. Before manually moving checkouts, account for linked Git
-worktrees and their shared `.git` metadata, colocated Jujutsu `.jj` metadata, absolute paths in scripts and editor
-settings, and private operator notes that may refer to the old location. Verify the moved checkouts and their remotes
-before removing the old root.
 
 ### Daily manual billing
 

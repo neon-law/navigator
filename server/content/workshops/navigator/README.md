@@ -734,8 +734,8 @@ than on their first real upload.
 
 ### Work in a Project with Jujutsu
 
-Every local checkout lives at `~/Navigator/<code>`. Start in `~/Navigator` for workspace commands. Jujutsu (`jj`) can
-work alongside Git in a colocated checkout, so the Project keeps its Git remote.
+Every local checkout lives at `~/Navigator/<code>`. Start every agent session in `~/Navigator`. Jujutsu (`jj`) can work
+alongside Git in a colocated checkout, so the Project keeps its Git remote.
 
 ```bash
 cd ~/Navigator/sample-litigation

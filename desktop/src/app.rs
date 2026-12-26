@@ -118,15 +118,20 @@ enum Pane {
 
 #[component]
 fn App() -> Element {
-    let host = use_signal(saved_site);
-    let mut pane = use_signal(|| Pane::Files);
+    rsx! { Shell { site: saved_site() } }
+}
+
+#[component]
+fn Shell(site: Option<String>) -> Element {
+    let host = use_signal(|| site);
+    let mut pane = use_signal(|| Pane::Chats);
     rsx! {
         style { {STYLE} }
         main { class: "app-shell",
             header { class: "toolbar",
                 h1 { "Navigator" }
                 nav { aria_label: "Navigator views",
-                    for (view, label) in [(Pane::Files, "Files"), (Pane::Chats, "Chats"), (Pane::Sync, "Sync")] {
+                    for (view, label) in [(Pane::Chats, "Chats"), (Pane::Files, "Files"), (Pane::Sync, "Sync")] {
                         button {
                             key: "{label}",
                             aria_pressed: pane() == view,
@@ -330,6 +335,17 @@ mod tests {
             assert!(html.contains(text), "{text}: {html}");
         }
         assert!(!html.contains("Sign in"), "{html}");
+    }
+
+    #[test]
+    fn the_app_opens_on_chats() {
+        let mut dom = VirtualDom::new_with_props(Shell, ShellProps { site: None });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let pressed = html.split("aria-pressed=true>").nth(1).unwrap_or(&html);
+        assert!(pressed.starts_with("Chats"), "{html}");
+        assert!(html.contains(r#"aria-label="Files" hidden"#), "{html}");
+        assert!(!html.contains(r#"aria-label="Chats" hidden"#), "{html}");
     }
 
     #[test]

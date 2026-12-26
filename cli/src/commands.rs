@@ -54,7 +54,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // parsed once per process
 enum Command {
-    /// Open the Navigator app on macOS.
+    /// Open Navigator Desktop, the Mac app.
     #[cfg_attr(not(target_os = "macos"), command(hide = true))]
     Desktop,
     /// Search, read, draft and file correspondence; never send email.
