@@ -331,6 +331,22 @@ Then, in SendGrid → **Inbound Parse**, register the host `parse.your-domain.ex
 webhook. The application side — the webhook route and the event pipeline — is
 [`email-events-pipeline.md`](email-events-pipeline.md).
 
+With `NAVIGATOR_SUMMARY_ENABLED=true`, Navigator requires a signature on every Inbound Parse request and answers `401`
+without one. SendGrid signs a request only when its parse entry has a security policy, and the console neither shows nor
+sets that policy. A host added in the console, including one that is removed and added again, therefore starts unsigned.
+Attach the policy through SendGrid's API with a temporary key, then delete the key:
+
+1. List the policies with `GET /v3/user/webhooks/security/policies`. When none belongs to this deployment, create one
+   with `POST` to the same path and the body `{"name": "<deployment>", "signature": {"enabled": true}}`.
+2. Set the policy's `signature.public_key` as `SENDGRID_INBOUND_PUBLIC_KEY` in the deployment's
+   [secrets](deployment-secrets.md) and roll it before attaching the policy. Skip this when the deployment already holds
+   that key.
+3. Attach the policy with `PATCH /v3/user/webhooks/parse/settings/<parse-host>`. Send the policy ID as `security_policy`
+   with the entry's current `url`, `spam_check`, and `send_raw`. That `url` holds the webhook secret, so keep it out of
+   logs.
+4. Send a test message and confirm that the webhook answers `202`. A `200` means that the message is archived but its
+   envelope recipient is not in `NAVIGATOR_SUMMARY_ENVELOPE_RECIPIENTS`.
+
 SendGrid's optional `spam_check` is a spam score, not an attachment-malware verdict. Navigator independently streams
 every attachment to the cluster-private `clamd` address in `NAVIGATOR_CLAMD_ADDR` before any raw-email, conversation,
 notification, or matter-document side effect. Clean bytes may be forwarded and filed; a malware finding is quarantined
